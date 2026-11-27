@@ -1,0 +1,508 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include <cmath>
+
+//==============================================================================
+void PitchShifter::prepare (double sampleRate, int windowSize)
+{
+    sr = sampleRate;
+    window = windowSize;
+    reset();
+}
+
+void PitchShifter::reset()
+{
+    buffer.fill (0.0f);
+    writePos = 0;
+    phase = 0.0;
+}
+
+float PitchShifter::processSample (float input)
+{
+    buffer[(size_t) writePos] = input;
+
+    phase += (1.0 - (double) ratio) / (double) window;
+    phase -= std::floor (phase);
+
+    auto readTap = [this] (double delay) -> float
+    {
+        double rp = (double) writePos - delay;
+        while (rp < 0.0) rp += (double) bufferSize;
+        int i0 = (int) rp;
+        double frac = rp - (double) i0;
+        int i1 = (i0 + 1) & (bufferSize - 1);
+        return (float) (buffer[(size_t) i0] * (1.0 - frac) + buffer[(size_t) i1] * frac);
+    };
+
+    double d1 = phase * (double) window;
+    double p2 = phase + 0.5; if (p2 >= 1.0) p2 -= 1.0;
+    double d2 = p2 * (double) window;
+
+    double w1 = 0.5 + 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * (phase - 0.5));
+    double w2 = 1.0 - w1;
+
+    float out = (float) (w1 * readTap (d1) + w2 * readTap (d2));
+    writePos = (writePos + 1) & (bufferSize - 1);
+    return out;
+}
+
+//==============================================================================
+VocalReadyProcessor::VocalReadyProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PARAMS", createParameterLayout())
+{
+    cleanupParam = apvts.getRawParameterValue ("cleanup");
+    tuneParam    = apvts.getRawParameterValue ("tune");
+    keyParam     = apvts.getRawParameterValue ("key");
+    scaleParam   = apvts.getRawParameterValue ("scale");
+    retuneParam  = apvts.getRawParameterValue ("retune");
+    toneParam    = apvts.getRawParameterValue ("tone");
+    dynParam     = apvts.getRawParameterValue ("dynamics");
+    spaceParam   = apvts.getRawParameterValue ("space");
+    autoParam    = apvts.getRawParameterValue ("auto");
+    outputParam  = apvts.getRawParameterValue ("output");
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout VocalReadyProcessor::createParameterLayout()
+{
+    using namespace juce;
+    std::vector<std::unique_ptr<RangedAudioParameter>> params;
+
+    params.push_back (std::make_unique<AudioParameterFloat> ("cleanup", "Cleanup", 0.0f, 100.0f, 40.0f));
+    params.push_back (std::make_unique<AudioParameterFloat> ("tune", "Tune", 0.0f, 100.0f, 60.0f));
+    params.push_back (std::make_unique<AudioParameterChoice> ("key", "Key",
+        StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 9)); // A
+    params.push_back (std::make_unique<AudioParameterChoice> ("scale", "Scale",
+        StringArray { "Major", "Minor", "Chromatic" }, 1)); // Minor
+    params.push_back (std::make_unique<AudioParameterFloat> ("retune", "Retune Speed", 0.0f, 100.0f, 70.0f));
+    params.push_back (std::make_unique<AudioParameterFloat> ("tone", "Tone", 0.0f, 100.0f, 50.0f));
+    params.push_back (std::make_unique<AudioParameterFloat> ("dynamics", "Dynamics", 0.0f, 100.0f, 45.0f));
+    params.push_back (std::make_unique<AudioParameterFloat> ("space", "Space", 0.0f, 100.0f, 25.0f));
+    params.push_back (std::make_unique<AudioParameterBool> ("auto", "Auto Mix", true));
+    params.push_back (std::make_unique<AudioParameterFloat> ("output", "Output", -24.0f, 12.0f, 0.0f));
+
+    return { params.begin(), params.end() };
+}
+
+//==============================================================================
+void VocalReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    currentSampleRate = sampleRate;
+    juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) samplesPerBlock, 2 };
+
+    hpf.prepare (spec);
+    hpf.setType (juce::dsp::StateVariableTPTFilterType::highpass);
+    hpf.setResonance (0.6f);
+
+    lowShelf.prepare (spec);
+    presence.prepare (spec);
+    airShelf.prepare (spec);
+    deessBand.prepare (spec);
+    *lowShelf.state = *juce::dsp::IIR::Coefficients<float>::makeLowShelf (sampleRate, 220.0f, 0.7f, 1.0f);
+    *presence.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (sampleRate, 4200.0f, 0.9f, 1.0f);
+    *airShelf.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (sampleRate, 11000.0f, 0.7f, 1.0f);
+    *deessBand.state = *juce::dsp::IIR::Coefficients<float>::makeHighPass (sampleRate, 6500.0f);
+
+    compressor.prepare (spec);
+    compressor.setAttack (8.0f);
+    compressor.setRelease (140.0f);
+
+    reverb.prepare (spec);
+    slapDelay.prepare (spec);
+    slapDelay.setMaximumDelayInSamples ((int) sampleRate);
+    slapDelay.setDelay ((float) (0.115 * sampleRate));
+
+    shifterL.prepare (sampleRate);
+    shifterR.prepare (sampleRate);
+
+    scratchA.setSize (2, samplesPerBlock);
+    scratchB.setSize (2, samplesPerBlock);
+    detectPos = 0;
+    smoothedMidi = -1.0f;
+    currentRatio = 1.0f;
+    effTone = toneParam->load();
+    effDyn = dynParam->load();
+    effSpace = spaceParam->load();
+
+    setLatencySamples (1024);
+}
+
+void VocalReadyProcessor::releaseResources() {}
+
+bool VocalReadyProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto in = layouts.getMainInputChannelSet();
+    const auto out = layouts.getMainOutputChannelSet();
+    if (in != out) return false;
+    return in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
+}
+
+//==============================================================================
+float VocalReadyProcessor::detectPitch (const float* mono, int numSamples)
+{
+    const double sr = currentSampleRate;
+    int minLag = (int) (sr / 420.0);
+    int maxLag = (int) (sr / 55.0);
+    maxLag = juce::jmin (maxLag, numSamples - 1);
+
+    double bestCorr = 0.0;
+    int bestLag = -1;
+    for (int lag = minLag; lag <= maxLag; ++lag)
+    {
+        double num = 0.0, denA = 0.0, denB = 0.0;
+        for (int i = 0; i + lag < numSamples; ++i)
+        {
+            double a = mono[i], b = mono[i + lag];
+            num += a * b; denA += a * a; denB += b * b;
+        }
+        double corr = num / std::sqrt (juce::jmax (denA * denB, 1.0e-12));
+        if (corr > bestCorr) { bestCorr = corr; bestLag = lag; }
+    }
+    if (bestLag < 0 || bestCorr < 0.35) return -1.0f;
+
+    // parabolic interpolation around the peak
+    auto corrAt = [&] (int lag) -> double
+    {
+        double num = 0.0, denA = 0.0, denB = 0.0;
+        for (int i = 0; i + lag < numSamples; ++i)
+        {
+            double a = mono[i], b = mono[i + lag];
+            num += a * b; denA += a * a; denB += b * b;
+        }
+        return num / std::sqrt (juce::jmax (denA * denB, 1.0e-12));
+    };
+    double c0 = corrAt (bestLag - 1), c1 = bestCorr, c2 = corrAt (bestLag + 1);
+    double shift = 0.5 * (c0 - c2) / juce::jmax (c0 - 2.0 * c1 + c2, 1.0e-9);
+    double lagF = (double) bestLag + juce::jlimit (-0.5, 0.5, shift);
+    double freq = sr / lagF;
+    return (float) (69.0 + 12.0 * std::log2 (freq / 440.0));
+}
+
+float VocalReadyProcessor::quantizeToScale (float midiNote, int root, int scaleType)
+{
+    static const int majorSet[] = { 0, 2, 4, 5, 7, 9, 11 };
+    static const int minorSet[] = { 0, 2, 3, 5, 7, 8, 10 };
+    if (scaleType == 2) return std::round (midiNote); // chromatic
+
+    const int* set = (scaleType == 0) ? majorSet : minorSet;
+    const int setSize = 7;
+    auto allowed = [&] (int midi) {
+        int pc = ((midi % 12) + 12) % 12;
+        int rel = ((pc - root) % 12 + 12) % 12;
+        for (int i = 0; i < setSize; ++i) if (set[i] == rel) return true;
+        return false;
+    };
+    int base = (int) std::round (midiNote);
+    for (int d = 0; d <= 12; ++d)
+    {
+        if (allowed (base + d) && std::abs ((base + d) - midiNote) <= d + 0.001f) return (float) (base + d);
+        if (allowed (base - d)) return (float) (base - d);
+        // pick whichever allowed candidate is closest
+        bool upOk = allowed (base + d), dnOk = allowed (base - d);
+        if (upOk && dnOk)
+            return (std::abs ((base + d) - midiNote) < std::abs ((base - d) - midiNote)) ? (float) (base + d) : (float) (base - d);
+        if (upOk) return (float) (base + d);
+        if (dnOk) return (float) (base - d);
+    }
+    return (float) base;
+}
+
+void VocalReadyProcessor::updateAuto (float rms, float highRatio, float crestDb, double blockSeconds)
+{
+    accRms += rms; accHigh += highRatio; accPeak += crestDb; accCount++;
+    analysisTimer += blockSeconds;
+    if (analysisTimer < 0.75 || accCount == 0) return;
+
+    float avgRms = accRms / (float) accCount;
+    float avgHigh = accHigh / (float) accCount;
+    float avgCrest = accPeak / (float) accCount;
+    accRms = accHigh = accPeak = 0.0f; accCount = 0; analysisTimer = 0.0;
+
+    float toneOff = (avgHigh < 0.05f) ? 22.0f : (avgHigh > 0.22f ? -12.0f : 4.0f);
+    float dynOff = (avgCrest > 14.0f) ? 22.0f : (avgCrest < 7.0f ? -8.0f : 4.0f);
+    float spaceOff = (avgRms < 0.015f) ? -6.0f : 5.0f;
+
+    autoTone.store (toneOff);
+    autoDyn.store (dynOff);
+    autoSpace.store (spaceOff);
+    autoActive.store (true);
+}
+
+//==============================================================================
+void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int numSamples = buffer.getNumSamples();
+    const int numCh = juce::jmin (2, buffer.getNumChannels());
+    if (numSamples == 0) return;
+
+    const float cleanup01 = cleanupParam->load() / 100.0f;
+    const float tune01 = tuneParam->load() / 100.0f;
+    const float retune01 = retuneParam->load() / 100.0f;
+    const bool autoOn = autoParam->load() > 0.5f;
+    const double blockSeconds = numSamples / currentSampleRate;
+
+    // --- effective (possibly auto-adjusted) knob values, smoothed per block
+    float toneTarget = toneParam->load() + (autoOn ? autoTone.load() : 0.0f);
+    float dynTarget = dynParam->load() + (autoOn ? autoDyn.load() : 0.0f);
+    float spaceTarget = spaceParam->load() + (autoOn ? autoSpace.load() : 0.0f);
+    effTone += 0.10f * (juce::jlimit (0.0f, 100.0f, toneTarget) - effTone);
+    effDyn += 0.10f * (juce::jlimit (0.0f, 100.0f, dynTarget) - effDyn);
+    effSpace += 0.10f * (juce::jlimit (0.0f, 100.0f, spaceTarget) - effSpace);
+    const float tone01 = effTone / 100.0f;
+    const float dyn01 = effDyn / 100.0f;
+    const float space01 = effSpace / 100.0f;
+
+    // --- input analysis for AUTO
+    {
+        double sumSq = 0.0; float peak = 0.0f;
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            auto* d = buffer.getReadPointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                sumSq += (double) d[i] * d[i];
+                peak = juce::jmax (peak, std::abs (d[i]));
+            }
+        }
+        float rms = (float) std::sqrt (sumSq / juce::jmax (1, numSamples * numCh));
+        float crestDb = (rms > 1.0e-5f && peak > 0.0f) ? 20.0f * std::log10 (peak / rms) : 0.0f;
+        // high-band ratio filled in after the de-ess band runs (below); store rms/crest via statics of this block
+        // We compute highRatio from the scratch band in the de-ess step and call updateAuto there.
+        // Keep values in locals through a small lambda-free approach:
+        struct Holder { float rms, crest; };
+        Holder h { rms, crestDb };
+        // stash for the de-ess step
+        // (simple approach: recompute updateAuto after band energy is known)
+        // Save into member scratch variables:
+        // Using accSib as the per-block high energy accumulator input:
+        // -- handled below.
+        (void) h;
+        // Per-block call happens after band pass; see below.
+        // Store in thread-local style members:
+        // (we reuse accSib to carry block rms and a file-static for crest is not allowed;
+        //  instead compute updateAuto inputs inline below.)
+        // NOTE: analysis completed in the band step.
+        // To keep this simple, we pass rms/crest via lambda capture in the band step.
+        // -- The code below performs the band step and then calls updateAuto.
+        // We keep rms/crest in these locals:
+        // (declared here so the band step can use them)
+        // rms & crestDb remain in scope.
+        // === BAND STEP (de-ess preparation) ===
+        scratchA.makeCopyOf (buffer);
+        juce::dsp::AudioBlock<float> bandBlock (scratchA);
+        juce::dsp::ProcessContextReplacing<float> bandCtx (bandBlock);
+        deessBand.process (bandCtx);
+
+        double hfSq = 0.0;
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            auto* d = scratchA.getReadPointer (ch);
+            for (int i = 0; i < numSamples; ++i) hfSq += (double) d[i] * d[i];
+        }
+        float hfRms = (float) std::sqrt (hfSq / juce::jmax (1, numSamples * numCh));
+        float highRatio = hfRms / juce::jmax (rms, 1.0e-5f);
+        if (autoOn) updateAuto (rms, highRatio, crestDb, blockSeconds);
+    }
+
+    // --- CLEANUP: high-pass
+    hpf.setCutoffFrequency (45.0f + cleanup01 * 85.0f);
+    {
+        juce::dsp::AudioBlock<float> block (buffer);
+        juce::dsp::ProcessContextReplacing<float> ctx (block);
+        hpf.process (ctx);
+    }
+
+    // --- pitch detection (fills every detectSize samples)
+    {
+        auto* d0 = buffer.getReadPointer (0);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            detectBuffer[(size_t) detectPos] = d0[i];
+            if (++detectPos >= detectSize)
+            {
+                detectPos = 0;
+                float midi = detectPitch (detectBuffer.data(), detectSize);
+                if (midi > 0.0f)
+                {
+                    if (smoothedMidi < 0.0f || std::abs (midi - smoothedMidi) > 3.0f)
+                        smoothedMidi = midi;
+                    else
+                        smoothedMidi += 0.5f * (midi - smoothedMidi);
+                }
+            }
+        }
+    }
+
+    // --- desired pitch ratio
+    float desiredRatio = 1.0f;
+    if (smoothedMidi > 0.0f && tune01 > 0.01f)
+    {
+        int root = (int) keyParam->load();
+        int scaleType = (int) scaleParam->load();
+        float target = quantizeToScale (smoothedMidi, root, scaleType);
+        targetMidi.store (target);
+        detectedMidi.store (smoothedMidi);
+        float full = std::pow (2.0f, (target - smoothedMidi) / 12.0f);
+        full = juce::jlimit (0.6f, 1.6f, full);
+        desiredRatio = 1.0f + (full - 1.0f) * tune01;
+    }
+    else
+    {
+        detectedMidi.store (smoothedMidi);
+    }
+
+    double tau = 0.4 * std::pow (0.005 / 0.4, (double) retune01);
+    float alpha = (float) (1.0 - std::exp (-blockSeconds / juce::jmax (tau, 0.001)));
+    currentRatio += alpha * (desiredRatio - currentRatio);
+    shifterL.setRatio (currentRatio);
+    shifterR.setRatio (currentRatio);
+    const bool tuneActive = tune01 > 0.01f && std::abs (currentRatio - 1.0f) > 0.0005f;
+
+    // --- per-sample: gate + de-ess + pitch shift
+    {
+        auto* L = buffer.getWritePointer (0);
+        auto* R = numCh > 1 ? buffer.getWritePointer (1) : nullptr;
+        auto* hfL = scratchA.getWritePointer (0);
+        auto* hfR = numCh > 1 ? scratchA.getWritePointer (1) : nullptr;
+
+        const float gateThresh = (cleanup01 < 0.02f) ? 0.0f
+            : std::pow (10.0f, juce::jmap (cleanup01, -55.0f, -32.0f) / 20.0f);
+        const float gateFloor = 1.0f - cleanup01 * 0.85f;
+        const float deessMax = cleanup01 * 0.75f; // fraction of HF that can be pulled down
+        const float sr = (float) currentSampleRate;
+        const float gateAtk = std::exp (-1.0f / (0.003f * sr));
+        const float gateRel = std::exp (-1.0f / (0.120f * sr));
+        const float essAtk = std::exp (-1.0f / (0.001f * sr));
+        const float essRel = std::exp (-1.0f / (0.060f * sr));
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float peakIn = std::abs (L[i]);
+            if (R) peakIn = juce::jmax (peakIn, std::abs (R[i]));
+            float coef = (peakIn > gateEnv) ? gateAtk : gateRel;
+            gateEnv = peakIn + coef * (gateEnv - peakIn);
+            float gTarget = (gateThresh <= 0.0f || gateEnv > gateThresh) ? 1.0f : gateFloor;
+            gateGain += 0.02f * (gTarget - gateGain);
+
+            float hfPeak = std::abs (hfL[i]);
+            if (hfR) hfPeak = juce::jmax (hfPeak, std::abs (hfR[i]));
+            float ecoef = (hfPeak > deessEnv) ? essAtk : essRel;
+            deessEnv = hfPeak + ecoef * (deessEnv - hfPeak);
+            float gr = juce::jlimit (0.0f, deessMax, deessEnv * 1.4f);
+
+            float l = L[i] * gateGain - gr * hfL[i];
+            L[i] = tuneActive ? shifterL.processSample (l) : l;
+            if (R)
+            {
+                float r = R[i] * gateGain - gr * hfR[i];
+                R[i] = tuneActive ? shifterR.processSample (r) : r;
+            }
+        }
+    }
+
+    // --- TONE
+    {
+        float lowDb = (0.5f - tone01) * 8.0f;
+        float presDb = (tone01 - 0.5f) * 10.0f;
+        float airDb = (tone01 - 0.5f) * 12.0f;
+        *lowShelf.state = *juce::dsp::IIR::Coefficients<float>::makeLowShelf (currentSampleRate, 220.0f, 0.7f, juce::Decibels::decibelsToGain (lowDb));
+        *presence.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (currentSampleRate, 4200.0f, 0.9f, juce::Decibels::decibelsToGain (presDb));
+        *airShelf.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (currentSampleRate, 11000.0f, 0.7f, juce::Decibels::decibelsToGain (airDb));
+        juce::dsp::AudioBlock<float> block (buffer);
+        juce::dsp::ProcessContextReplacing<float> ctx (block);
+        lowShelf.process (ctx);
+        presence.process (ctx);
+        airShelf.process (ctx);
+    }
+
+    // --- DYNAMICS
+    {
+        compressor.setThreshold (juce::jmap (dyn01, -12.0f, -32.0f));
+        compressor.setRatio (juce::jmap (dyn01, 1.5f, 6.0f));
+        juce::dsp::AudioBlock<float> block (buffer);
+        juce::dsp::ProcessContextReplacing<float> ctx (block);
+        compressor.process (ctx);
+    }
+
+    // --- SPACE (parallel reverb + slap)
+    if (space01 > 0.005f)
+    {
+        juce::dsp::Reverb::Parameters rp;
+        rp.roomSize = 0.5f + space01 * 0.3f;
+        rp.damping = 0.45f;
+        rp.wetLevel = 1.0f;
+        rp.dryLevel = 0.0f;
+        rp.width = 1.0f;
+        reverb.setParameters (rp);
+        scratchB.makeCopyOf (buffer);
+        juce::dsp::AudioBlock<float> wetBlock (scratchB);
+        juce::dsp::ProcessContextReplacing<float> wetCtx (wetBlock);
+        reverb.process (wetCtx);
+
+        const float revGain = space01 * 0.55f;
+        const float slapGain = space01 * 0.30f;
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            auto* d = buffer.getWritePointer (ch);
+            auto* w = scratchB.getReadPointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                float dry = d[i];
+                float delayed = slapDelay.popSample (ch);
+                slapDelay.pushSample (ch, dry + 0.22f * delayed);
+                d[i] = dry + revGain * w[i] + slapGain * delayed;
+            }
+        }
+    }
+
+    // --- OUTPUT + ceiling (-1 dB soft limit)
+    {
+        float outGain = juce::Decibels::decibelsToGain (outputParam->load() + dyn01 * 5.0f);
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            auto* d = buffer.getWritePointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                float x = d[i] * outGain;
+                float a = std::abs (x);
+                if (a > 0.75f)
+                {
+                    float lim = 0.75f + 0.141f * std::tanh ((a - 0.75f) / 0.141f);
+                    x = std::copysign (lim, x);
+                }
+                d[i] = x;
+            }
+        }
+    }
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* VocalReadyProcessor::createEditor()
+{
+    return new VocalReadyEditor (*this);
+}
+
+void VocalReadyProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    if (auto state = apvts.copyState(); state.isValid())
+    {
+        std::unique_ptr<juce::XmlElement> xml (state.createXml());
+        copyXmlToBinary (*xml, destData);
+    }
+}
+
+void VocalReadyProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
+    if (xml && xml->hasTagName (apvts.state.getType()))
+        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+//==============================================================================
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new VocalReadyProcessor();
+}

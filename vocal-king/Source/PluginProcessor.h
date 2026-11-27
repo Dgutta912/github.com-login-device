@@ -1,0 +1,130 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+#include <atomic>
+#include <array>
+
+//==============================================================================
+// Gutta Vocal Ready - a vocal chain that mixes for you:
+//   CLEANUP (filter + gate + de-ess) -> TUNE (pitch correction to key/scale)
+//   -> TONE (EQ) -> DYNAMICS (compression) -> SPACE (reverb + slap)
+//   -> output ceiling. AUTO mode listens to the vocal and dials the
+//   Tone / Dynamics / Space amounts by itself.
+//==============================================================================
+
+// Simple two-tap crossfading delay-line pitch shifter (per channel).
+class PitchShifter
+{
+public:
+    void prepare (double sampleRate, int windowSize = 1024);
+    void reset();
+    void setRatio (float newRatio) { ratio = newRatio; }
+    float processSample (float input);
+
+private:
+    static constexpr int bufferSize = 16384;
+    std::array<float, bufferSize> buffer {};
+    int writePos = 0;
+    double phase = 0.0;
+    int window = 1024;
+    float ratio = 1.0f;
+    double sr = 44100.0;
+};
+
+class VocalReadyProcessor : public juce::AudioProcessor
+{
+public:
+    VocalReadyProcessor();
+    ~VocalReadyProcessor() override = default;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "Gutta Vocal King"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 1.2; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    juce::AudioProcessorValueTreeState& getParams() { return apvts; }
+
+    // Readouts for the editor
+    float getDetectedMidi() const { return detectedMidi.load(); }
+    float getTargetMidi() const { return targetMidi.load(); }
+    bool getAutoActive() const { return autoActive.load(); }
+    float getAutoTone() const { return autoTone.load(); }
+    float getAutoDyn() const { return autoDyn.load(); }
+    float getAutoSpace() const { return autoSpace.load(); }
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+private:
+    juce::AudioProcessorValueTreeState apvts;
+
+    std::atomic<float>* cleanupParam = nullptr;
+    std::atomic<float>* tuneParam = nullptr;
+    std::atomic<float>* keyParam = nullptr;
+    std::atomic<float>* scaleParam = nullptr;
+    std::atomic<float>* retuneParam = nullptr;
+    std::atomic<float>* toneParam = nullptr;
+    std::atomic<float>* dynParam = nullptr;
+    std::atomic<float>* spaceParam = nullptr;
+    std::atomic<float>* autoParam = nullptr;
+    std::atomic<float>* outputParam = nullptr;
+
+    double currentSampleRate = 44100.0;
+
+    using Filter = juce::dsp::StateVariableTPTFilter<float>;
+    Filter hpf;
+    juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>> lowShelf, presence, airShelf, deessBand;
+
+    juce::dsp::Compressor<float> compressor;
+    juce::dsp::Reverb reverb;
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> slapDelay { 48000 };
+
+    PitchShifter shifterL, shifterR;
+
+    // Pitch detection
+    static constexpr int detectSize = 2048;
+    std::array<float, detectSize> detectBuffer {};
+    int detectPos = 0;
+    float smoothedMidi = -1.0f;
+    float currentRatio = 1.0f;
+
+    // Gate / de-ess envelopes
+    float gateEnv = 0.0f;
+    float gateGain = 1.0f;
+    float deessEnv = 0.0f;
+
+    // AUTO analysis
+    double analysisTimer = 0.0;
+    float accRms = 0.0f, accHigh = 0.0f, accPeak = 0.0f, accSib = 0.0f;
+    int accCount = 0;
+    juce::AudioBuffer<float> scratchA, scratchB;
+    float effTone = 50.0f, effDyn = 45.0f, effSpace = 25.0f;
+
+    std::atomic<float> detectedMidi { -1.0f }, targetMidi { -1.0f };
+    std::atomic<bool> autoActive { false };
+    std::atomic<float> autoTone { 0.0f }, autoDyn { 0.0f }, autoSpace { 0.0f };
+
+    float detectPitch (const float* mono, int numSamples);
+    float quantizeToScale (float midiNote, int root, int scaleType);
+    void updateAuto (float rms, float highRatio, float crestDb, double blockSeconds);
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalReadyProcessor)
+};
