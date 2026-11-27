@@ -1,9 +1,7 @@
 name: Build Mac Plugins
-
 on:
   push:
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: macos-latest
@@ -12,22 +10,26 @@ jobs:
         uses: actions/checkout@v4
       - name: Configure Radio Ready
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-
       - name: Build Radio Ready
         run: cmake --build build --config Release -j 3
-
       - name: Configure Vocal King
         run: cmake -S vocal-king -B build-vocal -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-
       - name: Build Vocal King
         run: cmake --build build-vocal --config Release -j 3
+      - name: Collect plugins into dist
+        run: |
+          mkdir -p dist
+          cp -R "build/DGUTTA_RadioReady_artefacts/Release/VST3/Gutta Radio Ready.vst3" dist/
+          cp -R "build/DGUTTA_RadioReady_artefacts/Release/AU/Gutta Radio Ready.component" dist/
+          cp -R "build-vocal/DGUTTA_VocalReady_artefacts/Release/VST3/Gutta Vocal King.vst3" dist/
+          cp -R "build-vocal/DGUTTA_VocalReady_artefacts/Release/AU/Gutta Vocal King.component" dist/
+          ls -R dist
       - name: Sign so the Mac lets them load
         run: |
           codesign --force --deep -s - "dist/Gutta Radio Ready.vst3" || true
           codesign --force --deep -s - "dist/Gutta Radio Ready.component" || true
           codesign --force --deep -s - "dist/Gutta Vocal King.vst3" || true
           codesign --force --deep -s - "dist/Gutta Vocal King.component" || true
-
       - name: Save the download
         uses: actions/upload-artifact@v4
         with:
