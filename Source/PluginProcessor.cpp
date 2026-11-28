@@ -1,6 +1,9 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <cmath>
+#include <limits>
+
 //==============================================================================
 RadioReadyProcessor::RadioReadyProcessor()
     : AudioProcessor (BusesProperties()
@@ -17,6 +20,8 @@ RadioReadyProcessor::RadioReadyProcessor()
     outputGainParam = apvts.getRawParameterValue ("outputGain");
     bypassParam = apvts.getRawParameterValue ("bypass");
     listenParam = apvts.getRawParameterValue ("listen");
+    learnTrackParam = apvts.getRawParameterValue ("learnTrack");
+    learnTargetParam = apvts.getRawParameterValue ("learnTarget");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -61,6 +66,16 @@ RadioReadyProcessor::createParameterLayout()
 
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID ("listen", 1), "Listen", false));
+
+    // Learn Track (added after all existing parameters - nothing above
+    // this line has changed, so old sessions and presets keep their
+    // parameter mapping).
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID ("learnTrack", 1), "Learn Track", false));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID ("learnTarget", 1), "Learn Target",
+        juce::StringArray { "-14 LUFS", "-13 LUFS", "-16 LUFS" }, 0));
 
     return { params.begin(), params.end() };
 }
@@ -174,6 +189,9 @@ void RadioReadyProcessor::runAnalysis (const juce::AudioBuffer<float>& buffer,
         blockBandMeanSquare[b] = bandBlock;
     }
 
+    // Learn Track accumulation rides on the same per-block energies.
+    updateLearn (overallBlock, numSamples);
+
     //--------------------------------------------------------------------------
     auto rmsDb = [] (double meanSquare)
     {
@@ -268,9 +286,271 @@ void RadioReadyProcessor::runAnalysis (const juce::AudioBuffer<float>& buffer,
     mudRelativeDb.store (mudRel, std::memory_order_relaxed);
     presenceRelativeDb.store (presRel, std::memory_order_relaxed);
     airRelativeDb.store (airRel, std::memory_order_relaxed);
-    autoCleanPoints.store (cleanCorrection, std::memory_order_relaxed);
-    autoAirPoints.store (airCorrection, std::memory_order_relaxed);
-    autoLoudPoints.store (loudCorrection, std::memory_order_relaxed);
+    autoCleanPoints.store (cleanCorrection + learnCleanPoints, std::memory_order_relaxed);
+    autoAirPoints.store (airCorrection + learnAirPoints, std::memory_order_relaxed);
+    autoLoudPoints.store (loudCorrection + learnLoudPoints, std::memory_order_relaxed);
+}
+
+//==============================================================================
+// Learn Track.
+//
+// While armed, every block of the (trimmed) input is integrated into a
+// whole-pass measurement:
+//
+//   Loudness - a BS.1770-style approximation. Energy is measured in
+//   overlapping 400 ms windows on a 100 ms hop and folded into a 0.1 LU
+//   histogram; integration applies the standard two-stage gating
+//   (absolute gate -70 LUFS, relative gate -10 LU) with the -0.691 LUFS
+//   offset. Approximation, documented honestly: the energy is unweighted
+//   (no K-weighting filters) and channel-averaged instead of
+//   channel-summed, which tracks true LUFS closely on typical programme
+//   material - close enough to aim a master at a loudness target.
+//
+//   Balance - the analysis filter bank's per-block energies are summed
+//   (double precision) over the whole pass and compared with the same
+//   fixed radio-balance reference the Listen mode uses.
+//
+// There is deliberately NO time cap or song-length window: the histogram
+// keeps memory constant and the sums are doubles, so one pass can cover
+// a single track or a full album played through the master bus, and the
+// result is the album as a whole. Silence is skipped entirely, so gaps
+// between songs do not drag the measurement.
+//
+// When the pass ends (button pressed again, or the host transport stops
+// after at least ~10 s of actual signal) the measurement becomes
+// persistent correction points, applied through the same mechanism as
+// the Listen corrections and stored in the plugin state (see
+// getStateInformation), so the result survives session reloads and user
+// presets on every song the plugin is used on.
+void RadioReadyProcessor::resetLearnAccumulators()
+{
+    std::fill (std::begin (learnHistogram), std::end (learnHistogram), 0.0);
+    learnSubSum = 0.0;
+    learnSubSamples = 0.0;
+    std::fill (std::begin (learnRingSum), std::end (learnRingSum), 0.0);
+    std::fill (std::begin (learnRingSamples), std::end (learnRingSamples), 0.0);
+    learnRingSlot = 0;
+    learnRingCount = 0;
+    for (auto& sum : learnBandSum)
+        sum = 0.0;
+    learnOverallSum = 0.0;
+    learnSignalSamples = 0.0;
+    learnElapsedSeconds.store (0.0f, std::memory_order_relaxed);
+}
+
+void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
+{
+    const bool armedParam = learnTrackParam->load (std::memory_order_relaxed) > 0.5f;
+
+    // Transport state. Defaults to "playing" when the host offers no
+    // playhead (e.g. the standalone app), so Learn never self-stops there.
+    bool playing = true;
+    if (auto* ph = getPlayHead())
+        if (auto position = ph->getPosition())
+            playing = position->getIsPlaying();
+
+    // Keep the published target in step with the selector.
+    {
+        const int idx = juce::jlimit (0, 2, (int) std::lround (
+            learnTargetParam->load (std::memory_order_relaxed)));
+        static constexpr float targets[3] = { -14.0f, -13.0f, -16.0f };
+        learnTargetLufs.store (targets[idx], std::memory_order_relaxed);
+    }
+
+    // Rising edge of the toggle: start a fresh pass. The previous result
+    // (if any) stays applied while the new pass measures - the input
+    // measurement is taken before the processing chain, so the applied
+    // corrections never contaminate what is being learned.
+    if (armedParam && ! learnPrevParam)
+    {
+        resetLearnAccumulators();
+        learnArmed = true;
+        learnAutoFinalized.store (false, std::memory_order_relaxed);
+        learnStatus.store (1, std::memory_order_relaxed);
+    }
+
+    if (learnArmed)
+    {
+        const double elapsed = learnSignalSamples / currentSampleRate;
+
+        if (! armedParam)
+        {
+            // Button pressed again: finish, or discard a too-short pass.
+            finalizeLearn (elapsed >= 10.0);
+            learnArmed = false;
+        }
+        else if (learnWasPlaying && ! playing && elapsed >= 10.0)
+        {
+            // Transport stopped after a real pass: finish on its own and
+            // let the editor switch the toggle back off.
+            finalizeLearn (true);
+            learnArmed = false;
+            learnAutoFinalized.store (true, std::memory_order_relaxed);
+        }
+        else if (overallBlockMs > 1.0e-12)
+        {
+            // Accumulate this block (signal only).
+            learnSignalSamples += (double) numSamples;
+            learnOverallSum += overallBlockMs * (double) numSamples;
+            for (int b = 0; b < numAnalysisBands; ++b)
+                learnBandSum[b] += blockBandMeanSquare[b] * (double) numSamples;
+
+            // Fold the block into 100 ms sub-buckets; each completed
+            // sub-bucket completes an overlapping 400 ms window whose
+            // loudness lands in the histogram.
+            const double subTarget = juce::jmax (1.0, 0.1 * currentSampleRate);
+            double remaining = (double) numSamples;
+
+            while (remaining > 0.0)
+            {
+                const double take = juce::jmin (remaining, subTarget - learnSubSamples);
+                learnSubSum += overallBlockMs * take;
+                learnSubSamples += take;
+                remaining -= take;
+
+                if (learnSubSamples >= subTarget - 1.0e-9)
+                {
+                    learnRingSum[learnRingSlot] = learnSubSum;
+                    learnRingSamples[learnRingSlot] = learnSubSamples;
+                    learnRingSlot = (learnRingSlot + 1) % 4;
+                    learnRingCount = juce::jmin (learnRingCount + 1, 4);
+                    learnSubSum = 0.0;
+                    learnSubSamples = 0.0;
+
+                    if (learnRingCount == 4)
+                    {
+                        double sum = 0.0, count = 0.0;
+                        for (int i = 0; i < 4; ++i)
+                        {
+                            sum += learnRingSum[i];
+                            count += learnRingSamples[i];
+                        }
+
+                        const double z = count > 0.0 ? sum / count : 0.0;
+                        if (z > 1.0e-12)
+                        {
+                            const double lufs = -0.691 + 10.0 * std::log10 (z);
+                            const int bin = juce::jlimit (0, learnHistBins - 1,
+                                (int) std::lround ((lufs - learnHistMin) / learnHistStep));
+                            learnHistogram[bin] += 1.0;
+                        }
+                    }
+                }
+            }
+
+            learnElapsedSeconds.store ((float) (learnSignalSamples / currentSampleRate),
+                                       std::memory_order_relaxed);
+        }
+    }
+
+    learnPrevParam = armedParam;
+    learnWasPlaying = playing;
+}
+
+double RadioReadyProcessor::computeLearnIntegratedLoudness() const
+{
+    // Two-stage gating over the window histogram: absolute gate at
+    // -70 LUFS first, then a relative gate 10 LU below that result.
+    auto zOf = [] (double lufs) { return std::pow (10.0, (lufs + 0.691) / 10.0); };
+
+    double sumZ = 0.0, count = 0.0;
+    for (int b = 0; b < learnHistBins; ++b)
+    {
+        if (learnHistogram[b] <= 0.0)
+            continue;
+
+        const double centre = learnHistMin + ((double) b + 0.5) * learnHistStep;
+        if (centre > -70.0)
+        {
+            sumZ += learnHistogram[b] * zOf (centre);
+            count += learnHistogram[b];
+        }
+    }
+
+    if (count <= 0.0)
+        return std::numeric_limits<double>::quiet_NaN();
+
+    const double firstPass = -0.691 + 10.0 * std::log10 (sumZ / count);
+    const double relGate = juce::jmax (-70.0, firstPass - 10.0);
+
+    sumZ = 0.0;
+    count = 0.0;
+    for (int b = 0; b < learnHistBins; ++b)
+    {
+        if (learnHistogram[b] <= 0.0)
+            continue;
+
+        const double centre = learnHistMin + ((double) b + 0.5) * learnHistStep;
+        if (centre > relGate)
+        {
+            sumZ += learnHistogram[b] * zOf (centre);
+            count += learnHistogram[b];
+        }
+    }
+
+    if (count <= 0.0)
+        return std::numeric_limits<double>::quiet_NaN();
+
+    return -0.691 + 10.0 * std::log10 (sumZ / count);
+}
+
+void RadioReadyProcessor::finalizeLearn (bool applyResults)
+{
+    const double integrated = computeLearnIntegratedLoudness();
+
+    if (! applyResults || ! std::isfinite (integrated) || learnSignalSamples <= 0.0)
+    {
+        // Too short, or nothing above the absolute gate: keep any
+        // previous result and just report that this pass did not land.
+        learnStatus.store (3, std::memory_order_relaxed);
+        return;
+    }
+
+    const float target = learnTargetLufs.load (std::memory_order_relaxed);
+    learnMeasuredLufs.store ((float) integrated, std::memory_order_relaxed);
+
+    //--------------------------------------------------------------------------
+    // Tonal balance over the whole pass, against the same radio reference
+    // (and the same mapping) the Listen mode uses.
+    const double overallAvg = learnOverallSum / learnSignalSamples;
+    auto relDb = [&] (Band band)
+    {
+        const double bandAvg = learnBandSum[(int) band] / learnSignalSamples;
+        return (float) (10.0 * std::log10 (juce::jmax (bandAvg, 1.0e-12))
+                      - 10.0 * std::log10 (juce::jmax (overallAvg, 1.0e-12)));
+    };
+
+    constexpr float mudTargetRel = -13.0f;
+    constexpr float presenceTargetRel = -11.0f;
+    constexpr float airTargetRel = -15.0f;
+    constexpr float deadband = 1.5f;
+
+    learnCleanPoints = 0.0f;
+    const float mudExcess = relDb (Band::mud) - mudTargetRel;
+    if (mudExcess > deadband)
+        learnCleanPoints = juce::jmin (35.0f, (mudExcess - deadband) * 5.0f);
+
+    learnAirPoints = 0.0f;
+    const float deficit = 0.5f * juce::jmax (0.0f, presenceTargetRel - relDb (Band::presence))
+                        + 0.5f * juce::jmax (0.0f, airTargetRel - relDb (Band::air));
+    if (deficit > deadband)
+        learnAirPoints = juce::jmin (35.0f, (deficit - deadband) * 5.0f);
+
+    //--------------------------------------------------------------------------
+    // Loudness: project the pass onto the radio target. The correction
+    // is a plain dB difference (target minus measured integrated),
+    // clamped to +/-8 dB, converted into Loud points through the inverse
+    // of the maximizer makeup curve (makeup dB = 18 * loud01^2) so the
+    // projection holds at any knob position. The existing -1.0 dBFS
+    // ceiling / limiter keeps true peak safe while the drive is applied.
+    const float gainDb = juce::jlimit (-8.0f, 8.0f, target - (float) integrated);
+    const float base01 = juce::jlimit (0.0f, 1.0f,
+        (loudParam->load (std::memory_order_relaxed) + loudCorrection) / 100.0f);
+    const float desiredMakeup = juce::jlimit (0.0f, 18.0f, 18.0f * base01 * base01 + gainDb);
+    const float total01 = std::sqrt (desiredMakeup / 18.0f);
+    learnLoudPoints = juce::jlimit (-100.0f, 100.0f, (total01 - base01) * 100.0f);
+
+    learnStatus.store (2, std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -337,6 +617,16 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     airCorrection = 0.0f;
     loudCorrection = 0.0f;
 
+    // Learn Track: any pass in progress is dropped (the applied result,
+    // if there is one, is kept - it is state, not runtime scratch).
+    resetLearnAccumulators();
+    learnArmed = false;
+    learnPrevParam = learnTrackParam->load (std::memory_order_relaxed) > 0.5f;
+    learnWasPlaying = true;
+    learnStatus.store ((learnCleanPoints != 0.0f || learnAirPoints != 0.0f
+                        || learnLoudPoints != 0.0f) ? 2 : 0,
+                       std::memory_order_relaxed);
+
     inputGainSmooth.reset (sampleRate, 0.02);
     outputGainSmooth.reset (sampleRate, 0.02);
     loudDriveSmooth.reset (sampleRate, 0.05);
@@ -388,18 +678,18 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         return;
     }
 
-    // Effective knob values: user's settings plus Listen corrections
-    // (corrections are zero when Listen is off, so manual behaviour is
-    // exactly as before).
+    // Effective knob values: user's settings plus Listen corrections and
+    // any finalized Learn Track points (both are zero when unused, so
+    // manual behaviour is exactly as before).
     const auto clean01 = juce::jlimit (0.0f, 1.0f,
-        (cleanParam->load (std::memory_order_relaxed) + cleanCorrection) / 100.0f);
+        (cleanParam->load (std::memory_order_relaxed) + cleanCorrection + learnCleanPoints) / 100.0f);
     const auto punch01 = juce::jlimit (0.0f, 1.0f, punchParam->load (std::memory_order_relaxed) / 100.0f);
     const auto air01 = juce::jlimit (0.0f, 1.0f,
-        (airParam->load (std::memory_order_relaxed) + airCorrection) / 100.0f);
+        (airParam->load (std::memory_order_relaxed) + airCorrection + learnAirPoints) / 100.0f);
     const auto pocket01 = juce::jlimit (0.0f, 1.0f,
         pocketParam->load (std::memory_order_relaxed) / 100.0f);
     const auto loud01 = juce::jlimit (0.0f, 1.0f,
-        (loudParam->load (std::memory_order_relaxed) + loudCorrection) / 100.0f);
+        (loudParam->load (std::memory_order_relaxed) + loudCorrection + learnLoudPoints) / 100.0f);
 
     //--------------------------------------------------------------------------
     // 1. Input trim (smoothed ramp)
@@ -581,15 +871,77 @@ juce::AudioProcessorEditor* RadioReadyProcessor::createEditor()
 
 void RadioReadyProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    if (auto xml = apvts.copyState().createXml())
-        copyXmlToBinary (*xml, destData);
+    // State = the APVTS parameters (which include the Learn target
+    // selector) plus a Learn element holding the finalized Learn Track
+    // result, so a learned setting survives session save/reload and can
+    // be stored in user presets - on this song and every other one.
+    juce::XmlElement root ("GuttaRadioReadyState");
+
+    if (auto paramsXml = apvts.copyState().createXml())
+        root.addChildElement (paramsXml.release());
+
+    auto* learn = root.createNewChildElement ("Learn");
+    learn->setAttribute ("applied",
+                         learnStatus.load (std::memory_order_relaxed) == 2 ? 1 : 0);
+    learn->setAttribute ("cleanPoints", (double) learnCleanPoints);
+    learn->setAttribute ("airPoints", (double) learnAirPoints);
+    learn->setAttribute ("loudPoints", (double) learnLoudPoints);
+    learn->setAttribute ("measuredLufs",
+                         (double) learnMeasuredLufs.load (std::memory_order_relaxed));
+    learn->setAttribute ("targetLufs",
+                         (double) learnTargetLufs.load (std::memory_order_relaxed));
+
+    copyXmlToBinary (root, destData);
 }
 
 void RadioReadyProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    auto resetLearnResult = [this]
+    {
+        learnArmed = false;
+        learnCleanPoints = 0.0f;
+        learnAirPoints = 0.0f;
+        learnLoudPoints = 0.0f;
+        learnStatus.store (0, std::memory_order_relaxed);
+    };
+
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
         if (xml->hasTagName (apvts.state.getType()))
+        {
+            // Pre-Learn state format (parameters only): still loads, the
+            // plugin simply has no learned result yet.
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            resetLearnResult();
+        }
+        else if (xml->hasTagName ("GuttaRadioReadyState"))
+        {
+            resetLearnResult();
+
+            for (auto* child : xml->getChildIterator())
+            {
+                if (child->hasTagName (apvts.state.getType()))
+                {
+                    apvts.replaceState (juce::ValueTree::fromXml (*child));
+                }
+                else if (child->hasTagName ("Learn"))
+                {
+                    learnCleanPoints = (float) child->getDoubleAttribute ("cleanPoints", 0.0);
+                    learnAirPoints = (float) child->getDoubleAttribute ("airPoints", 0.0);
+                    learnLoudPoints = (float) child->getDoubleAttribute ("loudPoints", 0.0);
+                    learnMeasuredLufs.store (
+                        (float) child->getDoubleAttribute ("measuredLufs", 0.0),
+                        std::memory_order_relaxed);
+                    learnTargetLufs.store (
+                        (float) child->getDoubleAttribute ("targetLufs", -14.0),
+                        std::memory_order_relaxed);
+                    learnStatus.store (
+                        child->getIntAttribute ("applied", 0) != 0 ? 2 : 0,
+                        std::memory_order_relaxed);
+                }
+            }
+        }
+    }
 }
 
 //==============================================================================

@@ -115,18 +115,28 @@ private:
     juce::Label readoutLabel;
     juce::String lastReadoutText;
 
+    // Learn Track controls: arm toggle, loudness target selector, status.
+    juce::ToggleButton learnButton { "LEARN TRACK" };
+    juce::ComboBox learnTargetBox;
+    juce::Label learnTargetLabel;
+    juce::Label learnLabel;
+    juce::String lastLearnText;
+
     EqCurvePanel eqPanel;
     MeterPanel meterPanel;
     PocketPanel pocketPanel;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
 
     std::unique_ptr<SliderAttachment> cleanAttachment, punchAttachment,
         airAttachment, pocketAttachment, loudAttachment,
         inputAttachment, outputAttachment;
     std::unique_ptr<ButtonAttachment> bypassAttachment;
     std::unique_ptr<ButtonAttachment> listenAttachment;
+    std::unique_ptr<ButtonAttachment> learnAttachment;
+    std::unique_ptr<ComboBoxAttachment> learnTargetAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RadioReadyEditor)
 };

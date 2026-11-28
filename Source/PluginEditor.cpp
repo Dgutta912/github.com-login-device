@@ -570,6 +570,30 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
     readoutLabel.setColour (juce::Label::textColourId, C::textDim);
     addAndMakeVisible (readoutLabel);
 
+    // Learn Track: arm toggle, target selector, live status line.
+    addAndMakeVisible (learnButton);
+
+    learnTargetBox.addItem ("-14 LUFS", 1);
+    learnTargetBox.addItem ("-13 LUFS", 2);
+    learnTargetBox.addItem ("-16 LUFS", 3);
+    learnTargetBox.setColour (juce::ComboBox::backgroundColourId, C::panelLight);
+    learnTargetBox.setColour (juce::ComboBox::textColourId, C::textMain);
+    learnTargetBox.setColour (juce::ComboBox::outlineColourId, C::panelEdge);
+    learnTargetBox.setColour (juce::ComboBox::arrowColourId, C::red);
+    learnTargetBox.setColour (juce::ComboBox::buttonColourId, C::panelLight);
+    addAndMakeVisible (learnTargetBox);
+
+    learnTargetLabel.setText ("TARGET", juce::dontSendNotification);
+    learnTargetLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    learnTargetLabel.setColour (juce::Label::textColourId, C::textDim);
+    addAndMakeVisible (learnTargetLabel);
+
+    learnLabel.setText ("LEARN TRACK: PRESS IT, PLAY THE WHOLE TRACK, THEN STOP - IT SETS ITSELF TO RADIO LOUDNESS.",
+                        juce::dontSendNotification);
+    learnLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    learnLabel.setColour (juce::Label::textColourId, C::textDim);
+    addAndMakeVisible (learnLabel);
+
     addAndMakeVisible (eqPanel);
     addAndMakeVisible (meterPanel);
     addAndMakeVisible (pocketPanel);
@@ -584,8 +608,10 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
     outputAttachment = std::make_unique<SliderAttachment> (state, "outputGain", outputSlider);
     bypassAttachment = std::make_unique<ButtonAttachment> (state, "bypass", bypassButton);
     listenAttachment = std::make_unique<ButtonAttachment> (state, "listen", listenButton);
+    learnAttachment = std::make_unique<ButtonAttachment> (state, "learnTrack", learnButton);
+    learnTargetAttachment = std::make_unique<ComboBoxAttachment> (state, "learnTarget", learnTargetBox);
 
-    setSize (940, 580);
+    setSize (940, 640);
     startTimerHz (30);
 }
 
@@ -628,6 +654,52 @@ void RadioReadyEditor::timerCallback()
         lastReadoutText = text;
         readoutLabel.setText (text, juce::dontSendNotification);
     }
+
+    // Learn Track: if a pass finalized itself when the transport stopped,
+    // switch the toggle back off so the button tells the truth.
+    if (processor.consumeLearnAutoFinalized())
+    {
+        if (auto* learnParam = processor.getValueTreeState().getParameter ("learnTrack"))
+            learnParam->setValueNotifyingHost (0.0f);
+    }
+
+    const int learnStatus = processor.getLearnStatus();
+    juce::String learnText;
+    juce::Colour learnColour = C::textDim;
+
+    if (learnStatus == 1)
+    {
+        const int elapsed = (int) processor.getLearnElapsedSeconds();
+        learnText = "LEARN: PLAY YOUR WHOLE TRACK...  "
+                  + juce::String (elapsed / 60) + ":"
+                  + juce::String (elapsed % 60).paddedLeft ('0', 2)
+                  + "  -  TARGET " + juce::String (processor.getLearnTargetLufs(), 0) + " LUFS";
+        learnColour = C::red;
+    }
+    else if (learnStatus == 2)
+    {
+        learnText = "LEARN SET " + juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x93"))
+                  + " " + juce::String (processor.getLearnTargetLufs(), 0)
+                  + " LUFS  -  TRACK MEASURED "
+                  + juce::String (processor.getLearnMeasuredLufs(), 1) + " LUFS";
+        learnColour = C::red;
+    }
+    else if (learnStatus == 3)
+    {
+        learnText = "LEARN: TOO SHORT - PLAY AT LEAST 10 SECONDS OF THE TRACK, THEN STOP";
+        learnColour = C::textMain;
+    }
+    else
+    {
+        learnText = "LEARN TRACK: PRESS IT, PLAY THE WHOLE TRACK, THEN STOP - IT SETS ITSELF TO RADIO LOUDNESS.";
+    }
+
+    if (learnText != lastLearnText)
+    {
+        lastLearnText = learnText;
+        learnLabel.setText (learnText, juce::dontSendNotification);
+        learnLabel.setColour (juce::Label::textColourId, learnColour);
+    }
 }
 
 void RadioReadyEditor::paint (juce::Graphics& g)
@@ -664,8 +736,8 @@ void RadioReadyEditor::paint (juce::Graphics& g)
     g.setColour (C::panelEdge);
     g.drawRoundedRectangle (knobPanel.reduced (0.5f), 10.0f, 1.0f);
 
-    // Bottom panel (trims / Listen / bypass)
-    auto bottomPanel = juce::Rectangle<int> (16, 486, 908, 78).toFloat();
+    // Bottom panel (trims / Listen / bypass / Learn Track row)
+    auto bottomPanel = juce::Rectangle<int> (16, 486, 908, 138).toFloat();
     g.setColour (C::panel);
     g.fillRoundedRectangle (bottomPanel, 10.0f);
     g.setColour (C::panelEdge);
@@ -703,4 +775,10 @@ void RadioReadyEditor::resized()
     listenIndicator.setBounds (548, 499, 128, 24);
     bypassButton.setBounds (800, 495, 108, 32);
     readoutLabel.setBounds (364, 531, 544, 20);
+
+    // Learn Track row
+    learnButton.setBounds (28, 570, 176, 32);
+    learnTargetLabel.setBounds (216, 576, 56, 20);
+    learnTargetBox.setBounds (274, 570, 104, 32);
+    learnLabel.setBounds (394, 574, 514, 26);
 }

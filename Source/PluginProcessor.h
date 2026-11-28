@@ -25,6 +25,14 @@
 
     Listen (Auto) mode runs a filter-bank analysis over the input and adds
     slow, bounded corrections on top of the Clean / Air / Loud knob values.
+
+    Learn Track mode is Listen's big brother: while armed it integrates
+    the whole pass - a full track or a whole album, there is no time cap -
+    measuring gated integrated loudness and long-term tonal balance. When
+    the pass ends it converts those into persistent correction points (the
+    same mechanism Listen uses) that project the loudness onto a radio
+    target (-14 / -13 / -16 LUFS) and nudge the balance to the same radio
+    reference, with the -1.0 dBFS ceiling keeping true peak safe.
 */
 class RadioReadyProcessor final : public juce::AudioProcessor
 {
@@ -85,6 +93,20 @@ public:
     float getAutoAirPoints() const noexcept { return autoAirPoints.load (std::memory_order_relaxed); }
     float getAutoLoudPoints() const noexcept { return autoLoudPoints.load (std::memory_order_relaxed); }
 
+    // Learn Track readouts for the editor. Status: 0 = idle, 1 = learning,
+    // 2 = applied ("LEARN SET"), 3 = stopped too short / nothing heard.
+    int getLearnStatus() const noexcept { return learnStatus.load (std::memory_order_relaxed); }
+    float getLearnMeasuredLufs() const noexcept { return learnMeasuredLufs.load (std::memory_order_relaxed); }
+    float getLearnTargetLufs() const noexcept { return learnTargetLufs.load (std::memory_order_relaxed); }
+    float getLearnElapsedSeconds() const noexcept { return learnElapsedSeconds.load (std::memory_order_relaxed); }
+
+    // True (once) when a learn pass finalized itself because the host
+    // transport stopped; the editor uses it to switch the toggle back off.
+    bool consumeLearnAutoFinalized() noexcept
+    {
+        return learnAutoFinalized.exchange (false, std::memory_order_relaxed);
+    }
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     // Fixed radio/streaming ceiling: -1.0 dBFS.
@@ -104,6 +126,14 @@ private:
     // is on, the automatic correction amounts.
     void runAnalysis (const juce::AudioBuffer<float>& buffer, int numChannels);
 
+    // Learn Track mode: state management + accumulation (called from
+    // runAnalysis with the block's overall mean square), finalization,
+    // and the gated integrated-loudness read of the histogram.
+    void updateLearn (double overallBlockMs, int numSamples);
+    void finalizeLearn (bool applyResults);
+    double computeLearnIntegratedLoudness() const;
+    void resetLearnAccumulators();
+
     juce::AudioProcessorValueTreeState apvts;
 
     std::atomic<float>* inputGainParam = nullptr;
@@ -115,6 +145,8 @@ private:
     std::atomic<float>* outputGainParam = nullptr;
     std::atomic<float>* bypassParam = nullptr;
     std::atomic<float>* listenParam = nullptr;
+    std::atomic<float>* learnTrackParam = nullptr;
+    std::atomic<float>* learnTargetParam = nullptr;
 
     // DSP stages
     FilterChain highPassFilter;    // 35 Hz clean-up
@@ -189,6 +221,55 @@ private:
     std::atomic<float> autoCleanPoints { 0.0f };
     std::atomic<float> autoAirPoints { 0.0f };
     std::atomic<float> autoLoudPoints { 0.0f };
+
+    //==========================================================================
+    // Learn Track state (audio thread, except where noted).
+    //
+    // The finalized corrections live in learn*Points and are summed with
+    // the Listen corrections everywhere those are applied, so a learned
+    // setting behaves exactly like a Listen one - except that it persists:
+    // getStateInformation / setStateInformation save and restore the learn
+    // points, the measured loudness and the status alongside the
+    // parameters, so a result survives session reloads and rides along in
+    // user presets. Nothing here is tied to one song: the plugin can sit
+    // on the master bus of every track and learn each one fresh.
+    float learnCleanPoints = 0.0f;
+    float learnAirPoints = 0.0f;
+    float learnLoudPoints = 0.0f;
+
+    bool learnArmed = false;
+    bool learnPrevParam = false;
+    bool learnWasPlaying = true;
+
+    // Loudness histogram: 0.1 LU bins from -90 to +30 LUFS. Folding the
+    // measurement into a histogram keeps memory constant no matter how
+    // long the pass runs - a whole album integrates exactly like a single
+    // track, with no time cap and no per-block storage.
+    static constexpr double learnHistMin = -90.0;
+    static constexpr double learnHistStep = 0.1;
+    static constexpr int learnHistBins = 1200;
+    double learnHistogram[learnHistBins] {};
+
+    // 100 ms sub-buckets feeding overlapping 400 ms measurement windows.
+    double learnSubSum = 0.0;
+    double learnSubSamples = 0.0;
+    double learnRingSum[4] {};
+    double learnRingSamples[4] {};
+    int learnRingSlot = 0;
+    int learnRingCount = 0;
+
+    // Long-term tonal balance over the pass (double-precision sums of
+    // per-block mean squares) and the amount of actual signal heard.
+    double learnBandSum[numAnalysisBands] {};
+    double learnOverallSum = 0.0;
+    double learnSignalSamples = 0.0;
+
+    // Readouts published for the editor.
+    std::atomic<int> learnStatus { 0 };
+    std::atomic<float> learnMeasuredLufs { 0.0f };
+    std::atomic<float> learnTargetLufs { -14.0f };
+    std::atomic<float> learnElapsedSeconds { 0.0f };
+    std::atomic<bool> learnAutoFinalized { false };
 
     double currentSampleRate = 44100.0;
 
