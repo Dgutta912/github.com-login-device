@@ -350,7 +350,7 @@ void ElementEqCurvePanel::paint (juce::Graphics& g)
 
     g.setColour (C::red);
     g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
-    g.drawText ("EQ CURVE - PRE-EQ + CHARACTER", 14.0f, 7.0f, 300.0f, 18.0f,
+    g.drawText ("LIVE EQ - CROWN RESPONSE CURVE", 14.0f, 7.0f, 340.0f, 18.0f,
                 juce::Justification::centredLeft);
 
     g.setColour (C::textDim);
@@ -438,7 +438,8 @@ void ElementEqCurvePanel::paint (juce::Graphics& g)
             curve.lineTo (x, y);
     }
 
-    const juce::Colour curveColour = bypassed ? C::textDim : C::red;
+    // Gold curve, as in the approved design (gold is the crown colour).
+    const juce::Colour curveColour = bypassed ? C::textDim : juce::Colour (0xfff2c14e);
 
     juce::Path fill = curve;
     fill.lineTo (plot.getRight(), plot.getBottom());
@@ -679,20 +680,23 @@ GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
     auto setupTrim = [this] (juce::Slider& slider, juce::Label& label,
                              const juce::String& name)
     {
-        slider.setSliderStyle (juce::Slider::LinearHorizontal);
-        slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 18);
+        // Rotary knobs, matching the approved design (INPUT and OUTPUT
+        // are knobs there, not sliders).
+        slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 18);
         slider.setColour (juce::Slider::textBoxTextColourId, C::textMain);
         slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         addAndMakeVisible (slider);
 
         label.setText (name, juce::dontSendNotification);
-        label.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-        label.setColour (juce::Label::textColourId, C::textDim);
+        label.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+        label.setJustificationType (juce::Justification::centred);
+        label.setColour (juce::Label::textColourId, C::textMain);
         addAndMakeVisible (label);
     };
 
-    setupTrim (inputSlider, inputLabel, "INPUT dB");
-    setupTrim (outputSlider, outputLabel, "OUTPUT dB");
+    setupTrim (inputSlider, inputLabel, "INPUT");
+    setupTrim (outputSlider, outputLabel, "OUTPUT");
 
     addAndMakeVisible (dynamicsButton);
     addAndMakeVisible (bypassButton);
@@ -723,7 +727,7 @@ GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
     bypassAttachment = std::make_unique<ButtonAttachment> (state, "bypass", bypassButton);
     learnAttachment = std::make_unique<ButtonAttachment> (state, "learn", learnButton);
 
-    setSize (960, 620);
+    setSize (720, 948);
     startTimerHz (30);
 }
 
@@ -793,76 +797,113 @@ void GuttaElementEditor::timerCallback()
 
 void GuttaElementEditor::paint (juce::Graphics& g)
 {
+    // Layout follows the approved design: centred crown header, TONE
+    // panel on top, INPUT / big ELEMENT / meters across the middle,
+    // LIVE EQ under that, LIMITER - LEARN - OUTPUT along the bottom.
     g.fillAll (C::background);
 
     // Red top strip
     g.setColour (C::red);
     g.fillRect (0, 0, getWidth(), 4);
 
-    // Title
+    // Gold crown mark above the title (same three-point silhouette as
+    // the LEARN crown, drawn small).
+    {
+        juce::Path crown;
+        crown.startNewSubPath (4.0f, 46.0f);
+        crown.lineTo (10.0f, 14.0f);
+        crown.lineTo (30.0f, 30.0f);
+        crown.lineTo (50.0f, 8.0f);
+        crown.lineTo (70.0f, 30.0f);
+        crown.lineTo (90.0f, 14.0f);
+        crown.lineTo (96.0f, 46.0f);
+        crown.closeSubPath();
+        crown.addEllipse (5.8f, 6.6f, 8.4f, 8.4f);
+        crown.addEllipse (45.2f, 0.2f, 9.6f, 9.6f);
+        crown.addEllipse (85.8f, 6.6f, 8.4f, 8.4f);
+        crown.addRoundedRectangle (2.0f, 46.0f, 96.0f, 20.0f, 3.0f);
+        crown.applyTransform (juce::AffineTransform::scale (0.36f, 0.36f)
+                                  .followedBy (juce::AffineTransform::translation (342.0f, 10.0f)));
+        g.setColour (juce::Colour (0xfff2c14e));
+        g.fillPath (crown);
+    }
+
+    // Title + subtitle, centred
     g.setColour (C::textMain);
-    g.setFont (juce::Font (juce::FontOptions (28.0f, juce::Font::bold)));
-    g.drawText ("Gutta Element", 22, 12, 460, 34, juce::Justification::left);
+    g.setFont (juce::Font (juce::FontOptions (30.0f, juce::Font::bold)));
+    g.drawText ("GUTTA ELEMENT", 0, 38, getWidth(), 34, juce::Justification::centred);
 
     g.setColour (C::red);
     g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-    g.drawText ("DGUTTA912  -  ONE-KNOB MIX-BUS CHAIN",
-                22, 46, 460, 18, juce::Justification::left);
+    g.drawText ("DGUTTA912  -  THE INTELLIGENT MIX-BUS  -  DYNAMIC TONE SHAPER",
+                0, 74, getWidth(), 18, juce::Justification::centred);
 
-    // Ceiling badge, top right
-    auto badge = juce::Rectangle<float> ((float) getWidth() - 218.0f, 14.0f, 202.0f, 36.0f);
-    g.setColour (C::panel);
-    g.fillRoundedRectangle (badge, 8.0f);
+    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    g.drawText ("CEILING -1.0 dBFS", 0, 92, getWidth(), 14, juce::Justification::centred);
+
+    auto drawPanel = [&g] (juce::Rectangle<int> r)
+    {
+        g.setColour (C::panel);
+        g.fillRoundedRectangle (r.toFloat(), 10.0f);
+        g.setColour (C::panelEdge);
+        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 10.0f, 1.0f);
+    };
+
+    // TONE panel (LOW / MID / HIGH)
+    drawPanel ({ 16, 112, 688, 168 });
     g.setColour (C::red);
-    g.drawRoundedRectangle (badge.reduced (0.5f), 8.0f, 1.2f);
-    g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-    g.drawText ("CEILING -1.0 dBFS", badge, juce::Justification::centred);
+    g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
+    g.drawText ("TONE - LOW / MID / HIGH", 32, 120, 300, 18, juce::Justification::centredLeft);
 
-    // Knob panel
-    auto knobPanel = juce::Rectangle<int> (16, 342, 928, 150).toFloat();
-    g.setColour (C::panel);
-    g.fillRoundedRectangle (knobPanel, 10.0f);
-    g.setColour (C::panelEdge);
-    g.drawRoundedRectangle (knobPanel.reduced (0.5f), 10.0f, 1.0f);
+    // Middle row side panels (the meter panel draws its own background)
+    drawPanel ({ 16, 292, 140, 228 });    // INPUT
+    drawPanel ({ 164, 292, 216, 228 });   // ELEMENT (core blend)
 
-    // Bottom panel (trims / toggles)
-    auto bottomPanel = juce::Rectangle<int> (16, 504, 928, 100).toFloat();
-    g.setColour (C::panel);
-    g.fillRoundedRectangle (bottomPanel, 10.0f);
-    g.setColour (C::panelEdge);
-    g.drawRoundedRectangle (bottomPanel.reduced (0.5f), 10.0f, 1.0f);
+    g.setColour (C::textDim);
+    g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+    g.drawText ("TARGET ZONE", 16, 302, 140, 14, juce::Justification::centred);
+    g.drawText ("CORE BLEND", 164, 302, 216, 14, juce::Justification::centred);
+
+    // Bottom panel (LIMITER / LEARN / OUTPUT) and the footer strip
+    drawPanel ({ 16, 720, 688, 128 });
+    drawPanel ({ 16, 860, 688, 36 });
 }
 
 void GuttaElementEditor::resized()
 {
-    // Top row: EQ curve (left) + meters (right)
-    eqPanel.setBounds (16, 72, 600, 258);
-    meterPanel.setBounds (632, 72, 312, 258);
+    // TONE panel: LOW / MID / HIGH across the top, as in the design.
+    lowLabel.setBounds (76, 144, 120, 18);
+    lowSlider.setBounds (76, 164, 120, 100);
+    midLabel.setBounds (300, 144, 120, 18);
+    midSlider.setBounds (300, 164, 120, 100);
+    highLabel.setBounds (524, 144, 120, 18);
+    highSlider.setBounds (524, 164, 120, 100);
 
-    // Knob row: LOW / MID / HIGH left, big ELEMENT centre, LIMITER right.
-    lowLabel.setBounds (28, 350, 100, 18);
-    lowSlider.setBounds (28, 368, 100, 96);
-    midLabel.setBounds (140, 350, 100, 18);
-    midSlider.setBounds (140, 368, 100, 96);
-    highLabel.setBounds (252, 350, 100, 18);
-    highSlider.setBounds (252, 368, 100, 96);
+    // Middle row: INPUT knob left, big ELEMENT knob centre, meters right.
+    inputLabel.setBounds (26, 322, 120, 18);
+    inputSlider.setBounds (22, 346, 128, 128);
 
-    elementLabel.setBounds (386, 350, 188, 18);
-    elementSlider.setBounds (386, 366, 188, 118);
+    elementLabel.setBounds (174, 322, 196, 18);
+    elementSlider.setBounds (174, 342, 196, 164);
 
-    limiterLabel.setBounds (640, 350, 100, 18);
-    limiterSlider.setBounds (640, 368, 100, 96);
+    meterPanel.setBounds (388, 292, 316, 228);
 
-    // Learn crown + status, right side of the knob panel
-    learnButton.setBounds (766, 358, 156, 66);
-    learnLabel.setBounds (748, 430, 192, 52);
+    // LIVE EQ under the middle row.
+    eqPanel.setBounds (16, 532, 688, 176);
 
-    // Bottom panel: trims left, toggles right
-    inputLabel.setBounds (28, 518, 72, 20);
-    inputSlider.setBounds (102, 517, 246, 22);
-    outputLabel.setBounds (28, 546, 72, 20);
-    outputSlider.setBounds (102, 545, 246, 22);
+    // Bottom panel: LIMITER left, LEARN crown centre, OUTPUT right.
+    limiterLabel.setBounds (36, 732, 120, 18);
+    limiterSlider.setBounds (36, 752, 120, 88);
 
-    dynamicsButton.setBounds (560, 530, 160, 34);
-    bypassButton.setBounds (800, 530, 120, 34);
+    learnButton.setBounds (265, 746, 190, 76);
+
+    outputLabel.setBounds (564, 732, 120, 18);
+    outputSlider.setBounds (564, 752, 120, 88);
+
+    // Footer strip: the two remaining toggles, split left / right.
+    dynamicsButton.setBounds (28, 865, 150, 26);
+    bypassButton.setBounds (542, 865, 150, 26);
+
+    // Learn status line under everything (the design's status text spot).
+    learnLabel.setBounds (16, 904, 688, 30);
 }
