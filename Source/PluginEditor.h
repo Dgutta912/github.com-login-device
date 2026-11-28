@@ -29,6 +29,13 @@ class RadioReadyLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
     RadioReadyLookAndFeel();
+
+    // Crown LEARN button state (Gutta's crown standard): the editor's
+    // timer keeps this in step with the processor's learn status - true
+    // once a learn pass has been applied, which is when the gold crown
+    // turns red and black. Read by drawToggleButton for any button whose
+    // component ID is "crownLearn".
+    bool learnFinished = false;
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider&) override;
