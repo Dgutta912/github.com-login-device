@@ -316,8 +316,9 @@ void RadioReadyProcessor::runAnalysis (const juce::AudioBuffer<float>& buffer,
 // result is the album as a whole. Silence is skipped entirely, so gaps
 // between songs do not drag the measurement.
 //
-// When the pass ends (button pressed again, or the host transport stops
-// after at least ~10 s of actual signal) the measurement becomes
+// When the pass ends (button pressed again, the host transport stops,
+// or the input falls to digital silence for a few seconds while the host
+// keeps processing) the measurement becomes
 // persistent correction points, applied through the same mechanism as
 // the Listen corrections and stored in the plugin state (see
 // getStateInformation), so the result survives session reloads and user
@@ -335,6 +336,7 @@ void RadioReadyProcessor::resetLearnAccumulators()
         sum = 0.0;
     learnOverallSum = 0.0;
     learnSignalSamples = 0.0;
+    learnSilenceSeconds = 0.0;
     learnElapsedSeconds.store (0.0f, std::memory_order_relaxed);
 }
 
@@ -372,6 +374,7 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
     if (learnArmed)
     {
         const double elapsed = learnSignalSamples / currentSampleRate;
+        const double blockSeconds = (double) numSamples / currentSampleRate;
 
         if (! armedParam)
         {
@@ -379,16 +382,20 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
             finalizeLearn (elapsed >= 10.0);
             learnArmed = false;
         }
-        else if (learnWasPlaying && ! playing && elapsed >= 10.0)
+        else if (learnWasPlaying && ! playing)
         {
-            // Transport stopped after a real pass: finish on its own and
-            // let the editor switch the toggle back off.
-            finalizeLearn (true);
+            // Transport stopped: end the pass either way - apply it when
+            // enough signal was heard, otherwise report it as too short.
+            // (A stop with under 10 s of signal used to leave the status
+            // stuck on LISTENING forever, because no branch fired.)
+            finalizeLearn (elapsed >= 10.0);
             learnArmed = false;
             learnAutoFinalized.store (true, std::memory_order_relaxed);
         }
         else if (overallBlockMs > 1.0e-12)
         {
+            learnSilenceSeconds = 0.0;
+
             // Accumulate this block (signal only).
             learnSignalSamples += (double) numSamples;
             learnOverallSum += overallBlockMs * (double) numSamples;
@@ -440,6 +447,25 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
 
             learnElapsedSeconds.store ((float) (learnSignalSamples / currentSampleRate),
                                        std::memory_order_relaxed);
+        }
+        else
+        {
+            // Silence while armed. Some hosts keep the plugin processing
+            // after the transport stops - or roll past the end of the
+            // song into digital silence - without ever reporting "not
+            // playing", so the stop transition above never fires. A few
+            // seconds of dead air ends the pass the same way, which
+            // means LISTENING can never hang forever. (The gate is the
+            // same -120 dBFS as the accumulator's, so real programme -
+            // even a quiet breakdown - never trips this.)
+            learnSilenceSeconds += blockSeconds;
+
+            if (learnSilenceSeconds >= 3.0 && learnSignalSamples > 0.0)
+            {
+                finalizeLearn (elapsed >= 10.0);
+                learnArmed = false;
+                learnAutoFinalized.store (true, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -706,6 +732,14 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         inputLevel[ch].store (buffer.getMagnitude (ch, 0, numSamples),
                               std::memory_order_relaxed);
 
+    // Host tempo, for the Pocket detector's beat-timed release. When the
+    // host reports no tempo, currentBpm stays 0 and Pocket falls back to
+    // its fixed release (the editor's Pocket panel says which is live).
+    if (auto* ph = getPlayHead())
+        if (auto position = ph->getPosition())
+            if (auto bpm = position->getBpm())
+                currentBpm = (float) *bpm;
+
     // Listen analysis runs on the trimmed input, before the chain, and
     // refreshes the correction amounts used by the stages below.
     runAnalysis (buffer, numChannels);
@@ -757,7 +791,31 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     airShelfFilter.process (context);
 
     //--------------------------------------------------------------------------
-    // 5 + 6. Saturation (drive tied to Loud) -> maximizer (makeup gain from
+    // 5. Pocket: the vocal-groove stage. The detector envelope
+    //    (pocketActivity, refreshed by runAnalysis above - fast ~8 ms
+    //    attack, release timed to one eighth note at the host tempo)
+    //    drives a dynamic crowd dip at 350 Hz (up to -2.5 dB) and a
+    //    voice lift at 3 kHz (up to +1.5 dB), both scaled by the POCKET
+    //    knob. Coefficients refresh at block rate only when the target
+    //    gains actually move, so a steady groove costs nothing.
+    {
+        const float crowdDb = -2.5f * pocket01 * pocketActivity;
+        const float liftDb = 1.5f * pocket01 * pocketActivity;
+
+        if (std::abs (crowdDb - lastPocketCrowdDb) > 0.02f
+            || std::abs (liftDb - lastPocketLiftDb) > 0.02f)
+        {
+            updatePocketFilters (crowdDb, liftDb);
+            lastPocketCrowdDb = crowdDb;
+            lastPocketLiftDb = liftDb;
+        }
+
+        pocketCrowdFilter.process (context);
+        pocketLiftFilter.process (context);
+    }
+
+    //--------------------------------------------------------------------------
+    // 6 + 7. Saturation (drive tied to Loud) -> maximizer (makeup gain from
     // Loud, stereo-linked peak limiter, -1.0 dBFS ceiling) -> output trim
     // -> final ceiling safety clamp.
     const float ceiling = juce::Decibels::decibelsToGain (ceilingDb);

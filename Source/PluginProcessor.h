@@ -263,6 +263,7 @@ private:
     double learnBandSum[numAnalysisBands] {};
     double learnOverallSum = 0.0;
     double learnSignalSamples = 0.0;
+    double learnSilenceSeconds = 0.0;   // consecutive silence while armed
 
     // Readouts published for the editor.
     std::atomic<int> learnStatus { 0 };
