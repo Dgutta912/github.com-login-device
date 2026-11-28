@@ -30,6 +30,13 @@ class ElementLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
     ElementLookAndFeel();
+
+    // Crown LEARN button state (Gutta's crown standard): the editor's
+    // timer keeps this in step with the processor's learn status - true
+    // once a learn pass has been applied, which is when the gold crown
+    // turns red and black. Read by drawToggleButton for any button whose
+    // component ID is "crownLearn".
+    bool learnFinished = false;
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider&) override;
@@ -101,6 +108,11 @@ private:
     juce::ToggleButton dynamicsButton { "DYNAMICS" };
     juce::ToggleButton bypassButton { "BYPASS" };
 
+    // Learn (crown standard): crown toggle + live status line.
+    juce::ToggleButton learnButton { "LEARN" };
+    juce::Label learnLabel;
+    juce::String lastLearnText;
+
     ElementEqCurvePanel eqPanel;
     ElementMeterPanel meterPanel;
 
@@ -111,6 +123,7 @@ private:
         midAttachment, highAttachment, limiterAttachment,
         inputAttachment, outputAttachment;
     std::unique_ptr<ButtonAttachment> dynamicsAttachment, bypassAttachment;
+    std::unique_ptr<ButtonAttachment> learnAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaElementEditor)
 };

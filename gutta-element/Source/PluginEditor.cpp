@@ -16,6 +16,159 @@ namespace
 }
 
 //==============================================================================
+// The DGUTTA crown LEARN button - Gutta's locked crown standard, the same
+// drawing in all three plugins. An ornate three-point crown with ball
+// finials, three jewels (ruby centre, sapphire, emerald) and LEARN on its
+// band, drawn as vector paths so it stays sharp at any size. GOLD while
+// idle or learning (with a pulsing red halo while it listens); the moment
+// a learn pass has been applied it turns RED AND BLACK. The LookAndFeel
+// routes any toggle button with component ID "crownLearn" here.
+namespace crownlearn
+{
+    inline void drawCrownButton (juce::Graphics& g, juce::ToggleButton& button,
+                                 bool learnFinished, bool highlighted,
+                                 juce::Colour panelLight, juce::Colour panelEdge,
+                                 juce::Colour brandRed, juce::Colour darkRed,
+                                 juce::Colour textMain, juce::Colour textDim)
+    {
+        auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
+        const bool learning = button.getToggleState() && ! learnFinished;
+
+        // Pill background: black once finished, deep red while learning,
+        // plain panel while idle.
+        if (learnFinished)
+        {
+            g.setColour (juce::Colour (0xff0b0b0d));
+            g.fillRoundedRectangle (bounds, 9.0f);
+            g.setColour (brandRed);
+        }
+        else if (learning)
+        {
+            g.setGradientFill (juce::ColourGradient (darkRed, bounds.getX(), bounds.getY(),
+                                                     juce::Colour (0xff2a0508), bounds.getX(),
+                                                     bounds.getBottom(), false));
+            g.fillRoundedRectangle (bounds, 9.0f);
+            g.setColour (brandRed);
+        }
+        else
+        {
+            g.setColour (panelLight);
+            g.fillRoundedRectangle (bounds, 9.0f);
+            g.setColour (highlighted ? darkRed : panelEdge);
+        }
+        g.drawRoundedRectangle (bounds, 9.0f, 1.3f);
+
+        // Crown geometry: the drawing lives in a 100 x 66 unit space and
+        // is scaled to fit the button height, anchored to the left so a
+        // wide button can carry its text beside the crown.
+        const float availH = bounds.getHeight() - 8.0f;
+        const float s = juce::jmax (0.05f, availH / 66.0f);
+        const float crownW = 100.0f * s, crownH = 66.0f * s;
+        const float x0 = bounds.getX() + 7.0f;
+        const float y0 = bounds.getCentreY() - crownH * 0.5f;
+        const auto tr = juce::AffineTransform::scale (s, s)
+                            .followedBy (juce::AffineTransform::translation (x0, y0));
+
+        // Silhouette: three points, ball finials on the tips.
+        juce::Path body;
+        body.startNewSubPath (4.0f, 46.0f);
+        body.lineTo (10.0f, 14.0f);
+        body.lineTo (30.0f, 30.0f);
+        body.lineTo (50.0f, 8.0f);
+        body.lineTo (70.0f, 30.0f);
+        body.lineTo (90.0f, 14.0f);
+        body.lineTo (96.0f, 46.0f);
+        body.closeSubPath();
+        body.addEllipse (5.8f, 6.6f, 8.4f, 8.4f);
+        body.addEllipse (45.2f, 0.2f, 9.6f, 9.6f);
+        body.addEllipse (85.8f, 6.6f, 8.4f, 8.4f);
+
+        // Pulsing red halo while it is listening / learning.
+        if (learning)
+        {
+            const double t = juce::Time::getMillisecondCounterHiRes();
+            const float pulse = 0.30f + 0.20f * (float) std::sin (t * 0.006);
+            auto glow = body;
+            glow.applyTransform (juce::AffineTransform::translation (-50.0f, -33.0f)
+                                     .followedBy (juce::AffineTransform::scale (1.07f, 1.07f))
+                                     .followedBy (juce::AffineTransform::translation (50.0f, 33.0f))
+                                     .followedBy (tr));
+            g.setColour (brandRed.withAlpha (pulse));
+            g.fillPath (glow);
+        }
+
+        // Body fill: gold gradient - black once the learn has landed.
+        juce::ColourGradient grad (learnFinished ? juce::Colour (0xff2b2b31)
+                                                 : juce::Colour (0xffffe9a8),
+                                   x0, y0,
+                                   learnFinished ? juce::Colour (0xff070708)
+                                                 : juce::Colour (0xffc8891a),
+                                   x0, y0 + crownH, false);
+        if (! learnFinished)
+            grad.addColour (0.55, juce::Colour (0xfff2c14e));
+        g.setGradientFill (grad);
+        auto bodyDraw = body;
+        bodyDraw.applyTransform (tr);
+        g.fillPath (bodyDraw);
+        g.setColour (learnFinished ? brandRed : juce::Colour (0xff8a5f0e));
+        g.strokePath (bodyDraw, juce::PathStrokeType (1.4f));
+
+        // Jewels: ruby centre, sapphire left, emerald right - red family
+        // once finished.
+        auto drawJewel = [&] (float ux, float uy, float uw, float uh, juce::Colour c)
+        {
+            juce::Path j;
+            j.addEllipse (ux, uy, uw, uh);
+            j.applyTransform (tr);
+            g.setColour (c);
+            g.fillPath (j);
+            g.setColour (juce::Colours::white.withAlpha (0.75f));
+            g.fillEllipse (x0 + (ux + uw * 0.30f) * s, y0 + (uy + uh * 0.24f) * s,
+                           uw * s * 0.22f, uh * s * 0.22f);
+        };
+        drawJewel (43.5f, 29.0f, 13.0f, 15.0f, juce::Colour (0xffd21f2c));
+        drawJewel (22.8f, 35.0f, 8.4f, 9.6f,
+                   learnFinished ? darkRed : juce::Colour (0xff2f6fd0));
+        drawJewel (68.8f, 35.0f, 8.4f, 9.6f,
+                   learnFinished ? darkRed : juce::Colour (0xff2fae5f));
+
+        // The band, with LEARN written on it.
+        juce::Path band;
+        band.addRoundedRectangle (2.0f, 46.0f, 96.0f, 20.0f, 3.0f);
+        auto bandDraw = band;
+        bandDraw.applyTransform (tr);
+        if (learnFinished)
+            g.setGradientFill (juce::ColourGradient (brandRed, x0, y0 + 46.0f * s,
+                                                     darkRed, x0, y0 + 66.0f * s, false));
+        else
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xffc8891a), x0, y0 + 46.0f * s,
+                                                     juce::Colour (0xff9c6a10), x0, y0 + 66.0f * s, false));
+        g.fillPath (bandDraw);
+        g.setColour (learnFinished ? darkRed : juce::Colour (0xff8a5f0e));
+        g.strokePath (bandDraw, juce::PathStrokeType (1.1f));
+
+        const auto bandRect = juce::Rectangle<float> (x0 + 2.0f * s, y0 + 46.0f * s,
+                                                      96.0f * s, 20.0f * s);
+        g.setColour (learnFinished ? juce::Colour (0xff0a0a0c) : juce::Colour (0xff2a1a02));
+        g.setFont (juce::Font (juce::FontOptions (bandRect.getHeight() * 0.58f, juce::Font::bold)));
+        g.drawText ("LEARN", bandRect, juce::Justification::centred);
+
+        // On a wide button, the button's own text rides beside the crown
+        // at full size so the control always reads clearly.
+        const float textX = x0 + crownW + 10.0f;
+        if (bounds.getRight() - textX > 56.0f)
+        {
+            g.setColour (learnFinished ? brandRed : (learning ? textMain : textDim));
+            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+            g.drawText (button.getButtonText(),
+                        juce::Rectangle<float> (textX, bounds.getY(),
+                                                bounds.getRight() - textX - 4.0f, bounds.getHeight()),
+                        juce::Justification::centredLeft);
+        }
+    }
+}
+
+//==============================================================================
 ElementLookAndFeel::ElementLookAndFeel()
 {
     setColour (juce::Slider::rotarySliderFillColourId, C::red);
@@ -131,6 +284,15 @@ void ElementLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y,
 void ElementLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                            bool highlighted, bool)
 {
+    // The crown LEARN button (Gutta's crown standard) draws itself here.
+    if (button.getComponentID() == "crownLearn")
+    {
+        crownlearn::drawCrownButton (g, button, learnFinished, highlighted,
+                                     C::panelLight, C::panelEdge, C::red, C::darkRed,
+                                     C::textMain, C::textDim);
+        return;
+    }
+
     auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
     const bool on = button.getToggleState();
 
@@ -534,6 +696,18 @@ GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
 
     addAndMakeVisible (dynamicsButton);
     addAndMakeVisible (bypassButton);
+
+    // Learn: the crown toggle (crown standard) + its status line.
+    learnButton.setComponentID ("crownLearn");
+    addAndMakeVisible (learnButton);
+
+    learnLabel.setText ("LEARN: PRESS IT, PLAY THE TRACK, THEN STOP - IT SETS ELEMENT, EQ + LIMITER TO RADIO LOUDNESS.",
+                        juce::dontSendNotification);
+    learnLabel.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+    learnLabel.setJustificationType (juce::Justification::centred);
+    learnLabel.setColour (juce::Label::textColourId, C::textDim);
+    addAndMakeVisible (learnLabel);
+
     addAndMakeVisible (eqPanel);
     addAndMakeVisible (meterPanel);
 
@@ -547,6 +721,7 @@ GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
     outputAttachment = std::make_unique<SliderAttachment> (state, "outputGain", outputSlider);
     dynamicsAttachment = std::make_unique<ButtonAttachment> (state, "dynamics", dynamicsButton);
     bypassAttachment = std::make_unique<ButtonAttachment> (state, "bypass", bypassButton);
+    learnAttachment = std::make_unique<ButtonAttachment> (state, "learn", learnButton);
 
     setSize (960, 620);
     startTimerHz (30);
@@ -561,6 +736,59 @@ void GuttaElementEditor::timerCallback()
 {
     eqPanel.repaint();
     meterPanel.repaint();
+
+    // Learn: if a pass finalized itself when the transport stopped,
+    // switch the toggle back off so the crown tells the truth.
+    if (processor.consumeLearnAutoFinalized())
+    {
+        if (auto* learnParam = processor.getValueTreeState().getParameter ("learn"))
+            learnParam->setValueNotifyingHost (0.0f);
+    }
+
+    const int learnStatus = processor.getLearnStatus();
+    juce::String learnText;
+    juce::Colour learnColour = C::textDim;
+
+    if (learnStatus == 1)
+    {
+        const int elapsed = (int) processor.getLearnElapsedSeconds();
+        learnText = "LEARN: PLAY YOUR TRACK...  "
+                  + juce::String (elapsed / 60) + ":"
+                  + juce::String (elapsed % 60).paddedLeft ('0', 2)
+                  + "  -  TARGET -14 LUFS";
+        learnColour = C::red;
+    }
+    else if (learnStatus == 2)
+    {
+        learnText = "LEARN SET " + juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x93"))
+                  + "  -  TRACK MEASURED "
+                  + juce::String (processor.getLearnMeasuredLufs(), 1)
+                  + " LUFS, SET TO -14";
+        learnColour = C::red;
+    }
+    else if (learnStatus == 3)
+    {
+        learnText = "LEARN: TOO SHORT - PLAY AT LEAST 5 SECONDS, THEN STOP";
+        learnColour = C::textMain;
+    }
+    else
+    {
+        learnText = "LEARN: PRESS IT, PLAY THE TRACK, THEN STOP - IT SETS ELEMENT, EQ + LIMITER TO RADIO LOUDNESS.";
+    }
+
+    if (learnText != lastLearnText)
+    {
+        lastLearnText = learnText;
+        learnLabel.setText (learnText, juce::dontSendNotification);
+        learnLabel.setColour (juce::Label::textColourId, learnColour);
+    }
+
+    // Crown standard: gold while idle / learning, red and black once a
+    // learn pass has been applied (status 2). Repaint while learning so
+    // the crown's halo pulses.
+    lookAndFeel.learnFinished = (learnStatus == 2);
+    if (learnStatus == 1)
+        learnButton.repaint();
 }
 
 void GuttaElementEditor::paint (juce::Graphics& g)
@@ -625,8 +853,9 @@ void GuttaElementEditor::resized()
     limiterLabel.setBounds (640, 350, 100, 18);
     limiterSlider.setBounds (640, 368, 100, 96);
 
-    // Hint text inside the knob panel, right side
-    // (drawn by layout only - text itself is static in paint via labels below)
+    // Learn crown + status, right side of the knob panel
+    learnButton.setBounds (766, 358, 156, 66);
+    learnLabel.setBounds (748, 430, 192, 52);
 
     // Bottom panel: trims left, toggles right
     inputLabel.setBounds (28, 518, 72, 20);

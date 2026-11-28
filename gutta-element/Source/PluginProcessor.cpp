@@ -19,6 +19,7 @@ GuttaElementProcessor::GuttaElementProcessor()
     dynamicsParam = apvts.getRawParameterValue ("dynamics");
     outputGainParam = apvts.getRawParameterValue ("outputGain");
     bypassParam = apvts.getRawParameterValue ("bypass");
+    learnParam = apvts.getRawParameterValue ("learn");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -71,6 +72,11 @@ GuttaElementProcessor::createParameterLayout()
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID ("bypass", 1), "Bypass", false));
 
+    // Learn (crown standard): press it, play the track, stop - it sets
+    // ELEMENT, the 3-band EQ and the limiter drive to the house standard.
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID ("learn", 1), "Learn", false));
+
     return { params.begin(), params.end() };
 }
 
@@ -104,6 +110,141 @@ void GuttaElementProcessor::updateEqFilters (float lowDb, float midDb,
 
     *charHighFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (
         currentSampleRate, 13000.0, 0.7, juce::Decibels::decibelsToGain (-1.2f * a));
+}
+
+//==============================================================================
+// Learn.
+//
+// Modelled on Gutta Radio Ready's LEARN TRACK. While armed, every block
+// of the (trimmed) input is integrated into a whole-pass measurement:
+// average loudness (energy average over signal blocks - silence below
+// -60 dBFS is skipped entirely, so gaps between songs do not drag the
+// number; the -0.691 LU offset is the same documented approximation
+// Radio Ready uses) and the long-term low / mid / high balance from the
+// analysis bank.
+//
+// When the pass ends (crown pressed again, or the host transport stops
+// after at least ~5 s of actual signal) the measurement is written into
+// the real parameters: the limiter drive takes the loudness the rest of
+// the way to the -14 LUFS house target (ceiling stays locked at -1),
+// ELEMENT follows the loudness need gently, and LOW / MID / HIGH are
+// nudged toward the house balance. Because the result lives in the
+// parameters themselves, it saves with the session like any knob move.
+void GuttaElementProcessor::resetLearnAccumulators()
+{
+    for (auto& sum : learnBandSum)
+        sum = 0.0;
+    learnOverallSum = 0.0;
+    learnSignalSamples = 0.0;
+    learnElapsedSeconds.store (0.0f, std::memory_order_relaxed);
+}
+
+void GuttaElementProcessor::updateLearn (double overallBlockMs,
+                                         const double bandBlockMs[3], int numSamples)
+{
+    const bool armedParam = learnParam->load (std::memory_order_relaxed) > 0.5f;
+
+    // Transport state. Defaults to "playing" when the host offers no
+    // playhead (e.g. the standalone app), so Learn never self-stops there.
+    bool playing = true;
+    if (auto* ph = getPlayHead())
+        if (auto position = ph->getPosition())
+            playing = position->getIsPlaying();
+
+    // Rising edge of the toggle: start a fresh pass. The previous result
+    // (already sitting in the knobs) stays applied while the new pass
+    // measures the input, so it never contaminates what is being learned.
+    if (armedParam && ! learnPrevParam)
+    {
+        resetLearnAccumulators();
+        learnArmed = true;
+        learnAutoFinalized.store (false, std::memory_order_relaxed);
+        learnStatus.store (1, std::memory_order_relaxed);
+    }
+
+    if (learnArmed)
+    {
+        const double elapsed = learnSignalSamples / currentSampleRate;
+
+        if (! armedParam)
+        {
+            // Crown pressed again: finish, or discard a too-short pass.
+            finalizeLearn (elapsed >= 5.0);
+            learnArmed = false;
+        }
+        else if (learnWasPlaying && ! playing && elapsed >= 5.0)
+        {
+            // Transport stopped after a real pass: finish on its own and
+            // let the editor switch the toggle back off.
+            finalizeLearn (true);
+            learnArmed = false;
+            learnAutoFinalized.store (true, std::memory_order_relaxed);
+        }
+        else if (overallBlockMs > 1.0e-6)   // signal only (above -60 dBFS RMS)
+        {
+            learnSignalSamples += (double) numSamples;
+            learnOverallSum += overallBlockMs * (double) numSamples;
+            for (int b = 0; b < 3; ++b)
+                learnBandSum[b] += bandBlockMs[b] * (double) numSamples;
+
+            learnElapsedSeconds.store ((float) (learnSignalSamples / currentSampleRate),
+                                       std::memory_order_relaxed);
+        }
+    }
+
+    learnPrevParam = armedParam;
+    learnWasPlaying = playing;
+}
+
+void GuttaElementProcessor::finalizeLearn (bool applyResults)
+{
+    if (! applyResults || learnSignalSamples <= 0.0)
+    {
+        // Too short, or nothing above the gate: keep the current knobs
+        // and just report that this pass did not land.
+        learnStatus.store (3, std::memory_order_relaxed);
+        return;
+    }
+
+    const double overallAvg = learnOverallSum / learnSignalSamples;
+    const float measured = (float) (10.0 * std::log10 (juce::jmax (overallAvg, 1.0e-12)) - 0.691);
+    learnMeasuredLufs.store (measured, std::memory_order_relaxed);
+
+    auto setParam = [this] (const char* id, float value)
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    };
+
+    // Loudness: the limiter drive does the work of closing the gap to
+    // the -14 LUFS target (bounded to +/-8 dB); the ceiling stays at -1.
+    const float gainNeeded = juce::jlimit (-8.0f, 8.0f, learnTargetLufs - measured);
+    setParam ("limiter", juce::jlimit (0.0f, 24.0f,
+        limiterParam->load (std::memory_order_relaxed) + gainNeeded));
+
+    // ELEMENT amount follows the loudness need gently: a quiet track
+    // wants more of the chain, an already-hot one wants less.
+    setParam ("element", juce::jlimit (40.0f, 160.0f,
+        elementParam->load (std::memory_order_relaxed) + gainNeeded * 3.0f));
+
+    // Balance: nudge each band's EQ halfway toward the house reference
+    // (band level relative to the overall level, dB), bounded to +/-3 dB
+    // so Learn sets a starting point and the ear finishes it.
+    static constexpr float bandTargetRel[3] = { -9.0f, -8.0f, -16.0f };
+    static const char* bandParamId[3] = { "lowEq", "midEq", "highEq" };
+    std::atomic<float>* bandParam[3] = { lowEqParam, midEqParam, highEqParam };
+
+    for (int b = 0; b < 3; ++b)
+    {
+        const double bandAvg = learnBandSum[b] / learnSignalSamples;
+        const float relDb = (float) (10.0 * std::log10 (juce::jmax (bandAvg, 1.0e-12))
+                                   - 10.0 * std::log10 (juce::jmax (overallAvg, 1.0e-12)));
+        const float correction = juce::jlimit (-3.0f, 3.0f, (bandTargetRel[b] - relDb) * 0.5f);
+        setParam (bandParamId[b], juce::jlimit (-6.0f, 6.0f,
+            bandParam[b]->load (std::memory_order_relaxed) + correction));
+    }
+
+    learnStatus.store (2, std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -219,6 +360,33 @@ void GuttaElementProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     lastMidDb = 999.0f;
     lastHighDb = 999.0f;
     lastAmount01 = -1.0f;
+
+    // Learn analysis bank: low / mid / high splits matching the
+    // multiband crossovers (500 Hz / 10 kHz), run over an input copy.
+    *learnFilters[0].state = *juce::dsp::IIR::Coefficients<float>::makeLowPass (
+        sampleRate, crossoverLowHz, 0.707);
+    *learnFilters[1].state = *juce::dsp::IIR::Coefficients<float>::makeBandPass (
+        sampleRate, 2500.0, 0.4);
+    *learnFilters[2].state = *juce::dsp::IIR::Coefficients<float>::makeHighPass (
+        sampleRate, crossoverHighHz, 0.707);
+
+    for (auto& chain : learnFilters)
+    {
+        chain.prepare (spec);
+        chain.reset();
+    }
+
+    learnBuffer.setSize (getTotalNumOutputChannels(), samplesPerBlock);
+    learnBuffer.clear();
+
+    // Any pass in progress is dropped; a landed result lives in the
+    // parameter values themselves, so nothing else needs restoring.
+    resetLearnAccumulators();
+    learnArmed = false;
+    learnPrevParam = learnParam->load (std::memory_order_relaxed) > 0.5f;
+    learnWasPlaying = true;
+    if (learnStatus.load (std::memory_order_relaxed) == 1)
+        learnStatus.store (0, std::memory_order_relaxed);
 }
 
 void GuttaElementProcessor::releaseResources() {}
@@ -278,6 +446,44 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     for (int ch = 0; ch < numChannels; ++ch)
         inputLevel[ch].store (buffer.getMagnitude (ch, 0, numSamples),
                               std::memory_order_relaxed);
+
+    //--------------------------------------------------------------------------
+    // Learn analysis: run the 3-band bank over a copy of the trimmed
+    // input (the chain has not touched it yet, so the measurement is
+    // never contaminated by the processing - or by a previous learn).
+    if (numSamples <= learnBuffer.getNumSamples())
+    {
+        auto meanSquareOf = [&] (const juce::AudioBuffer<float>& b)
+        {
+            double sum = 0.0;
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                const auto* data = b.getReadPointer (ch);
+                for (int i = 0; i < numSamples; ++i)
+                    sum += (double) data[i] * (double) data[i];
+            }
+            return sum / (double) (numSamples * numChannels);
+        };
+
+        const double overallBlock = meanSquareOf (buffer);
+        double bandBlock[3] = { 0.0, 0.0, 0.0 };
+
+        for (int b = 0; b < 3; ++b)
+        {
+            for (int ch = 0; ch < numChannels; ++ch)
+                learnBuffer.copyFrom (ch, 0, buffer, ch, 0, numSamples);
+
+            juce::dsp::AudioBlock<float> analysisBlock (learnBuffer);
+            auto subBlock = analysisBlock.getSubBlock (0, (size_t) numSamples)
+                                .getSubsetChannelBlock (0, (size_t) numChannels);
+            juce::dsp::ProcessContextReplacing<float> ctx (subBlock);
+            learnFilters[b].process (ctx);
+
+            bandBlock[b] = meanSquareOf (learnBuffer);
+        }
+
+        updateLearn (overallBlock, bandBlock, numSamples);
+    }
 
     juce::dsp::AudioBlock<float> block (buffer);
     juce::dsp::ProcessContextReplacing<float> context (block);

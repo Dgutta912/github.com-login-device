@@ -84,6 +84,23 @@ public:
     float getBandGainReductionDb (int band) const noexcept;
     float getLimiterGainReductionDb() const noexcept { return limiterGrDb.load (std::memory_order_relaxed); }
 
+    // Learn readouts for the editor (same contract as Gutta Radio Ready's
+    // LEARN TRACK). Status: 0 = idle, 1 = learning, 2 = applied
+    // ("LEARN SET"), 3 = stopped too short / nothing heard.
+    int getLearnStatus() const noexcept { return learnStatus.load (std::memory_order_relaxed); }
+    float getLearnMeasuredLufs() const noexcept { return learnMeasuredLufs.load (std::memory_order_relaxed); }
+    float getLearnElapsedSeconds() const noexcept { return learnElapsedSeconds.load (std::memory_order_relaxed); }
+
+    // True (once) when a learn pass finalized itself because the host
+    // transport stopped; the editor uses it to switch the toggle back off.
+    bool consumeLearnAutoFinalized() noexcept
+    {
+        return learnAutoFinalized.exchange (false, std::memory_order_relaxed);
+    }
+
+    // House loudness standard the Learn pass aims at (ceiling stays -1).
+    static constexpr float learnTargetLufs = -14.0f;
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     // Fixed streaming-safe ceiling: -1.0 dBFS. Never above -1 (standing rule).
@@ -100,6 +117,13 @@ private:
     using LRFilter = juce::dsp::LinkwitzRileyFilter<float>;
 
     void updateEqFilters (float lowDb, float midDb, float highDb, float amount01);
+
+    // Learn: accumulation over the (trimmed) input while armed, and the
+    // finalization that writes the measured starting point into the real
+    // parameters (ELEMENT / LOW / MID / HIGH / LIMITER).
+    void updateLearn (double overallBlockMs, const double bandBlockMs[3], int numSamples);
+    void finalizeLearn (bool applyResults);
+    void resetLearnAccumulators();
 
     // One stereo-linked feed-forward band compressor, per-sample.
     struct BandCompressor
@@ -131,6 +155,7 @@ private:
     std::atomic<float>* dynamicsParam = nullptr;
     std::atomic<float>* outputGainParam = nullptr;
     std::atomic<float>* bypassParam = nullptr;
+    std::atomic<float>* learnParam = nullptr;
 
     // Pre-EQ + character curve stages (block-based IIR)
     FilterChain lowShelfFilter;     // user LOW  (low shelf, 120 Hz)
@@ -172,6 +197,33 @@ private:
     std::atomic<float> limiterGrDb { 0.0f };
     float bandGrSmooth[3] { 0.0f, 0.0f, 0.0f };
     float limiterGrSmooth = 0.0f;
+
+    //==========================================================================
+    // Learn state (audio thread, except the published readouts).
+    //
+    // A small 3-band analysis (low < 500 Hz, broad mid, high > 10 kHz -
+    // the same splits as the multiband chain) runs over a copy of the
+    // trimmed input. While Learn is armed, per-block energies accumulate
+    // (signal blocks only, so gaps between songs do not drag the
+    // measurement). When the pass ends, finalizeLearn converts the
+    // whole-pass loudness and band balance into new values for the real
+    // parameters, so a learned setting is just the knobs themselves -
+    // it saves with the session and rides along in presets for free.
+    FilterChain learnFilters[3];
+    juce::AudioBuffer<float> learnBuffer;   // scratch copy of the input
+
+    bool learnArmed = false;
+    bool learnPrevParam = false;
+    bool learnWasPlaying = true;
+
+    double learnBandSum[3] {};
+    double learnOverallSum = 0.0;
+    double learnSignalSamples = 0.0;
+
+    std::atomic<int> learnStatus { 0 };
+    std::atomic<float> learnMeasuredLufs { 0.0f };
+    std::atomic<float> learnElapsedSeconds { 0.0f };
+    std::atomic<bool> learnAutoFinalized { false };
 
     double currentSampleRate = 44100.0;
 
