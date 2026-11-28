@@ -1,0 +1,116 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_dsp/juce_dsp.h>
+
+#include "PluginProcessor.h"
+
+//==============================================================================
+/** Brand palette: black and red dominate (his identity); silver/white is
+    used only for text, pointers and meter fill contrast. Same palette as
+    the Gutta Radio Ready v2 face - the brand colours do not change. */
+namespace ElementColours
+{
+    inline const juce::Colour background { 0xff0a0a0c };
+    inline const juce::Colour panel      { 0xff141418 };
+    inline const juce::Colour panelLight { 0xff1d1d23 };
+    inline const juce::Colour panelEdge  { 0xff30303a };
+    inline const juce::Colour gridLine   { 0xff232329 };
+    inline const juce::Colour red        { 0xffe01e26 };
+    inline const juce::Colour darkRed    { 0xff8f1218 };
+    inline const juce::Colour textMain   { 0xfff5f1e6 };
+    inline const juce::Colour textDim    { 0xff9a9aa3 };
+}
+
+//==============================================================================
+/** Premium black/red look: metallic knobs with red value arcs and a
+    tick ring, slim red linear faders, and pill toggle buttons. */
+class ElementLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    ElementLookAndFeel();
+    void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
+                           float sliderPosProportional, float rotaryStartAngle,
+                           float rotaryEndAngle, juce::Slider&) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int width, int height,
+                           float sliderPos, float minSliderPos, float maxSliderPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawToggleButton (juce::Graphics&, juce::ToggleButton&,
+                           bool shouldDrawButtonAsHighlighted,
+                           bool shouldDrawButtonAsDown) override;
+};
+
+//==============================================================================
+/** Live EQ curve: combined magnitude response of the 3-band pre-EQ and
+    the ELEMENT-scaled character curve, computed from the exact
+    coefficient factories the processor uses. */
+class ElementEqCurvePanel final : public juce::Component
+{
+public:
+    explicit ElementEqCurvePanel (GuttaElementProcessor& p) : processor (p) {}
+    void paint (juce::Graphics&) override;
+
+private:
+    GuttaElementProcessor& processor;
+};
+
+//==============================================================================
+/** Stereo in/out peak meters. The input bars carry a marked target zone
+    (-18 to -9 dBFS - feed it in that pocket); the output bars carry the
+    target zone from -3 dB up to the -1.0 dBFS ceiling (red ceiling
+    line). Below: per-band multiband GR bars (LOW / MID / HIGH) and the
+    limiter GR readout. */
+class ElementMeterPanel final : public juce::Component
+{
+public:
+    explicit ElementMeterPanel (GuttaElementProcessor& p) : processor (p) {}
+    void paint (juce::Graphics&) override;
+
+private:
+    GuttaElementProcessor& processor;
+    float displayIn[2] { 0.0f, 0.0f };
+    float displayOut[2] { 0.0f, 0.0f };
+    float peakHoldOut[2] { 0.0f, 0.0f };
+    float displayBandGr[3] { 0.0f, 0.0f, 0.0f };
+    float displayLimiterGr = 0.0f;
+};
+
+//==============================================================================
+class GuttaElementEditor final : public juce::AudioProcessorEditor,
+                                 private juce::Timer
+{
+public:
+    explicit GuttaElementEditor (GuttaElementProcessor&);
+    ~GuttaElementEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void timerCallback() override;
+
+    GuttaElementProcessor& processor;
+    ElementLookAndFeel lookAndFeel;
+
+    juce::Slider elementSlider;
+    juce::Slider lowSlider, midSlider, highSlider, limiterSlider;
+    juce::Slider inputSlider, outputSlider;
+    juce::Label elementLabel, lowLabel, midLabel, highLabel, limiterLabel;
+    juce::Label inputLabel, outputLabel;
+    juce::ToggleButton dynamicsButton { "DYNAMICS" };
+    juce::ToggleButton bypassButton { "BYPASS" };
+
+    ElementEqCurvePanel eqPanel;
+    ElementMeterPanel meterPanel;
+
+    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
+    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+
+    std::unique_ptr<SliderAttachment> elementAttachment, lowAttachment,
+        midAttachment, highAttachment, limiterAttachment,
+        inputAttachment, outputAttachment;
+    std::unique_ptr<ButtonAttachment> dynamicsAttachment, bypassAttachment;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaElementEditor)
+};

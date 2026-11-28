@@ -1,0 +1,179 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+
+#include <atomic>
+
+//==============================================================================
+/**
+    DGUTTA Gutta Element - mix-bus / master-bus character processor.
+
+    Modelled on the FUNCTION of a well-known one-knob mix-bus chain
+    (researched from published reviews and third-party measurements of
+    Cradle's The God Particle - see SPEC.md). All DSP here is original
+    code written for DGUTTA912; no proprietary code, curves or graphics
+    were copied. The measured behaviour that inspired the defaults is
+    documented in SPEC.md, including where Gutta Element deliberately
+    differs.
+
+    Chain (stereo only):
+        Input trim (target-zone metering)
+        -> 3-band pre-EQ        (LOW / MID / HIGH, +/-6 dB each)
+        -> Character curve      (fixed broad EQ, depth scaled by ELEMENT)
+        -> 3-band multiband compression
+                                (Linkwitz-Riley crossovers ~500 Hz / ~10 kHz,
+                                 per-band gain-reduction meters, DYNAMICS toggle)
+        -> Harmonic saturation + high-band excitation (grows with ELEMENT)
+        -> Stereo widening concentrated in the high band (grows with ELEMENT)
+        -> Adaptive limiter     (drive = LIMITER knob, ceiling -1.0 dBFS)
+        -> Output trim          (final -1.0 dBFS safety clamp)
+
+    ELEMENT (the Amount macro) is 0-200%, default 100%. It is a true
+    macro, not a wet/dry mix: at 0% the character curve is flat, the
+    multiband depth, saturation and widening all fall to zero and the
+    processing is effectively out; toward 200% every stage scales up
+    together.
+
+    Deliberate differences from the reference design (see SPEC.md):
+      - Limiter ceiling is -1.0 dBFS (Gutta's standing rule), not 0 dB.
+      - The character curve's top end is only gently rolled off, so the
+        top stays open and clear instead of dark.
+      - No 21-22 kHz bandwidth ceiling: the top end is never band-limited.
+*/
+class GuttaElementProcessor final : public juce::AudioProcessor
+{
+public:
+    GuttaElementProcessor();
+    ~GuttaElementProcessor() override = default;
+
+    //==========================================================================
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    //==========================================================================
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    //==========================================================================
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    //==========================================================================
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    //==========================================================================
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    //==========================================================================
+    juce::AudioProcessorValueTreeState& getValueTreeState() { return apvts; }
+
+    // Metering data for the editor (linear amplitudes, GR in positive dB).
+    float getInputLevel (int channel) const noexcept;
+    float getOutputLevel (int channel) const noexcept;
+    float getBandGainReductionDb (int band) const noexcept;
+    float getLimiterGainReductionDb() const noexcept { return limiterGrDb.load (std::memory_order_relaxed); }
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    // Fixed streaming-safe ceiling: -1.0 dBFS. Never above -1 (standing rule).
+    static constexpr float ceilingDb = -1.0f;
+
+    // Multiband crossovers (Hz), from published reviewer metering.
+    static constexpr float crossoverLowHz = 500.0f;
+    static constexpr float crossoverHighHz = 10000.0f;
+
+private:
+    //==========================================================================
+    using Filter = juce::dsp::IIR::Filter<float>;
+    using FilterChain = juce::dsp::ProcessorDuplicator<Filter, juce::dsp::IIR::Coefficients<float>>;
+    using LRFilter = juce::dsp::LinkwitzRileyFilter<float>;
+
+    void updateEqFilters (float lowDb, float midDb, float highDb, float amount01);
+
+    // One stereo-linked feed-forward band compressor, per-sample.
+    struct BandCompressor
+    {
+        float thresholdDb = -18.0f;
+        float ratio = 2.5f;
+        float attackCoef = 0.0f;   // envelope, per sample
+        float releaseCoef = 0.0f;
+        float gainAttackCoef = 0.0f;
+        float gainReleaseCoef = 0.0f;
+        float envelope = 0.0f;
+        float gain = 1.0f;
+
+        void prepare (double sampleRate, float attackMs, float releaseMs,
+                      float gainAttackMs, float gainReleaseMs);
+        void reset();
+        // Processes one stereo sample pair in place; returns GR in dB (>= 0).
+        float process (float& left, float& right);
+    };
+
+    juce::AudioProcessorValueTreeState apvts;
+
+    std::atomic<float>* inputGainParam = nullptr;
+    std::atomic<float>* elementParam = nullptr;
+    std::atomic<float>* lowEqParam = nullptr;
+    std::atomic<float>* midEqParam = nullptr;
+    std::atomic<float>* highEqParam = nullptr;
+    std::atomic<float>* limiterParam = nullptr;
+    std::atomic<float>* dynamicsParam = nullptr;
+    std::atomic<float>* outputGainParam = nullptr;
+    std::atomic<float>* bypassParam = nullptr;
+
+    // Pre-EQ + character curve stages (block-based IIR)
+    FilterChain lowShelfFilter;     // user LOW  (low shelf, 120 Hz)
+    FilterChain midPeakFilter;      // user MID  (peak, 800 Hz)
+    FilterChain highShelfFilter;    // user HIGH (high shelf, 8 kHz)
+    FilterChain charLowFilter;      // character low boost (shelf, 100 Hz)
+    FilterChain charMidFilter;      // character mid rise (wide peak, 650 Hz)
+    FilterChain charHighFilter;     // character gentle top roll-off (shelf, 13 kHz)
+
+    // Multiband crossovers: one Linkwitz-Riley filter per channel per
+    // split, using its dual-output processSample (complementary low/high
+    // pair from a single state, so the bands sum back to the input).
+    LRFilter crossSplitLow[2];      // 500 Hz split  -> low band + rest
+    LRFilter crossSplitHigh[2];     // 10 kHz split  -> mid band + high band
+    BandCompressor bandComp[3];     // low / mid / high
+
+    // High-band widening extractor (10 kHz high-pass per channel)
+    LRFilter widthHighPass[2];
+
+    // Limiter state (stereo-linked, per-sample)
+    float limiterEnvelope = 0.0f;
+    float limiterGain = 1.0f;
+
+    // Smoothed gains (linear)
+    juce::SmoothedValue<float> inputGainSmooth;
+    juce::SmoothedValue<float> outputGainSmooth;
+    juce::SmoothedValue<float> limiterDriveSmooth;
+    float saturationDriveSmooth = 1.0f;
+    float widthSmooth = 1.0f;
+
+    // Cached EQ values so coefficients only update on change
+    float lastLowDb = 999.0f, lastMidDb = 999.0f, lastHighDb = 999.0f;
+    float lastAmount01 = -1.0f;
+
+    // Meters
+    std::atomic<float> inputLevel[2] { 0.0f, 0.0f };
+    std::atomic<float> outputLevel[2] { 0.0f, 0.0f };
+    std::atomic<float> bandGrDb[3] { 0.0f, 0.0f, 0.0f };
+    std::atomic<float> limiterGrDb { 0.0f };
+    float bandGrSmooth[3] { 0.0f, 0.0f, 0.0f };
+    float limiterGrSmooth = 0.0f;
+
+    double currentSampleRate = 44100.0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaElementProcessor)
+};

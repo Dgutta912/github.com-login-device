@@ -1,0 +1,511 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+#include <cmath>
+
+//==============================================================================
+GuttaElementProcessor::GuttaElementProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
+{
+    inputGainParam = apvts.getRawParameterValue ("inputGain");
+    elementParam = apvts.getRawParameterValue ("element");
+    lowEqParam = apvts.getRawParameterValue ("lowEq");
+    midEqParam = apvts.getRawParameterValue ("midEq");
+    highEqParam = apvts.getRawParameterValue ("highEq");
+    limiterParam = apvts.getRawParameterValue ("limiter");
+    dynamicsParam = apvts.getRawParameterValue ("dynamics");
+    outputGainParam = apvts.getRawParameterValue ("outputGain");
+    bypassParam = apvts.getRawParameterValue ("bypass");
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout
+GuttaElementProcessor::createParameterLayout()
+{
+    using Range = juce::NormalisableRange<float>;
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("inputGain", 1), "Input",
+        Range (-24.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    // The big one: ELEMENT macro, 0-200%, 100% = the designed sound.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("element", 1), "Element",
+        Range (0.0f, 200.0f, 0.1f), 100.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    // 3-band pre-EQ, +/-6 dB per band (measured range of the reference).
+    auto eqRange = [] { return Range (-6.0f, 6.0f, 0.1f); };
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("lowEq", 1), "Low EQ", eqRange(), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("midEq", 1), "Mid EQ", eqRange(), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("highEq", 1), "High EQ", eqRange(), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    // Limiter drive. Default +5 dB mirrors the reference design's default
+    // push; the ceiling it pushes against is -1.0 dBFS, not 0 dB.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("limiter", 1), "Limiter",
+        Range (0.0f, 24.0f, 0.1f), 5.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID ("dynamics", 1), "Dynamics", true));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("outputGain", 1), "Output",
+        Range (-24.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID ("bypass", 1), "Bypass", false));
+
+    return { params.begin(), params.end() };
+}
+
+//==============================================================================
+void GuttaElementProcessor::updateEqFilters (float lowDb, float midDb,
+                                             float highDb, float amount01)
+{
+    const float a = juce::jlimit (0.0f, 2.0f, amount01);
+
+    // --- User pre-EQ (not scaled by ELEMENT) -------------------------------
+    *lowShelfFilter.state = *juce::dsp::IIR::Coefficients<float>::makeLowShelf (
+        currentSampleRate, 120.0, 0.7, juce::Decibels::decibelsToGain (lowDb));
+
+    *midPeakFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
+        currentSampleRate, 800.0, 0.9, juce::Decibels::decibelsToGain (midDb));
+
+    *highShelfFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (
+        currentSampleRate, 8000.0, 0.7, juce::Decibels::decibelsToGain (highDb));
+
+    // --- Fixed character curve (scaled by ELEMENT) --------------------------
+    // Shape follows the published measurements of the reference chain at
+    // 100%: a low-end lift of roughly +2 dB and a broad mid rise of about
+    // +4 dB centred across 200 Hz - 2 kHz. The top roll-off is deliberately
+    // gentler than the reference (-1.2 dB at 13 kHz instead of a heavy
+    // shelf down) so Gutta's top end stays open and clear.
+    *charLowFilter.state = *juce::dsp::IIR::Coefficients<float>::makeLowShelf (
+        currentSampleRate, 100.0, 0.7, juce::Decibels::decibelsToGain (2.2f * a));
+
+    *charMidFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
+        currentSampleRate, 650.0, 0.55, juce::Decibels::decibelsToGain (4.0f * a));
+
+    *charHighFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (
+        currentSampleRate, 13000.0, 0.7, juce::Decibels::decibelsToGain (-1.2f * a));
+}
+
+//==============================================================================
+void GuttaElementProcessor::BandCompressor::prepare (double sampleRate,
+                                                     float attackMs, float releaseMs,
+                                                     float gainAttackMs, float gainReleaseMs)
+{
+    auto coef = [sampleRate] (float ms)
+    {
+        return (float) std::exp (-1.0 / (0.001 * (double) ms * sampleRate));
+    };
+
+    attackCoef = coef (attackMs);
+    releaseCoef = coef (releaseMs);
+    gainAttackCoef = coef (gainAttackMs);
+    gainReleaseCoef = coef (gainReleaseMs);
+    reset();
+}
+
+void GuttaElementProcessor::BandCompressor::reset()
+{
+    envelope = 0.0f;
+    gain = 1.0f;
+}
+
+float GuttaElementProcessor::BandCompressor::process (float& left, float& right)
+{
+    const float detector = juce::jmax (std::abs (left), std::abs (right));
+
+    if (detector > envelope)
+        envelope = detector + attackCoef * (envelope - detector);
+    else
+        envelope = detector + releaseCoef * (envelope - detector);
+
+    float targetGain = 1.0f;
+    const float envDb = juce::Decibels::gainToDecibels (envelope, -60.0f);
+    const float overDb = envDb - thresholdDb;
+
+    if (overDb > 0.0f && ratio > 1.0f)
+        targetGain = juce::Decibels::decibelsToGain (-overDb * (1.0f - 1.0f / ratio));
+
+    if (targetGain < gain)
+        gain = targetGain + gainAttackCoef * (gain - targetGain);
+    else
+        gain = targetGain + gainReleaseCoef * (gain - targetGain);
+
+    left *= gain;
+    right *= gain;
+
+    return gain < 1.0f ? juce::Decibels::gainToDecibels (1.0f / gain) : 0.0f;
+}
+
+//==============================================================================
+void GuttaElementProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    currentSampleRate = sampleRate;
+
+    juce::dsp::ProcessSpec spec;
+    spec.sampleRate = sampleRate;
+    spec.maximumBlockSize = static_cast<juce::uint32> (samplesPerBlock);
+    spec.numChannels = static_cast<juce::uint32> (getTotalNumOutputChannels());
+
+    for (auto* chain : { &lowShelfFilter, &midPeakFilter, &highShelfFilter,
+                         &charLowFilter, &charMidFilter, &charHighFilter })
+    {
+        chain->prepare (spec);
+        chain->reset();
+    }
+
+    // Crossovers + widening extractor are single-channel filters.
+    juce::dsp::ProcessSpec monoSpec = spec;
+    monoSpec.numChannels = 1;
+
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        crossSplitLow[ch].setCutoffFrequency (crossoverLowHz);
+        crossSplitLow[ch].prepare (monoSpec);
+        crossSplitLow[ch].reset();
+
+        crossSplitHigh[ch].setCutoffFrequency (crossoverHighHz);
+        crossSplitHigh[ch].prepare (monoSpec);
+        crossSplitHigh[ch].reset();
+
+        widthHighPass[ch].setType (juce::dsp::LinkwitzRileyFilterType::highpass);
+        widthHighPass[ch].setCutoffFrequency (crossoverHighHz);
+        widthHighPass[ch].prepare (monoSpec);
+        widthHighPass[ch].reset();
+    }
+
+    // Band characters: lows slow and heavy, highs fast and light.
+    bandComp[0].prepare (sampleRate, 12.0f, 180.0f, 2.0f, 60.0f);
+    bandComp[1].prepare (sampleRate, 8.0f, 140.0f, 2.0f, 50.0f);
+    bandComp[2].prepare (sampleRate, 3.0f, 90.0f, 1.0f, 40.0f);
+
+    inputGainSmooth.reset (sampleRate, 0.02);
+    outputGainSmooth.reset (sampleRate, 0.02);
+    limiterDriveSmooth.reset (sampleRate, 0.05);
+    inputGainSmooth.setCurrentAndTargetValue (1.0f);
+    outputGainSmooth.setCurrentAndTargetValue (1.0f);
+    limiterDriveSmooth.setCurrentAndTargetValue (
+        juce::Decibels::decibelsToGain (limiterParam->load (std::memory_order_relaxed)));
+    saturationDriveSmooth = 1.0f;
+    widthSmooth = 1.0f;
+
+    limiterEnvelope = 0.0f;
+    limiterGain = 1.0f;
+
+    for (auto& gr : bandGrSmooth)
+        gr = 0.0f;
+    limiterGrSmooth = 0.0f;
+
+    lastLowDb = 999.0f; // force coefficient update on first block
+    lastMidDb = 999.0f;
+    lastHighDb = 999.0f;
+    lastAmount01 = -1.0f;
+}
+
+void GuttaElementProcessor::releaseResources() {}
+
+bool GuttaElementProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    // Stereo mix / master bus only, by design - same proven layout as
+    // Gutta Radio Ready (no extra sidechain bus; see SPEC.md).
+    return layouts.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
+        && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+//==============================================================================
+void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
+                                          juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const auto numChannels = juce::jmin (2, buffer.getNumChannels());
+    const auto numSamples = buffer.getNumSamples();
+    if (numChannels <= 0 || numSamples <= 0)
+        return;
+
+    const bool bypassed = bypassParam->load (std::memory_order_relaxed) > 0.5f;
+
+    if (bypassed)
+    {
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            const auto peak = buffer.getMagnitude (ch, 0, numSamples);
+            inputLevel[ch].store (peak, std::memory_order_relaxed);
+            outputLevel[ch].store (peak, std::memory_order_relaxed);
+        }
+        for (int b = 0; b < 3; ++b)
+            bandGrDb[b].store (0.0f, std::memory_order_relaxed);
+        limiterGrDb.store (0.0f, std::memory_order_relaxed);
+        return;
+    }
+
+    const float amountPercent = elementParam->load (std::memory_order_relaxed);
+    const float amount01 = amountPercent / 100.0f;                    // 0..2
+    const float depth = juce::jlimit (0.0f, 1.0f, amount01);          // 0..1 macro depth
+    const float extra = juce::jmax (0.0f, amount01 - 1.0f);           // push past 100%
+    const bool dynamicsOn = dynamicsParam->load (std::memory_order_relaxed) > 0.5f;
+
+    //--------------------------------------------------------------------------
+    // 1. Input trim (smoothed ramp), then input metering.
+    {
+        const auto target = juce::Decibels::decibelsToGain (
+            inputGainParam->load (std::memory_order_relaxed));
+        const auto start = inputGainSmooth.getCurrentValue();
+        inputGainSmooth.setTargetValue (target);
+        const auto end = inputGainSmooth.skip (numSamples);
+        buffer.applyGainRamp (0, numSamples, start, end);
+    }
+
+    for (int ch = 0; ch < numChannels; ++ch)
+        inputLevel[ch].store (buffer.getMagnitude (ch, 0, numSamples),
+                              std::memory_order_relaxed);
+
+    juce::dsp::AudioBlock<float> block (buffer);
+    juce::dsp::ProcessContextReplacing<float> context (block);
+
+    //--------------------------------------------------------------------------
+    // 2 + 3. Pre-EQ, then the ELEMENT-scaled character curve.
+    const float lowDb = lowEqParam->load (std::memory_order_relaxed);
+    const float midDb = midEqParam->load (std::memory_order_relaxed);
+    const float highDb = highEqParam->load (std::memory_order_relaxed);
+
+    if (std::abs (lowDb - lastLowDb) > 0.01f || std::abs (midDb - lastMidDb) > 0.01f
+        || std::abs (highDb - lastHighDb) > 0.01f
+        || std::abs (amount01 - lastAmount01) > 0.002f)
+    {
+        updateEqFilters (lowDb, midDb, highDb, amount01);
+        lastLowDb = lowDb;
+        lastMidDb = midDb;
+        lastHighDb = highDb;
+        lastAmount01 = amount01;
+    }
+
+    lowShelfFilter.process (context);
+    midPeakFilter.process (context);
+    highShelfFilter.process (context);
+    charLowFilter.process (context);
+    charMidFilter.process (context);
+    charHighFilter.process (context);
+
+    //--------------------------------------------------------------------------
+    // Multiband setup for this block. Depth scales threshold and ratio
+    // together, so ELEMENT 0 = no dynamics at all and 100% = the
+    // designed glue; past 100% the thresholds drop up to 6 dB further.
+    static constexpr float baseThreshold[3] = { -16.0f, -18.0f, -20.0f };
+    static constexpr float baseRatio[3] = { 2.5f, 3.0f, 2.0f };
+
+    for (int b = 0; b < 3; ++b)
+    {
+        bandComp[b].thresholdDb = baseThreshold[b] * depth - 6.0f * extra;
+        bandComp[b].ratio = 1.0f + (baseRatio[b] - 1.0f) * depth;
+    }
+
+    //--------------------------------------------------------------------------
+    // Limiter / saturation / widening constants for this block.
+    const float ceiling = juce::Decibels::decibelsToGain (ceilingDb);
+    limiterDriveSmooth.setTargetValue (juce::Decibels::decibelsToGain (
+        limiterParam->load (std::memory_order_relaxed)));
+
+    const float satDriveTarget = 1.0f + 1.0f * juce::jlimit (0.0f, 1.5f, amount01);
+    const float satSmoothCoef = 1.0f - std::exp (-1.0f / (0.03f * (float) currentSampleRate));
+    const float widthTarget = 1.0f + 0.40f * juce::jlimit (0.0f, 1.5f, amount01);
+    const float widthCoef = 1.0f - std::exp (-1.0f / (0.05f * (float) currentSampleRate));
+    const float exciteAmount = 0.10f * juce::jlimit (0.0f, 1.5f, amount01);
+
+    const float sr = (float) currentSampleRate;
+    const float envAttack = std::exp (-1.0f / (0.0001f * sr));   // ~0.1 ms
+    const float envRelease = std::exp (-1.0f / (0.100f * sr));   // ~100 ms
+    const float gainAttack = std::exp (-1.0f / (0.0002f * sr));  // ~0.2 ms
+    const float gainRelease = std::exp (-1.0f / (0.060f * sr));  // ~60 ms
+
+    auto* channelData0 = buffer.getWritePointer (0);
+    auto* channelData1 = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
+
+    float blockBandGr[3] = { 0.0f, 0.0f, 0.0f };
+    float blockLimiterGr = 0.0f;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        float inL = channelData0[i];
+        float inR = channelData1 != nullptr ? channelData1[i] : inL;
+
+        //----------------------------------------------------------------------
+        // 4. Multiband split (Linkwitz-Riley, 500 Hz / 10 kHz) + compression.
+        float bandL[3], bandR[3];
+
+        float restL = 0.0f, restR = 0.0f;
+        crossSplitLow[0].processSample (0, inL, bandL[0], restL);
+        crossSplitLow[1].processSample (0, inR, bandR[0], restR);
+        crossSplitHigh[0].processSample (0, restL, bandL[1], bandL[2]);
+        crossSplitHigh[1].processSample (0, restR, bandR[1], bandR[2]);
+
+        if (dynamicsOn)
+        {
+            for (int b = 0; b < 3; ++b)
+                blockBandGr[b] = juce::jmax (blockBandGr[b],
+                                             bandComp[b].process (bandL[b], bandR[b]));
+        }
+
+        float sL = bandL[0] + bandL[1] + bandL[2];
+        float sR = bandR[0] + bandR[1] + bandR[2];
+
+        //----------------------------------------------------------------------
+        // 5. Harmonic saturation (tanh, drive grows with ELEMENT; at
+        //    ELEMENT 0 the blend is fully dry, so processing is out).
+        saturationDriveSmooth += satSmoothCoef * (satDriveTarget - saturationDriveSmooth);
+        const float drive = saturationDriveSmooth;
+
+        const float satL = std::tanh (drive * sL) / drive;
+        const float satR = std::tanh (drive * sR) / drive;
+        sL += depth * (satL - sL);
+        sR += depth * (satR - sR);
+
+        //----------------------------------------------------------------------
+        // 6. High-band excitation + widening. Only the >10 kHz band is
+        //    widened (mid/side on the extracted high band); lows and mids
+        //    stay centred. The extractor is a Linkwitz-Riley high-pass -
+        //    it does NOT band-limit the output: the full-range signal is
+        //    kept and only the side content of the top band is scaled, so
+        //    there is no 21-22 kHz brick wall at any sample rate.
+        float hL = widthHighPass[0].processSample (0, sL);
+        float hR = widthHighPass[1].processSample (0, sR);
+
+        hL += std::tanh (2.5f * hL) * exciteAmount;
+        hR += std::tanh (2.5f * hR) * exciteAmount;
+
+        widthSmooth += widthCoef * (widthTarget - widthSmooth);
+        const float midSide = 0.5f * (hL + hR);
+        const float sideSide = 0.5f * (hL - hR) * widthSmooth;
+
+        float wL = (sL - hL) + (midSide + sideSide);
+        float wR = (sR - hR) + (midSide - sideSide);
+
+        //----------------------------------------------------------------------
+        // 7. Adaptive limiter: smoothed drive into a stereo-linked peak
+        //    limiter, ceiling -1.0 dBFS.
+        const float makeup = limiterDriveSmooth.getNextValue();
+        wL *= makeup;
+        wR *= makeup;
+
+        const float peak = juce::jmax (std::abs (wL), std::abs (wR));
+        if (peak > limiterEnvelope)
+            limiterEnvelope = peak + envAttack * (limiterEnvelope - peak);
+        else
+            limiterEnvelope = peak + envRelease * (limiterEnvelope - peak);
+
+        const float targetGain = limiterEnvelope > ceiling ? ceiling / limiterEnvelope : 1.0f;
+        if (targetGain < limiterGain)
+            limiterGain = targetGain + gainAttack * (limiterGain - targetGain);
+        else
+            limiterGain = targetGain + gainRelease * (limiterGain - targetGain);
+
+        wL *= limiterGain;
+        wR *= limiterGain;
+
+        if (limiterGain < 1.0f)
+            blockLimiterGr = juce::jmax (blockLimiterGr,
+                                         juce::Decibels::gainToDecibels (1.0f / limiterGain));
+
+        channelData0[i] = wL;
+        if (channelData1 != nullptr)
+            channelData1[i] = wR;
+    }
+
+    //--------------------------------------------------------------------------
+    // 8. Output trim (smoothed ramp), then a final hard safety clamp so
+    //    the -1.0 dBFS ceiling holds even if the output trim is pushed up.
+    {
+        const auto target = juce::Decibels::decibelsToGain (
+            outputGainParam->load (std::memory_order_relaxed));
+        const auto start = outputGainSmooth.getCurrentValue();
+        outputGainSmooth.setTargetValue (target);
+        const auto end = outputGainSmooth.skip (numSamples);
+        buffer.applyGainRamp (0, numSamples, start, end);
+    }
+
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        auto* data = buffer.getWritePointer (ch);
+        for (int i = 0; i < numSamples; ++i)
+            data[i] = juce::jlimit (-ceiling, ceiling, data[i]);
+
+        outputLevel[ch].store (buffer.getMagnitude (ch, 0, numSamples),
+                               std::memory_order_relaxed);
+    }
+
+    //--------------------------------------------------------------------------
+    // Publish gain-reduction meters (instant attack, gentle fall-off).
+    for (int b = 0; b < 3; ++b)
+    {
+        bandGrSmooth[b] = blockBandGr[b] > bandGrSmooth[b]
+                              ? blockBandGr[b]
+                              : bandGrSmooth[b] * 0.9f;
+        bandGrDb[b].store (bandGrSmooth[b], std::memory_order_relaxed);
+    }
+
+    limiterGrSmooth = blockLimiterGr > limiterGrSmooth
+                          ? blockLimiterGr
+                          : limiterGrSmooth * 0.9f;
+    limiterGrDb.store (limiterGrSmooth, std::memory_order_relaxed);
+}
+
+//==============================================================================
+float GuttaElementProcessor::getInputLevel (int channel) const noexcept
+{
+    return inputLevel[juce::jlimit (0, 1, channel)].load (std::memory_order_relaxed);
+}
+
+float GuttaElementProcessor::getOutputLevel (int channel) const noexcept
+{
+    return outputLevel[juce::jlimit (0, 1, channel)].load (std::memory_order_relaxed);
+}
+
+float GuttaElementProcessor::getBandGainReductionDb (int band) const noexcept
+{
+    return bandGrDb[juce::jlimit (0, 2, band)].load (std::memory_order_relaxed);
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* GuttaElementProcessor::createEditor()
+{
+    return new GuttaElementEditor (*this);
+}
+
+void GuttaElementProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    if (auto xml = apvts.copyState().createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void GuttaElementProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+//==============================================================================
+// Standard JUCE plugin entry point.
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new GuttaElementProcessor();
+}
