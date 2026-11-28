@@ -12,6 +12,7 @@ RadioReadyProcessor::RadioReadyProcessor()
     cleanParam = apvts.getRawParameterValue ("clean");
     punchParam = apvts.getRawParameterValue ("punch");
     airParam = apvts.getRawParameterValue ("air");
+    pocketParam = apvts.getRawParameterValue ("pocket");
     loudParam = apvts.getRawParameterValue ("loud");
     outputGainParam = apvts.getRawParameterValue ("outputGain");
     bypassParam = apvts.getRawParameterValue ("bypass");
@@ -41,6 +42,10 @@ RadioReadyProcessor::createParameterLayout()
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID ("air", 1), "Air", percentRange(), 30.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("pocket", 1), "Pocket", percentRange(), 30.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -84,6 +89,18 @@ void RadioReadyProcessor::updateAirFilters (float air01)
     *airShelfFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (
         currentSampleRate, 10000.0, 0.7,
         juce::Decibels::decibelsToGain (6.0f * air01));
+}
+
+void RadioReadyProcessor::updatePocketFilters (float crowdDb, float liftDb)
+{
+    // Crowd dip: the low-mid body of the beat (around 350 Hz) makes room.
+    *pocketCrowdFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
+        currentSampleRate, 350.0, 0.8, juce::Decibels::decibelsToGain (crowdDb));
+
+    // Vocal lift: a gentle presence push (around 3 kHz) so the vocal
+    // sits forward in the space the dip opened up.
+    *pocketLiftFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
+        currentSampleRate, 3000.0, 0.9, juce::Decibels::decibelsToGain (liftDb));
 }
 
 //==============================================================================
@@ -154,6 +171,7 @@ void RadioReadyProcessor::runAnalysis (const juce::AudioBuffer<float>& buffer,
 
         const double bandBlock = meanSquareOf (analysisBuffer);
         bandMeanSquare[b] += slowAlpha * (bandBlock - bandMeanSquare[b]);
+        blockBandMeanSquare[b] = bandBlock;
     }
 
     //--------------------------------------------------------------------------
@@ -215,6 +233,36 @@ void RadioReadyProcessor::runAnalysis (const juce::AudioBuffer<float>& buffer,
     airCorrection += (float) corrAlpha * (targetAir - airCorrection);
     loudCorrection += (float) corrAlpha * (targetLoud - loudCorrection);
 
+    //--------------------------------------------------------------------------
+    // Pocket (vocal groove) envelope. The vocal lives mostly in the mids /
+    // presence bands, so this block's vocal-band energy is compared with
+    // the full-band energy: when the vocal is genuinely present the ratio
+    // is high and the activity target rises. Attack is fast so the duck
+    // catches phrases; release is timed to the host tempo (one eighth
+    // note) so the movement breathes with the beat instead of wandering.
+    // This runs whether or not Listen is on - Pocket is its own control.
+    {
+        const double vocalBlockMs = 0.65 * blockBandMeanSquare[(int) Band::presence]
+                                  + 0.35 * blockBandMeanSquare[(int) Band::mids];
+
+        float activityTarget = 0.0f;
+        if (overallDbFast > -50.0f && overallBlock > 1.0e-10 && vocalBlockMs > 1.0e-12)
+        {
+            const double ratioDb = 10.0 * std::log10 (vocalBlockMs / overallBlock);
+            activityTarget = juce::jlimit (0.0f, 1.0f, (float) ((ratioDb + 18.0) / 8.0));
+        }
+
+        const double eighthSeconds = (currentBpm >= 40.0f && currentBpm <= 240.0f)
+                                         ? juce::jlimit (0.06, 0.45, 30.0 / (double) currentBpm)
+                                         : 0.18;
+        const double tau = activityTarget > pocketActivity ? 0.008 : eighthSeconds;
+        const double actAlpha = 1.0 - std::exp (-blockSeconds / tau);
+        pocketActivity += (float) actAlpha * (activityTarget - pocketActivity);
+
+        pocketActivityLevel.store (pocketActivity, std::memory_order_relaxed);
+        hostBpm.store (currentBpm, std::memory_order_relaxed);
+    }
+
     // Publish readouts for the editor.
     detectedLoudnessDb.store (overallDbFast, std::memory_order_relaxed);
     mudRelativeDb.store (mudRel, std::memory_order_relaxed);
@@ -239,13 +287,19 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     mudFilter.prepare (spec);
     presenceFilter.prepare (spec);
     airShelfFilter.prepare (spec);
+    pocketCrowdFilter.prepare (spec);
+    pocketLiftFilter.prepare (spec);
     glueCompressor.prepare (spec);
 
     highPassFilter.reset();
     mudFilter.reset();
     presenceFilter.reset();
     airShelfFilter.reset();
+    pocketCrowdFilter.reset();
+    pocketLiftFilter.reset();
     glueCompressor.reset();
+
+    updatePocketFilters (0.0f, 0.0f); // transparent until Pocket asks for more
 
     // Listen analysis filter bank.
     *analysisFilters[(int) Band::sub].state =
@@ -270,6 +324,12 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     for (auto& ms : bandMeanSquare)
         ms = 0.0;
+    for (auto& ms : blockBandMeanSquare)
+        ms = 0.0;
+    pocketActivity = 0.0f;
+    currentBpm = 0.0f;
+    lastPocketCrowdDb = 999.0f;
+    lastPocketLiftDb = 999.0f;
     overallMeanSquare = 0.0;
     momentaryMeanSquare = 0.0;
     peakEnvelope = 0.0f;
@@ -336,6 +396,8 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const auto punch01 = juce::jlimit (0.0f, 1.0f, punchParam->load (std::memory_order_relaxed) / 100.0f);
     const auto air01 = juce::jlimit (0.0f, 1.0f,
         (airParam->load (std::memory_order_relaxed) + airCorrection) / 100.0f);
+    const auto pocket01 = juce::jlimit (0.0f, 1.0f,
+        pocketParam->load (std::memory_order_relaxed) / 100.0f);
     const auto loud01 = juce::jlimit (0.0f, 1.0f,
         (loudParam->load (std::memory_order_relaxed) + loudCorrection) / 100.0f);
 

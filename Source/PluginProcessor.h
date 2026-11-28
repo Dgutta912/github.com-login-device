@@ -14,6 +14,10 @@
         -> Clean stage   (35 Hz high-pass + mud cut ~300 Hz, depth = Clean)
         -> Glue comp     (Punch = threshold/ratio blend, slow attack)
         -> Presence/Air  (4 kHz presence + 10 kHz shelf, amount = Air)
+        -> Pocket        (vocal groove: when the vocal shows up in the
+                          presence band, the competing low-mids dip and the
+                          vocal band lifts a touch, with a beat-timed
+                          release read from the host tempo; amount = Pocket)
         -> Saturation    (tanh soft clip, drive tied to Loud)
         -> Maximizer     (makeup gain = Loud, linked peak limiter,
                           -1.0 dBFS ceiling, enforced again at the very end)
@@ -65,6 +69,11 @@ public:
     float getOutputLevel (int channel) const noexcept;
     float getGainReductionDb() const noexcept { return gainReductionDb.load (std::memory_order_relaxed); }
 
+    // Pocket readout for the editor: 0..1, how hard the vocal-groove
+    // ducking is working right now, plus the host tempo it is timed to.
+    float getPocketActivity() const noexcept { return pocketActivityLevel.load (std::memory_order_relaxed); }
+    float getHostBpm() const noexcept { return hostBpm.load (std::memory_order_relaxed); }
+
     // Listen (Auto) mode readouts for the editor. Band figures are dB
     // relative to the overall signal level; loudness is dBFS RMS, smoothed.
     bool isListening() const noexcept { return listenState.load (std::memory_order_relaxed); }
@@ -88,6 +97,7 @@ private:
 
     void updateCleanFilters (float clean01);
     void updateAirFilters (float air01);
+    void updatePocketFilters (float crowdDb, float liftDb);
 
     // Listen mode: run the analysis filters over a copy of the (trimmed)
     // input, update the smoothed band/loudness estimates and, when Listen
@@ -100,6 +110,7 @@ private:
     std::atomic<float>* cleanParam = nullptr;
     std::atomic<float>* punchParam = nullptr;
     std::atomic<float>* airParam = nullptr;
+    std::atomic<float>* pocketParam = nullptr;
     std::atomic<float>* loudParam = nullptr;
     std::atomic<float>* outputGainParam = nullptr;
     std::atomic<float>* bypassParam = nullptr;
@@ -110,6 +121,8 @@ private:
     FilterChain mudFilter;         // ~300 Hz peaking cut, depth from Clean
     FilterChain presenceFilter;    // ~4 kHz peaking boost, from Air
     FilterChain airShelfFilter;    // ~10 kHz high shelf, from Air
+    FilterChain pocketCrowdFilter; // ~350 Hz dynamic dip, from Pocket
+    FilterChain pocketLiftFilter;  // ~3 kHz dynamic lift, from Pocket
     juce::dsp::Compressor<float> glueCompressor;
 
     // Per-sample maximizer state (stereo-linked)
@@ -125,6 +138,18 @@ private:
     // Cached knob values so filter coefficients only update on change
     float lastClean = -1.0f;
     float lastAir = -1.0f;
+    float lastPocketCrowdDb = 999.0f;
+    float lastPocketLiftDb = 999.0f;
+
+    //==========================================================================
+    // Pocket (vocal groove): a fast vocal-presence envelope derived from
+    // the analysis filter bank's per-block band energies. When the vocal
+    // band is active against the full mix, pocketActivity rises quickly
+    // and falls with a beat-timed release (host tempo when available).
+    float pocketActivity = 0.0f;                     // audio thread only
+    float currentBpm = 0.0f;                         // audio thread only
+    std::atomic<float> pocketActivityLevel { 0.0f }; // editor readout
+    std::atomic<float> hostBpm { 0.0f };             // editor readout
 
     // Meters
     std::atomic<float> inputLevel[2] { 0.0f, 0.0f };
@@ -143,6 +168,7 @@ private:
     FilterChain analysisFilters[numAnalysisBands]; // low/band/high-pass per band
     juce::AudioBuffer<float> analysisBuffer;       // scratch copy of the input
     double bandMeanSquare[numAnalysisBands] {};    // slow-smoothed energies
+    double blockBandMeanSquare[numAnalysisBands] {}; // current block only
     double overallMeanSquare = 0.0;                // slow-smoothed full-band energy
     double momentaryMeanSquare = 0.0;              // faster loudness estimate
     float peakEnvelope = 0.0f;                     // for crest estimation
