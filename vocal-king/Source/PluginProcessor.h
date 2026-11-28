@@ -66,6 +66,24 @@ public:
     // Readouts for the editor
     float getDetectedMidi() const { return detectedMidi.load(); }
 
+    // Learn readouts for the editor (same contract as Gutta Radio Ready's
+    // LEARN TRACK). Status: 0 = idle, 1 = learning, 2 = applied
+    // ("LEARN SET"), 3 = stopped too short / nothing heard. The applied
+    // values are the starting point Learn wrote into the real parameters.
+    int getLearnStatus() const { return learnStatus.load(); }
+    float getLearnElapsedSeconds() const { return learnElapsedSeconds.load(); }
+    float getLearnAppliedCleanup() const { return learnAppliedCleanup.load(); }
+    float getLearnAppliedTone() const { return learnAppliedTone.load(); }
+    float getLearnAppliedDyn() const { return learnAppliedDyn.load(); }
+    float getLearnAppliedSpace() const { return learnAppliedSpace.load(); }
+
+    // True (once) when a learn pass finalized itself because the host
+    // transport stopped; the editor uses it to switch the toggle back off.
+    bool consumeLearnAutoFinalized()
+    {
+        return learnAutoFinalized.exchange (false);
+    }
+
     // Peak level (linear) of the processed output since the last call.
     // Metering tap only - reads the final samples, never alters them.
     float fetchOutputPeak() { return outPeak.exchange (0.0f); }
@@ -90,6 +108,7 @@ private:
     std::atomic<float>* spaceParam = nullptr;
     std::atomic<float>* autoParam = nullptr;
     std::atomic<float>* outputParam = nullptr;
+    std::atomic<float>* learnParam = nullptr;
 
     double currentSampleRate = 44100.0;
 
@@ -131,6 +150,28 @@ private:
     float detectPitch (const float* mono, int numSamples);
     float quantizeToScale (float midiNote, int root, int scaleType);
     void updateAuto (float rms, float highRatio, float crestDb, double blockSeconds);
+
+    // Learn (crown standard): while armed it integrates the same per-block
+    // analysis AUTO MIX uses; when the pass ends it writes a starting
+    // point into the real CLEANUP / TONE / DYNAMICS / SPACE parameters.
+    void updateLearn (float rms, float highRatio, float crestDb, double blockSeconds);
+    void finalizeLearn (bool applyResults);
+    void resetLearnAccumulators();
+
+    // Learn state (audio thread, except the published readouts)
+    bool learnArmed = false;
+    bool learnPrevParam = false;
+    bool learnWasPlaying = true;
+    double learnSignalSeconds = 0.0;
+    double learnRmsSum = 0.0, learnHighSum = 0.0, learnCrestSum = 0.0;
+    int learnBlocks = 0;
+    float learnFloorRms = 0.0f;   // quietest present block (room tone), 0 = none heard
+
+    std::atomic<int> learnStatus { 0 };
+    std::atomic<float> learnElapsedSeconds { 0.0f };
+    std::atomic<bool> learnAutoFinalized { false };
+    std::atomic<float> learnAppliedCleanup { 0.0f }, learnAppliedTone { 0.0f },
+                       learnAppliedDyn { 0.0f }, learnAppliedSpace { 0.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalReadyProcessor)
 };

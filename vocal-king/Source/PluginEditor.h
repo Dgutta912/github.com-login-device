@@ -69,6 +69,12 @@ private:
     juce::ToggleButton autoButton { "AUTO MIX" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoAttachment;
 
+    // Learn (crown standard): crown toggle beside AUTO MIX + status line.
+    juce::ToggleButton learnButton { "LEARN" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> learnAttachment;
+    juce::Label learnLabel;
+    juce::String lastLearnText;
+
     juce::Label readout;
 
     ToneEqDisplay eqDisplay;

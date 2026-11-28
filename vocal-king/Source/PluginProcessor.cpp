@@ -63,6 +63,7 @@ VocalReadyProcessor::VocalReadyProcessor()
     spaceParam   = apvts.getRawParameterValue ("space");
     autoParam    = apvts.getRawParameterValue ("auto");
     outputParam  = apvts.getRawParameterValue ("output");
+    learnParam   = apvts.getRawParameterValue ("learn");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout VocalReadyProcessor::createParameterLayout()
@@ -82,6 +83,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalReadyProcessor::createP
     params.push_back (std::make_unique<AudioParameterFloat> ("space", "Space", 0.0f, 100.0f, 25.0f));
     params.push_back (std::make_unique<AudioParameterBool> ("auto", "Auto Mix", true));
     params.push_back (std::make_unique<AudioParameterFloat> ("output", "Output", -24.0f, 12.0f, 0.0f));
+    // Learn (crown standard): press it, sing a few seconds, stop - it
+    // dials in a starting point for Cleanup / Tone / Dynamics / Space.
+    params.push_back (std::make_unique<AudioParameterBool> ("learn", "Learn", false));
 
     return { params.begin(), params.end() };
 }
@@ -119,6 +123,16 @@ void VocalReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     scratchA.setSize (2, samplesPerBlock);
     scratchB.setSize (2, samplesPerBlock);
+
+    // Learn: any pass in progress is dropped; a landed result lives in
+    // the parameter values themselves, so nothing else needs restoring.
+    resetLearnAccumulators();
+    learnArmed = false;
+    learnPrevParam = learnParam->load() > 0.5f;
+    learnWasPlaying = true;
+    if (learnStatus.load() == 1)
+        learnStatus.store (0);
+
     detectPos = 0;
     smoothedMidi = -1.0f;
     currentRatio = 1.0f;
@@ -231,6 +245,139 @@ void VocalReadyProcessor::updateAuto (float rms, float highRatio, float crestDb,
 }
 
 //==============================================================================
+// Learn (crown standard), modelled on Gutta Radio Ready's LEARN TRACK.
+//
+// While armed, the same per-block analysis AUTO MIX runs on (RMS level,
+// high-band ratio, crest) is integrated over the whole pass, plus the
+// quietest present block as a room-tone estimate. When the pass ends
+// (crown pressed again, or the host transport stops after at least ~3 s
+// of actual vocal) the averages become a starting point written into the
+// real parameters, using the same thresholds AUTO MIX uses:
+//
+//     dull vocal (little top)     -> more Tone
+//     harsh / sibilant vocal      -> less Tone
+//     wide-open dynamics (crest)  -> more Dynamics
+//     already-squashed vocal      -> less Dynamics
+//     noisy room (floor is hot)   -> more Cleanup (gate + de-ess depth)
+//
+// The result is just the knobs themselves, so it saves with the session;
+// AUTO MIX keeps riding on top of it exactly as before.
+void VocalReadyProcessor::resetLearnAccumulators()
+{
+    learnSignalSeconds = 0.0;
+    learnRmsSum = 0.0;
+    learnHighSum = 0.0;
+    learnCrestSum = 0.0;
+    learnBlocks = 0;
+    learnFloorRms = 0.0f;
+    learnElapsedSeconds.store (0.0f);
+}
+
+void VocalReadyProcessor::updateLearn (float rms, float highRatio, float crestDb,
+                                       double blockSeconds)
+{
+    const bool armedParam = learnParam->load() > 0.5f;
+
+    // Transport state. Defaults to "playing" when the host offers no
+    // playhead (e.g. the standalone app), so Learn never self-stops there.
+    bool playing = true;
+    if (auto* ph = getPlayHead())
+        if (auto position = ph->getPosition())
+            playing = position->getIsPlaying();
+
+    // Rising edge of the toggle: start a fresh pass.
+    if (armedParam && ! learnPrevParam)
+    {
+        resetLearnAccumulators();
+        learnArmed = true;
+        learnAutoFinalized.store (false);
+        learnStatus.store (1);
+    }
+
+    if (learnArmed)
+    {
+        if (! armedParam)
+        {
+            // Crown pressed again: finish, or discard a too-short pass.
+            finalizeLearn (learnSignalSeconds >= 3.0);
+            learnArmed = false;
+        }
+        else if (learnWasPlaying && ! playing && learnSignalSeconds >= 3.0)
+        {
+            // Transport stopped after a real pass: finish on its own and
+            // let the editor switch the toggle back off.
+            finalizeLearn (true);
+            learnArmed = false;
+            learnAutoFinalized.store (true);
+        }
+        else if (rms > 0.0005f)   // actual vocal, not silence
+        {
+            learnSignalSeconds += blockSeconds;
+            learnRmsSum += rms;
+            learnHighSum += highRatio;
+            learnCrestSum += crestDb;
+            ++learnBlocks;
+
+            // Room tone: the quietest block that still has signal in it
+            // (between phrases) - digital silence does not count.
+            if (rms >= 0.0002f && rms <= 0.01f
+                && (learnFloorRms == 0.0f || rms < learnFloorRms))
+                learnFloorRms = rms;
+
+            learnElapsedSeconds.store ((float) learnSignalSeconds);
+        }
+    }
+
+    learnPrevParam = armedParam;
+    learnWasPlaying = playing;
+}
+
+void VocalReadyProcessor::finalizeLearn (bool applyResults)
+{
+    if (! applyResults || learnBlocks == 0)
+    {
+        // Too short, or nothing heard: keep the current knobs and just
+        // report that this pass did not land.
+        learnStatus.store (3);
+        return;
+    }
+
+    const float avgRms = (float) (learnRmsSum / (double) learnBlocks);
+    const float avgHigh = (float) (learnHighSum / (double) learnBlocks);
+    const float avgCrest = (float) (learnCrestSum / (double) learnBlocks);
+
+    // Same thresholds as updateAuto, landed as absolute starting points
+    // around the factory defaults (Tone 50 / Dynamics 45 / Space 25).
+    const float tone = avgHigh < 0.05f ? 72.0f : (avgHigh > 0.22f ? 38.0f : 54.0f);
+    const float dyn = avgCrest > 14.0f ? 67.0f : (avgCrest < 7.0f ? 37.0f : 49.0f);
+    const float space = avgRms < 0.015f ? 19.0f : 30.0f;
+
+    float cleanup = 45.0f;
+    if (learnFloorRms > 0.0f)
+    {
+        const float floorDb = 20.0f * std::log10 (learnFloorRms);
+        cleanup = juce::jlimit (25.0f, 75.0f, juce::jmap (floorDb, -60.0f, -42.0f, 30.0f, 70.0f));
+    }
+
+    auto setParam = [this] (const char* id, float value)
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    };
+
+    setParam ("cleanup", cleanup);
+    setParam ("tone", tone);
+    setParam ("dynamics", dyn);
+    setParam ("space", space);
+
+    learnAppliedCleanup.store (cleanup);
+    learnAppliedTone.store (tone);
+    learnAppliedDyn.store (dyn);
+    learnAppliedSpace.store (space);
+    learnStatus.store (2);
+}
+
+//==============================================================================
 void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -305,6 +452,7 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         float hfRms = (float) std::sqrt (hfSq / juce::jmax (1, numSamples * numCh));
         float highRatio = hfRms / juce::jmax (rms, 1.0e-5f);
         if (autoOn) updateAuto (rms, highRatio, crestDb, blockSeconds);
+        updateLearn (rms, highRatio, crestDb, blockSeconds);
     }
 
     // --- CLEANUP: high-pass

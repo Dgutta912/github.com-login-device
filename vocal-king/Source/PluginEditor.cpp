@@ -31,8 +31,8 @@ static EditorLayout computeLayout (juce::Rectangle<int> bounds)
     l.eqPanel      = { 14, 84, 640, 236 };
     l.meterPanel   = { 666, 84, w - 666 - 14, 236 };
     l.knobPanel    = { 14, 328, w - 28, 150 };
-    l.controlPanel = { 14, 486, w - 28, 44 };
-    l.readoutPanel = { 14, 538, w - 28, 28 };
+    l.controlPanel = { 14, 486, w - 28, 92 };
+    l.readoutPanel = { 14, 586, w - 28, 28 };
     return l;
 }
 
@@ -42,11 +42,170 @@ static juce::String signedDb (float db)
 }
 
 //==============================================================================
+// The DGUTTA crown LEARN button - Gutta's locked crown standard, the same
+// drawing in all three plugins. An ornate three-point crown with ball
+// finials, three jewels (ruby centre, sapphire, emerald) and LEARN on its
+// band, drawn as vector paths so it stays sharp at any size. GOLD while
+// idle or learning (with a pulsing red halo while it listens); the moment
+// a learn pass has been applied it turns RED AND BLACK. The LookAndFeel
+// routes any toggle button with component ID "crownLearn" here.
+namespace crownlearn
+{
+    inline void drawCrownButton (juce::Graphics& g, juce::ToggleButton& button,
+                                 bool learnFinished, bool highlighted,
+                                 juce::Colour panelLight, juce::Colour panelEdge,
+                                 juce::Colour brandRed, juce::Colour darkRed,
+                                 juce::Colour textMain, juce::Colour textDim)
+    {
+        auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
+        const bool learning = button.getToggleState() && ! learnFinished;
+
+        // Pill background: black once finished, deep red while learning,
+        // plain panel while idle.
+        if (learnFinished)
+        {
+            g.setColour (juce::Colour (0xff0b0b0d));
+            g.fillRoundedRectangle (bounds, 9.0f);
+            g.setColour (brandRed);
+        }
+        else if (learning)
+        {
+            g.setGradientFill (juce::ColourGradient (darkRed, bounds.getX(), bounds.getY(),
+                                                     juce::Colour (0xff2a0508), bounds.getX(),
+                                                     bounds.getBottom(), false));
+            g.fillRoundedRectangle (bounds, 9.0f);
+            g.setColour (brandRed);
+        }
+        else
+        {
+            g.setColour (panelLight);
+            g.fillRoundedRectangle (bounds, 9.0f);
+            g.setColour (highlighted ? darkRed : panelEdge);
+        }
+        g.drawRoundedRectangle (bounds, 9.0f, 1.3f);
+
+        // Crown geometry: the drawing lives in a 100 x 66 unit space and
+        // is scaled to fit the button height, anchored to the left so a
+        // wide button can carry its text beside the crown.
+        const float availH = bounds.getHeight() - 8.0f;
+        const float s = juce::jmax (0.05f, availH / 66.0f);
+        const float crownW = 100.0f * s, crownH = 66.0f * s;
+        const float x0 = bounds.getX() + 7.0f;
+        const float y0 = bounds.getCentreY() - crownH * 0.5f;
+        const auto tr = juce::AffineTransform::scale (s, s)
+                            .followedBy (juce::AffineTransform::translation (x0, y0));
+
+        // Silhouette: three points, ball finials on the tips.
+        juce::Path body;
+        body.startNewSubPath (4.0f, 46.0f);
+        body.lineTo (10.0f, 14.0f);
+        body.lineTo (30.0f, 30.0f);
+        body.lineTo (50.0f, 8.0f);
+        body.lineTo (70.0f, 30.0f);
+        body.lineTo (90.0f, 14.0f);
+        body.lineTo (96.0f, 46.0f);
+        body.closeSubPath();
+        body.addEllipse (5.8f, 6.6f, 8.4f, 8.4f);
+        body.addEllipse (45.2f, 0.2f, 9.6f, 9.6f);
+        body.addEllipse (85.8f, 6.6f, 8.4f, 8.4f);
+
+        // Pulsing red halo while it is listening / learning.
+        if (learning)
+        {
+            const double t = juce::Time::getMillisecondCounterHiRes();
+            const float pulse = 0.30f + 0.20f * (float) std::sin (t * 0.006);
+            auto glow = body;
+            glow.applyTransform (juce::AffineTransform::translation (-50.0f, -33.0f)
+                                     .followedBy (juce::AffineTransform::scale (1.07f, 1.07f))
+                                     .followedBy (juce::AffineTransform::translation (50.0f, 33.0f))
+                                     .followedBy (tr));
+            g.setColour (brandRed.withAlpha (pulse));
+            g.fillPath (glow);
+        }
+
+        // Body fill: gold gradient - black once the learn has landed.
+        juce::ColourGradient grad (learnFinished ? juce::Colour (0xff2b2b31)
+                                                 : juce::Colour (0xffffe9a8),
+                                   x0, y0,
+                                   learnFinished ? juce::Colour (0xff070708)
+                                                 : juce::Colour (0xffc8891a),
+                                   x0, y0 + crownH, false);
+        if (! learnFinished)
+            grad.addColour (0.55, juce::Colour (0xfff2c14e));
+        g.setGradientFill (grad);
+        auto bodyDraw = body;
+        bodyDraw.applyTransform (tr);
+        g.fillPath (bodyDraw);
+        g.setColour (learnFinished ? brandRed : juce::Colour (0xff8a5f0e));
+        g.strokePath (bodyDraw, juce::PathStrokeType (1.4f));
+
+        // Jewels: ruby centre, sapphire left, emerald right - red family
+        // once finished.
+        auto drawJewel = [&] (float ux, float uy, float uw, float uh, juce::Colour c)
+        {
+            juce::Path j;
+            j.addEllipse (ux, uy, uw, uh);
+            j.applyTransform (tr);
+            g.setColour (c);
+            g.fillPath (j);
+            g.setColour (juce::Colours::white.withAlpha (0.75f));
+            g.fillEllipse (x0 + (ux + uw * 0.30f) * s, y0 + (uy + uh * 0.24f) * s,
+                           uw * s * 0.22f, uh * s * 0.22f);
+        };
+        drawJewel (43.5f, 29.0f, 13.0f, 15.0f, juce::Colour (0xffd21f2c));
+        drawJewel (22.8f, 35.0f, 8.4f, 9.6f,
+                   learnFinished ? darkRed : juce::Colour (0xff2f6fd0));
+        drawJewel (68.8f, 35.0f, 8.4f, 9.6f,
+                   learnFinished ? darkRed : juce::Colour (0xff2fae5f));
+
+        // The band, with LEARN written on it.
+        juce::Path band;
+        band.addRoundedRectangle (2.0f, 46.0f, 96.0f, 20.0f, 3.0f);
+        auto bandDraw = band;
+        bandDraw.applyTransform (tr);
+        if (learnFinished)
+            g.setGradientFill (juce::ColourGradient (brandRed, x0, y0 + 46.0f * s,
+                                                     darkRed, x0, y0 + 66.0f * s, false));
+        else
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xffc8891a), x0, y0 + 46.0f * s,
+                                                     juce::Colour (0xff9c6a10), x0, y0 + 66.0f * s, false));
+        g.fillPath (bandDraw);
+        g.setColour (learnFinished ? darkRed : juce::Colour (0xff8a5f0e));
+        g.strokePath (bandDraw, juce::PathStrokeType (1.1f));
+
+        const auto bandRect = juce::Rectangle<float> (x0 + 2.0f * s, y0 + 46.0f * s,
+                                                      96.0f * s, 20.0f * s);
+        g.setColour (learnFinished ? juce::Colour (0xff0a0a0c) : juce::Colour (0xff2a1a02));
+        g.setFont (juce::Font (juce::FontOptions (bandRect.getHeight() * 0.58f, juce::Font::bold)));
+        g.drawText ("LEARN", bandRect, juce::Justification::centred);
+
+        // On a wide button, the button's own text rides beside the crown
+        // at full size so the control always reads clearly.
+        const float textX = x0 + crownW + 10.0f;
+        if (bounds.getRight() - textX > 56.0f)
+        {
+            g.setColour (learnFinished ? brandRed : (learning ? textMain : textDim));
+            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+            g.drawText (button.getButtonText(),
+                        juce::Rectangle<float> (textX, bounds.getY(),
+                                                bounds.getRight() - textX - 4.0f, bounds.getHeight()),
+                        juce::Justification::centredLeft);
+        }
+    }
+}
+
+//==============================================================================
 // Classy pro look: machined black knobs, red value arcs, gold pointer
 // (the one small gold accent carried over from the original design).
 class KingLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
+    // Crown LEARN button state (Gutta's crown standard): the editor's
+    // timer keeps this in step with the processor's learn status - true
+    // once a learn pass has been applied, which is when the gold crown
+    // turns red and black.
+    bool learnFinished = false;
+
     KingLookAndFeel()
     {
         setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff141417));
@@ -147,8 +306,18 @@ public:
     }
 
     void drawToggleButton (juce::Graphics& g, juce::ToggleButton& b,
-                           bool, bool) override
+                           bool highlighted, bool) override
     {
+        // The crown LEARN button (Gutta's crown standard) draws itself here.
+        if (b.getComponentID() == "crownLearn")
+        {
+            crownlearn::drawCrownButton (g, b, learnFinished, highlighted,
+                                         juce::Colour (0xff17171a), juce::Colour (0xff3a3a42),
+                                         brand::red, brand::deepRed,
+                                         juce::Colours::white, brand::dimText);
+            return;
+        }
+
         auto bounds = b.getLocalBounds().toFloat().reduced (2.0f);
         const bool on = b.getToggleState();
 
@@ -389,7 +558,7 @@ VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     setLookAndFeel (&kingLookAndFeel);
-    setSize (880, 580);
+    setSize (880, 628);
 
     setupKnob (cleanupKnob, "cleanup", "CLEANUP");
     setupKnob (tuneKnob, "tune", "TUNE");
@@ -426,6 +595,18 @@ VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
     autoButton.setColour (juce::ToggleButton::textColourId, juce::Colours::white);
     addAndMakeVisible (autoButton);
     autoAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (params, "auto", autoButton);
+
+    // Learn: the crown toggle (crown standard), on the control panel's
+    // second row under AUTO MIX, with its own status line.
+    learnButton.setComponentID ("crownLearn");
+    addAndMakeVisible (learnButton);
+    learnAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (params, "learn", learnButton);
+
+    learnLabel.setText ("LEARN: PRESS IT, SING A FEW SECONDS, THEN STOP - IT DIALS IN YOUR STARTING POINT.",
+                        juce::dontSendNotification);
+    learnLabel.setFont (juce::Font (11.0f, juce::Font::bold));
+    learnLabel.setColour (juce::Label::textColourId, brand::dimText);
+    addAndMakeVisible (learnLabel);
 
     readout.setColour (juce::Label::textColourId, juce::Colour (0xff9be29b));
     readout.setJustificationType (juce::Justification::centred);
@@ -527,11 +708,11 @@ void VocalReadyEditor::paint (juce::Graphics& g)
         g.fillRect (l.knobPanel.getX() + cellW * i, l.knobPanel.getY() + 12, 1,
                     l.knobPanel.getHeight() - 24);
 
-    // Control panel centre note
+    // Control panel centre note (first row only - Learn lives on row two)
     g.setColour (brand::dimText);
     g.setFont (juce::Font (10.5f));
     g.drawText ("SOFT CEILING -1 dB  -  RIDE THE TARGET ZONE",
-                l.controlPanel.getX() + 396, l.controlPanel.getY(), 280, l.controlPanel.getHeight(),
+                l.controlPanel.getX() + 396, l.controlPanel.getY(), 280, 44,
                 juce::Justification::centred);
 }
 
@@ -572,6 +753,10 @@ void VocalReadyEditor::resized()
     scaleLabel.setBounds (row.getX() + 174, cy, 56, ch);
     scaleBox.setBounds (row.getX() + 232, cy, 136, ch);
     autoButton.setBounds (row.getRight() - 186, cy - 2, 176, 30);
+
+    // Control row two: LEARN crown + status line
+    learnButton.setBounds (row.getX() + 10, row.getY() + 50, 176, 36);
+    learnLabel.setBounds (row.getX() + 198, row.getY() + 50, row.getWidth() - 208, 36);
 
     readout.setBounds (l.readoutPanel.reduced (8, 2));
 }
@@ -628,4 +813,59 @@ void VocalReadyEditor::timerCallback()
         text += "   |   AUTO MIX: on";
 
     readout.setText (text, juce::dontSendNotification);
+
+    // --- Learn (crown standard)
+    // If a pass finalized itself when the transport stopped, switch the
+    // toggle back off so the crown tells the truth.
+    if (proc.consumeLearnAutoFinalized())
+    {
+        if (auto* learnParam = params.getParameter ("learn"))
+            learnParam->setValueNotifyingHost (0.0f);
+    }
+
+    const int learnStatus = proc.getLearnStatus();
+    juce::String learnText;
+    juce::Colour learnColour = brand::dimText;
+
+    if (learnStatus == 1)
+    {
+        const int elapsed = (int) proc.getLearnElapsedSeconds();
+        learnText = "LEARN: SING YOUR PART...  "
+                  + juce::String (elapsed / 60) + ":"
+                  + juce::String (elapsed % 60).paddedLeft ('0', 2);
+        learnColour = brand::red;
+    }
+    else if (learnStatus == 2)
+    {
+        learnText = "LEARN SET " + juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x93"))
+                  + "  -  CLEANUP " + juce::String (juce::roundToInt (proc.getLearnAppliedCleanup()))
+                  + " / TONE " + juce::String (juce::roundToInt (proc.getLearnAppliedTone()))
+                  + " / DYN " + juce::String (juce::roundToInt (proc.getLearnAppliedDyn()))
+                  + " / SPACE " + juce::String (juce::roundToInt (proc.getLearnAppliedSpace()))
+                  + "  -  NOW TUNE BY EAR";
+        learnColour = juce::Colours::white;
+    }
+    else if (learnStatus == 3)
+    {
+        learnText = "LEARN: TOO SHORT - SING AT LEAST 3 SECONDS, THEN STOP";
+        learnColour = juce::Colours::white;
+    }
+    else
+    {
+        learnText = "LEARN: PRESS IT, SING A FEW SECONDS, THEN STOP - IT DIALS IN YOUR STARTING POINT.";
+    }
+
+    if (learnText != lastLearnText)
+    {
+        lastLearnText = learnText;
+        learnLabel.setText (learnText, juce::dontSendNotification);
+        learnLabel.setColour (juce::Label::textColourId, learnColour);
+    }
+
+    // Crown standard: gold while idle / learning, red and black once a
+    // learn pass has been applied (status 2). Repaint while learning so
+    // the crown's halo pulses.
+    kingLookAndFeel.learnFinished = (learnStatus == 2);
+    if (learnStatus == 1)
+        learnButton.repaint();
 }
