@@ -4,6 +4,39 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
+// Live display of the TONE EQ magnitude response - the exact three filters
+// the processor runs (low shelf 220 Hz, presence peak 4.2 kHz, air shelf
+// 11 kHz), drawn on a log-frequency grid (20 Hz - 20 kHz) with a dB scale.
+// Red on black: the DGUTTA912 colours.
+class ToneEqDisplay : public juce::Component
+{
+public:
+    void setTone (float newTone01, double sampleRate, bool autoActive, float autoOffsetPoints);
+    void paint (juce::Graphics& g) override;
+
+private:
+    float tone01 = 0.5f;
+    double sr = 48000.0;
+    bool autoOn = false;
+    float autoPoints = 0.0f;
+};
+
+//==============================================================================
+// Peak meter for the processed output, with the target zone marked:
+// aim for -3..-1 dB - the plugin's soft ceiling sits at about -1 dBFS.
+class PeakMeter : public juce::Component
+{
+public:
+    void update (float peakDb);
+    void paint (juce::Graphics& g) override;
+
+private:
+    float displayDb = -60.0f;
+    float holdDb = -60.0f;
+    int holdTicks = 0;
+};
+
+//==============================================================================
 class VocalReadyEditor : public juce::AudioProcessorEditor,
                          private juce::Timer
 {
@@ -37,6 +70,12 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoAttachment;
 
     juce::Label readout;
+
+    ToneEqDisplay eqDisplay;
+    PeakMeter peakMeter;
+
+    float lastEqTone = -1.0f;
+    bool lastEqAuto = false;
 
     void setupKnob (Knob& knob, const juce::String& paramId, const juce::String& text);
 

@@ -65,6 +65,10 @@ public:
 
     // Readouts for the editor
     float getDetectedMidi() const { return detectedMidi.load(); }
+
+    // Peak level (linear) of the processed output since the last call.
+    // Metering tap only - reads the final samples, never alters them.
+    float fetchOutputPeak() { return outPeak.exchange (0.0f); }
     float getTargetMidi() const { return targetMidi.load(); }
     bool getAutoActive() const { return autoActive.load(); }
     float getAutoTone() const { return autoTone.load(); }
@@ -117,6 +121,8 @@ private:
     int accCount = 0;
     juce::AudioBuffer<float> scratchA, scratchB;
     float effTone = 50.0f, effDyn = 45.0f, effSpace = 25.0f;
+
+    std::atomic<float> outPeak { 0.0f };
 
     std::atomic<float> detectedMidi { -1.0f }, targetMidi { -1.0f };
     std::atomic<bool> autoActive { false };

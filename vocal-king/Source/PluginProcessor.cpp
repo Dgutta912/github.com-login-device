@@ -461,6 +461,7 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     // --- OUTPUT + ceiling (-1 dB soft limit)
     {
         float outGain = juce::Decibels::decibelsToGain (outputParam->load() + dyn01 * 5.0f);
+        float blockPeak = 0.0f;
         for (int ch = 0; ch < numCh; ++ch)
         {
             auto* d = buffer.getWritePointer (ch);
@@ -474,7 +475,15 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
                     x = std::copysign (lim, x);
                 }
                 d[i] = x;
+                blockPeak = juce::jmax (blockPeak, std::abs (x));
             }
+        }
+
+        // Metering tap for the editor's peak meter (does not touch the audio).
+        float curPeak = outPeak.load (std::memory_order_relaxed);
+        while (blockPeak > curPeak
+               && ! outPeak.compare_exchange_weak (curPeak, blockPeak, std::memory_order_relaxed))
+        {
         }
     }
 }

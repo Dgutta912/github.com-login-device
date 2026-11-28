@@ -1,48 +1,395 @@
 #include "PluginEditor.h"
+#include <cmath>
 
 //==============================================================================
-// Brand look: black body, red rotary arcs, gold pointers (king colors).
+// Brand palette: RED and BLACK dominate (DGUTTA912 identity). Gold survives
+// only as the tiny accent it already was - knob pointers and knob labels.
+namespace brand
+{
+    const juce::Colour black     (0xff08080a);
+    const juce::Colour panelFill (0xff121216);
+    const juce::Colour panelEdge (0xff2a2a30);
+    const juce::Colour red       (0xffd21f2c);
+    const juce::Colour deepRed   (0xff6e0d13);
+    const juce::Colour gold      (0xfff2c14e);
+    const juce::Colour dimText   (0xff8a8a93);
+    const juce::Colour gridLine  (0xff1e1e24);
+}
+
+//==============================================================================
+// Layout shared by paint() and resized() so the drawn panels always match
+// the component placement.
+struct EditorLayout
+{
+    juce::Rectangle<int> eqPanel, meterPanel, knobPanel, controlPanel, readoutPanel;
+};
+
+static EditorLayout computeLayout (juce::Rectangle<int> bounds)
+{
+    EditorLayout l;
+    const int w = bounds.getWidth();
+    l.eqPanel      = { 14, 84, 640, 236 };
+    l.meterPanel   = { 666, 84, w - 666 - 14, 236 };
+    l.knobPanel    = { 14, 328, w - 28, 150 };
+    l.controlPanel = { 14, 486, w - 28, 44 };
+    l.readoutPanel = { 14, 538, w - 28, 28 };
+    return l;
+}
+
+static juce::String signedDb (float db)
+{
+    return (db >= 0.0f ? "+" : "") + juce::String (db, 1);
+}
+
+//==============================================================================
+// Classy pro look: machined black knobs, red value arcs, gold pointer
+// (the one small gold accent carried over from the original design).
 class KingLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
+    KingLookAndFeel()
+    {
+        setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff141417));
+        setColour (juce::PopupMenu::textColourId, juce::Colours::white);
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, brand::red);
+        setColour (juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
+    }
+
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                            float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
                            juce::Slider&) override
     {
-        auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (4.0f);
+        auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (5.0f);
         auto radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
         auto centre = bounds.getCentre();
         auto angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
 
-        // body
-        g.setColour (juce::Colour (0xff1a1a1e));
+        // tick marks around the bezel (lit red up to the value)
+        for (int i = 0; i <= 10; ++i)
+        {
+            float a = rotaryStartAngle + (rotaryEndAngle - rotaryStartAngle) * ((float) i / 10.0f);
+            auto dir = juce::Point<float> (std::sin (a), -std::cos (a));
+            auto p1 = centre + dir * (radius + 1.0f);
+            auto p2 = centre + dir * (radius + 5.0f);
+            g.setColour ((float) i / 10.0f <= sliderPos ? brand::red : juce::Colour (0xff3c3c44));
+            g.drawLine (p1.x, p1.y, p2.x, p2.y, 1.5f);
+        }
+
+        // bezel
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff26262c), centre.x, centre.y - radius,
+                                                 juce::Colour (0xff101013), centre.x, centre.y + radius, false));
         g.fillEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f);
-        g.setColour (juce::Colour (0xff3a3a42));
-        g.drawEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f, 1.5f);
+        g.setColour (juce::Colour (0xff3f3f47));
+        g.drawEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f, 1.0f);
 
-        // value arc (red)
-        juce::Path arc;
-        arc.addCentredArc (centre.x, centre.y, radius - 3.0f, radius - 3.0f, 0.0f,
-                           rotaryStartAngle, angle, true);
-        g.setColour (juce::Colour (0xffd21f2c));
-        g.strokePath (arc, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        // value arc: soft red glow under a solid red core
+        auto drawArc = [&] (float w, juce::Colour c)
+        {
+            juce::Path arc;
+            arc.addCentredArc (centre.x, centre.y, radius - 3.0f, radius - 3.0f, 0.0f,
+                               rotaryStartAngle, angle, true);
+            g.setColour (c);
+            g.strokePath (arc, juce::PathStrokeType (w, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        };
+        // track arc (full range, dark)
+        {
+            juce::Path track;
+            track.addCentredArc (centre.x, centre.y, radius - 3.0f, radius - 3.0f, 0.0f,
+                                 rotaryStartAngle, rotaryEndAngle, true);
+            g.setColour (juce::Colour (0xff2b2b31));
+            g.strokePath (track, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        if (sliderPos > 0.001f)
+        {
+            drawArc (6.0f, brand::red.withAlpha (0.18f));
+            drawArc (3.0f, brand::red);
+        }
 
-        // pointer (gold)
+        // knob face
+        auto faceR = radius * 0.70f;
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2e2e34), centre.x, centre.y - faceR,
+                                                 juce::Colour (0xff17171a), centre.x, centre.y + faceR, false));
+        g.fillEllipse (centre.x - faceR, centre.y - faceR, faceR * 2.0f, faceR * 2.0f);
+        g.setColour (juce::Colour (0xff45454e));
+        g.drawEllipse (centre.x - faceR, centre.y - faceR, faceR * 2.0f, faceR * 2.0f, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.05f));
+        g.fillEllipse (centre.x - faceR * 0.7f, centre.y - faceR * 0.95f, faceR * 1.4f, faceR * 0.7f);
+
+        // pointer (gold - the carried-over accent)
         juce::Path pointer;
-        pointer.addRectangle (-2.0f, -radius + 8.0f, 4.0f, radius * 0.42f);
-        g.setColour (juce::Colour (0xfff2c14e));
+        pointer.addRectangle (-1.75f, -radius * 0.62f, 3.5f, radius * 0.32f);
+        g.setColour (brand::gold);
         g.fillPath (pointer, juce::AffineTransform::rotation (angle).translated (centre.x, centre.y));
+
+        // centre cap
+        g.setColour (juce::Colour (0xff1c1c20));
+        g.fillEllipse (centre.x - radius * 0.10f, centre.y - radius * 0.10f, radius * 0.20f, radius * 0.20f);
+        g.setColour (brand::gold.withAlpha (0.55f));
+        g.drawEllipse (centre.x - radius * 0.10f, centre.y - radius * 0.10f, radius * 0.20f, radius * 0.20f, 1.0f);
+    }
+
+    void drawComboBox (juce::Graphics& g, int width, int height, bool,
+                       int buttonX, int buttonY, int buttonW, int buttonH,
+                       juce::ComboBox&) override
+    {
+        auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (1.0f);
+        g.setColour (juce::Colour (0xff141417));
+        g.fillRoundedRectangle (bounds, 5.0f);
+        g.setColour (brand::red.withAlpha (0.55f));
+        g.drawRoundedRectangle (bounds, 5.0f, 1.2f);
+
+        float cx = (float) buttonX + (float) buttonW * 0.5f;
+        float cy = (float) buttonY + (float) buttonH * 0.5f;
+        juce::Path p;
+        p.addTriangle (cx - 5.0f, cy - 2.5f, cx + 5.0f, cy - 2.5f, cx, cy + 3.5f);
+        g.setColour (brand::gold);
+        g.fillPath (p);
+    }
+
+    void drawToggleButton (juce::Graphics& g, juce::ToggleButton& b,
+                           bool, bool) override
+    {
+        auto bounds = b.getLocalBounds().toFloat().reduced (2.0f);
+        const bool on = b.getToggleState();
+
+        g.setColour (on ? brand::red : juce::Colour (0xff17171a));
+        g.fillRoundedRectangle (bounds, 6.0f);
+        g.setColour (on ? brand::gold : juce::Colour (0xff3a3a42));
+        g.drawRoundedRectangle (bounds, 6.0f, 1.5f);
+
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::Font (13.5f, juce::Font::bold));
+        g.drawText (on ? "AUTO MIX - ON" : "AUTO MIX - OFF", bounds, juce::Justification::centred);
     }
 };
 
 static KingLookAndFeel kingLookAndFeel;
 
 //==============================================================================
+void ToneEqDisplay::setTone (float newTone01, double sampleRate, bool autoActive, float autoOffsetPoints)
+{
+    tone01 = newTone01;
+    sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+    autoOn = autoActive;
+    autoPoints = autoOffsetPoints;
+}
+
+void ToneEqDisplay::paint (juce::Graphics& g)
+{
+    auto bounds = getLocalBounds().toFloat();
+
+    g.setColour (juce::Colour (0xff0b0b0d));
+    g.fillRoundedRectangle (bounds, 6.0f);
+    g.setColour (juce::Colour (0xff26262c));
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
+
+    // The exact gains the processor derives from the (effective) tone value.
+    const float lowDb  = (0.5f - tone01) * 8.0f;
+    const float presDb = (tone01 - 0.5f) * 10.0f;
+    const float airDb  = (tone01 - 0.5f) * 12.0f;
+
+    auto lowC  = juce::dsp::IIR::Coefficients<float>::makeLowShelf   (sr, 220.0f,   0.7f, juce::Decibels::decibelsToGain (lowDb));
+    auto presC = juce::dsp::IIR::Coefficients<float>::makePeakFilter (sr, 4200.0f,  0.9f, juce::Decibels::decibelsToGain (presDb));
+    auto airC  = juce::dsp::IIR::Coefficients<float>::makeHighShelf  (sr, 11000.0f, 0.7f, juce::Decibels::decibelsToGain (airDb));
+
+    auto magAt = [&] (double f) -> double
+    {
+        return (double) lowC->getMagnitudeForFrequency (f, sr)
+             * (double) presC->getMagnitudeForFrequency (f, sr)
+             * (double) airC->getMagnitudeForFrequency (f, sr);
+    };
+
+    // Graph geometry: +-12 dB, 20 Hz - 20 kHz log scale.
+    const float gx = 40.0f, gy = 10.0f;
+    const float gw = bounds.getWidth() - gx - 12.0f;
+    const float gh = bounds.getHeight() - gy - 48.0f;
+    const float dbRange = 12.0f;
+
+    auto xForFreq = [&] (double f) { return gx + gw * (float) (std::log10 (f / 20.0) / 3.0); };
+    auto yForDb   = [&] (float db) { return gy + gh * (dbRange - db) / (2.0f * dbRange); };
+
+    // Horizontal grid + dB labels
+    g.setFont (juce::Font (10.0f));
+    for (float db : { -12.0f, -6.0f, 0.0f, 6.0f, 12.0f })
+    {
+        float y = yForDb (db);
+        g.setColour (db == 0.0f ? juce::Colour (0xff4a4a52) : brand::gridLine);
+        g.fillRect (gx, y, gw, db == 0.0f ? 1.2f : 1.0f);
+        g.setColour (brand::dimText);
+        g.drawText (db > 0.0f ? "+" + juce::String ((int) db) : juce::String ((int) db),
+                    0, (int) y - 6, (int) gx - 5, 12, juce::Justification::right);
+    }
+
+    // Vertical grid + frequency labels
+    const double freqs[] = { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
+    const char* flabels[] = { "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k" };
+    for (int i = 0; i < 10; ++i)
+    {
+        float x = xForFreq (freqs[i]);
+        g.setColour (brand::gridLine);
+        g.fillRect (x, gy, 1.0f, gh);
+        g.setColour (brand::dimText);
+        g.drawText (flabels[i], (int) x - 15, (int) (gy + gh) + 4, 30, 12, juce::Justification::centred);
+    }
+
+    // The curve
+    juce::Path curve;
+    const int steps = juce::jmax (16, (int) gw / 2);
+    for (int i = 0; i <= steps; ++i)
+    {
+        double f = 20.0 * std::pow (1000.0, (double) i / (double) steps);
+        float db = juce::Decibels::gainToDecibels ((float) magAt (f));
+        db = juce::jlimit (-dbRange - 1.0f, dbRange + 1.0f, db);
+        float px = gx + gw * ((float) i / (float) steps);
+        float py = yForDb (db);
+        if (i == 0) curve.startNewSubPath (px, py); else curve.lineTo (px, py);
+    }
+
+    // Fill under the curve down to the 0 dB line (translucent red)
+    juce::Path fill = curve;
+    fill.lineTo (gx + gw, yForDb (0.0f));
+    fill.lineTo (gx, yForDb (0.0f));
+    fill.closeSubPath();
+    g.setColour (brand::red.withAlpha (0.15f));
+    g.fillPath (fill);
+
+    // Glow pass + core stroke
+    g.setColour (brand::red.withAlpha (0.16f));
+    g.strokePath (curve, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (brand::red);
+    g.strokePath (curve, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Band markers at the three filter frequencies
+    for (double f : { 220.0, 4200.0, 11000.0 })
+    {
+        float db = juce::jlimit (-dbRange, dbRange, juce::Decibels::gainToDecibels ((float) magAt (f)));
+        auto cx = xForFreq (f), cy = yForDb (db);
+        g.setColour (brand::red);
+        g.fillEllipse (cx - 4.5f, cy - 4.5f, 9.0f, 9.0f);
+        g.setColour (juce::Colours::white);
+        g.fillEllipse (cx - 1.8f, cy - 1.8f, 3.6f, 3.6f);
+    }
+
+    // Per-band gain readout strip
+    juce::String line = "LOW " + signedDb (lowDb) + " dB      PRESENCE " + signedDb (presDb)
+                      + " dB      AIR " + signedDb (airDb) + " dB";
+    if (autoOn)
+        line += "      AUTO " + signedDb (autoPoints);
+    g.setColour (juce::Colours::white);
+    g.setFont (juce::Font (12.0f, juce::Font::bold));
+    g.drawText (line, 0, (int) bounds.getHeight() - 24, (int) bounds.getWidth(), 18,
+                juce::Justification::centred);
+}
+
+//==============================================================================
+void PeakMeter::update (float peakDb)
+{
+    if (peakDb > displayDb)
+        displayDb = peakDb;
+    else
+        displayDb = juce::jmax (peakDb, displayDb - 1.4f);
+
+    if (peakDb >= holdDb)
+    {
+        holdDb = peakDb;
+        holdTicks = 40;
+    }
+    else if (holdTicks > 0)
+        --holdTicks;
+    else
+        holdDb = juce::jmax (displayDb, holdDb - 0.7f);
+}
+
+void PeakMeter::paint (juce::Graphics& g)
+{
+    auto bounds = getLocalBounds().toFloat();
+    const float w = bounds.getWidth();
+    const float h = bounds.getHeight();
+
+    g.setColour (brand::red);
+    g.setFont (juce::Font (11.5f, juce::Font::bold));
+    g.drawText ("OUTPUT PEAK", 0, 0, (int) w, 16, juce::Justification::centred);
+
+    // Scale: +3 dB at the top, -48 dB at the bottom.
+    const float topDb = 3.0f, botDb = -48.0f;
+    const float barX = 36.0f, barW = 40.0f;
+    const float barTop = 24.0f, barBot = h - 42.0f;
+    auto yForDb = [&] (float db) { return barTop + (topDb - db) / (topDb - botDb) * (barBot - barTop); };
+
+    // Danger tint above the -1 ceiling line
+    g.setColour (brand::red.withAlpha (0.10f));
+    g.fillRect (barX, barTop, barW, yForDb (-1.0f) - barTop);
+
+    // Bar well
+    g.setColour (juce::Colour (0xff0b0b0d));
+    g.fillRect (barX, barTop, barW, barBot - barTop);
+    g.setColour (juce::Colour (0xff2a2a30));
+    g.drawRect (barX, barTop, barW, barBot - barTop, 1.0f);
+
+    // Target zone: -3..-1 dB (brighter red band, white edges)
+    const float zoneTop = yForDb (-1.0f), zoneBot = yForDb (-3.0f);
+    g.setColour (brand::red.withAlpha (0.30f));
+    g.fillRect (barX + 1.0f, zoneTop, barW - 2.0f, zoneBot - zoneTop);
+    g.setColour (juce::Colours::white.withAlpha (0.65f));
+    g.fillRect (barX, zoneTop, barW, 1.0f);
+    g.fillRect (barX, zoneBot, barW, 1.0f);
+    g.setFont (juce::Font (8.5f, juce::Font::bold));
+    g.setColour (juce::Colours::white);
+    g.drawText ("TGT", (int) barX + (int) barW + 5, (int) zoneTop - 2, 26, 10, juce::Justification::left);
+
+    // Level fill (red family: deep red at the bottom, hot red at the top)
+    if (displayDb > botDb)
+    {
+        float y = yForDb (juce::jmin (displayDb, topDb));
+        juce::ColourGradient grad (juce::Colour (0xffff4d55), barX, barTop,
+                                   brand::deepRed, barX, barBot, false);
+        g.setGradientFill (grad);
+        g.fillRect (barX + 1.0f, y, barW - 2.0f, barBot - y);
+    }
+
+    // Peak-hold tick (white)
+    if (holdDb > botDb)
+    {
+        float y = yForDb (juce::jmin (holdDb, topDb));
+        g.setColour (juce::Colours::white);
+        g.fillRect (barX - 3.0f, y - 1.0f, barW + 6.0f, 2.0f);
+    }
+
+    // Scale labels
+    g.setFont (juce::Font (9.5f));
+    g.setColour (brand::dimText);
+    for (float db : { 3.0f, 0.0f, -6.0f, -12.0f, -24.0f, -36.0f, -48.0f })
+    {
+        float y = yForDb (db);
+        g.drawText (db > 0.0f ? "+" + juce::String ((int) db) : juce::String ((int) db),
+                    (int) barX + (int) barW + 5, (int) y - 6, 34, 12, juce::Justification::left);
+        g.setColour (juce::Colour (0xff3a3a42));
+        g.fillRect (barX + barW + 1.0f, y, 3.0f, 1.0f);
+        g.setColour (brand::dimText);
+    }
+    // -1 / -3 labels on the left of the zone
+    g.setColour (juce::Colours::white);
+    g.setFont (juce::Font (9.0f, juce::Font::bold));
+    g.drawText ("-1", 0, (int) zoneTop - 6, (int) barX - 4, 12, juce::Justification::right);
+    g.drawText ("-3", 0, (int) zoneBot - 6, (int) barX - 4, 12, juce::Justification::right);
+
+    // Numeric readout + caption
+    g.setColour (juce::Colours::white);
+    g.setFont (juce::Font (15.0f, juce::Font::bold));
+    g.drawText (displayDb <= botDb + 0.1f ? "-inf dB" : juce::String (displayDb, 1) + " dB",
+                0, (int) h - 38, (int) w, 20, juce::Justification::centred);
+    g.setColour (brand::dimText);
+    g.setFont (juce::Font (8.5f));
+    g.drawText ("TARGET -3..-1  -  CEILING -1 dB", 0, (int) h - 18, (int) w, 14,
+                juce::Justification::centred);
+}
+
+//==============================================================================
 VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     setLookAndFeel (&kingLookAndFeel);
-    setSize (780, 470);
+    setSize (880, 580);
 
     setupKnob (cleanupKnob, "cleanup", "CLEANUP");
     setupKnob (tuneKnob, "tune", "TUNE");
@@ -56,7 +403,7 @@ VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
     scaleLabel.setText ("SCALE", juce::dontSendNotification);
     for (auto* l : { &keyLabel, &scaleLabel })
     {
-        l->setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
+        l->setColour (juce::Label::textColourId, brand::red);
         l->setJustificationType (juce::Justification::centred);
         l->setFont (juce::Font (13.0f, juce::Font::bold));
         addAndMakeVisible (*l);
@@ -67,17 +414,16 @@ VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
     scaleBox.addItemList (params.getParameter ("scale")->getAllValueStrings(), 1);
     for (auto* box : { &keyBox, &scaleBox })
     {
-        box->setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff1a1a1e));
+        box->setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff141417));
         box->setColour (juce::ComboBox::textColourId, juce::Colours::white);
-        box->setColour (juce::ComboBox::outlineColourId, juce::Colour (0xffd21f2c));
+        box->setColour (juce::ComboBox::outlineColourId, brand::red);
+        box->setColour (juce::ComboBox::arrowColourId, brand::gold);
         addAndMakeVisible (*box);
     }
     keyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (params, "key", keyBox);
     scaleAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (params, "scale", scaleBox);
 
     autoButton.setColour (juce::ToggleButton::textColourId, juce::Colours::white);
-    autoButton.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffd21f2c));
-    autoButton.setColour (juce::ToggleButton::tickDisabledColourId, juce::Colour (0xff555560));
     addAndMakeVisible (autoButton);
     autoAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (params, "auto", autoButton);
 
@@ -87,7 +433,12 @@ VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
     readout.setText ("sing something - I'm listening...", juce::dontSendNotification);
     addAndMakeVisible (readout);
 
-    startTimerHz (8);
+    addAndMakeVisible (eqDisplay);
+    addAndMakeVisible (peakMeter);
+
+    eqDisplay.setTone (0.5f, 48000.0, false, 0.0f);
+
+    startTimerHz (30);
 }
 
 void VocalReadyEditor::setupKnob (Knob& knob, const juce::String& paramId, const juce::String& text)
@@ -100,7 +451,7 @@ void VocalReadyEditor::setupKnob (Knob& knob, const juce::String& paramId, const
     addAndMakeVisible (knob.slider);
 
     knob.label.setText (text, juce::dontSendNotification);
-    knob.label.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
+    knob.label.setColour (juce::Label::textColourId, brand::gold);
     knob.label.setJustificationType (juce::Justification::centred);
     knob.label.setFont (juce::Font (13.0f, juce::Font::bold));
     addAndMakeVisible (knob.label);
@@ -111,49 +462,118 @@ void VocalReadyEditor::setupKnob (Knob& knob, const juce::String& paramId, const
 
 void VocalReadyEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff101014));
+    auto bounds = getLocalBounds();
 
-    // crown-red header band
-    g.setColour (juce::Colour (0xffd21f2c));
-    g.fillRect (0, 0, getWidth(), 6);
+    // Black body, subtle vertical falloff
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff161619), 0.0f, 0.0f,
+                                             brand::black, 0.0f, (float) bounds.getHeight(), false));
+    g.fillAll();
+
+    // Crown-red header strip
+    g.setColour (brand::red);
+    g.fillRect (0, 0, bounds.getWidth(), 5);
+    g.setColour (brand::deepRed);
+    g.fillRect (0, 5, bounds.getWidth(), 2);
+
+    // Small crown mark (gold accent - his king mark, kept tiny)
+    {
+        const float cx = bounds.getWidth() * 0.5f;
+        juce::Path crown;
+        crown.startNewSubPath (cx - 17.0f, 30.0f);
+        crown.lineTo (cx - 17.0f, 16.0f);
+        crown.lineTo (cx - 8.0f, 24.0f);
+        crown.lineTo (cx, 13.0f);
+        crown.lineTo (cx + 8.0f, 24.0f);
+        crown.lineTo (cx + 17.0f, 16.0f);
+        crown.lineTo (cx + 17.0f, 30.0f);
+        crown.closeSubPath();
+        g.setColour (brand::gold);
+        g.fillPath (crown);
+    }
 
     g.setColour (juce::Colours::white);
-    g.setFont (juce::Font (30.0f, juce::Font::bold));
-    g.drawText ("GUTTA VOCAL KING", 0, 18, getWidth(), 36, juce::Justification::centred);
+    g.setFont (juce::Font (25.0f, juce::Font::bold));
+    g.drawText ("GUTTA VOCAL KING", 0, 32, bounds.getWidth(), 26, juce::Justification::centred);
 
-    g.setColour (juce::Colour (0xfff2c14e));
-    g.setFont (juce::Font (14.0f));
-    g.drawText ("THE PLUGIN THAT MIXES FOR YOU  -  DGUTTA912", 0, 54, getWidth(), 20, juce::Justification::centred);
+    g.setColour (brand::red);
+    g.setFont (juce::Font (11.0f, juce::Font::bold));
+    g.drawText ("THE PLUGIN THAT MIXES FOR YOU  -  DGUTTA912", 0, 59, bounds.getWidth(), 16,
+                juce::Justification::centred);
+
+    // Panels
+    auto l = computeLayout (bounds);
+    for (auto* r : { &l.eqPanel, &l.meterPanel, &l.knobPanel, &l.controlPanel })
+    {
+        g.setColour (brand::panelFill);
+        g.fillRoundedRectangle (r->toFloat(), 8.0f);
+        g.setColour (brand::panelEdge);
+        g.drawRoundedRectangle (r->toFloat().reduced (0.5f), 8.0f, 1.0f);
+    }
+    g.setColour (juce::Colour (0xff0c0c0f));
+    g.fillRoundedRectangle (l.readoutPanel.toFloat(), 8.0f);
+    g.setColour (brand::panelEdge);
+    g.drawRoundedRectangle (l.readoutPanel.toFloat().reduced (0.5f), 8.0f, 1.0f);
+
+    // EQ panel title
+    g.setColour (brand::red);
+    g.setFont (juce::Font (12.0f, juce::Font::bold));
+    g.drawText ("TONE EQ - LIVE CURVE", l.eqPanel.getX() + 12, l.eqPanel.getY() + 5, 300, 18,
+                juce::Justification::left);
+
+    // Knob panel dividers
+    const int cellW = l.knobPanel.getWidth() / 6;
+    g.setColour (juce::Colour (0xff232329));
+    for (int i = 1; i < 6; ++i)
+        g.fillRect (l.knobPanel.getX() + cellW * i, l.knobPanel.getY() + 12, 1,
+                    l.knobPanel.getHeight() - 24);
+
+    // Control panel centre note
+    g.setColour (brand::dimText);
+    g.setFont (juce::Font (10.5f));
+    g.drawText ("SOFT CEILING -1 dB  -  RIDE THE TARGET ZONE",
+                l.controlPanel.getX() + 396, l.controlPanel.getY(), 280, l.controlPanel.getHeight(),
+                juce::Justification::centred);
 }
 
 void VocalReadyEditor::resized()
 {
-    auto area = getLocalBounds();
-    area.removeFromTop (86);
+    auto l = computeLayout (getLocalBounds());
 
-    // knob row: 7 knobs
-    auto knobRow = area.removeFromTop (170);
-    const int knobW = knobRow.getWidth() / 7;
-    Knob* knobs[] = { &cleanupKnob, &tuneKnob, &retuneKnob, &toneKnob, &dynKnob, &spaceKnob, &outputKnob };
-    for (auto* k : knobs)
+    // EQ display + TONE knob inside the EQ panel
+    eqDisplay.setBounds (l.eqPanel.getX() + 12, l.eqPanel.getY() + 26,
+                         l.eqPanel.getWidth() - 152, l.eqPanel.getHeight() - 36);
     {
-        auto cell = knobRow.removeFromLeft (knobW);
-        k->label.setBounds (cell.removeFromTop (20));
-        k->slider.setBounds (cell.reduced (6, 2));
+        auto col = juce::Rectangle<int> (l.eqPanel.getRight() - 132, l.eqPanel.getY() + 26, 120,
+                                         l.eqPanel.getHeight() - 36);
+        toneKnob.label.setBounds (col.removeFromTop (18));
+        toneKnob.slider.setBounds (col);
     }
 
-    area.removeFromTop (14);
-    auto row = area.removeFromTop (34);
-    keyLabel.setBounds (row.removeFromLeft (50));
-    keyBox.setBounds (row.removeFromLeft (110).reduced (2, 4));
-    row.removeFromLeft (16);
-    scaleLabel.setBounds (row.removeFromLeft (60));
-    scaleBox.setBounds (row.removeFromLeft (140).reduced (2, 4));
-    row.removeFromLeft (24);
-    autoButton.setBounds (row.removeFromLeft (130).reduced (2, 4));
+    // Peak meter inside its panel
+    peakMeter.setBounds (l.meterPanel.reduced (10, 10));
 
-    area.removeFromTop (16);
-    readout.setBounds (area.removeFromTop (28));
+    // Knob row: 6 knobs (TONE lives in the EQ panel)
+    const int cellW = l.knobPanel.getWidth() / 6;
+    Knob* knobs[] = { &cleanupKnob, &tuneKnob, &retuneKnob, &dynKnob, &spaceKnob, &outputKnob };
+    for (int i = 0; i < 6; ++i)
+    {
+        auto cell = juce::Rectangle<int> (l.knobPanel.getX() + cellW * i, l.knobPanel.getY(),
+                                          cellW, l.knobPanel.getHeight());
+        knobs[i]->label.setBounds (cell.getX(), cell.getY() + 8, cellW, 18);
+        knobs[i]->slider.setBounds (cell.getX() + 10, cell.getY() + 28, cellW - 20,
+                                    cell.getHeight() - 36);
+    }
+
+    // Control row: KEY / SCALE / AUTO MIX
+    auto row = l.controlPanel;
+    const int cy = row.getY() + 9, ch = 26;
+    keyLabel.setBounds (row.getX() + 10, cy, 44, ch);
+    keyBox.setBounds (row.getX() + 56, cy, 104, ch);
+    scaleLabel.setBounds (row.getX() + 174, cy, 56, ch);
+    scaleBox.setBounds (row.getX() + 232, cy, 136, ch);
+    autoButton.setBounds (row.getRight() - 186, cy - 2, 176, 30);
+
+    readout.setBounds (l.readoutPanel.reduced (8, 2));
 }
 
 juce::String VocalReadyEditor::midiToName (float midi)
@@ -168,9 +588,33 @@ juce::String VocalReadyEditor::midiToName (float midi)
 
 void VocalReadyEditor::timerCallback()
 {
+    // --- peak meter (processor tap is read-only metering)
+    float peakLin = proc.fetchOutputPeak();
+    float peakDb = peakLin > 0.0f ? juce::Decibels::gainToDecibels (peakLin) : -60.0f;
+    peakMeter.update (peakDb);
+    peakMeter.repaint();
+
+    // --- EQ curve follows the effective tone (knob + AUTO offset, the same
+    // target the processor smooths towards every block)
+    auto& params = proc.getParams();
+    float toneVal = params.getRawParameterValue ("tone")->load();
+    bool autoParamOn = params.getRawParameterValue ("auto")->load() > 0.5f;
+    bool autoActive = autoParamOn && proc.getAutoActive();
+    float autoOff = autoActive ? proc.getAutoTone() : 0.0f;
+    float effTone = juce::jlimit (0.0f, 100.0f, toneVal + autoOff);
+    double sr = proc.getSampleRate();
+
+    if (std::abs (effTone - lastEqTone) > 0.05f || autoActive != lastEqAuto)
+    {
+        lastEqTone = effTone;
+        lastEqAuto = autoActive;
+        eqDisplay.setTone (effTone / 100.0f, sr, autoActive, autoOff);
+        eqDisplay.repaint();
+    }
+
+    // --- pitch / auto readout line
     float det = proc.getDetectedMidi();
     float tgt = proc.getTargetMidi();
-    bool autoOn = proc.getAutoActive();
 
     juce::String text;
     if (det < 0.0f)
@@ -180,7 +624,7 @@ void VocalReadyEditor::timerCallback()
     else
         text = "you're singing " + midiToName (det) + " - I'm pulling you to " + midiToName (tgt);
 
-    if (autoOn)
+    if (autoActive)
         text += "   |   AUTO MIX: on";
 
     readout.setText (text, juce::dontSendNotification);
