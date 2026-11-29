@@ -379,7 +379,7 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
         if (! armedParam)
         {
             // Button pressed again: finish, or discard a too-short pass.
-            finalizeLearn (elapsed >= 10.0);
+            finalizeLearn (elapsed >= 4.0);
             learnArmed = false;
         }
         else if (learnWasPlaying && ! playing)
@@ -388,7 +388,7 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
             // enough signal was heard, otherwise report it as too short.
             // (A stop with under 10 s of signal used to leave the status
             // stuck on LISTENING forever, because no branch fired.)
-            finalizeLearn (elapsed >= 10.0);
+            finalizeLearn (elapsed >= 4.0);
             learnArmed = false;
             learnAutoFinalized.store (true, std::memory_order_relaxed);
         }
@@ -462,7 +462,7 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
 
             if (learnSilenceSeconds >= 3.0 && learnSignalSamples > 0.0)
             {
-                finalizeLearn (elapsed >= 10.0);
+                finalizeLearn (elapsed >= 4.0);
                 learnArmed = false;
                 learnAutoFinalized.store (true, std::memory_order_relaxed);
             }

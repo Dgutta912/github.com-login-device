@@ -169,10 +169,10 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
         if (! armedParam)
         {
             // Crown pressed again: finish, or discard a too-short pass.
-            finalizeLearn (elapsed >= 5.0);
+            finalizeLearn (elapsed >= 3.0);
             learnArmed = false;
         }
-        else if (learnWasPlaying && ! playing && elapsed >= 5.0)
+        else if (learnWasPlaying && ! playing && elapsed >= 3.0)
         {
             // Transport stopped after a real pass: finish on its own and
             // let the editor switch the toggle back off.
