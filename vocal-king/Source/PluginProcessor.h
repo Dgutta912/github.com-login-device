@@ -165,6 +165,7 @@ private:
     bool learnPrevParam = false;
     bool learnWasPlaying = true;
     double learnSignalSeconds = 0.0;
+    double learnSilenceSeconds = 0.0;   // consecutive silence while armed (Run #39)
     double learnRmsSum = 0.0, learnHighSum = 0.0, learnCrestSum = 0.0;
     int learnBlocks = 0;
     float learnFloorRms = 0.0f;   // quietest present block (room tone), 0 = none heard

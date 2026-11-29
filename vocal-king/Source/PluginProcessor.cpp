@@ -301,9 +301,11 @@ void VocalReadyProcessor::updateAuto (float rms, float highRatio, float crestDb,
 // While armed, the same per-block analysis AUTO MIX runs on (RMS level,
 // high-band ratio, crest) is integrated over the whole pass, plus the
 // quietest present block as a room-tone estimate. When the pass ends
-// (crown pressed again, or the host transport stops after at least ~3 s
-// of actual vocal) the averages become a starting point written into the
-// real parameters, using the same thresholds AUTO MIX uses:
+// (3.0 s of vocal auto-finishes it while the track keeps playing -
+// Run #39 - or the crown is pressed again, the host transport stops,
+// or 3 s of silence follows signal) the averages become a starting
+// point written into the real parameters, using the same thresholds
+// AUTO MIX uses:
 //
 //     dull vocal (little top)     -> more Tone
 //     harsh / sibilant vocal      -> less Tone
@@ -316,6 +318,7 @@ void VocalReadyProcessor::updateAuto (float rms, float highRatio, float crestDb,
 void VocalReadyProcessor::resetLearnAccumulators()
 {
     learnSignalSeconds = 0.0;
+    learnSilenceSeconds = 0.0;
     learnRmsSum = 0.0;
     learnHighSum = 0.0;
     learnCrestSum = 0.0;
@@ -363,6 +366,7 @@ void VocalReadyProcessor::updateLearn (float rms, float highRatio, float crestDb
         }
         else if (rms > 0.0005f)   // actual vocal, not silence
         {
+            learnSilenceSeconds = 0.0;
             learnSignalSeconds += blockSeconds;
             learnRmsSum += rms;
             learnHighSum += highRatio;
@@ -376,6 +380,36 @@ void VocalReadyProcessor::updateLearn (float rms, float highRatio, float crestDb
                 learnFloorRms = rms;
 
             learnElapsedSeconds.store ((float) learnSignalSeconds);
+
+            // Run #39: auto-finish while the transport is still playing.
+            // Before this, the pass only ended on a second crown press
+            // or a transport stop, so letting a track run left the crown
+            // gold forever. 3.0 s of vocal is a complete pass: apply it,
+            // flip to status 2 (red/black, LEARNED! FINISHED), and let
+            // the editor switch the toggle off.
+            if (learnSignalSeconds >= 3.0)
+            {
+                finalizeLearn (true);
+                learnArmed = false;
+                learnAutoFinalized.store (true);
+            }
+        }
+        else
+        {
+            // Run #39: silence fallback, same as Radio Ready's. Some
+            // hosts keep processing after the transport stops - or roll
+            // past the end of the song into digital silence - without
+            // ever reporting "not playing", so the stop transition
+            // above never fires. 3 s of dead air after signal ends the
+            // pass the same way, so LEARN can never hang forever.
+            learnSilenceSeconds += blockSeconds;
+
+            if (learnSilenceSeconds >= 3.0 && learnSignalSeconds > 0.0)
+            {
+                finalizeLearn (true);
+                learnArmed = false;
+                learnAutoFinalized.store (true);
+            }
         }
     }
 
