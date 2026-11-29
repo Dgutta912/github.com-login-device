@@ -76,6 +76,7 @@ public:
     float getLearnAppliedTone() const { return learnAppliedTone.load(); }
     float getLearnAppliedDyn() const { return learnAppliedDyn.load(); }
     float getLearnAppliedSpace() const { return learnAppliedSpace.load(); }
+    float getLearnMeasuredLufs() const { return learnMeasuredLufs.load(); }
 
     // True (once) when a learn pass finalized itself because the host
     // transport stopped; the editor uses it to switch the toggle back off.
@@ -173,6 +174,7 @@ private:
     std::atomic<bool> learnAutoFinalized { false };
     std::atomic<float> learnAppliedCleanup { 0.0f }, learnAppliedTone { 0.0f },
                        learnAppliedDyn { 0.0f }, learnAppliedSpace { 0.0f };
+    std::atomic<float> learnMeasuredLufs { 0.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalReadyProcessor)
 };

@@ -60,7 +60,8 @@ namespace crownlearn
                                  bool learnFinished, bool highlighted,
                                  juce::Colour panelLight, juce::Colour panelEdge,
                                  juce::Colour brandRed, juce::Colour darkRed,
-                                 juce::Colour textMain, juce::Colour textDim)
+                                 juce::Colour textMain, juce::Colour textDim,
+                                 const juce::String& bandText = "LEARN")
     {
         auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
         const bool learning = button.getToggleState() && ! learnFinished;
@@ -182,7 +183,7 @@ namespace crownlearn
                                                       96.0f * s, 20.0f * s);
         g.setColour (learnFinished ? juce::Colour (0xff0a0a0c) : juce::Colour (0xff2a1a02));
         g.setFont (juce::Font (juce::FontOptions (bandRect.getHeight() * 0.58f, juce::Font::bold)));
-        g.drawText ("LEARN", bandRect, juce::Justification::centred);
+        g.drawText (bandText, bandRect, juce::Justification::centred);
 
         // On a wide button, the button's own text rides beside the crown
         // at full size so the control always reads clearly.
@@ -319,7 +320,7 @@ public:
             crownlearn::drawCrownButton (g, b, learnFinished, highlighted,
                                          juce::Colour (0xff17171a), juce::Colour (0xff3a3a42),
                                          brand::red, brand::deepRed,
-                                         juce::Colours::white, brand::dimText);
+                                         juce::Colours::white, brand::dimText, "LEARN");
             return;
         }
 
@@ -721,7 +722,7 @@ void VocalKingContent::paint (juce::Graphics& g)
     // the note sits in the free gap between SCALE (ends 356) and AUTO MIX
     // (starts 600): 240 px wide, clear on both sides.
     g.setColour (brand::dimText);
-    g.setFont (juce::Font (9.5f));
+    g.setFont (juce::Font (9.0f));
     g.drawText ("SOFT CEILING -1 dB  -  RIDE THE TARGET ZONE",
                 l.controlPanel.getX() + 342, l.controlPanel.getY(), 240, 44,
                 juce::Justification::centred);
@@ -865,7 +866,8 @@ void VocalKingContent::timerCallback()
                   + " / TONE " + juce::String (juce::roundToInt (proc.getLearnAppliedTone()))
                   + " / DYN " + juce::String (juce::roundToInt (proc.getLearnAppliedDyn()))
                   + " / SPACE " + juce::String (juce::roundToInt (proc.getLearnAppliedSpace()))
-                  + "  -  NOW TUNE BY EAR";
+                  + "  -  MEASURED " + juce::String (proc.getLearnMeasuredLufs(), 1)
+                  + " LUFS, SET TO -14";
         learnColour = juce::Colours::white;
     }
     else if (learnStatus == 3)

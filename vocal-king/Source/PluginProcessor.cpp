@@ -397,6 +397,16 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     const float avgHigh = (float) (learnHighSum / (double) learnBlocks);
     const float avgCrest = (float) (learnCrestSum / (double) learnBlocks);
 
+    // Run #30 (Element pattern): Vocal LEARN now aims at the same -14
+    // LUFS house target instead of only setting tone/dynamics starting
+    // points. avgRms is the whole-pass RMS, so measured loudness is
+    // 20*log10(rms) - 0.691 (the same -0.691 constant Element uses).
+    // The output trim closes the gap, bounded to +/-8 dB so a quiet or
+    // hot vocal cannot slam the knob. The ceiling stays at -1 dBFS.
+    const float measuredLufs = (float) (20.0 * std::log10 (juce::jmax (avgRms, 1.0e-6f)) - 0.691);
+    learnMeasuredLufs.store (measuredLufs);
+    const float gainNeeded = juce::jlimit (-8.0f, 8.0f, -14.0f - measuredLufs);
+
     // Same thresholds as updateAuto, landed as absolute starting points
     // around the factory defaults (Tone 50 / Dynamics 45 / Space 25).
     const float tone = avgHigh < 0.05f ? 72.0f : (avgHigh > 0.22f ? 38.0f : 54.0f);
@@ -420,6 +430,12 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     setParam ("tone", tone);
     setParam ("dynamics", dyn);
     setParam ("space", space);
+    // Loudness target (Run #30): the output trim now also moves, so a
+    // quiet vocal comes up and a hot one comes down toward -14 LUFS.
+    // Note processBlock adds dyn01 * 5 dB on top of the output trim, so
+    // the landed level is approximate, like Element's limiter drive.
+    setParam ("output", juce::jlimit (-24.0f, 12.0f,
+        outputParam->load() + gainNeeded));
 
     learnAppliedCleanup.store (cleanup);
     learnAppliedTone.store (tone);
@@ -718,6 +734,15 @@ void VocalReadyProcessor::getStateInformation (juce::MemoryBlock& destData)
     if (auto state = apvts.copyState(); state.isValid())
     {
         std::unique_ptr<juce::XmlElement> xml (state.createXml());
+        // Run #30: persist the crown (see Element). learnStatus is
+        // runtime-only, so without this a reloaded learned session
+        // started gold again even though the knobs held the result.
+        if (learnStatus.load() == 2)
+        {
+            auto* applied = new juce::XmlElement ("LearnApplied");
+            applied->setAttribute ("value", 1);
+            xml->addChildElement (applied);
+        }
         copyXmlToBinary (*xml, destData);
     }
 }
@@ -732,6 +757,11 @@ void VocalReadyProcessor::setStateInformation (const void* data, int sizeInBytes
     if (xml->hasTagName (apvts.state.getType()))
     {
         apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        // Run #30: restore the crown from the LearnApplied child
+        // written by getStateInformation (see above).
+        if (auto* applied = xml->getChildByName ("LearnApplied"))
+            if (applied->getIntAttribute ("value", 0) != 0)
+                learnStatus.store (2);
     }
     else if (xml->hasTagName ("PARAMS"))
     {
