@@ -964,7 +964,18 @@ void RadioReadyProcessor::getStateInformation (juce::MemoryBlock& destData)
     // (Old sessions saved with the GuttaRadioReadyState wrapper still
     // load - see setStateInformation.)
     if (auto paramsXml = apvts.copyState().createXml())
+    {
+        // Run #30: persist the crown (see Element). learnStatus is
+        // runtime-only, so without this a reloaded learned session
+        // started gold again even though the knobs held the result.
+        if (learnStatus.load (std::memory_order_relaxed) == 2)
+        {
+            auto* applied = new juce::XmlElement ("LearnApplied");
+            applied->setAttribute ("value", 1);
+            paramsXml->addChildElement (applied);
+        }
         copyXmlToBinary (*paramsXml, destData);
+    }
 }
 
 void RadioReadyProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -1017,6 +1028,12 @@ void RadioReadyProcessor::setStateInformation (const void* data, int sizeInBytes
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
             resetLearnDisplay();
             syncTargetFromParam();
+            // Run #30: restore the crown from the LearnApplied child
+            // written by getStateInformation (see above). resetLearnDisplay
+            // runs first, so this must come after it.
+            if (auto* applied = xml->getChildByName ("LearnApplied"))
+                if (applied->getIntAttribute ("value", 0) != 0)
+                    learnStatus.store (2, std::memory_order_relaxed);
         }
         else if (xml->hasTagName ("GuttaRadioReadyState"))
         {

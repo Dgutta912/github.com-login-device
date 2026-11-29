@@ -33,7 +33,8 @@ namespace crownlearn
                                  bool learnFinished, bool highlighted,
                                  juce::Colour panelLight, juce::Colour panelEdge,
                                  juce::Colour brandRed, juce::Colour darkRed,
-                                 juce::Colour textMain, juce::Colour textDim)
+                                 juce::Colour textMain, juce::Colour textDim,
+                                 const juce::String& bandText = "LEARN")
     {
         auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
         const bool learning = button.getToggleState() && ! learnFinished;
@@ -155,7 +156,7 @@ namespace crownlearn
                                                       96.0f * s, 20.0f * s);
         g.setColour (learnFinished ? juce::Colour (0xff0a0a0c) : juce::Colour (0xff2a1a02));
         g.setFont (juce::Font (juce::FontOptions (bandRect.getHeight() * 0.58f, juce::Font::bold)));
-        g.drawText ("LEARN", bandRect, juce::Justification::centred);
+        g.drawText (bandText, bandRect, juce::Justification::centred);
 
         // On a wide button, the button's own text rides beside the crown
         // at full size so the control always reads clearly.
@@ -291,12 +292,23 @@ void RadioReadyLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleBut
     // The crown buttons (Gutta's crown standard) draw themselves here:
     // "crownLearn" (LEARN TRACK) and "crownListen" (LISTEN) both route
     // to the same shared crown drawing, unchanged.
-    if (button.getComponentID() == "crownLearn"
-        || button.getComponentID() == "crownListen")
+    // Run #30: the LISTEN crown is a crown too, but it is NOT a LEARN
+    // crown. It reads LISTEN on its band (Run #29 hardcoded LEARN), it
+    // stays gold while listening (toggle on = pulsing halo), and it never
+    // turns red/black - that colour belongs to a landed LEARN pass only,
+    // so it is passed finished=false here.
+    if (button.getComponentID() == "crownLearn")
     {
         crownlearn::drawCrownButton (g, button, learnFinished, highlighted,
                                      C::panelLight, C::panelEdge, C::red, C::darkRed,
-                                     C::textMain, C::textDim);
+                                     C::textMain, C::textDim, "LEARN");
+        return;
+    }
+    if (button.getComponentID() == "crownListen")
+    {
+        crownlearn::drawCrownButton (g, button, false, highlighted,
+                                     C::panelLight, C::panelEdge, C::red, C::darkRed,
+                                     C::textMain, C::textDim, "LISTEN");
         return;
     }
 
