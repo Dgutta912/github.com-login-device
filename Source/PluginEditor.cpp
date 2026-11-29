@@ -199,7 +199,7 @@ RadioReadyLookAndFeel::RadioReadyLookAndFeel()
 void RadioReadyLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
                                               int width, int height,
                                               float sliderPos, float startAngle,
-                                              float endAngle, juce::Slider&)
+                                              float endAngle, juce::Slider& slider)
 {
     auto bounds = juce::Rectangle<float> ((float) x, (float) y,
                                           (float) width, (float) height).reduced (3.0f);
@@ -208,6 +208,23 @@ void RadioReadyLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
     const float arcRadius = outerRadius - 7.0f;
     const float knobRadius = arcRadius - 8.0f;
     const float angle = startAngle + sliderPos * (endAngle - startAngle);
+
+    // Run #36 (Crown Me look): the value pops up in large gold numbers
+    // above the jewel knob while the mouse is over it or dragging it.
+    if (slider.isMouseOver() || slider.isMouseButtonDown())
+    {
+        const juce::String valueText = slider.getTextFromValue (slider.getValue());
+        g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
+        const float pillW = juce::jmin (bounds.getWidth(),
+                                        (float) g.getCurrentFont().getStringWidth (valueText) + 18.0f);
+        auto pill = juce::Rectangle<float> (centre.x - pillW * 0.5f, bounds.getY() + 1.0f,
+                                            pillW, 22.0f);
+        g.setColour (juce::Colour (0xee0a0a0c));
+        g.fillRoundedRectangle (pill, 6.0f);
+        g.setColour (juce::Colour (0xfff2c14e));
+        g.drawRoundedRectangle (pill, 6.0f, 1.5f);
+        g.drawText (valueText, pill, juce::Justification::centred);
+    }
 
     // Tick ring (11 ticks across the sweep)
     g.setColour (C::panelEdge);
@@ -238,36 +255,61 @@ void RadioReadyLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
                                                       juce::PathStrokeType::rounded));
     }
 
-    // Knob body: dark metallic gradient with a deep-red rim
+    // Run #36 (Crown Me look): the knob is a jewel - a faceted diamond
+    // with a ruby base, set in a gold rim. The value arc and tick ring
+    // above are unchanged.
     juce::Rectangle<float> knobBounds (centre.x - knobRadius, centre.y - knobRadius,
                                        knobRadius * 2.0f, knobRadius * 2.0f);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3d3d46), centre.x, knobBounds.getY(),
-                                             juce::Colour (0xff111114), centre.x, knobBounds.getBottom(),
-                                             false));
+    juce::ColourGradient gem (juce::Colour (0xfff4f8ff), centre.x, knobBounds.getY(),
+                              juce::Colour (0xffd21f2c), centre.x, knobBounds.getBottom(), false);
+    gem.addColour (0.45, juce::Colour (0xffcfe0ff));
+    gem.addColour (0.72, juce::Colour (0xff9db8e8));
+    g.setGradientFill (gem);
     g.fillEllipse (knobBounds);
+    g.setColour (juce::Colour (0xfff2c14e));
+    g.drawEllipse (knobBounds, 2.0f);
     g.setColour (C::darkRed);
-    g.drawEllipse (knobBounds, 1.2f);
+    g.drawEllipse (knobBounds.expanded (1.5f), 1.0f);
 
-    // Top bevel highlight
-    juce::Path bevel;
-    bevel.addCentredArc (centre.x, centre.y, knobRadius - 2.5f, knobRadius - 2.5f, 0.0f,
-                         -2.6f, -0.6f, true);
-    g.setColour (juce::Colours::white.withAlpha (0.10f));
-    g.strokePath (bevel, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved,
-                                                juce::PathStrokeType::rounded));
+    // Facets: lines from the centre stone out to the rim, and a small
+    // diamond table in the middle, so the gem reads as cut, not flat.
+    const float facetR = knobRadius * 0.92f;
+    g.setColour (juce::Colours::white.withAlpha (0.45f));
+    for (int i = 0; i < 6; ++i)
+    {
+        const float a = juce::MathConstants<float>::pi * (float) i / 3.0f;
+        g.drawLine (centre.x, centre.y,
+                    centre.x + std::cos (a) * facetR, centre.y + std::sin (a) * facetR, 1.0f);
+    }
+    juce::Path table;
+    const float t = knobRadius * 0.34f;
+    table.startNewSubPath (centre.x, centre.y - t);
+    table.lineTo (centre.x + t, centre.y);
+    table.lineTo (centre.x, centre.y + t);
+    table.lineTo (centre.x - t, centre.y);
+    table.closeSubPath();
+    g.setColour (juce::Colours::white.withAlpha (0.55f));
+    g.fillPath (table);
+    g.setColour (juce::Colour (0xff8a5f0e));
+    g.strokePath (table, juce::PathStrokeType (1.0f));
 
-    // Pointer (white, high contrast on the black knob)
+    // Sparkles on the gem
+    g.setColour (juce::Colours::white.withAlpha (0.9f));
+    g.fillEllipse (centre.x - knobRadius * 0.45f, centre.y - knobRadius * 0.55f, 3.0f, 3.0f);
+    g.fillEllipse (centre.x + knobRadius * 0.30f, centre.y - knobRadius * 0.25f, 2.0f, 2.0f);
+
+    // Pointer (gold, on the jewel)
     juce::Path pointer;
     pointer.addRoundedRectangle (-1.8f, -knobRadius * 0.94f, 3.6f, knobRadius * 0.62f, 1.8f);
     pointer.applyTransform (juce::AffineTransform::rotation (angle)
                                 .translated (centre.x, centre.y));
-    g.setColour (C::textMain);
+    g.setColour (juce::Colour (0xfff2c14e));
     g.fillPath (pointer);
 
-    // Centre cap
-    g.setColour (juce::Colour (0xff0c0c0e));
+    // Centre cap: a ruby set in gold
+    g.setColour (juce::Colour (0xffd21f2c));
     g.fillEllipse (centre.x - 3.0f, centre.y - 3.0f, 6.0f, 6.0f);
-    g.setColour (C::panelEdge);
+    g.setColour (juce::Colour (0xfff2c14e));
     g.drawEllipse (centre.x - 3.0f, centre.y - 3.0f, 6.0f, 6.0f, 1.0f);
 }
 
@@ -735,7 +777,8 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
         label.setText (name, juce::dontSendNotification);
         label.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
         label.setJustificationType (juce::Justification::centred);
-        label.setColour (juce::Label::textColourId, C::textMain);
+        // Run #36 (Crown Me look): knob names in gold, like the titles.
+        label.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
         addAndMakeVisible (label);
     };
 
@@ -969,12 +1012,31 @@ void RadioReadyEditor::paint (juce::Graphics& g)
 
 void RadioReadyEditor::paintContent (juce::Graphics& g)
 {
+    // Run #36 (Crown Me look): once LEARN has landed, the whole window
+    // turns BLACK AND RED - black body, solid red frame, red title and a
+    // READY badge - and stays that way on reload (learn status is
+    // persisted in the APVTS, same as Run #33). While learning the crown
+    // stays gold; the flip happens with the FINISHED pop.
+    const bool learnDone = processor.getLearnStatus() == 2;
+
     // Run #33: deep red-black body like the mockup (was flat near-black,
     // which is why the face read as plain in LUNA).
-    g.fillAll (C::background);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a0508), 0.0f, 0.0f,
-                                             juce::Colour (0x00000000), 0.0f, 320.0f, false));
-    g.fillRect (0, 0, designWidth, 320);
+    if (learnDone)
+        g.fillAll (juce::Colour (0xff050506));
+    else
+    {
+        g.fillAll (C::background);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a0508), 0.0f, 0.0f,
+                                                 juce::Colour (0x00000000), 0.0f, 320.0f, false));
+        g.fillRect (0, 0, designWidth, 320);
+    }
+    if (learnDone)
+    {
+        g.setColour (C::red);
+        g.drawRect (juce::Rectangle<int> (0, 0, designWidth, designHeight), 3);
+        g.setColour (C::red.withAlpha (0.25f));
+        g.fillRect (0, 0, designWidth, 320);
+    }
 
     // Red top strip
     g.setColour (C::red);
@@ -982,7 +1044,8 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
 
     // Title
     // Run #33: large GOLD title (was small white) - the mockup header.
-    g.setColour (juce::Colour (0xfff2c14e));
+    // Run #36: red once learned, gold while learning / idle.
+    g.setColour (learnDone ? C::red : juce::Colour (0xfff2c14e));
     g.setFont (juce::Font (juce::FontOptions (34.0f, juce::Font::bold)));
     g.drawText ("GUTTA RADIO READY", 22, 12, 520, 34, juce::Justification::left);
 
@@ -991,29 +1054,31 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
     g.drawText ("DGUTTA912  -  RADIO-READY MASTER BUS",
                 22, 46, 460, 18, juce::Justification::left);
 
-    // Ceiling badge, top right
+    // Ceiling badge, top right - READY once learned
     auto badge = juce::Rectangle<float> ((float) designWidth - 218.0f, 14.0f, 202.0f, 36.0f);
-    g.setColour (C::panel);
+    g.setColour (learnDone ? C::red : C::panel);
     g.fillRoundedRectangle (badge, 8.0f);
-    g.setColour (C::red);
+    g.setColour (learnDone ? juce::Colour (0xff0a0a0c) : C::red);
     g.drawRoundedRectangle (badge.reduced (0.5f), 8.0f, 1.2f);
+    g.setColour (learnDone ? juce::Colour (0xff0a0a0c) : C::textMain);
     g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-    g.drawText ("CEILING -1.0 dBFS", badge, juce::Justification::centred);
+    g.drawText (learnDone ? "READY - LEARNED" : "CEILING -1.0 dBFS", badge,
+                juce::Justification::centred);
 
     // Knob panel
     // Run #29 vertical stack (800x860): knobs panel covers both knob rows.
     auto knobPanel = juce::Rectangle<int> (16, 304, 768, 272).toFloat();
     g.setColour (C::panel);
     g.fillRoundedRectangle (knobPanel, 10.0f);
-    g.setColour (C::panelEdge);
-    g.drawRoundedRectangle (knobPanel.reduced (0.5f), 10.0f, 1.0f);
+    g.setColour (learnDone ? C::red : C::panelEdge);
+    g.drawRoundedRectangle (knobPanel.reduced (0.5f), 10.0f, learnDone ? 2.0f : 1.0f);
 
     // Bottom panel (trims / Listen / bypass / Learn Track row)
     auto bottomPanel = juce::Rectangle<int> (16, 588, 768, 256).toFloat();
     g.setColour (C::panel);
     g.fillRoundedRectangle (bottomPanel, 10.0f);
-    g.setColour (C::panelEdge);
-    g.drawRoundedRectangle (bottomPanel.reduced (0.5f), 10.0f, 1.0f);
+    g.setColour (learnDone ? C::red : C::panelEdge);
+    g.drawRoundedRectangle (bottomPanel.reduced (0.5f), 10.0f, learnDone ? 2.0f : 1.0f);
 
     // Run #33: LEARN progress - a thin RED line under the LEARN crown
     // that fills left to right while it listens (elapsed / 4 s), and
