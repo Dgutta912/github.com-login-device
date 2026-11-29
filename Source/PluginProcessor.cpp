@@ -319,9 +319,11 @@ void RadioReadyProcessor::runAnalysis (const juce::AudioBuffer<float>& buffer,
 // result is the album as a whole. Silence is skipped entirely, so gaps
 // between songs do not drag the measurement.
 //
-// When the pass ends (button pressed again, the host transport stops,
-// or the input falls to digital silence for a few seconds while the host
-// keeps processing) the measurement is written into the REAL knobs
+// When the pass ends (4.0 s of signal auto-finishes it while the track
+// keeps playing - Run #39 - or the button is pressed again, the host
+// transport stops, or the input falls to digital silence for a few
+// seconds while the host keeps processing) the measurement is written
+// into the REAL knobs
 // (Clean / Air / Loud) via setValueNotifyingHost - the Gutta Element
 // pattern (Run #29) - so the knobs visibly move, the host sees the
 // change, and the result saves with the session as plain APVTS state
@@ -451,6 +453,19 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
 
             learnElapsedSeconds.store ((float) (learnSignalSamples / currentSampleRate),
                                        std::memory_order_relaxed);
+
+            // Run #39: auto-finish while the transport is still playing.
+            // Before this, the pass only ended on a second crown press, a
+            // transport stop, or 3 s of silence, so letting a track run
+            // left the crown gold forever. 4.0 s of signal is a complete
+            // pass: apply it, flip to status 2 (red/black, LEARNED!
+            // FINISHED), and let the editor switch the toggle off.
+            if (learnSignalSamples / currentSampleRate >= 4.0)
+            {
+                finalizeLearn (true);
+                learnArmed = false;
+                learnAutoFinalized.store (true, std::memory_order_relaxed);
+            }
         }
         else
         {
