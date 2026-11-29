@@ -554,11 +554,11 @@ void PeakMeter::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
-    : AudioProcessorEditor (&p), proc (p)
+VocalKingContent::VocalKingContent (VocalReadyProcessor& p)
+    : proc (p)
 {
     setLookAndFeel (&kingLookAndFeel);
-    setSize (880, 628);
+    setSize (designWidth, designHeight);
 
     setupKnob (cleanupKnob, "cleanup", "CLEANUP");
     setupKnob (tuneKnob, "tune", "TUNE");
@@ -622,7 +622,7 @@ VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
     startTimerHz (30);
 }
 
-void VocalReadyEditor::setupKnob (Knob& knob, const juce::String& paramId, const juce::String& text)
+void VocalKingContent::setupKnob (Knob& knob, const juce::String& paramId, const juce::String& text)
 {
     knob.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     knob.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 16);
@@ -641,7 +641,7 @@ void VocalReadyEditor::setupKnob (Knob& knob, const juce::String& paramId, const
         proc.getParams(), paramId, knob.slider);
 }
 
-void VocalReadyEditor::paint (juce::Graphics& g)
+void VocalKingContent::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds();
 
@@ -716,7 +716,7 @@ void VocalReadyEditor::paint (juce::Graphics& g)
                 juce::Justification::centred);
 }
 
-void VocalReadyEditor::resized()
+void VocalKingContent::resized()
 {
     auto l = computeLayout (getLocalBounds());
 
@@ -761,7 +761,7 @@ void VocalReadyEditor::resized()
     readout.setBounds (l.readoutPanel.reduced (8, 2));
 }
 
-juce::String VocalReadyEditor::midiToName (float midi)
+juce::String VocalKingContent::midiToName (float midi)
 {
     if (midi < 0.0f) return "--";
     static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
@@ -771,7 +771,7 @@ juce::String VocalReadyEditor::midiToName (float midi)
     return juce::String (names[pc]) + juce::String (oct);
 }
 
-void VocalReadyEditor::timerCallback()
+void VocalKingContent::timerCallback()
 {
     // --- peak meter (processor tap is read-only metering)
     float peakLin = proc.fetchOutputPeak();
@@ -860,6 +860,10 @@ void VocalReadyEditor::timerCallback()
         lastLearnText = learnText;
         learnLabel.setText (learnText, juce::dontSendNotification);
         learnLabel.setColour (juce::Label::textColourId, learnColour);
+        // Make sure the crown redraws the moment its state flips (gold ->
+        // red/black on "LEARN SET") even if the host does not echo the
+        // toggle change back as a repaint trigger.
+        learnButton.repaint();
     }
 
     // Crown standard: gold while idle / learning, red and black once a
@@ -868,4 +872,40 @@ void VocalReadyEditor::timerCallback()
     kingLookAndFeel.learnFinished = (learnStatus == 2);
     if (learnStatus == 1)
         learnButton.repaint();
+}
+
+//==============================================================================
+// Resizable wrapper editor: the content above always lives at its design
+// size (880 x 628) and is scaled uniformly with an AffineTransform, centred
+// in the window. JUCE routes mouse events through component transforms, so
+// every knob, combo and button stays fully usable at any window size, and
+// at the default size the scale is exactly 1.0 - the approved design,
+// pixel for pixel.
+VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
+    : AudioProcessorEditor (&p), content (p)
+{
+    addAndMakeVisible (content);
+
+    setResizable (true, true);
+    setResizeLimits (VocalKingContent::designWidth / 2, VocalKingContent::designHeight / 2,
+                     VocalKingContent::designWidth * 3 / 2, VocalKingContent::designHeight * 3 / 2);
+    setSize (VocalKingContent::designWidth, VocalKingContent::designHeight);
+}
+
+void VocalReadyEditor::paint (juce::Graphics& g)
+{
+    // Letterbox area around the centred, scaled content.
+    g.fillAll (brand::black);
+}
+
+void VocalReadyEditor::resized()
+{
+    const float scale = juce::jmin ((float) getWidth()  / (float) VocalKingContent::designWidth,
+                                    (float) getHeight() / (float) VocalKingContent::designHeight);
+    const float tx = ((float) getWidth()  - (float) VocalKingContent::designWidth  * scale) * 0.5f;
+    const float ty = ((float) getHeight() - (float) VocalKingContent::designHeight * scale) * 0.5f;
+
+    content.setTransform (juce::AffineTransform::scale (scale)
+                              .followedBy (juce::AffineTransform::translation (tx, ty)));
+    content.setBounds (0, 0, VocalKingContent::designWidth, VocalKingContent::designHeight);
 }

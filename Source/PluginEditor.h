@@ -98,17 +98,41 @@ class RadioReadyEditor final : public juce::AudioProcessorEditor,
                                private juce::Timer
 {
 public:
+    // Approved design size. The whole UI is laid out and painted at this
+    // size inside a content component; the editor window itself is
+    // resizable and simply scales that content (see resized()), so the
+    // approved look is pixel-identical at design size at any scale.
+    static constexpr int designWidth = 940;
+    static constexpr int designHeight = 640;
+
     explicit RadioReadyEditor (RadioReadyProcessor&);
     ~RadioReadyEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    // Called by the scaled content component (its paint / resized run in
+    // unscaled design coordinates).
+    void paintContent (juce::Graphics&);
+    void layoutContent();
+
 private:
     void timerCallback() override;
 
+    // Design-size content holder: every control lives inside this
+    // component at design coordinates, and the editor applies an
+    // AffineTransform scale to it. JUCE maps mouse events back through
+    // component transforms, so all controls stay fully interactive.
+    struct ContentComponent final : public juce::Component
+    {
+        RadioReadyEditor* owner = nullptr;
+        void paint (juce::Graphics& g) override;
+        void resized() override;
+    };
+
     RadioReadyProcessor& processor;
     RadioReadyLookAndFeel lookAndFeel;
+    ContentComponent content;
 
     juce::Slider cleanSlider, punchSlider, airSlider, pocketSlider, loudSlider;
     juce::Slider inputSlider, outputSlider;

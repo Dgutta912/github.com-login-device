@@ -84,12 +84,20 @@ private:
 };
 
 //==============================================================================
-class GuttaElementEditor final : public juce::AudioProcessorEditor,
-                                 private juce::Timer
+/** Design-size content: the approved face, laid out and painted at the
+    fixed design size (720 x 948). It never resizes itself; the editor
+    below hosts it under an AffineTransform scale, so the look at design
+    size is byte-for-byte the approved design and mouse handling works
+    through the transform (JUCE maps events through component transforms). */
+class GuttaElementContent final : public juce::Component,
+                                  private juce::Timer
 {
 public:
-    explicit GuttaElementEditor (GuttaElementProcessor&);
-    ~GuttaElementEditor() override;
+    static constexpr int designWidth = 720;
+    static constexpr int designHeight = 948;
+
+    explicit GuttaElementContent (GuttaElementProcessor&);
+    ~GuttaElementContent() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -124,6 +132,25 @@ private:
         inputAttachment, outputAttachment;
     std::unique_ptr<ButtonAttachment> dynamicsAttachment, bypassAttachment;
     std::unique_ptr<ButtonAttachment> learnAttachment;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaElementContent)
+};
+
+//==============================================================================
+/** Resizable editor shell. Hosts the design-size content scaled with an
+    AffineTransform. Default size fits a 13-inch MacBook Air screen
+    (1280 x 800): scale ~0.78, i.e. 562 x 739. Resize limits are
+    50%-150% of design size, with the aspect ratio locked to the design
+    so the approved layout is never distorted. */
+class GuttaElementEditor final : public juce::AudioProcessorEditor
+{
+public:
+    explicit GuttaElementEditor (GuttaElementProcessor&);
+
+    void resized() override;
+
+private:
+    GuttaElementContent content;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaElementEditor)
 };

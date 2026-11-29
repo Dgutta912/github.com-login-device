@@ -37,12 +37,19 @@ private:
 };
 
 //==============================================================================
-class VocalReadyEditor : public juce::AudioProcessorEditor,
+// The plugin face at its approved design size (880 x 628). All painting and
+// layout happen in this fixed design space; the editor below scales this
+// component with an AffineTransform so the window can resize without the
+// design changing at design size.
+class VocalKingContent : public juce::Component,
                          private juce::Timer
 {
 public:
-    explicit VocalReadyEditor (VocalReadyProcessor& processor);
-    ~VocalReadyEditor() override = default;
+    static constexpr int designWidth = 880;
+    static constexpr int designHeight = 628;
+
+    explicit VocalKingContent (VocalReadyProcessor& processor);
+    ~VocalKingContent() override = default;
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -84,6 +91,26 @@ private:
     bool lastEqAuto = false;
 
     void setupKnob (Knob& knob, const juce::String& paramId, const juce::String& text);
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalKingContent)
+};
+
+//==============================================================================
+// Resizable editor: hosts the design-size content and scales it (uniformly,
+// centred) to whatever size the host/user gives the window. Limits are
+// 50%-150% of the design size; the default 880 x 628 fits a 1280 x 800
+// 13-inch MacBook Air screen. Mouse handling works through the transform.
+class VocalReadyEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit VocalReadyEditor (VocalReadyProcessor& processor);
+    ~VocalReadyEditor() override = default;
+
+    void paint (juce::Graphics& g) override;
+    void resized() override;
+
+private:
+    VocalKingContent content;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalReadyEditor)
 };

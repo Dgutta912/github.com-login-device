@@ -649,8 +649,8 @@ void ElementMeterPanel::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
-    : AudioProcessorEditor (&p), processor (p),
+GuttaElementContent::GuttaElementContent (GuttaElementProcessor& p)
+    : processor (p),
       eqPanel (p), meterPanel (p)
 {
     setLookAndFeel (&lookAndFeel);
@@ -727,16 +727,16 @@ GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
     bypassAttachment = std::make_unique<ButtonAttachment> (state, "bypass", bypassButton);
     learnAttachment = std::make_unique<ButtonAttachment> (state, "learn", learnButton);
 
-    setSize (720, 948);
+    setSize (designWidth, designHeight);
     startTimerHz (30);
 }
 
-GuttaElementEditor::~GuttaElementEditor()
+GuttaElementContent::~GuttaElementContent()
 {
     setLookAndFeel (nullptr);
 }
 
-void GuttaElementEditor::timerCallback()
+void GuttaElementContent::timerCallback()
 {
     eqPanel.repaint();
     meterPanel.repaint();
@@ -795,7 +795,7 @@ void GuttaElementEditor::timerCallback()
         learnButton.repaint();
 }
 
-void GuttaElementEditor::paint (juce::Graphics& g)
+void GuttaElementContent::paint (juce::Graphics& g)
 {
     // Layout follows the approved design: centred crown header, TONE
     // panel on top, INPUT / big ELEMENT / meters across the middle,
@@ -869,7 +869,7 @@ void GuttaElementEditor::paint (juce::Graphics& g)
     drawPanel ({ 16, 860, 688, 36 });
 }
 
-void GuttaElementEditor::resized()
+void GuttaElementContent::resized()
 {
     // TONE panel: LOW / MID / HIGH across the top, as in the design.
     lowLabel.setBounds (76, 144, 120, 18);
@@ -906,4 +906,42 @@ void GuttaElementEditor::resized()
 
     // Learn status line under everything (the design's status text spot).
     learnLabel.setBounds (16, 904, 688, 30);
+}
+
+//==============================================================================
+// Resizable editor shell: the design-size content lives at 720 x 948 and
+// is scaled to whatever size the host/user picks. The default size is
+// ~0.78 scale (562 x 739) so the whole face fits a 1280 x 800 MacBook Air
+// screen; limits are 50%-150% of design size, aspect locked to design.
+GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
+    : AudioProcessorEditor (&p), content (p)
+{
+    addAndMakeVisible (content);
+
+    setResizable (true, false);
+    if (auto* boundsConstrainer = getConstrainer())
+    {
+        boundsConstrainer->setFixedAspectRatio ((double) GuttaElementContent::designWidth
+                                                / (double) GuttaElementContent::designHeight);
+        boundsConstrainer->setSizeLimits (GuttaElementContent::designWidth / 2,
+                                          GuttaElementContent::designHeight / 2,
+                                          (GuttaElementContent::designWidth * 3) / 2,
+                                          (GuttaElementContent::designHeight * 3) / 2);
+    }
+    setResizeLimits (GuttaElementContent::designWidth / 2,
+                     GuttaElementContent::designHeight / 2,
+                     (GuttaElementContent::designWidth * 3) / 2,
+                     (GuttaElementContent::designHeight * 3) / 2);
+
+    // Default: scale ~0.78 -> 562 x 739, fits 1280 x 800 with room for
+    // the host window chrome and the macOS menu bar / Dock.
+    setSize (562, 739);
+}
+
+void GuttaElementEditor::resized()
+{
+    const float scale = (float) getWidth() / (float) GuttaElementContent::designWidth;
+    content.setTransform (juce::AffineTransform::scale (scale));
+    content.setBounds (0, 0, GuttaElementContent::designWidth,
+                       GuttaElementContent::designHeight);
 }

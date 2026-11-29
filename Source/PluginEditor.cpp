@@ -670,11 +670,29 @@ void PocketPanel::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+void RadioReadyEditor::ContentComponent::paint (juce::Graphics& g)
+{
+    if (owner != nullptr)
+        owner->paintContent (g);
+}
+
+void RadioReadyEditor::ContentComponent::resized()
+{
+    if (owner != nullptr)
+        owner->layoutContent();
+}
+
+//==============================================================================
 RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
     : AudioProcessorEditor (&p), processor (p),
       eqPanel (p), meterPanel (p), pocketPanel (p)
 {
     setLookAndFeel (&lookAndFeel);
+
+    // The scaled design-size content component (see PluginEditor.h).
+    // All controls are moved into it at the end of this constructor.
+    content.owner = this;
+    addAndMakeVisible (content);
 
     auto setupKnob = [this] (juce::Slider& slider, juce::Label& label,
                              const juce::String& name)
@@ -775,7 +793,28 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
     learnAttachment = std::make_unique<ButtonAttachment> (state, "learnTrack", learnButton);
     learnTargetAttachment = std::make_unique<ComboBoxAttachment> (state, "learnTarget", learnTargetBox);
 
-    setSize (940, 640);
+    // Move every control into the design-size content component, in the
+    // same order they were added to the editor, so z-order is unchanged.
+    // (addAndMakeVisible on the new parent reparents automatically.)
+    juce::Component* controls[] = {
+        &cleanSlider, &cleanLabel, &punchSlider, &punchLabel,
+        &airSlider, &airLabel, &pocketSlider, &pocketLabel,
+        &loudSlider, &loudLabel,
+        &inputSlider, &inputLabel, &outputSlider, &outputLabel,
+        &bypassButton, &listenButton, &listenIndicator, &readoutLabel,
+        &learnButton, &learnTargetBox, &learnTargetLabel, &learnLabel,
+        &eqPanel, &meterPanel, &pocketPanel
+    };
+    for (auto* control : controls)
+        content.addAndMakeVisible (control);
+
+    // Resizable window: 50%-150% of the 940x640 design size. The default
+    // size IS the design size, which fits a 13-inch MacBook Air screen
+    // (1280x800) with room for the host window chrome.
+    setResizable (true, true);
+    setResizeLimits (designWidth / 2, designHeight / 2,
+                     designWidth * 3 / 2, designHeight * 3 / 2);
+    setSize (designWidth, designHeight);
     startTimerHz (30);
 }
 
@@ -875,11 +914,19 @@ void RadioReadyEditor::timerCallback()
 
 void RadioReadyEditor::paint (juce::Graphics& g)
 {
+    // The editor itself only paints the letterbox area around the scaled
+    // content component; all real painting happens in paintContent() at
+    // design coordinates.
+    g.fillAll (C::background);
+}
+
+void RadioReadyEditor::paintContent (juce::Graphics& g)
+{
     g.fillAll (C::background);
 
     // Red top strip
     g.setColour (C::red);
-    g.fillRect (0, 0, getWidth(), 4);
+    g.fillRect (0, 0, designWidth, 4);
 
     // Title
     g.setColour (C::textMain);
@@ -892,7 +939,7 @@ void RadioReadyEditor::paint (juce::Graphics& g)
                 22, 46, 460, 18, juce::Justification::left);
 
     // Ceiling badge, top right
-    auto badge = juce::Rectangle<float> ((float) getWidth() - 218.0f, 14.0f, 202.0f, 36.0f);
+    auto badge = juce::Rectangle<float> ((float) designWidth - 218.0f, 14.0f, 202.0f, 36.0f);
     g.setColour (C::panel);
     g.fillRoundedRectangle (badge, 8.0f);
     g.setColour (C::red);
@@ -916,6 +963,23 @@ void RadioReadyEditor::paint (juce::Graphics& g)
 }
 
 void RadioReadyEditor::resized()
+{
+    // Scale the design-size content uniformly to fit the window and
+    // centre it (letterboxed). The content keeps its 940x640 local
+    // bounds, so its painting and layout always run at design size and
+    // the transform scales the result; JUCE maps mouse events back
+    // through the transform, so every control stays interactive.
+    const float scale = juce::jmin ((float) getWidth() / (float) designWidth,
+                                    (float) getHeight() / (float) designHeight);
+    const float offsetX = ((float) getWidth() - (float) designWidth * scale) * 0.5f;
+    const float offsetY = ((float) getHeight() - (float) designHeight * scale) * 0.5f;
+
+    content.setBounds (0, 0, designWidth, designHeight);
+    content.setTransform (juce::AffineTransform::scale (scale)
+                              .followedBy (juce::AffineTransform::translation (offsetX, offsetY)));
+}
+
+void RadioReadyEditor::layoutContent()
 {
     // Top row: EQ curve (left) + meters (right)
     eqPanel.setBounds (16, 72, 620, 258);
