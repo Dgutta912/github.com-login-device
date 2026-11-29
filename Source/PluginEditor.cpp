@@ -62,14 +62,24 @@ namespace crownlearn
             g.setColour (highlighted ? darkRed : panelEdge);
         }
         g.drawRoundedRectangle (bounds, 9.0f, 1.3f);
+        // Run #33: thick gold frame (red once learned) so the crown button
+        // reads as the hero control, like the mockup's gold crown panel.
+        g.setColour (learnFinished ? brandRed : juce::Colour (0xfff2c14e));
+        g.drawRoundedRectangle (bounds.reduced (2.5f), 7.0f, 2.2f);
 
         // Crown geometry: the drawing lives in a 100 x 66 unit space and
         // is scaled to fit the button height, anchored to the left so a
         // wide button can carry its text beside the crown.
+        // Run #33: the crown is the hero of the face (mockup: big gold
+        // crown, ~1/3 of the panel). It used to scale to button height only
+        // and sit left, so in a wide button it was a small pill and the
+        // face read as plain. Now it fills the button in BOTH directions
+        // and is centred, so the crown is as big as the button allows.
         const float availH = bounds.getHeight() - 8.0f;
-        const float s = juce::jmax (0.05f, availH / 66.0f);
+        const float availW = bounds.getWidth() - 14.0f;
+        const float s = juce::jmax (0.05f, juce::jmin (availH / 66.0f, availW / 100.0f));
         const float crownW = 100.0f * s, crownH = 66.0f * s;
-        const float x0 = bounds.getX() + 7.0f;
+        const float x0 = bounds.getCentreX() - crownW * 0.5f;
         const float y0 = bounds.getCentreY() - crownH * 0.5f;
         const auto tr = juce::AffineTransform::scale (s, s)
                             .followedBy (juce::AffineTransform::translation (x0, y0));
@@ -116,7 +126,7 @@ namespace crownlearn
         bodyDraw.applyTransform (tr);
         g.fillPath (bodyDraw);
         g.setColour (learnFinished ? brandRed : juce::Colour (0xff8a5f0e));
-        g.strokePath (bodyDraw, juce::PathStrokeType (1.4f));
+        g.strokePath (bodyDraw, juce::PathStrokeType (2.0f));
 
         // Jewels: ruby centre, sapphire left, emerald right - red family
         // once finished.
@@ -150,7 +160,7 @@ namespace crownlearn
                                                      juce::Colour (0xff9c6a10), x0, y0 + 66.0f * s, false));
         g.fillPath (bandDraw);
         g.setColour (learnFinished ? darkRed : juce::Colour (0xff8a5f0e));
-        g.strokePath (bandDraw, juce::PathStrokeType (1.1f));
+        g.strokePath (bandDraw, juce::PathStrokeType (1.6f));
 
         const auto bandRect = juce::Rectangle<float> (x0 + 2.0f * s, y0 + 46.0f * s,
                                                       96.0f * s, 20.0f * s);
@@ -161,7 +171,7 @@ namespace crownlearn
         // On a wide button, the button's own text rides beside the crown
         // at full size so the control always reads clearly.
         const float textX = x0 + crownW + 10.0f;
-        if (bounds.getRight() - textX > 56.0f)
+        if (crownW < bounds.getWidth() * 0.60f && bounds.getRight() - textX > 56.0f)
         {
             g.setColour (learnFinished ? brandRed : (learning ? textMain : textDim));
             g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
@@ -889,6 +899,13 @@ void RadioReadyEditor::timerCallback()
     }
 
     const int learnStatus = processor.getLearnStatus();
+    // Run #33: FINISHED pop - when a pass flips 1 -> 2, the status
+    // line reads LEARNED! FINISHED for 3 s, then the LEARN SET line.
+    if (lastLearnStatus == 1 && learnStatus == 2)
+        learnFinishedPopUntilMs = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+    learnPopActive = learnStatus == 2
+        && juce::Time::getMillisecondCounterHiRes() < learnFinishedPopUntilMs;
+    lastLearnStatus = learnStatus;
     juce::String learnText;
     juce::Colour learnColour = C::textDim;
 
@@ -919,6 +936,8 @@ void RadioReadyEditor::timerCallback()
         learnText = "LEARN TRACK: PRESS IT, PLAY THE WHOLE TRACK, THEN STOP - IT SETS ITSELF TO RADIO LOUDNESS.";
     }
 
+    if (learnPopActive)
+        learnText = "LEARNED!  FINISHED  -  CLEAN, DRY AND UPFRONT AT -14 LUFS";
     if (learnText != lastLearnText)
     {
         lastLearnText = learnText;
@@ -934,6 +953,10 @@ void RadioReadyEditor::timerCallback()
         learnButton.repaint();
     if (listening)
         listenButton.repaint();
+    // Run #33: repaint the content while learning / popping so the
+    // red progress line and the FINISHED frame actually move.
+    if (learnStatus == 1 || learnPopActive)
+        content.repaint();
 }
 
 void RadioReadyEditor::paint (juce::Graphics& g)
@@ -946,16 +969,22 @@ void RadioReadyEditor::paint (juce::Graphics& g)
 
 void RadioReadyEditor::paintContent (juce::Graphics& g)
 {
+    // Run #33: deep red-black body like the mockup (was flat near-black,
+    // which is why the face read as plain in LUNA).
     g.fillAll (C::background);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a0508), 0.0f, 0.0f,
+                                             juce::Colour (0x00000000), 0.0f, 320.0f, false));
+    g.fillRect (0, 0, designWidth, 320);
 
     // Red top strip
     g.setColour (C::red);
     g.fillRect (0, 0, designWidth, 4);
 
     // Title
-    g.setColour (C::textMain);
-    g.setFont (juce::Font (juce::FontOptions (28.0f, juce::Font::bold)));
-    g.drawText ("Gutta Radio Ready", 22, 12, 460, 34, juce::Justification::left);
+    // Run #33: large GOLD title (was small white) - the mockup header.
+    g.setColour (juce::Colour (0xfff2c14e));
+    g.setFont (juce::Font (juce::FontOptions (34.0f, juce::Font::bold)));
+    g.drawText ("GUTTA RADIO READY", 22, 12, 520, 34, juce::Justification::left);
 
     g.setColour (C::red);
     g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
@@ -985,6 +1014,36 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
     g.fillRoundedRectangle (bottomPanel, 10.0f);
     g.setColour (C::panelEdge);
     g.drawRoundedRectangle (bottomPanel.reduced (0.5f), 10.0f, 1.0f);
+
+    // Run #33: LEARN progress - a thin RED line under the LEARN crown
+    // that fills left to right while it listens (elapsed / 4 s), and
+    // a red frame around the crown for 3 s after it lands (the
+    // FINISHED pop). The crown is gold while learning, red-and-black
+    // once learned, and stays that way on reload.
+    {
+        const int ls = processor.getLearnStatus();
+        if (ls == 1 || ls == 2)
+        {
+            const float prog = ls == 2 ? 1.0f
+                : juce::jlimit (0.0f, 1.0f, processor.getLearnElapsedSeconds() / 4.0f);
+            auto bar = juce::Rectangle<float> (28.0f, 774.0f, 340.0f, 10.0f);
+            g.setColour (juce::Colour (0xff202027));
+            g.fillRoundedRectangle (bar, 5.0f);
+            if (prog > 0.001f)
+            {
+                g.setGradientFill (juce::ColourGradient (C::red, bar.getX(), bar.getY(),
+                                                         C::darkRed, bar.getRight(), bar.getY(), false));
+                g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * prog), 5.0f);
+            }
+            g.setColour (juce::Colour (0xfff2c14e));
+            g.drawRoundedRectangle (bar, 5.0f, 1.2f);
+            if (learnPopActive)
+            {
+                g.setColour (C::red);
+                g.drawRoundedRectangle (juce::Rectangle<float> (28.0f, 700.0f, 340.0f, 72.0f).expanded (3.0f), 10.0f, 3.0f);
+            }
+        }
+    }
 }
 
 void RadioReadyEditor::resized()
@@ -1042,18 +1101,19 @@ void RadioReadyEditor::layoutContent()
     outputLabel.setBounds (28, 640, 72, 20);
     outputSlider.setBounds (102, 639, 260, 22);
 
-    // LISTEN crown (taller, 52, so the crown reads like the LEARN crown)
-    listenButton.setBounds (390, 604, 230, 52);
+    // LISTEN crown (taller, 60, so the crown reads like the LEARN crown)
+    listenButton.setBounds (390, 600, 240, 60);
     bypassButton.setBounds (636, 604, 148, 52);
 
     // Readout row under the trims / crowns
     readoutLabel.setBounds (28, 676, 590, 20);
     listenIndicator.setBounds (636, 676, 148, 20);
 
-    // Learn Track row (crown button runs taller so the crown reads)
-    learnButton.setBounds (28, 708, 260, 52);
-    learnTargetLabel.setBounds (302, 726, 60, 20);
-    learnTargetBox.setBounds (364, 720, 120, 32);
+    // Learn Track row. Run #33: the crown is 340 x 72 (was 260 x 52) -
+    // a hero crown like the mockup, with the red progress line under it.
+    learnButton.setBounds (28, 700, 340, 72);
+    learnTargetLabel.setBounds (382, 724, 60, 20);
+    learnTargetBox.setBounds (444, 718, 120, 32);
 
     // Learn status line, full width
     learnLabel.setBounds (28, 784, 756, 36);

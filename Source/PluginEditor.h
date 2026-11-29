@@ -156,6 +156,13 @@ private:
     juce::Label learnLabel;
     juce::String lastLearnText;
 
+    // Run #33: LEARN progress pop. lastLearnStatus tracks the flip
+    // 1 -> 2; learnFinishedPopUntilMs is when the "LEARNED! FINISHED"
+    // banner stops showing (3 s after the pass lands).
+    int lastLearnStatus = 0;
+    double learnFinishedPopUntilMs = 0.0;
+    bool learnPopActive = false;
+
     EqCurvePanel eqPanel;
     MeterPanel meterPanel;
     PocketPanel pocketPanel;

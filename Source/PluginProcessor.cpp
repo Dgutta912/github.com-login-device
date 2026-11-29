@@ -565,13 +565,15 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
     float cleanDelta = 0.0f;
     const float mudExcess = relDb (Band::mud) - mudTargetRel;
     if (mudExcess > deadband)
-        cleanDelta = juce::jmin (35.0f, (mudExcess - deadband) * 5.0f);
+        // Run #33: LEARN deltas capped at 20 points (was 35) and gentler
+        // (x3, was x5) - a pass nudges the knobs, it never slams them.
+        cleanDelta = juce::jmin (20.0f, (mudExcess - deadband) * 3.0f);
 
     float airDelta = 0.0f;
     const float deficit = 0.5f * juce::jmax (0.0f, presenceTargetRel - relDb (Band::presence))
                         + 0.5f * juce::jmax (0.0f, airTargetRel - relDb (Band::air));
     if (deficit > deadband)
-        airDelta = juce::jmin (35.0f, (deficit - deadband) * 5.0f);
+        airDelta = juce::jmin (20.0f, (deficit - deadband) * 3.0f);
 
     //--------------------------------------------------------------------------
     // Loudness: project the pass onto the radio target. The correction
@@ -580,7 +582,8 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
     // of the maximizer makeup curve (makeup dB = 18 * loud01^2) so the
     // projection holds at any knob position. The existing -1.0 dBFS
     // ceiling / limiter keeps true peak safe while the drive is applied.
-    const float gainDb = juce::jlimit (-8.0f, 8.0f, target - (float) integrated);
+    // Run #33: loudness correction capped at +/-5 dB (was +/-8).
+    const float gainDb = juce::jlimit (-5.0f, 5.0f, target - (float) integrated);
     const float base01 = juce::jlimit (0.0f, 1.0f,
         (loudParam->load (std::memory_order_relaxed) + loudCorrection) / 100.0f);
     const float desiredMakeup = juce::jlimit (0.0f, 18.0f, 18.0f * base01 * base01 + gainDb);
@@ -588,8 +591,12 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
     // total01 is the desired EFFECTIVE Loud (knob + live Listen
     // correction). Subtract the live Listen correction so the knob
     // itself lands on the projected value without double-counting it.
+    // Run #33: one LEARN pass may move LOUD by at most 20 points, so
+    // the master bus never jumps from gentle to driven in one pass.
     const float newLoudKnob = juce::jlimit (0.0f, 100.0f,
-        total01 * 100.0f - loudCorrection);
+        juce::jlimit (loudParam->load (std::memory_order_relaxed) - 20.0f,
+                      loudParam->load (std::memory_order_relaxed) + 20.0f,
+                      total01 * 100.0f - loudCorrection));
 
     if (auto* cleanParameter = apvts.getParameter ("clean"))
         cleanParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
