@@ -13,6 +13,12 @@ namespace
     double g_elementLearnPopUntilMs = 0.0;
     bool g_elementLearnPopActive = false;
 
+    // Run #42: live spectrum display state (same file-scope pattern -
+    // Element's headers live only in the repo). Levels come from the
+    // processor's real FFT of the input via guttaElementSpectrumDb().
+    float g_elementSpectrumDisplay[8] {};
+    float g_elementSpectrumPeak[8] {};
+
     using IIRCoeffs = juce::dsp::IIR::Coefficients<float>;
 
     float freqToX (float freq, juce::Rectangle<float> plot)
@@ -21,6 +27,12 @@ namespace
         return plot.getX() + juce::jlimit (0.0f, 1.0f, t) * plot.getWidth();
     }
 }
+
+// Run #42: spectrum bridge to PluginProcessor.cpp (its header is not
+// in this run's upload set, so the levels cross over as an extern free
+// function instead of a processor method - see the note at the top of
+// PluginProcessor.cpp). Band level in dBFS, -70..0.
+extern float guttaElementSpectrumDb (int band) noexcept;
 
 //==============================================================================
 // The DGUTTA crown LEARN button - Gutta's locked crown standard, the same
@@ -452,6 +464,47 @@ void ElementEqCurvePanel::paint (juce::Graphics& g)
         g.setColour (C::textDim);
         g.drawText (gridLabels[i], x - 15.0f, plot.getBottom() + 3.0f, 30.0f, 14.0f,
                     juce::Justification::centred);
+    }
+
+    // Run #42: LIVE SPECTRUM - 8 bars driven by the processor's real
+    // FFT of the input signal (not a looped animation), drawn inside
+    // the plot behind the EQ curve. Gold bars with red tops and a
+    // peak-hold cap; they jump with the music and fall back smoothly,
+    // and sit flat at silence. The panel repaints at 30 Hz from the
+    // editor timer, so the bars move while the track plays.
+    {
+        static constexpr float bandCentreHz[8] = { 65.0f, 135.0f, 265.0f, 525.0f,
+                                                   1050.0f, 2100.0f, 4200.0f, 12000.0f };
+        const float barWidth = plot.getWidth() / 8.0f * 0.55f;
+        const float maxBarH = plot.getHeight() * 0.45f;
+
+        for (int i = 0; i < 8; ++i)
+        {
+            const float db = guttaElementSpectrumDb (i);
+            const float norm = juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
+            g_elementSpectrumDisplay[i] = juce::jmax (norm, g_elementSpectrumDisplay[i] * 0.88f);
+            g_elementSpectrumPeak[i] = juce::jmax (g_elementSpectrumDisplay[i],
+                                                  g_elementSpectrumPeak[i] * 0.93f);
+
+            const float cx = freqToX (bandCentreHz[i], plot);
+            const float h = g_elementSpectrumDisplay[i] * maxBarH;
+            if (h > 1.0f)
+            {
+                auto bar = juce::Rectangle<float> (cx - barWidth * 0.5f,
+                                                   plot.getBottom() - h, barWidth, h);
+                g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff2c14e),
+                                                         bar.getX(), bar.getBottom(),
+                                                         C::red, bar.getX(), bar.getY(), false));
+                g.fillRoundedRectangle (bar, 2.0f);
+            }
+            const float peakH = g_elementSpectrumPeak[i] * maxBarH;
+            if (peakH > 1.0f)
+            {
+                g.setColour (C::red);
+                g.fillRect (cx - barWidth * 0.5f, plot.getBottom() - peakH - 2.0f,
+                            barWidth, 2.0f);
+            }
+        }
     }
 
     // Coefficients: the same factories and constants the processor runs.

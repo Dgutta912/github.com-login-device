@@ -1,7 +1,105 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <array>
+#include <atomic>
 #include <cmath>
+
+//==============================================================================
+// Live spectrum (Run #42) - file-scope state, because Gutta Element's
+// PluginProcessor.h is NOT part of this run's upload set (only the two
+// .cpp files in this folder go up), so no new member can be declared in
+// the class - the same reason the LEARN silence timer lives inside
+// updateLearn as a function-local static. One plugin instance is the
+// normal case in a DAW. The editor reads the published levels through
+// the extern free function guttaElementSpectrumDb(), declared in
+// PluginEditor.cpp. Analysis only: a 1024-point FFT of the input, no
+// latency, no audio change.
+namespace
+{
+    juce::dsp::FFT guttaElementSpectrumFft (10);
+    std::array<float, 1024> guttaElementSpectrumFifo {};
+    int guttaElementSpectrumFifoPos = 0;
+    std::array<float, 2048> guttaElementSpectrumFftData {};
+    std::atomic<float> guttaElementSpectrumBandDb[8] {};
+
+    void guttaElementRunSpectrumFft (double sampleRate)
+    {
+        // Hann window into the FFT work buffer (first half time domain,
+        // second half zero - performFrequencyOnlyForwardTransform needs
+        // a 2*N buffer and returns magnitudes in the first N/2 bins).
+        const float twoPi = juce::MathConstants<float>::twoPi;
+        for (int i = 0; i < 1024; ++i)
+        {
+            const float w = 0.5f * (1.0f - std::cos (twoPi * (float) i / 1023.0f));
+            guttaElementSpectrumFftData[(size_t) i] = guttaElementSpectrumFifo[(size_t) i] * w;
+            guttaElementSpectrumFftData[(size_t) (1024 + i)] = 0.0f;
+        }
+
+        guttaElementSpectrumFft.performFrequencyOnlyForwardTransform (
+            guttaElementSpectrumFftData.data());
+
+        // 8 log-spaced bands, 40 Hz - 20 kHz. Bin k sits at k*sr/N.
+        static constexpr float bandEdges[9] = { 40.0f, 90.0f, 180.0f, 350.0f, 700.0f,
+                                                1400.0f, 2800.0f, 5600.0f, 20000.0f };
+        const double binHz = sampleRate / 1024.0;
+
+        for (int b = 0; b < 8; ++b)
+        {
+            const int lo = juce::jmax (1, (int) (bandEdges[b] / binHz));
+            const int hi = juce::jmin (511, (int) (bandEdges[b + 1] / binHz));
+            double sum = 0.0;
+            int count = 0;
+            for (int k = lo; k <= hi; ++k)
+            {
+                sum += (double) guttaElementSpectrumFftData[(size_t) k];
+                ++count;
+            }
+            // FFT magnitude for a sine of amplitude A is ~A*N/4 with a
+            // Hann window, so divide back out to a dBFS-ish level.
+            const float level = count > 0 ? (float) (sum / (double) count * 4.0 / 1024.0) : 0.0f;
+            const float db = juce::jlimit (-70.0f, 0.0f,
+                juce::Decibels::gainToDecibels (level, -70.0f));
+
+            // Fast attack, slow release - bars jump with the music and
+            // fall back smoothly instead of flickering.
+            const float prev = guttaElementSpectrumBandDb[b].load (std::memory_order_relaxed);
+            const float coeff = db > prev ? 0.65f : 0.08f;
+            guttaElementSpectrumBandDb[b].store (prev + coeff * (db - prev),
+                                                std::memory_order_relaxed);
+        }
+    }
+
+    void guttaElementFeedSpectrum (const juce::AudioBuffer<float>& buffer,
+                                   int numChannels, double sampleRate)
+    {
+        const int numSamples = buffer.getNumSamples();
+        if (numSamples <= 0 || numChannels <= 0)
+            return;
+
+        const auto* left = buffer.getReadPointer (0);
+        const auto* right = numChannels > 1 ? buffer.getReadPointer (1) : nullptr;
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float mono = right != nullptr ? 0.5f * (left[i] + right[i]) : left[i];
+            guttaElementSpectrumFifo[(size_t) guttaElementSpectrumFifoPos++] = mono;
+
+            if (guttaElementSpectrumFifoPos >= 1024)
+            {
+                guttaElementSpectrumFifoPos = 0;
+                guttaElementRunSpectrumFft (sampleRate);
+            }
+        }
+    }
+}
+
+// Editor bridge (see note above): band level in dBFS, -70..0.
+float guttaElementSpectrumDb (int band) noexcept
+{
+    if (band < 0 || band >= 8) return -70.0f;
+    return guttaElementSpectrumBandDb[band].load (std::memory_order_relaxed);
+}
 
 //==============================================================================
 GuttaElementProcessor::GuttaElementProcessor()
@@ -231,6 +329,16 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
                 learnArmed = false;
                 learnAutoFinalized.store (true, std::memory_order_relaxed);
             }
+
+            // Run #42: armed but nothing ever played - 10 s of dead air
+            // with zero signal heard. Report TOO SHORT instead of
+            // hanging on gold forever waiting for audio that never came.
+            if (silenceSeconds >= 10.0 && learnSignalSamples <= 0.0)
+            {
+                finalizeLearn (false);
+                learnArmed = false;
+                learnAutoFinalized.store (true, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -453,6 +561,11 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const auto numSamples = buffer.getNumSamples();
     if (numChannels <= 0 || numSamples <= 0)
         return;
+
+    // Run #42: feed the live spectrum analyzer from the raw input,
+    // before any processing - and before the bypass early-return, so
+    // the EQ bars stay alive on the input even while bypassed.
+    guttaElementFeedSpectrum (buffer, numChannels, currentSampleRate);
 
     const bool bypassed = bypassParam->load (std::memory_order_relaxed) > 0.5f;
 
