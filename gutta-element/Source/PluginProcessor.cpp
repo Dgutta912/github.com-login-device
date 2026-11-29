@@ -699,14 +699,36 @@ juce::AudioProcessorEditor* GuttaElementProcessor::createEditor()
 void GuttaElementProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = apvts.copyState().createXml())
+    {
+        // Run #30: persist the crown, not just the knobs. A landed
+        // LEARN pass lives in the knobs, but learnStatus is runtime-only,
+        // so on reload the crown started gold again. This child records
+        // "a pass landed"; setStateInformation restores status 2 from it.
+        // It is not a parameter, so it cannot shift automation.
+        if (learnStatus.load (std::memory_order_relaxed) == 2)
+        {
+            auto* applied = new juce::XmlElement ("LearnApplied");
+            applied->setAttribute ("value", 1);
+            xml->addChildElement (applied);
+        }
         copyXmlToBinary (*xml, destData);
+    }
 }
 
 void GuttaElementProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
         if (xml->hasTagName (apvts.state.getType()))
+        {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            // Run #30: restore the crown from the LearnApplied child
+            // written by getStateInformation (see above).
+            if (auto* applied = xml->getChildByName ("LearnApplied"))
+                if (applied->getIntAttribute ("value", 0) != 0)
+                    learnStatus.store (2, std::memory_order_relaxed);
+        }
+    }
 }
 
 //==============================================================================

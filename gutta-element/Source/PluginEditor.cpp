@@ -29,7 +29,8 @@ namespace crownlearn
                                  bool learnFinished, bool highlighted,
                                  juce::Colour panelLight, juce::Colour panelEdge,
                                  juce::Colour brandRed, juce::Colour darkRed,
-                                 juce::Colour textMain, juce::Colour textDim)
+                                 juce::Colour textMain, juce::Colour textDim,
+                                 const juce::String& bandText = "LEARN")
     {
         auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
         const bool learning = button.getToggleState() && ! learnFinished;
@@ -151,7 +152,7 @@ namespace crownlearn
                                                       96.0f * s, 20.0f * s);
         g.setColour (learnFinished ? juce::Colour (0xff0a0a0c) : juce::Colour (0xff2a1a02));
         g.setFont (juce::Font (juce::FontOptions (bandRect.getHeight() * 0.58f, juce::Font::bold)));
-        g.drawText ("LEARN", bandRect, juce::Justification::centred);
+        g.drawText (bandText, bandRect, juce::Justification::centred);
 
         // On a wide button, the button's own text rides beside the crown
         // at full size so the control always reads clearly.
@@ -289,7 +290,7 @@ void ElementLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton
     {
         crownlearn::drawCrownButton (g, button, learnFinished, highlighted,
                                      C::panelLight, C::panelEdge, C::red, C::darkRed,
-                                     C::textMain, C::textDim);
+                                     C::textMain, C::textDim, "LEARN");
         return;
     }
 
