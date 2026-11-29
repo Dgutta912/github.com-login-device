@@ -235,12 +235,29 @@ public:
 
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                            float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
-                           juce::Slider&) override
+                           juce::Slider& slider) override
     {
         auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (5.0f);
         auto radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
         auto centre = bounds.getCentre();
         auto angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
+
+        // Run #36 (Crown Me look): the value pops up in large gold numbers
+        // above the jewel knob while the mouse is over it or dragging it.
+        if (slider.isMouseOver() || slider.isMouseButtonDown())
+        {
+            const juce::String valueText = slider.getTextFromValue (slider.getValue());
+            g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
+            const float pillW = juce::jmin (bounds.getWidth(),
+                                            (float) g.getCurrentFont().getStringWidth (valueText) + 18.0f);
+            auto pill = juce::Rectangle<float> (centre.x - pillW * 0.5f, bounds.getY() + 1.0f,
+                                                pillW, 22.0f);
+            g.setColour (juce::Colour (0xee0a0a0c));
+            g.fillRoundedRectangle (pill, 6.0f);
+            g.setColour (brand::gold);
+            g.drawRoundedRectangle (pill, 6.0f, 1.5f);
+            g.drawText (valueText, pill, juce::Justification::centred);
+        }
 
         // tick marks around the bezel (lit red up to the value)
         for (int i = 0; i <= 10; ++i)
@@ -283,15 +300,47 @@ public:
             drawArc (3.0f, brand::red);
         }
 
-        // knob face
+        // Run #36 (Crown Me look): the knob face is a jewel - a faceted
+        // diamond with a ruby base, set in a gold rim.
         auto faceR = radius * 0.70f;
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2e2e34), centre.x, centre.y - faceR,
-                                                 juce::Colour (0xff17171a), centre.x, centre.y + faceR, false));
+        juce::ColourGradient gem (juce::Colour (0xfff4f8ff), centre.x, centre.y - faceR,
+                                  juce::Colour (0xffd21f2c), centre.x, centre.y + faceR, false);
+        gem.addColour (0.45, juce::Colour (0xffcfe0ff));
+        gem.addColour (0.72, juce::Colour (0xff9db8e8));
+        g.setGradientFill (gem);
         g.fillEllipse (centre.x - faceR, centre.y - faceR, faceR * 2.0f, faceR * 2.0f);
-        g.setColour (juce::Colour (0xff45454e));
-        g.drawEllipse (centre.x - faceR, centre.y - faceR, faceR * 2.0f, faceR * 2.0f, 1.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.05f));
-        g.fillEllipse (centre.x - faceR * 0.7f, centre.y - faceR * 0.95f, faceR * 1.4f, faceR * 0.7f);
+        g.setColour (brand::gold);
+        g.drawEllipse (centre.x - faceR, centre.y - faceR, faceR * 2.0f, faceR * 2.0f, 2.0f);
+        g.setColour (brand::deepRed);
+        g.drawEllipse (centre.x - faceR - 1.5f, centre.y - faceR - 1.5f,
+                       faceR * 2.0f + 3.0f, faceR * 2.0f + 3.0f, 1.0f);
+
+        // Facets: lines from the centre stone out to the rim, and a small
+        // diamond table in the middle, so the gem reads as cut, not flat.
+        const float facetR = faceR * 0.92f;
+        g.setColour (juce::Colours::white.withAlpha (0.45f));
+        for (int i = 0; i < 6; ++i)
+        {
+            const float a = juce::MathConstants<float>::pi * (float) i / 3.0f;
+            g.drawLine (centre.x, centre.y,
+                        centre.x + std::cos (a) * facetR, centre.y + std::sin (a) * facetR, 1.0f);
+        }
+        juce::Path table;
+        const float t = faceR * 0.34f;
+        table.startNewSubPath (centre.x, centre.y - t);
+        table.lineTo (centre.x + t, centre.y);
+        table.lineTo (centre.x, centre.y + t);
+        table.lineTo (centre.x - t, centre.y);
+        table.closeSubPath();
+        g.setColour (juce::Colours::white.withAlpha (0.55f));
+        g.fillPath (table);
+        g.setColour (juce::Colour (0xff8a5f0e));
+        g.strokePath (table, juce::PathStrokeType (1.0f));
+
+        // Sparkles on the gem
+        g.setColour (juce::Colours::white.withAlpha (0.9f));
+        g.fillEllipse (centre.x - faceR * 0.45f, centre.y - faceR * 0.55f, 3.0f, 3.0f);
+        g.fillEllipse (centre.x + faceR * 0.30f, centre.y - faceR * 0.25f, 2.0f, 2.0f);
 
         // pointer (gold - the carried-over accent)
         juce::Path pointer;
@@ -299,10 +348,10 @@ public:
         g.setColour (brand::gold);
         g.fillPath (pointer, juce::AffineTransform::rotation (angle).translated (centre.x, centre.y));
 
-        // centre cap
-        g.setColour (juce::Colour (0xff1c1c20));
+        // centre cap: a ruby set in gold (Run #36)
+        g.setColour (juce::Colour (0xffd21f2c));
         g.fillEllipse (centre.x - radius * 0.10f, centre.y - radius * 0.10f, radius * 0.20f, radius * 0.20f);
-        g.setColour (brand::gold.withAlpha (0.55f));
+        g.setColour (brand::gold);
         g.drawEllipse (centre.x - radius * 0.10f, centre.y - radius * 0.10f, radius * 0.20f, radius * 0.20f, 1.0f);
     }
 
@@ -664,14 +713,24 @@ void VocalKingContent::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds();
 
-    // Run #33: deep red-black body like the mockup (was flat near-black,
-    // which is why the face read as plain in LUNA). Red glow at the
-    // top fading to black, plus a thin red frame around the whole face.
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a0508), 0.0f, 0.0f,
-                                             brand::black, 0.0f, (float) bounds.getHeight(), false));
-    g.fillAll();
-    g.setColour (brand::red.withAlpha (0.30f));
-    g.drawRoundedRectangle (bounds.toFloat().reduced (2.0f), 12.0f, 2.0f);
+    // Run #36 (Crown Me look): once LEARN has landed, the whole window
+    // turns BLACK AND RED - black body, solid red frame, red header
+    // crown and red title - and stays that way on reload (learn status
+    // is persisted in the APVTS, same as Run #33).
+    const bool learnDone = proc.getLearnStatus() == 2;
+    if (learnDone)
+        g.fillAll (juce::Colour (0xff050506));
+    else
+    {
+        // Run #33: deep red-black body like the mockup (was flat near-black,
+        // which is why the face read as plain in LUNA). Red glow at the
+        // top fading to black, plus a thin red frame around the whole face.
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a0508), 0.0f, 0.0f,
+                                                 brand::black, 0.0f, (float) bounds.getHeight(), false));
+        g.fillAll();
+    }
+    g.setColour (brand::red.withAlpha (learnDone ? 1.0f : 0.30f));
+    g.drawRoundedRectangle (bounds.toFloat().reduced (2.0f), 12.0f, learnDone ? 3.0f : 2.0f);
 
     // Crown-red header strip
     g.setColour (brand::red);
@@ -695,11 +754,12 @@ void VocalKingContent::paint (juce::Graphics& g)
         crown.addEllipse (cx - 38.0f, 4.0f, 9.0f, 9.0f);
         crown.addEllipse (cx - 4.5f, -2.0f, 9.0f, 9.0f);
         crown.addEllipse (cx + 29.0f, 4.0f, 9.0f, 9.0f);
-        g.setColour (brand::gold);
+        // Run #36: header crown turns red once learned, gold otherwise.
+        g.setColour (learnDone ? brand::red : brand::gold);
         g.fillPath (crown);
     }
 
-    g.setColour (brand::gold);
+    g.setColour (learnDone ? brand::red : brand::gold);
     g.setFont (juce::Font (32.0f, juce::Font::bold));
     g.drawText ("GUTTA VOCAL KING", 0, 38, bounds.getWidth(), 30, juce::Justification::centred);
 
@@ -714,8 +774,9 @@ void VocalKingContent::paint (juce::Graphics& g)
     {
         g.setColour (brand::panelFill);
         g.fillRoundedRectangle (r->toFloat(), 8.0f);
-        g.setColour (brand::panelEdge);
-        g.drawRoundedRectangle (r->toFloat().reduced (0.5f), 8.0f, 1.0f);
+        // Run #36: panel edges turn red once learned.
+        g.setColour (learnDone ? brand::red : brand::panelEdge);
+        g.drawRoundedRectangle (r->toFloat().reduced (0.5f), 8.0f, learnDone ? 2.0f : 1.0f);
     }
     g.setColour (juce::Colour (0xff0c0c0f));
     g.fillRoundedRectangle (l.readoutPanel.toFloat(), 8.0f);
