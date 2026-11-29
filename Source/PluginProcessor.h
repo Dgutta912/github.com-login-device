@@ -29,9 +29,10 @@
     Learn Track mode is Listen's big brother: while armed it integrates
     the whole pass - a full track or a whole album, there is no time cap -
     measuring gated integrated loudness and long-term tonal balance. When
-    the pass ends it converts those into persistent correction points (the
-    same mechanism Listen uses) that project the loudness onto a radio
-    target (-14 / -13 / -16 LUFS) and nudge the balance to the same radio
+    the pass ends (minimum 4.0 s of signal, Run #29) it writes the
+    result into the REAL knobs (Clean / Air / Loud, Element pattern),
+    projecting the loudness onto the selected radio target
+    (-14 / -13 / -16 LUFS) and nudging the balance to the same radio
     reference, with the -1.0 dBFS ceiling keeping true peak safe.
 */
 class RadioReadyProcessor final : public juce::AudioProcessor
@@ -225,17 +226,12 @@ private:
     //==========================================================================
     // Learn Track state (audio thread, except where noted).
     //
-    // The finalized corrections live in learn*Points and are summed with
-    // the Listen corrections everywhere those are applied, so a learned
-    // setting behaves exactly like a Listen one - except that it persists:
-    // getStateInformation / setStateInformation save and restore the learn
-    // points, the measured loudness and the status alongside the
-    // parameters, so a result survives session reloads and rides along in
-    // user presets. Nothing here is tied to one song: the plugin can sit
-    // on the master bus of every track and learn each one fresh.
-    float learnCleanPoints = 0.0f;
-    float learnAirPoints = 0.0f;
-    float learnLoudPoints = 0.0f;
+    // Run #29 (Element pattern): a finalized Learn result lives in the
+    // real knobs - finalizeLearn writes Clean / Air / Loud with
+    // setValueNotifyingHost, so it is saved as plain APVTS state and
+    // there is no hidden learn*Points layer any more. Nothing here is
+    // tied to one song: the plugin can sit on the master bus of every
+    // track and learn each one fresh.
 
     bool learnArmed = false;
     bool learnPrevParam = false;

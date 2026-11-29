@@ -21,18 +21,23 @@ namespace brand
 // the component placement.
 struct EditorLayout
 {
-    juce::Rectangle<int> eqPanel, meterPanel, knobPanel, controlPanel, readoutPanel;
+    juce::Rectangle<int> eqPanel, meterPanel, knobPanelA, knobPanelB, controlPanel, readoutPanel;
 };
 
 static EditorLayout computeLayout (juce::Rectangle<int> bounds)
 {
     EditorLayout l;
+    // Run #29 reflow: near-square 800 x 840 face (was 880 x 628) - a
+    // vertical stack, Element-like. Header 0-84, then EQ + meter, two
+    // knob rows of three, control panel, readout. Nothing overlaps:
+    // panels are 12 px apart and every control sits inside its panel.
     const int w = bounds.getWidth();
-    l.eqPanel      = { 14, 84, 640, 236 };
-    l.meterPanel   = { 666, 84, w - 666 - 14, 236 };
-    l.knobPanel    = { 14, 328, w - 28, 150 };
-    l.controlPanel = { 14, 486, w - 28, 92 };
-    l.readoutPanel = { 14, 586, w - 28, 28 };
+    l.eqPanel      = { 14, 84, 560, 236 };
+    l.meterPanel   = { 586, 84, w - 586 - 14, 236 };
+    l.knobPanelA   = { 14, 332, w - 28, 160 };
+    l.knobPanelB   = { 14, 504, w - 28, 160 };
+    l.controlPanel = { 14, 676, w - 28, 100 };
+    l.readoutPanel = { 14, 788, w - 28, 28 };
     return l;
 }
 
@@ -683,7 +688,7 @@ void VocalKingContent::paint (juce::Graphics& g)
 
     // Panels
     auto l = computeLayout (bounds);
-    for (auto* r : { &l.eqPanel, &l.meterPanel, &l.knobPanel, &l.controlPanel })
+    for (auto* r : { &l.eqPanel, &l.meterPanel, &l.knobPanelA, &l.knobPanelB, &l.controlPanel })
     {
         g.setColour (brand::panelFill);
         g.fillRoundedRectangle (r->toFloat(), 8.0f);
@@ -701,18 +706,24 @@ void VocalKingContent::paint (juce::Graphics& g)
     g.drawText ("TONE EQ - LIVE CURVE", l.eqPanel.getX() + 12, l.eqPanel.getY() + 5, 300, 18,
                 juce::Justification::left);
 
-    // Knob panel dividers
-    const int cellW = l.knobPanel.getWidth() / 6;
+    // Knob panel dividers (two rows of three)
     g.setColour (juce::Colour (0xff232329));
-    for (int i = 1; i < 6; ++i)
-        g.fillRect (l.knobPanel.getX() + cellW * i, l.knobPanel.getY() + 12, 1,
-                    l.knobPanel.getHeight() - 24);
+    for (auto* panel : { &l.knobPanelA, &l.knobPanelB })
+    {
+        const int cellW = panel->getWidth() / 3;
+        for (int i = 1; i < 3; ++i)
+            g.fillRect (panel->getX() + cellW * i, panel->getY() + 12, 1,
+                        panel->getHeight() - 24);
+    }
 
-    // Control panel centre note (first row only - Learn lives on row two)
+    // Control panel centre note (first row only - Learn lives on row two).
+    // Run #29: in the narrower 800-wide face AUTO MIX starts at x=600, so
+    // the note sits in the free gap between SCALE (ends 356) and AUTO MIX
+    // (starts 600): 240 px wide, clear on both sides.
     g.setColour (brand::dimText);
-    g.setFont (juce::Font (10.5f));
+    g.setFont (juce::Font (9.5f));
     g.drawText ("SOFT CEILING -1 dB  -  RIDE THE TARGET ZONE",
-                l.controlPanel.getX() + 396, l.controlPanel.getY(), 280, 44,
+                l.controlPanel.getX() + 342, l.controlPanel.getY(), 240, 44,
                 juce::Justification::centred);
 }
 
@@ -733,25 +744,37 @@ void VocalKingContent::resized()
     // Peak meter inside its panel
     peakMeter.setBounds (l.meterPanel.reduced (10, 10));
 
-    // Knob row: 6 knobs (TONE lives in the EQ panel)
-    const int cellW = l.knobPanel.getWidth() / 6;
-    Knob* knobs[] = { &cleanupKnob, &tuneKnob, &retuneKnob, &dynKnob, &spaceKnob, &outputKnob };
-    for (int i = 0; i < 6; ++i)
+    // Knob rows: 6 knobs in two rows of three (TONE lives in the EQ panel).
+    // Run #29 reflow for the near-square face: row A CLEANUP / TUNE /
+    // RETUNE, row B DYNAMICS / SPACE / OUTPUT. Cells are 257 px wide, so
+    // the knobs are larger than in the old six-across row.
+    auto layoutKnobRow = [] (const juce::Rectangle<int>& panel, Knob* knobs[3])
     {
-        auto cell = juce::Rectangle<int> (l.knobPanel.getX() + cellW * i, l.knobPanel.getY(),
-                                          cellW, l.knobPanel.getHeight());
-        knobs[i]->label.setBounds (cell.getX(), cell.getY() + 8, cellW, 18);
-        knobs[i]->slider.setBounds (cell.getX() + 10, cell.getY() + 28, cellW - 20,
-                                    cell.getHeight() - 36);
-    }
+        const int cellW = panel.getWidth() / 3;
+        for (int i = 0; i < 3; ++i)
+        {
+            auto cell = juce::Rectangle<int> (panel.getX() + cellW * i, panel.getY(),
+                                              cellW, panel.getHeight());
+            knobs[i]->label.setBounds (cell.getX(), cell.getY() + 8, cellW, 18);
+            knobs[i]->slider.setBounds (cell.getX() + 10, cell.getY() + 28, cellW - 20,
+                                        cell.getHeight() - 36);
+        }
+    };
+    Knob* rowA[] = { &cleanupKnob, &tuneKnob, &retuneKnob };
+    Knob* rowB[] = { &dynKnob, &spaceKnob, &outputKnob };
+    layoutKnobRow (l.knobPanelA, rowA);
+    layoutKnobRow (l.knobPanelB, rowB);
 
     // Control row: KEY / SCALE / AUTO MIX
     auto row = l.controlPanel;
     const int cy = row.getY() + 9, ch = 26;
+    // Run #29: KEY/SCALE boxes narrowed (key items are 1-2 chars, longest
+    // scale "Chromatic" still fits 120 px) so the centre note below has a
+    // clear 240 px gap before AUTO MIX at x=600.
     keyLabel.setBounds (row.getX() + 10, cy, 44, ch);
-    keyBox.setBounds (row.getX() + 56, cy, 104, ch);
-    scaleLabel.setBounds (row.getX() + 174, cy, 56, ch);
-    scaleBox.setBounds (row.getX() + 232, cy, 136, ch);
+    keyBox.setBounds (row.getX() + 56, cy, 88, ch);
+    scaleLabel.setBounds (row.getX() + 162, cy, 56, ch);
+    scaleBox.setBounds (row.getX() + 222, cy, 120, ch);
     autoButton.setBounds (row.getRight() - 186, cy - 2, 176, 30);
 
     // Control row two: LEARN crown + status line
@@ -876,20 +899,31 @@ void VocalKingContent::timerCallback()
 
 //==============================================================================
 // Resizable wrapper editor: the content above always lives at its design
-// size (880 x 628) and is scaled uniformly with an AffineTransform, centred
-// in the window. JUCE routes mouse events through component transforms, so
-// every knob, combo and button stays fully usable at any window size, and
-// at the default size the scale is exactly 1.0 - the approved design,
-// pixel for pixel.
+// size (800 x 840, near-square since Run #29) and is scaled uniformly
+// with an AffineTransform, centred in the window. JUCE routes mouse events
+// through component transforms, so every knob, combo and button stays
+// fully usable at any window size, and at the default size the scale is
+// ~0.78 - the approved design, pixel for pixel at that scale.
 VocalReadyEditor::VocalReadyEditor (VocalReadyProcessor& p)
     : AudioProcessorEditor (&p), content (p)
 {
     addAndMakeVisible (content);
 
     setResizable (true, true);
+    // Run #29: 50%-100% of the 800 x 840 design (was 50%-150% of 880 x 628),
+    // aspect locked to 800/840 like Gutta Element, opens at ~0.78 scale.
+    if (auto* boundsConstrainer = getConstrainer())
+    {
+        boundsConstrainer->setFixedAspectRatio ((double) VocalKingContent::designWidth
+                                                / (double) VocalKingContent::designHeight);
+        boundsConstrainer->setSizeLimits (VocalKingContent::designWidth / 2,
+                                          VocalKingContent::designHeight / 2,
+                                          VocalKingContent::designWidth,
+                                          VocalKingContent::designHeight);
+    }
     setResizeLimits (VocalKingContent::designWidth / 2, VocalKingContent::designHeight / 2,
-                     VocalKingContent::designWidth * 3 / 2, VocalKingContent::designHeight * 3 / 2);
-    setSize (VocalKingContent::designWidth, VocalKingContent::designHeight);
+                     VocalKingContent::designWidth, VocalKingContent::designHeight);
+    setSize (624, 655);
 }
 
 void VocalReadyEditor::paint (juce::Graphics& g)

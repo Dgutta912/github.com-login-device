@@ -22,7 +22,11 @@ namespace
 // band, drawn as vector paths so it stays sharp at any size. GOLD while
 // idle or learning (with a pulsing red halo while it listens); the moment
 // a learn pass has been applied it turns RED AND BLACK. The LookAndFeel
-// routes any toggle button with component ID "crownLearn" here.
+// routes any toggle button with component ID "crownLearn" (LEARN
+// TRACK) or "crownListen" (LISTEN) here. Both share this one
+// drawing unchanged - including the LEARN band - so the LISTEN
+// button's crown also reads LEARN on its band; its own text
+// ("LISTEN - AUTO") rides beside the crown.
 namespace crownlearn
 {
     inline void drawCrownButton (juce::Graphics& g, juce::ToggleButton& button,
@@ -284,8 +288,11 @@ void RadioReadyLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y,
 void RadioReadyLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                               bool highlighted, bool)
 {
-    // The crown LEARN button (Gutta's crown standard) draws itself here.
-    if (button.getComponentID() == "crownLearn")
+    // The crown buttons (Gutta's crown standard) draw themselves here:
+    // "crownLearn" (LEARN TRACK) and "crownListen" (LISTEN) both route
+    // to the same shared crown drawing, unchanged.
+    if (button.getComponentID() == "crownLearn"
+        || button.getComponentID() == "crownListen")
     {
         crownlearn::drawCrownButton (g, button, learnFinished, highlighted,
                                      C::panelLight, C::panelEdge, C::red, C::darkRed,
@@ -737,6 +744,9 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
     addAndMakeVisible (bypassButton);
 
     // Listen (Auto) mode: big toggle, status indicator, live readouts.
+    // Run #29: LISTEN gets the crown drawing too (its own ID,
+    // "crownListen", routed to the shared crown drawing above).
+    listenButton.setComponentID ("crownListen");
     addAndMakeVisible (listenButton);
 
     listenIndicator.setText ("AUTO OFF", juce::dontSendNotification);
@@ -808,13 +818,13 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
     for (auto* control : controls)
         content.addAndMakeVisible (control);
 
-    // Resizable window: 50%-150% of the 940x640 design size. The default
-    // size IS the design size, which fits a 13-inch MacBook Air screen
-    // (1280x800) with room for the host window chrome.
+    // Run #29: resizable 50%-100% of the 800x860 design size, aspect
+    // locked to 800/860, opening at ~0.78 scale (624x671) like Element.
     setResizable (true, true);
-    setResizeLimits (designWidth / 2, designHeight / 2,
-                     designWidth * 3 / 2, designHeight * 3 / 2);
-    setSize (designWidth, designHeight);
+    setResizeLimits (400, 430, 800, 860);
+    if (auto* constrainer = getConstrainer())
+        constrainer->setFixedAspectRatio ((double) designWidth / (double) designHeight);
+    setSize (624, 671);
     startTimerHz (30);
 }
 
@@ -889,7 +899,7 @@ void RadioReadyEditor::timerCallback()
     }
     else if (learnStatus == 3)
     {
-        learnText = "LEARN: TOO SHORT - PLAY AT LEAST 10 SECONDS OF THE TRACK, THEN STOP";
+        learnText = "LEARN: TOO SHORT - PLAY AT LEAST 4 SECONDS OF THE TRACK, THEN STOP";
         learnColour = C::textMain;
     }
     else
@@ -910,6 +920,8 @@ void RadioReadyEditor::timerCallback()
     lookAndFeel.learnFinished = (learnStatus == 2);
     if (learnStatus == 1)
         learnButton.repaint();
+    if (listening)
+        listenButton.repaint();
 }
 
 void RadioReadyEditor::paint (juce::Graphics& g)
@@ -948,14 +960,15 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
     g.drawText ("CEILING -1.0 dBFS", badge, juce::Justification::centred);
 
     // Knob panel
-    auto knobPanel = juce::Rectangle<int> (16, 342, 620, 132).toFloat();
+    // Run #29 vertical stack (800x860): knobs panel covers both knob rows.
+    auto knobPanel = juce::Rectangle<int> (16, 304, 768, 272).toFloat();
     g.setColour (C::panel);
     g.fillRoundedRectangle (knobPanel, 10.0f);
     g.setColour (C::panelEdge);
     g.drawRoundedRectangle (knobPanel.reduced (0.5f), 10.0f, 1.0f);
 
     // Bottom panel (trims / Listen / bypass / Learn Track row)
-    auto bottomPanel = juce::Rectangle<int> (16, 486, 908, 138).toFloat();
+    auto bottomPanel = juce::Rectangle<int> (16, 588, 768, 256).toFloat();
     g.setColour (C::panel);
     g.fillRoundedRectangle (bottomPanel, 10.0f);
     g.setColour (C::panelEdge);
@@ -965,7 +978,7 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
 void RadioReadyEditor::resized()
 {
     // Scale the design-size content uniformly to fit the window and
-    // centre it (letterboxed). The content keeps its 940x640 local
+    // centre it (letterboxed). The content keeps its 800x860 local
     // bounds, so its painting and layout always run at design size and
     // the transform scales the result; JUCE maps mouse events back
     // through the transform, so every control stays interactive.
@@ -981,39 +994,55 @@ void RadioReadyEditor::resized()
 
 void RadioReadyEditor::layoutContent()
 {
+    // Run #29 vertical stack, design 800x860 (near-square, Element-like).
+    // Every control from the old wide-rectangle layout is present, in rows:
+    //   header (painted)            y 12-64
+    //   EQ curve + meters           y 72-292
+    //   knobs row 1: CLEAN/PUNCH/AIR, row 2: POCKET/LOUD + Pocket panel
+    //                                 y 304-576
+    //   trims + LISTEN crown + bypass, readout row
+    //   LEARN crown + target selector, learn status line
+    //                                 y 588-844 (bottom panel)
+    // All bounds are inside 800x860 and no two controls overlap.
+
     // Top row: EQ curve (left) + meters (right)
-    eqPanel.setBounds (16, 72, 620, 258);
-    meterPanel.setBounds (652, 72, 272, 258);
+    eqPanel.setBounds (16, 72, 500, 220);
+    meterPanel.setBounds (532, 72, 252, 220);
 
-    // Knob row: five knobs across the knob panel
-    juce::Slider* knobs[5] = { &cleanSlider, &punchSlider, &airSlider,
-                               &pocketSlider, &loudSlider };
-    juce::Label* labels[5] = { &cleanLabel, &punchLabel, &airLabel,
-                               &pocketLabel, &loudLabel };
-    for (int i = 0; i < 5; ++i)
-    {
-        const int x = 24 + i * 124;
-        labels[i]->setBounds (x, 350, 108, 18);
-        knobs[i]->setBounds (x, 368, 108, 100);
-    }
+    // Knob row 1: CLEAN / PUNCH / AIR (three across)
+    cleanLabel.setBounds (74, 312, 140, 18);
+    cleanSlider.setBounds (74, 330, 140, 110);
+    punchLabel.setBounds (330, 312, 140, 18);
+    punchSlider.setBounds (330, 330, 140, 110);
+    airLabel.setBounds (586, 312, 140, 18);
+    airSlider.setBounds (586, 330, 140, 110);
 
-    // Pocket readout, right of the knobs
-    pocketPanel.setBounds (652, 342, 272, 132);
+    // Knob row 2: POCKET / LOUD, with the Pocket readout to the right
+    pocketLabel.setBounds (74, 452, 140, 18);
+    pocketSlider.setBounds (74, 470, 140, 100);
+    loudLabel.setBounds (330, 452, 140, 18);
+    loudSlider.setBounds (330, 470, 140, 100);
+    pocketPanel.setBounds (500, 448, 284, 122);
 
-    // Bottom panel: trims left, Listen centre, bypass right, readout under
-    inputLabel.setBounds (28, 499, 72, 20);
-    inputSlider.setBounds (102, 498, 246, 22);
-    outputLabel.setBounds (28, 527, 72, 20);
-    outputSlider.setBounds (102, 526, 246, 22);
+    // Bottom panel: trims left, LISTEN crown centre, bypass right
+    inputLabel.setBounds (28, 612, 72, 20);
+    inputSlider.setBounds (102, 611, 260, 22);
+    outputLabel.setBounds (28, 640, 72, 20);
+    outputSlider.setBounds (102, 639, 260, 22);
 
-    listenButton.setBounds (364, 495, 176, 32);
-    listenIndicator.setBounds (548, 499, 128, 24);
-    bypassButton.setBounds (800, 495, 108, 32);
-    readoutLabel.setBounds (364, 531, 544, 20);
+    // LISTEN crown (taller, 52, so the crown reads like the LEARN crown)
+    listenButton.setBounds (390, 604, 230, 52);
+    bypassButton.setBounds (636, 604, 148, 52);
+
+    // Readout row under the trims / crowns
+    readoutLabel.setBounds (28, 676, 590, 20);
+    listenIndicator.setBounds (636, 676, 148, 20);
 
     // Learn Track row (crown button runs taller so the crown reads)
-    learnButton.setBounds (28, 558, 176, 52);
-    learnTargetLabel.setBounds (216, 576, 56, 20);
-    learnTargetBox.setBounds (274, 570, 104, 32);
-    learnLabel.setBounds (394, 574, 514, 26);
+    learnButton.setBounds (28, 708, 260, 52);
+    learnTargetLabel.setBounds (302, 726, 60, 20);
+    learnTargetBox.setBounds (364, 720, 120, 32);
+
+    // Learn status line, full width
+    learnLabel.setBounds (28, 784, 756, 36);
 }

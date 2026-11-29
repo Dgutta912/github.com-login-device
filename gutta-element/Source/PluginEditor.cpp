@@ -772,7 +772,7 @@ void GuttaElementContent::timerCallback()
     }
     else if (learnStatus == 3)
     {
-        learnText = "LEARN: TOO SHORT - PLAY AT LEAST 5 SECONDS, THEN STOP";
+        learnText = "LEARN: TOO SHORT - PLAY AT LEAST 3 SECONDS, THEN STOP";
         learnColour = C::textMain;
     }
     else
@@ -912,7 +912,7 @@ void GuttaElementContent::resized()
 // Resizable editor shell: the design-size content lives at 720 x 948 and
 // is scaled to whatever size the host/user picks. The default size is
 // ~0.78 scale (562 x 739) so the whole face fits a 1280 x 800 MacBook Air
-// screen; limits are 50%-150% of design size, aspect locked to design.
+// screen; limits are 50%-100% of design size, aspect locked to design.
 GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
     : AudioProcessorEditor (&p), content (p)
 {
@@ -925,13 +925,13 @@ GuttaElementEditor::GuttaElementEditor (GuttaElementProcessor& p)
                                                 / (double) GuttaElementContent::designHeight);
         boundsConstrainer->setSizeLimits (GuttaElementContent::designWidth / 2,
                                           GuttaElementContent::designHeight / 2,
-                                          (GuttaElementContent::designWidth * 3) / 2,
-                                          (GuttaElementContent::designHeight * 3) / 2);
+                                          GuttaElementContent::designWidth,
+                                          GuttaElementContent::designHeight);
     }
     setResizeLimits (GuttaElementContent::designWidth / 2,
                      GuttaElementContent::designHeight / 2,
-                     (GuttaElementContent::designWidth * 3) / 2,
-                     (GuttaElementContent::designHeight * 3) / 2);
+                     GuttaElementContent::designWidth,
+                     GuttaElementContent::designHeight);
 
     // Default: scale ~0.78 -> 562 x 739, fits 1280 x 800 with room for
     // the host window chrome and the macOS menu bar / Dock.

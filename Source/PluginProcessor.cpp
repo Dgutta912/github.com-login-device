@@ -286,9 +286,12 @@ void RadioReadyProcessor::runAnalysis (const juce::AudioBuffer<float>& buffer,
     mudRelativeDb.store (mudRel, std::memory_order_relaxed);
     presenceRelativeDb.store (presRel, std::memory_order_relaxed);
     airRelativeDb.store (airRel, std::memory_order_relaxed);
-    autoCleanPoints.store (cleanCorrection + learnCleanPoints, std::memory_order_relaxed);
-    autoAirPoints.store (airCorrection + learnAirPoints, std::memory_order_relaxed);
-    autoLoudPoints.store (loudCorrection + learnLoudPoints, std::memory_order_relaxed);
+    // Run #29: the AUTO readout is the Listen correction only. A
+    // learned result now lives in the real knobs (see finalizeLearn),
+    // so it is already reflected in the knob positions themselves.
+    autoCleanPoints.store (cleanCorrection, std::memory_order_relaxed);
+    autoAirPoints.store (airCorrection, std::memory_order_relaxed);
+    autoLoudPoints.store (loudCorrection, std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -318,11 +321,12 @@ void RadioReadyProcessor::runAnalysis (const juce::AudioBuffer<float>& buffer,
 //
 // When the pass ends (button pressed again, the host transport stops,
 // or the input falls to digital silence for a few seconds while the host
-// keeps processing) the measurement becomes
-// persistent correction points, applied through the same mechanism as
-// the Listen corrections and stored in the plugin state (see
-// getStateInformation), so the result survives session reloads and user
-// presets on every song the plugin is used on.
+// keeps processing) the measurement is written into the REAL knobs
+// (Clean / Air / Loud) via setValueNotifyingHost - the Gutta Element
+// pattern (Run #29) - so the knobs visibly move, the host sees the
+// change, and the result saves with the session as plain APVTS state
+// (see getStateInformation), surviving reloads and user presets on
+// every song the plugin is used on. Minimum pass: 4.0 s of signal.
 void RadioReadyProcessor::resetLearnAccumulators()
 {
     std::fill (std::begin (learnHistogram), std::end (learnHistogram), 0.0);
@@ -386,7 +390,7 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
         {
             // Transport stopped: end the pass either way - apply it when
             // enough signal was heard, otherwise report it as too short.
-            // (A stop with under 10 s of signal used to leave the status
+            // (A stop with under 4 s of signal used to leave the status
             // stuck on LISTENING forever, because no branch fired.)
             finalizeLearn (elapsed >= 4.0);
             learnArmed = false;
@@ -526,8 +530,9 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
 
     if (! applyResults || ! std::isfinite (integrated) || learnSignalSamples <= 0.0)
     {
-        // Too short, or nothing above the absolute gate: keep any
-        // previous result and just report that this pass did not land.
+        // Too short, or nothing above the absolute gate: leave the
+        // knobs exactly as they are (any previous learned result is
+        // already in them) and just report that this pass did not land.
         learnStatus.store (3, std::memory_order_relaxed);
         return;
     }
@@ -551,16 +556,22 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
     constexpr float airTargetRel = -15.0f;
     constexpr float deadband = 1.5f;
 
-    learnCleanPoints = 0.0f;
+    // Run #29 (Element pattern): write the result into the REAL knobs
+    // via setValueNotifyingHost, so the knobs visibly move and the result
+    // saves as plain APVTS state. No hidden learn*Points layer any more.
+    // The tonal deltas below are the same correction-point values the
+    // old code computed - now added to the knob values instead of to a
+    // hidden offset - each clamped to its knob's 0-100 range.
+    float cleanDelta = 0.0f;
     const float mudExcess = relDb (Band::mud) - mudTargetRel;
     if (mudExcess > deadband)
-        learnCleanPoints = juce::jmin (35.0f, (mudExcess - deadband) * 5.0f);
+        cleanDelta = juce::jmin (35.0f, (mudExcess - deadband) * 5.0f);
 
-    learnAirPoints = 0.0f;
+    float airDelta = 0.0f;
     const float deficit = 0.5f * juce::jmax (0.0f, presenceTargetRel - relDb (Band::presence))
                         + 0.5f * juce::jmax (0.0f, airTargetRel - relDb (Band::air));
     if (deficit > deadband)
-        learnAirPoints = juce::jmin (35.0f, (deficit - deadband) * 5.0f);
+        airDelta = juce::jmin (35.0f, (deficit - deadband) * 5.0f);
 
     //--------------------------------------------------------------------------
     // Loudness: project the pass onto the radio target. The correction
@@ -574,7 +585,23 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
         (loudParam->load (std::memory_order_relaxed) + loudCorrection) / 100.0f);
     const float desiredMakeup = juce::jlimit (0.0f, 18.0f, 18.0f * base01 * base01 + gainDb);
     const float total01 = std::sqrt (desiredMakeup / 18.0f);
-    learnLoudPoints = juce::jlimit (-100.0f, 100.0f, (total01 - base01) * 100.0f);
+    // total01 is the desired EFFECTIVE Loud (knob + live Listen
+    // correction). Subtract the live Listen correction so the knob
+    // itself lands on the projected value without double-counting it.
+    const float newLoudKnob = juce::jlimit (0.0f, 100.0f,
+        total01 * 100.0f - loudCorrection);
+
+    if (auto* cleanParameter = apvts.getParameter ("clean"))
+        cleanParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
+            (cleanParam->load (std::memory_order_relaxed) + cleanDelta) / 100.0f));
+
+    if (auto* airParameter = apvts.getParameter ("air"))
+        airParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
+            (airParam->load (std::memory_order_relaxed) + airDelta) / 100.0f));
+
+    if (auto* loudParameter = apvts.getParameter ("loud"))
+        loudParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
+            newLoudKnob / 100.0f));
 
     learnStatus.store (2, std::memory_order_relaxed);
 }
@@ -643,15 +670,16 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     airCorrection = 0.0f;
     loudCorrection = 0.0f;
 
-    // Learn Track: any pass in progress is dropped (the applied result,
-    // if there is one, is kept - it is state, not runtime scratch).
+    // Learn Track: any pass in progress is dropped. A learned result
+    // now lives in the real knobs (plain APVTS state), so there is no
+    // separate learned-result flag to restore here - like Element, the
+    // crown starts gold (status 0) after a reload; the knobs
+    // themselves carry the learned values.
     resetLearnAccumulators();
     learnArmed = false;
     learnPrevParam = learnTrackParam->load (std::memory_order_relaxed) > 0.5f;
     learnWasPlaying = true;
-    learnStatus.store ((learnCleanPoints != 0.0f || learnAirPoints != 0.0f
-                        || learnLoudPoints != 0.0f) ? 2 : 0,
-                       std::memory_order_relaxed);
+    learnStatus.store (0, std::memory_order_relaxed);
 
     inputGainSmooth.reset (sampleRate, 0.02);
     outputGainSmooth.reset (sampleRate, 0.02);
@@ -704,18 +732,19 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         return;
     }
 
-    // Effective knob values: user's settings plus Listen corrections and
-    // any finalized Learn Track points (both are zero when unused, so
-    // manual behaviour is exactly as before).
+    // Effective knob values: the knob settings (a learned result is
+    // already written into the knobs by finalizeLearn, Run #29) plus
+    // the live Listen corrections (zero when Listen is off, so manual
+    // behaviour is exactly as before).
     const auto clean01 = juce::jlimit (0.0f, 1.0f,
-        (cleanParam->load (std::memory_order_relaxed) + cleanCorrection + learnCleanPoints) / 100.0f);
+        (cleanParam->load (std::memory_order_relaxed) + cleanCorrection) / 100.0f);
     const auto punch01 = juce::jlimit (0.0f, 1.0f, punchParam->load (std::memory_order_relaxed) / 100.0f);
     const auto air01 = juce::jlimit (0.0f, 1.0f,
-        (airParam->load (std::memory_order_relaxed) + airCorrection + learnAirPoints) / 100.0f);
+        (airParam->load (std::memory_order_relaxed) + airCorrection) / 100.0f);
     const auto pocket01 = juce::jlimit (0.0f, 1.0f,
         pocketParam->load (std::memory_order_relaxed) / 100.0f);
     const auto loud01 = juce::jlimit (0.0f, 1.0f,
-        (loudParam->load (std::memory_order_relaxed) + loudCorrection + learnLoudPoints) / 100.0f);
+        (loudParam->load (std::memory_order_relaxed) + loudCorrection) / 100.0f);
 
     //--------------------------------------------------------------------------
     // 1. Input trim (smoothed ramp)
@@ -929,52 +958,74 @@ juce::AudioProcessorEditor* RadioReadyProcessor::createEditor()
 
 void RadioReadyProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    // State = the APVTS parameters (which include the Learn target
-    // selector) plus a Learn element holding the finalized Learn Track
-    // result, so a learned setting survives session save/reload and can
-    // be stored in user presets - on this song and every other one.
-    juce::XmlElement root ("GuttaRadioReadyState");
-
+    // Run #29: plain APVTS XML only, like Gutta Element. A learned
+    // result now lives in the real knobs, so it is already part of the
+    // APVTS state - there is no separate Learn element to save any more.
+    // (Old sessions saved with the GuttaRadioReadyState wrapper still
+    // load - see setStateInformation.)
     if (auto paramsXml = apvts.copyState().createXml())
-        root.addChildElement (paramsXml.release());
-
-    auto* learn = root.createNewChildElement ("Learn");
-    learn->setAttribute ("applied",
-                         learnStatus.load (std::memory_order_relaxed) == 2 ? 1 : 0);
-    learn->setAttribute ("cleanPoints", (double) learnCleanPoints);
-    learn->setAttribute ("airPoints", (double) learnAirPoints);
-    learn->setAttribute ("loudPoints", (double) learnLoudPoints);
-    learn->setAttribute ("measuredLufs",
-                         (double) learnMeasuredLufs.load (std::memory_order_relaxed));
-    learn->setAttribute ("targetLufs",
-                         (double) learnTargetLufs.load (std::memory_order_relaxed));
-
-    copyXmlToBinary (root, destData);
+        copyXmlToBinary (*paramsXml, destData);
 }
 
 void RadioReadyProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    auto resetLearnResult = [this]
+    // Run #29: plain APVTS XML is the state format (Element pattern).
+    // The old GuttaRadioReadyState wrapper is still accepted, so old
+    // sessions / presets load: its APVTS child is restored, and its
+    // <Learn> clean/air/loud points - which the old code kept as a
+    // hidden offset on top of the knobs - are folded into the real
+    // knobs with setValueNotifyingHost, so the session sounds exactly
+    // as it did (the Listen correction is 0 at load time, so adding the
+    // points to the knobs restores the old effective values). The
+    // measured/target LUFS and the applied status are restored too,
+    // so the crown still shows red/black for an old learned session.
+    auto resetLearnDisplay = [this]
     {
         learnArmed = false;
-        learnCleanPoints = 0.0f;
-        learnAirPoints = 0.0f;
-        learnLoudPoints = 0.0f;
+        learnMeasuredLufs.store (0.0f, std::memory_order_relaxed);
         learnStatus.store (0, std::memory_order_relaxed);
+    };
+
+    auto syncTargetFromParam = [this]
+    {
+        const int idx = juce::jlimit (0, 2, (int) std::lround (
+            learnTargetParam->load (std::memory_order_relaxed)));
+        static constexpr float targets[3] = { -14.0f, -13.0f, -16.0f };
+        learnTargetLufs.store (targets[idx], std::memory_order_relaxed);
+    };
+
+    auto applyOldLearnPointsToKnobs = [this] (float cleanPoints, float airPoints, float loudPoints)
+    {
+        if (auto* cleanParameter = apvts.getParameter ("clean"))
+            cleanParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
+                (cleanParam->load (std::memory_order_relaxed) + cleanPoints) / 100.0f));
+
+        if (auto* airParameter = apvts.getParameter ("air"))
+            airParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
+                (airParam->load (std::memory_order_relaxed) + airPoints) / 100.0f));
+
+        if (auto* loudParameter = apvts.getParameter ("loud"))
+            loudParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
+                (loudParam->load (std::memory_order_relaxed) + loudPoints) / 100.0f));
     };
 
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
     {
         if (xml->hasTagName (apvts.state.getType()))
         {
-            // Pre-Learn state format (parameters only): still loads, the
-            // plugin simply has no learned result yet.
+            // Plain APVTS state (current format, and pre-Learn states).
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
-            resetLearnResult();
+            resetLearnDisplay();
+            syncTargetFromParam();
         }
         else if (xml->hasTagName ("GuttaRadioReadyState"))
         {
-            resetLearnResult();
+            // Old wrapper format: restore the parameters, then fold
+            // the stored Learn points into the knobs (see above).
+            float oldCleanPoints = 0.0f, oldAirPoints = 0.0f, oldLoudPoints = 0.0f;
+            bool oldApplied = false;
+
+            learnMeasuredLufs.store (0.0f, std::memory_order_relaxed);
 
             for (auto* child : xml->getChildIterator())
             {
@@ -984,20 +1035,27 @@ void RadioReadyProcessor::setStateInformation (const void* data, int sizeInBytes
                 }
                 else if (child->hasTagName ("Learn"))
                 {
-                    learnCleanPoints = (float) child->getDoubleAttribute ("cleanPoints", 0.0);
-                    learnAirPoints = (float) child->getDoubleAttribute ("airPoints", 0.0);
-                    learnLoudPoints = (float) child->getDoubleAttribute ("loudPoints", 0.0);
+                    oldCleanPoints = (float) child->getDoubleAttribute ("cleanPoints", 0.0);
+                    oldAirPoints = (float) child->getDoubleAttribute ("airPoints", 0.0);
+                    oldLoudPoints = (float) child->getDoubleAttribute ("loudPoints", 0.0);
+
                     learnMeasuredLufs.store (
                         (float) child->getDoubleAttribute ("measuredLufs", 0.0),
                         std::memory_order_relaxed);
                     learnTargetLufs.store (
                         (float) child->getDoubleAttribute ("targetLufs", -14.0),
                         std::memory_order_relaxed);
-                    learnStatus.store (
-                        child->getIntAttribute ("applied", 0) != 0 ? 2 : 0,
-                        std::memory_order_relaxed);
+
+                    oldApplied = child->getIntAttribute ("applied", 0) != 0;
                 }
             }
+
+            learnArmed = false;
+
+            if (oldApplied && (oldCleanPoints != 0.0f || oldAirPoints != 0.0f || oldLoudPoints != 0.0f))
+                applyOldLearnPointsToKnobs (oldCleanPoints, oldAirPoints, oldLoudPoints);
+
+            learnStatus.store (oldApplied ? 2 : 0, std::memory_order_relaxed);
         }
     }
 }

@@ -37,7 +37,8 @@ private:
 };
 
 //==============================================================================
-// The plugin face at its approved design size (880 x 628). All painting and
+// The plugin face at its approved design size (800 x 840, near-square).
+// All painting and
 // layout happen in this fixed design space; the editor below scales this
 // component with an AffineTransform so the window can resize without the
 // design changing at design size.
@@ -45,8 +46,8 @@ class VocalKingContent : public juce::Component,
                          private juce::Timer
 {
 public:
-    static constexpr int designWidth = 880;
-    static constexpr int designHeight = 628;
+    static constexpr int designWidth = 800;
+    static constexpr int designHeight = 840;
 
     explicit VocalKingContent (VocalReadyProcessor& processor);
     ~VocalKingContent() override = default;
@@ -98,8 +99,9 @@ private:
 //==============================================================================
 // Resizable editor: hosts the design-size content and scales it (uniformly,
 // centred) to whatever size the host/user gives the window. Limits are
-// 50%-150% of the design size; the default 880 x 628 fits a 1280 x 800
-// 13-inch MacBook Air screen. Mouse handling works through the transform.
+// 50%-100% of the design size (aspect locked, like Gutta Element); the
+// default 624 x 655 (~0.78 scale) fits a 1280 x 800 13-inch MacBook Air
+// screen. Mouse handling works through the transform.
 class VocalReadyEditor : public juce::AudioProcessorEditor
 {
 public:

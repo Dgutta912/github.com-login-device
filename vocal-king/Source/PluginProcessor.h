@@ -46,7 +46,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "Gutta Vocal King"; }
+    const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -109,6 +109,7 @@ private:
     std::atomic<float>* autoParam = nullptr;
     std::atomic<float>* outputParam = nullptr;
     std::atomic<float>* learnParam = nullptr;
+    std::atomic<float>* bypassParam = nullptr;
 
     double currentSampleRate = 44100.0;
 

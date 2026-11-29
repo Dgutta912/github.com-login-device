@@ -34,7 +34,9 @@ public:
     // timer keeps this in step with the processor's learn status - true
     // once a learn pass has been applied, which is when the gold crown
     // turns red and black. Read by drawToggleButton for any button whose
-    // component ID is "crownLearn".
+    // component ID is "crownLearn" (LEARN TRACK) or "crownListen"
+    // (LISTEN) - both share the one crown drawing, so the band reads
+    // LEARN on both; the LISTEN button's own text rides beside it.
     bool learnFinished = false;
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
@@ -102,8 +104,9 @@ public:
     // size inside a content component; the editor window itself is
     // resizable and simply scales that content (see resized()), so the
     // approved look is pixel-identical at design size at any scale.
-    static constexpr int designWidth = 940;
-    static constexpr int designHeight = 640;
+    // Run #29: near-square, Element-like shape (was a long wide rectangle).
+    static constexpr int designWidth = 800;
+    static constexpr int designHeight = 860;
 
     explicit RadioReadyEditor (RadioReadyProcessor&);
     ~RadioReadyEditor() override;

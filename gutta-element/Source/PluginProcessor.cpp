@@ -124,7 +124,7 @@ void GuttaElementProcessor::updateEqFilters (float lowDb, float midDb,
 // analysis bank.
 //
 // When the pass ends (crown pressed again, or the host transport stops
-// after at least ~5 s of actual signal) the measurement is written into
+// after at least ~3 s of actual signal) the measurement is written into
 // the real parameters: the limiter drive takes the loudness the rest of
 // the way to the -14 LUFS house target (ceiling stays locked at -1),
 // ELEMENT follows the loudness need gently, and LOW / MID / HIGH are

@@ -51,7 +51,7 @@ VocalReadyProcessor::VocalReadyProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "PARAMS", createParameterLayout())
+      apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
     cleanupParam = apvts.getRawParameterValue ("cleanup");
     tuneParam    = apvts.getRawParameterValue ("tune");
@@ -64,28 +64,75 @@ VocalReadyProcessor::VocalReadyProcessor()
     autoParam    = apvts.getRawParameterValue ("auto");
     outputParam  = apvts.getRawParameterValue ("output");
     learnParam   = apvts.getRawParameterValue ("learn");
+    bypassParam  = apvts.getRawParameterValue ("bypass");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout VocalReadyProcessor::createParameterLayout()
 {
+    // Run #29: rewritten in Gutta Element's modern style - every parameter
+    // uses juce::ParameterID ("...", 1) + NormalisableRange + attributes.
+    // Order, IDs, display names, ranges and defaults are unchanged from
+    // Run #27, so existing automation mapping does not shift. "bypass" is
+    // appended LAST for the same reason.
+    using Range = juce::NormalisableRange<float>;
     using namespace juce;
     std::vector<std::unique_ptr<RangedAudioParameter>> params;
 
-    params.push_back (std::make_unique<AudioParameterFloat> ("cleanup", "Cleanup", 0.0f, 100.0f, 40.0f));
-    params.push_back (std::make_unique<AudioParameterFloat> ("tune", "Tune", 0.0f, 100.0f, 60.0f));
-    params.push_back (std::make_unique<AudioParameterChoice> ("key", "Key",
-        StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 9)); // A
-    params.push_back (std::make_unique<AudioParameterChoice> ("scale", "Scale",
-        StringArray { "Major", "Minor", "Chromatic" }, 1)); // Minor
-    params.push_back (std::make_unique<AudioParameterFloat> ("retune", "Retune Speed", 0.0f, 100.0f, 70.0f));
-    params.push_back (std::make_unique<AudioParameterFloat> ("tone", "Tone", 0.0f, 100.0f, 50.0f));
-    params.push_back (std::make_unique<AudioParameterFloat> ("dynamics", "Dynamics", 0.0f, 100.0f, 45.0f));
-    params.push_back (std::make_unique<AudioParameterFloat> ("space", "Space", 0.0f, 100.0f, 25.0f));
-    params.push_back (std::make_unique<AudioParameterBool> ("auto", "Auto Mix", true));
-    params.push_back (std::make_unique<AudioParameterFloat> ("output", "Output", -24.0f, 12.0f, 0.0f));
+    auto pctRange = [] { return Range (0.0f, 100.0f, 0.1f); };
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("cleanup", 1), "Cleanup", pctRange(), 40.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("tune", 1), "Tune", pctRange(), 60.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<AudioParameterChoice> (
+        juce::ParameterID ("key", 1), "Key",
+        StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 9, // A
+        juce::AudioParameterChoiceAttributes()));
+
+    params.push_back (std::make_unique<AudioParameterChoice> (
+        juce::ParameterID ("scale", 1), "Scale",
+        StringArray { "Major", "Minor", "Chromatic" }, 1, // Minor
+        juce::AudioParameterChoiceAttributes()));
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("retune", 1), "Retune Speed", pctRange(), 70.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("tone", 1), "Tone", pctRange(), 50.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("dynamics", 1), "Dynamics", pctRange(), 45.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("space", 1), "Space", pctRange(), 25.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<AudioParameterBool> (
+        juce::ParameterID ("auto", 1), "Auto Mix", true,
+        juce::AudioParameterBoolAttributes()));
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("output", 1), "Output", Range (-24.0f, 12.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
     // Learn (crown standard): press it, sing a few seconds, stop - it
     // dials in a starting point for Cleanup / Tone / Dynamics / Space.
-    params.push_back (std::make_unique<AudioParameterBool> ("learn", "Learn", false));
+    params.push_back (std::make_unique<AudioParameterBool> (
+        juce::ParameterID ("learn", 1), "Learn", false,
+        juce::AudioParameterBoolAttributes()));
+
+    // Bypass (Run #29, Element pattern): appended last so the order of
+    // every earlier parameter - and its automation - is unchanged.
+    params.push_back (std::make_unique<AudioParameterBool> (
+        juce::ParameterID ("bypass", 1), "Bypass", false,
+        juce::AudioParameterBoolAttributes()));
 
     return { params.begin(), params.end() };
 }
@@ -140,17 +187,21 @@ void VocalReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     effDyn = dynParam->load();
     effSpace = spaceParam->load();
 
-    setLatencySamples (1024);
+    // Run #29: the old setLatencySamples (1024) was removed to match
+    // Gutta Element, which reports 0 latency. The 1024-sample figure was
+    // never verified against the pitch-shifter's true signal delay, so it
+    // must only be re-added if that delay is actually measured.
+    // The pitch-shifter DSP itself is unchanged.
 }
 
 void VocalReadyProcessor::releaseResources() {}
 
 bool VocalReadyProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    const auto in = layouts.getMainInputChannelSet();
-    const auto out = layouts.getMainOutputChannelSet();
-    if (in != out) return false;
-    return in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
+    // Stereo mix / vocal bus only, by design - same proven layout as
+    // Gutta Radio Ready and Gutta Element (Run #29: mono support removed).
+    return layouts.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
+        && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
 //==============================================================================
@@ -384,6 +435,26 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const int numSamples = buffer.getNumSamples();
     const int numCh = juce::jmin (2, buffer.getNumChannels());
     if (numSamples == 0) return;
+
+    // Bypass (Element pattern): audio passes through untouched, but the
+    // editor's peak meter keeps reading the (unprocessed) input peak, so
+    // the meter stays alive while bypassed. Vocal King has no separate
+    // gain-reduction meter to zero. LEARN/AUTO analysis is skipped while
+    // bypassed, exactly as in Element.
+    if (bypassParam->load() > 0.5f)
+    {
+        float blockPeak = 0.0f;
+        for (int ch = 0; ch < numCh; ++ch)
+            blockPeak = juce::jmax (blockPeak, buffer.getMagnitude (ch, 0, numSamples));
+
+        float curPeak = outPeak.load (std::memory_order_relaxed);
+        while (blockPeak > curPeak
+               && ! outPeak.compare_exchange_weak (curPeak, blockPeak, std::memory_order_relaxed))
+        {
+        }
+
+        return;
+    }
 
     const float cleanup01 = cleanupParam->load() / 100.0f;
     const float tune01 = tuneParam->load() / 100.0f;
@@ -654,8 +725,25 @@ void VocalReadyProcessor::getStateInformation (juce::MemoryBlock& destData)
 void VocalReadyProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
-    if (xml && xml->hasTagName (apvts.state.getType()))
+
+    if (xml == nullptr)
+        return;
+
+    if (xml->hasTagName (apvts.state.getType()))
+    {
         apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    }
+    else if (xml->hasTagName ("PARAMS"))
+    {
+        // Run #29 renamed the state root "PARAMS" -> "PARAMETERS".
+        // Presets / sessions saved by earlier builds still load: their
+        // values are re-rooted under the new name. (A "bypass" value is
+        // not present in old state, so it keeps its default: off.)
+        juce::ValueTree oldState = juce::ValueTree::fromXml (*xml);
+        juce::ValueTree newState ("PARAMETERS");
+        newState.copyPropertiesAndChildrenFrom (oldState, nullptr);
+        apvts.replaceState (newState);
+    }
 }
 
 //==============================================================================
