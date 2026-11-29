@@ -62,6 +62,11 @@ public:
 
 private:
     RadioReadyProcessor& processor;
+    // Live spectrum display state (Run #42): per-paint smoothed bar
+    // heights and peak-hold caps. The levels themselves come from the
+    // processor's real FFT of the input - never a canned animation.
+    float spectrumDisplay[8] {};
+    float spectrumPeak[8] {};
 };
 
 //==============================================================================

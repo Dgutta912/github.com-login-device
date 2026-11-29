@@ -466,6 +466,46 @@ void EqCurvePanel::paint (juce::Graphics& g)
                     juce::Justification::centred);
     }
 
+    // Run #42: LIVE SPECTRUM - 8 bars driven by the processor's real
+    // FFT of the input signal (not a looped animation), drawn inside
+    // the plot behind the EQ curve. Gold bars with red tops and a
+    // peak-hold cap; they jump with the music and fall back smoothly,
+    // and sit flat at silence. The panel repaints at 30 Hz from the
+    // editor timer, so the bars move while the track plays.
+    {
+        static constexpr float bandCentreHz[8] = { 65.0f, 135.0f, 265.0f, 525.0f,
+                                                   1050.0f, 2100.0f, 4200.0f, 12000.0f };
+        const float barWidth = plot.getWidth() / 8.0f * 0.55f;
+        const float maxBarH = plot.getHeight() * 0.45f;
+
+        for (int i = 0; i < 8; ++i)
+        {
+            const float db = processor.getSpectrumBandDb (i);
+            const float norm = juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
+            spectrumDisplay[i] = juce::jmax (norm, spectrumDisplay[i] * 0.88f);
+            spectrumPeak[i] = juce::jmax (spectrumDisplay[i], spectrumPeak[i] * 0.93f);
+
+            const float cx = freqToX (bandCentreHz[i], plot);
+            const float h = spectrumDisplay[i] * maxBarH;
+            if (h > 1.0f)
+            {
+                auto bar = juce::Rectangle<float> (cx - barWidth * 0.5f,
+                                                   plot.getBottom() - h, barWidth, h);
+                g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff2c14e),
+                                                         bar.getX(), bar.getBottom(),
+                                                         C::red, bar.getX(), bar.getY(), false));
+                g.fillRoundedRectangle (bar, 2.0f);
+            }
+            const float peakH = spectrumPeak[i] * maxBarH;
+            if (peakH > 1.0f)
+            {
+                g.setColour (C::red);
+                g.fillRect (cx - barWidth * 0.5f, plot.getBottom() - peakH - 2.0f,
+                            barWidth, 2.0f);
+            }
+        }
+    }
+
     // Coefficients: the same factories and constants the processor runs.
     double sampleRate = processor.getSampleRate();
     if (sampleRate < 1000.0)

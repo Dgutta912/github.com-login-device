@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
 
+#include <array>
 #include <atomic>
 
 //==============================================================================
@@ -101,6 +102,16 @@ public:
     float getLearnTargetLufs() const noexcept { return learnTargetLufs.load (std::memory_order_relaxed); }
     float getLearnElapsedSeconds() const noexcept { return learnElapsedSeconds.load (std::memory_order_relaxed); }
 
+    // Live spectrum for the editor (Run #42): 8 band levels in dBFS,
+    // -70..0, published by the audio thread from a real FFT of the
+    // input signal. Analysis only - it never touches the audio.
+    static constexpr int spectrumNumBands = 8;
+    float getSpectrumBandDb (int band) const noexcept
+    {
+        if (band < 0 || band >= spectrumNumBands) return -70.0f;
+        return spectrumBandDb[band].load (std::memory_order_relaxed);
+    }
+
     // True (once) when a learn pass finalized itself because the host
     // transport stopped; the editor uses it to switch the toggle back off.
     bool consumeLearnAutoFinalized() noexcept
@@ -134,6 +145,13 @@ private:
     void finalizeLearn (bool applyResults);
     double computeLearnIntegratedLoudness() const;
     void resetLearnAccumulators();
+
+    // Live spectrum analysis (Run #42): feeds the EQ panel's animated
+    // bars from the real input signal. Copies the input into a FIFO,
+    // runs a 1024-point FFT when it fills, and publishes 8 smoothed
+    // band levels. Analysis only - no latency, no audio change.
+    void feedSpectrum (const juce::AudioBuffer<float>& buffer, int numChannels);
+    void runSpectrumFft();
 
     juce::AudioProcessorValueTreeState apvts;
 
@@ -267,6 +285,17 @@ private:
     std::atomic<float> learnTargetLufs { -14.0f };
     std::atomic<float> learnElapsedSeconds { 0.0f };
     std::atomic<bool> learnAutoFinalized { false };
+
+    // Live spectrum state (audio thread only, except the published
+    // atomics the editor reads). 1024-point FFT, Hann window, 8
+    // log-spaced bands from 40 Hz to 20 kHz.
+    static constexpr int spectrumFftOrder = 10;
+    static constexpr int spectrumFftSize = 1 << spectrumFftOrder;
+    juce::dsp::FFT spectrumFft { spectrumFftOrder };
+    std::array<float, spectrumFftSize> spectrumFifo {};
+    int spectrumFifoPos = 0;
+    std::array<float, 2 * spectrumFftSize> spectrumFftData {};
+    std::atomic<float> spectrumBandDb[spectrumNumBands] {};
 
     double currentSampleRate = 44100.0;
 

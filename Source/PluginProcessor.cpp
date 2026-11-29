@@ -346,6 +346,78 @@ void RadioReadyProcessor::resetLearnAccumulators()
     learnElapsedSeconds.store (0.0f, std::memory_order_relaxed);
 }
 
+//==============================================================================
+// Live spectrum (Run #42) - see PluginProcessor.h. Analysis only: copies
+// the input into a FIFO and runs a 1024-point FFT when it fills. The
+// audio itself is never touched, so this adds no latency and no
+// distortion; the editor's EQ bars are driven by these real levels.
+void RadioReadyProcessor::feedSpectrum (const juce::AudioBuffer<float>& buffer, int numChannels)
+{
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0 || numChannels <= 0)
+        return;
+
+    const auto* left = buffer.getReadPointer (0);
+    const auto* right = numChannels > 1 ? buffer.getReadPointer (1) : nullptr;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float mono = right != nullptr ? 0.5f * (left[i] + right[i]) : left[i];
+        spectrumFifo[(size_t) spectrumFifoPos++] = mono;
+
+        if (spectrumFifoPos >= spectrumFftSize)
+        {
+            spectrumFifoPos = 0;
+            runSpectrumFft();
+        }
+    }
+}
+
+void RadioReadyProcessor::runSpectrumFft()
+{
+    // Hann window into the FFT work buffer (first half time domain,
+    // second half zero - performFrequencyOnlyForwardTransform needs a
+    // 2*N buffer and returns magnitudes in the first N/2 bins).
+    const float twoPi = juce::MathConstants<float>::twoPi;
+    for (int i = 0; i < spectrumFftSize; ++i)
+    {
+        const float w = 0.5f * (1.0f - std::cos (twoPi * (float) i / (float) (spectrumFftSize - 1)));
+        spectrumFftData[(size_t) i] = spectrumFifo[(size_t) i] * w;
+        spectrumFftData[(size_t) (spectrumFftSize + i)] = 0.0f;
+    }
+
+    spectrumFft.performFrequencyOnlyForwardTransform (spectrumFftData.data());
+
+    // 8 log-spaced bands, 40 Hz - 20 kHz. Bin k sits at k*sr/N.
+    static constexpr float bandEdges[9] = { 40.0f, 90.0f, 180.0f, 350.0f, 700.0f,
+                                            1400.0f, 2800.0f, 5600.0f, 20000.0f };
+    const double binHz = currentSampleRate / (double) spectrumFftSize;
+
+    for (int b = 0; b < spectrumNumBands; ++b)
+    {
+        const int lo = juce::jmax (1, (int) (bandEdges[b] / binHz));
+        const int hi = juce::jmin (spectrumFftSize / 2 - 1, (int) (bandEdges[b + 1] / binHz));
+        double sum = 0.0;
+        int count = 0;
+        for (int k = lo; k <= hi; ++k)
+        {
+            sum += (double) spectrumFftData[(size_t) k];
+            ++count;
+        }
+        // FFT magnitude for a sine of amplitude A is ~A*N/4 with a Hann
+        // window, so divide back out to get a dBFS-ish level.
+        const float level = count > 0 ? (float) (sum / (double) count * 4.0 / (double) spectrumFftSize) : 0.0f;
+        const float db = juce::jlimit (-70.0f, 0.0f,
+            juce::Decibels::gainToDecibels (level, -70.0f));
+
+        // Fast attack, slow release - bars jump with the music and
+        // fall back smoothly instead of flickering.
+        const float prev = spectrumBandDb[b].load (std::memory_order_relaxed);
+        const float coeff = db > prev ? 0.65f : 0.08f;
+        spectrumBandDb[b].store (prev + coeff * (db - prev), std::memory_order_relaxed);
+    }
+}
+
 void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
 {
     const bool armedParam = learnTrackParam->load (std::memory_order_relaxed) > 0.5f;
@@ -388,12 +460,16 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
             finalizeLearn (elapsed >= 4.0);
             learnArmed = false;
         }
-        else if (learnWasPlaying && ! playing)
+        else if (learnWasPlaying && ! playing && learnSignalSamples > 0.0)
         {
             // Transport stopped: end the pass either way - apply it when
             // enough signal was heard, otherwise report it as too short.
             // (A stop with under 4 s of signal used to leave the status
             // stuck on LISTENING forever, because no branch fired.)
+            // Run #42: only end the pass on a stop AFTER signal was
+            // heard. Before this, arming LEARN while the transport was
+            // stopped killed the pass as TOO SHORT on the very next
+            // silent block, before the user could press play.
             finalizeLearn (elapsed >= 4.0);
             learnArmed = false;
             learnAutoFinalized.store (true, std::memory_order_relaxed);
@@ -482,6 +558,16 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
             if (learnSilenceSeconds >= 3.0 && learnSignalSamples > 0.0)
             {
                 finalizeLearn (elapsed >= 4.0);
+                learnArmed = false;
+                learnAutoFinalized.store (true, std::memory_order_relaxed);
+            }
+
+            // Run #42: armed but nothing ever played - 10 s of dead air
+            // with zero signal heard. Report TOO SHORT instead of
+            // hanging on gold forever waiting for audio that never came.
+            if (learnSilenceSeconds >= 10.0 && learnSignalSamples <= 0.0)
+            {
+                finalizeLearn (false);
                 learnArmed = false;
                 learnAutoFinalized.store (true, std::memory_order_relaxed);
             }
@@ -738,6 +824,11 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const auto numSamples = buffer.getNumSamples();
     if (numChannels <= 0 || numSamples <= 0)
         return;
+
+    // Run #42: feed the live spectrum analyzer from the raw input,
+    // before any processing - and before the bypass early-return, so
+    // the EQ bars stay alive on the input even while bypassed.
+    feedSpectrum (buffer, numChannels);
 
     const bool bypassed = bypassParam->load (std::memory_order_relaxed) > 0.5f;
 
