@@ -12,6 +12,9 @@ class ToneEqDisplay : public juce::Component
 {
 public:
     void setTone (float newTone01, double sampleRate, bool autoActive, float autoOffsetPoints);
+    // Run #42: live spectrum levels (dBFS, -70..0) from the processor's
+    // real FFT of the input. The timer pushes fresh levels every tick.
+    void setSpectrum (const float* db, int count);
     void paint (juce::Graphics& g) override;
 
 private:
@@ -19,6 +22,10 @@ private:
     double sr = 48000.0;
     bool autoOn = false;
     float autoPoints = 0.0f;
+    // Live spectrum display state: smoothed bar heights + peak caps.
+    float spectrumDb[8] {};
+    float spectrumDisplay[8] {};
+    float spectrumPeak[8] {};
 };
 
 //==============================================================================

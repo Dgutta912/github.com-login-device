@@ -411,6 +411,12 @@ void ToneEqDisplay::setTone (float newTone01, double sampleRate, bool autoActive
     autoPoints = autoOffsetPoints;
 }
 
+void ToneEqDisplay::setSpectrum (const float* db, int count)
+{
+    for (int i = 0; i < 8; ++i)
+        spectrumDb[i] = (db != nullptr && i < count) ? db[i] : -70.0f;
+}
+
 void ToneEqDisplay::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds().toFloat();
@@ -467,6 +473,45 @@ void ToneEqDisplay::paint (juce::Graphics& g)
         g.fillRect (x, gy, 1.0f, gh);
         g.setColour (brand::dimText);
         g.drawText (flabels[i], (int) x - 15, (int) (gy + gh) + 4, 30, 12, juce::Justification::centred);
+    }
+
+    // Run #42: LIVE SPECTRUM - 8 bars driven by the processor's real
+    // FFT of the input signal (not a looped animation), drawn inside
+    // the plot behind the EQ curve. Gold bars with red tops and a
+    // peak-hold cap; they jump with the vocal and fall back smoothly,
+    // and sit flat at silence. The display repaints at 30 Hz from the
+    // content timer, so the bars move while the singer sings.
+    {
+        static const double bandCentreHz[8] = { 65, 135, 265, 525, 1050, 2100, 4200, 12000 };
+        const float barWidth = gw / 8.0f * 0.55f;
+        const float maxBarH = gh * 0.45f;
+        const float plotBottom = gy + gh;
+
+        for (int i = 0; i < 8; ++i)
+        {
+            const float norm = juce::jlimit (0.0f, 1.0f, (spectrumDb[i] + 60.0f) / 60.0f);
+            spectrumDisplay[i] = juce::jmax (norm, spectrumDisplay[i] * 0.88f);
+            spectrumPeak[i] = juce::jmax (spectrumDisplay[i], spectrumPeak[i] * 0.93f);
+
+            const float cx = xForFreq (bandCentreHz[i]);
+            const float h = spectrumDisplay[i] * maxBarH;
+            if (h > 1.0f)
+            {
+                auto bar = juce::Rectangle<float> (cx - barWidth * 0.5f,
+                                                   plotBottom - h, barWidth, h);
+                g.setGradientFill (juce::ColourGradient (brand::gold,
+                                                         bar.getX(), bar.getBottom(),
+                                                         brand::red, bar.getX(), bar.getY(), false));
+                g.fillRoundedRectangle (bar, 2.0f);
+            }
+            const float peakH = spectrumPeak[i] * maxBarH;
+            if (peakH > 1.0f)
+            {
+                g.setColour (brand::red);
+                g.fillRect (cx - barWidth * 0.5f, plotBottom - peakH - 2.0f,
+                            barWidth, 2.0f);
+            }
+        }
     }
 
     // The curve
@@ -936,6 +981,15 @@ void VocalKingContent::timerCallback()
         eqDisplay.repaint();
     }
 
+    // Run #42: live spectrum - push fresh FFT band levels every tick
+    // and repaint the display so the EQ bars move with the vocal.
+    {
+        float levels[8];
+        for (int i = 0; i < 8; ++i) levels[i] = proc.getSpectrumBandDb (i);
+        eqDisplay.setSpectrum (levels, 8);
+        eqDisplay.repaint();
+    }
+
     // --- pitch / auto readout line
     float det = proc.getDetectedMidi();
     float tgt = proc.getTargetMidi();
@@ -990,6 +1044,15 @@ void VocalKingContent::timerCallback()
                   + " / SPACE " + juce::String (juce::roundToInt (proc.getLearnAppliedSpace()))
                   + "  -  MEASURED " + juce::String (proc.getLearnMeasuredLufs(), 1)
                   + " LUFS, SET TO -14";
+        // Run #42: show the key LEARN found on its own, when it found one.
+        const int foundKey = proc.getLearnDetectedKey();
+        if (foundKey >= 0 && foundKey < 12)
+        {
+            static const char* keyNames[] = { "C", "C#", "D", "D#", "E", "F",
+                                              "F#", "G", "G#", "A", "A#", "B" };
+            learnText += "  -  KEY " + juce::String (keyNames[foundKey])
+                       + (proc.getLearnDetectedScale() == 0 ? " MAJOR" : " MINOR");
+        }
         learnColour = juce::Colours::white;
     }
     else if (learnStatus == 3)

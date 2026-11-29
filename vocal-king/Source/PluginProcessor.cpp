@@ -85,7 +85,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalReadyProcessor::createP
         juce::AudioParameterFloatAttributes().withLabel ("%")));
 
     params.push_back (std::make_unique<AudioParameterFloat> (
-        juce::ParameterID ("tune", 1), "Tune", pctRange(), 60.0f,
+        juce::ParameterID ("tune", 1), "Tune", pctRange(), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("%")));
 
     params.push_back (std::make_unique<AudioParameterChoice> (
@@ -253,21 +253,25 @@ float VocalReadyProcessor::quantizeToScale (float midiNote, int root, int scaleT
 
     const int* set = (scaleType == 0) ? majorSet : minorSet;
     const int setSize = 7;
-    auto allowed = [&] (int midi) {
+    auto allowed = [&] (int midi)
+    {
         int pc = ((midi % 12) + 12) % 12;
         int rel = ((pc - root) % 12 + 12) % 12;
         for (int i = 0; i < setSize; ++i) if (set[i] == rel) return true;
         return false;
     };
-    int base = (int) std::round (midiNote);
+
+    // Run #42: the old loop could return a note on one side before
+    // checking a closer note on the other side. Pick the allowed note
+    // nearest the sung pitch, searching outward one semitone at a time.
+    const int base = (int) std::round (midiNote);
     for (int d = 0; d <= 12; ++d)
     {
-        if (allowed (base + d) && std::abs ((base + d) - midiNote) <= d + 0.001f) return (float) (base + d);
-        if (allowed (base - d)) return (float) (base - d);
-        // pick whichever allowed candidate is closest
-        bool upOk = allowed (base + d), dnOk = allowed (base - d);
+        const bool upOk = allowed (base + d);
+        const bool dnOk = allowed (base - d);
         if (upOk && dnOk)
-            return (std::abs ((base + d) - midiNote) < std::abs ((base - d) - midiNote)) ? (float) (base + d) : (float) (base - d);
+            return (std::abs ((base + d) - midiNote) <= std::abs ((base - d) - midiNote))
+                       ? (float) (base + d) : (float) (base - d);
         if (upOk) return (float) (base + d);
         if (dnOk) return (float) (base - d);
     }
@@ -315,6 +319,78 @@ void VocalReadyProcessor::updateAuto (float rms, float highRatio, float crestDb,
 //
 // The result is just the knobs themselves, so it saves with the session;
 // AUTO MIX keeps riding on top of it exactly as before.
+//==============================================================================
+// Live spectrum (Run #42) - see PluginProcessor.h. Analysis only: copies
+// the input into a FIFO and runs a 1024-point FFT when it fills. The
+// audio itself is never touched, so this adds no latency and no
+// distortion; the editor's EQ bars are driven by these real levels.
+void VocalReadyProcessor::feedSpectrum (const juce::AudioBuffer<float>& buffer, int numChannels)
+{
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0 || numChannels <= 0)
+        return;
+
+    const auto* left = buffer.getReadPointer (0);
+    const auto* right = numChannels > 1 ? buffer.getReadPointer (1) : nullptr;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float mono = right != nullptr ? 0.5f * (left[i] + right[i]) : left[i];
+        spectrumFifo[(size_t) spectrumFifoPos++] = mono;
+
+        if (spectrumFifoPos >= spectrumFftSize)
+        {
+            spectrumFifoPos = 0;
+            runSpectrumFft();
+        }
+    }
+}
+
+void VocalReadyProcessor::runSpectrumFft()
+{
+    // Hann window into the FFT work buffer (first half time domain,
+    // second half zero - performFrequencyOnlyForwardTransform needs a
+    // 2*N buffer and returns magnitudes in the first N/2 bins).
+    const float twoPi = juce::MathConstants<float>::twoPi;
+    for (int i = 0; i < spectrumFftSize; ++i)
+    {
+        const float w = 0.5f * (1.0f - std::cos (twoPi * (float) i / (float) (spectrumFftSize - 1)));
+        spectrumFftData[(size_t) i] = spectrumFifo[(size_t) i] * w;
+        spectrumFftData[(size_t) (spectrumFftSize + i)] = 0.0f;
+    }
+
+    spectrumFft.performFrequencyOnlyForwardTransform (spectrumFftData.data());
+
+    // 8 log-spaced bands, 40 Hz - 20 kHz. Bin k sits at k*sr/N.
+    static constexpr float bandEdges[9] = { 40.0f, 90.0f, 180.0f, 350.0f, 700.0f,
+                                            1400.0f, 2800.0f, 5600.0f, 20000.0f };
+    const double binHz = currentSampleRate / (double) spectrumFftSize;
+
+    for (int b = 0; b < spectrumNumBands; ++b)
+    {
+        const int lo = juce::jmax (1, (int) (bandEdges[b] / binHz));
+        const int hi = juce::jmin (spectrumFftSize / 2 - 1, (int) (bandEdges[b + 1] / binHz));
+        double sum = 0.0;
+        int count = 0;
+        for (int k = lo; k <= hi; ++k)
+        {
+            sum += (double) spectrumFftData[(size_t) k];
+            ++count;
+        }
+        // FFT magnitude for a sine of amplitude A is ~A*N/4 with a Hann
+        // window, so divide back out to get a dBFS-ish level.
+        const float level = count > 0 ? (float) (sum / (double) count * 4.0 / (double) spectrumFftSize) : 0.0f;
+        const float db = juce::jlimit (-70.0f, 0.0f,
+            juce::Decibels::gainToDecibels (level, -70.0f));
+
+        // Fast attack, slow release - bars jump with the music and
+        // fall back smoothly instead of flickering.
+        const float prev = spectrumBandDb[b].load();
+        const float coeff = db > prev ? 0.65f : 0.08f;
+        spectrumBandDb[b].store (prev + coeff * (db - prev));
+    }
+}
+
 void VocalReadyProcessor::resetLearnAccumulators()
 {
     learnSignalSeconds = 0.0;
@@ -325,6 +401,10 @@ void VocalReadyProcessor::resetLearnAccumulators()
     learnBlocks = 0;
     learnFloorRms = 0.0f;
     learnElapsedSeconds.store (0.0f);
+    // Run #42: fresh pitch-class votes for this pass. The last
+    // detected key stays visible until a new pass finds another one.
+    for (int i = 0; i < 12; ++i) learnPitchHist[i] = 0.0f;
+    learnPitchVotes = 0;
 }
 
 void VocalReadyProcessor::updateLearn (float rms, float highRatio, float crestDb,
@@ -410,6 +490,16 @@ void VocalReadyProcessor::updateLearn (float rms, float highRatio, float crestDb
                 learnArmed = false;
                 learnAutoFinalized.store (true);
             }
+
+            // Run #42: armed but nothing ever sang - 10 s of dead air
+            // with zero signal heard. Report TOO SHORT instead of
+            // hanging on gold forever waiting for a vocal that never came.
+            if (learnSilenceSeconds >= 10.0 && learnSignalSeconds <= 0.0)
+            {
+                finalizeLearn (false);
+                learnArmed = false;
+                learnAutoFinalized.store (true);
+            }
         }
     }
 
@@ -481,6 +571,45 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     setParam ("output", juce::jlimit (-6.0f, 6.0f,
         outputParam->load() + gainNeeded));
 
+    // Run #42: KEY AUTO-DETECTION, listen-only. The pass voted for a
+    // pitch class on every detected note (see processBlock). Pick the
+    // root + scale whose notes cover the most votes; a winner needs at
+    // least 8 votes and at least half of them in-scale, or the singer
+    // was too short / too scattered to call and Key / Scale are left
+    // exactly as the user had them. This only INFORMS the key - it
+    // never retunes anything by itself (Tune stays off unless the
+    // user turns it on). E minor, A minor, any key: the plugin finds
+    // the singer's key while it learns.
+    if (learnPitchVotes >= 8)
+    {
+        static const int majorSet[] = { 0, 2, 4, 5, 7, 9, 11 };
+        static const int minorSet[] = { 0, 2, 3, 5, 7, 8, 10 };
+        int bestRoot = -1, bestScale = 1;
+        float bestScore = 0.0f;
+        for (int root = 0; root < 12; ++root)
+        {
+            for (int scale = 0; scale < 2; ++scale)
+            {
+                const int* set = scale == 0 ? majorSet : minorSet;
+                float score = 0.0f;
+                for (int i = 0; i < 7; ++i)
+                    score += learnPitchHist[((root + set[i]) % 12 + 12) % 12];
+                if (score > bestScore) { bestScore = score; bestRoot = root; bestScale = scale; }
+            }
+        }
+        if (bestRoot >= 0 && bestScore >= 0.5f * (float) learnPitchVotes)
+        {
+            learnDetectedKey.store (bestRoot);
+            learnDetectedScale.store (bestScale);
+            if (auto* keyParameter = apvts.getParameter ("key"))
+                keyParameter->setValueNotifyingHost (
+                    keyParameter->convertTo0to1 ((float) bestRoot));
+            if (auto* scaleParameter = apvts.getParameter ("scale"))
+                scaleParameter->setValueNotifyingHost (
+                    scaleParameter->convertTo0to1 ((float) bestScale));
+        }
+    }
+
     learnAppliedCleanup.store (cleanup);
     learnAppliedTone.store (tone);
     learnAppliedDyn.store (dyn);
@@ -495,6 +624,11 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const int numSamples = buffer.getNumSamples();
     const int numCh = juce::jmin (2, buffer.getNumChannels());
     if (numSamples == 0) return;
+
+    // Run #42: feed the live spectrum analyzer from the raw input,
+    // before any processing - and before the bypass early-return, so
+    // the EQ bars stay alive on the input even while bypassed.
+    feedSpectrum (buffer, numCh);
 
     // Bypass (Element pattern): audio passes through untouched, but the
     // editor's peak meter keeps reading the (unprocessed) input peak, so
@@ -625,11 +759,29 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
                     else
                         smoothedMidi += 0.5f * (midi - smoothedMidi);
                 }
+
+                // Run #42: key vote for LEARN - one vote per detected
+                // note, whether Tune is on or off. LEARN tallies these
+                // into a pitch-class histogram and picks the singer's
+                // key at the end of the pass.
+                if (learnArmed && smoothedMidi > 0.0f)
+                {
+                    const int pc = ((int) std::lround (smoothedMidi) % 12 + 12) % 12;
+                    learnPitchHist[pc] += 1.0f;
+                    ++learnPitchVotes;
+                }
             }
         }
     }
 
     // --- desired pitch ratio
+    // Run #42: gentle correction only. The old code pulled every note
+    // all the way to the (manual, default A minor) scale at 60% Tune
+    // with a ~11 ms retune - a hard autotune sound on any vocal not
+    // in A minor, including the user's E minor songs. Now: notes
+    // already within 0.15 semitones of their target are left alone,
+    // the pull is capped at about a semitone, and Tune only applies
+    // half its strength, so a vocal stays human.
     float desiredRatio = 1.0f;
     if (smoothedMidi > 0.0f && tune01 > 0.01f)
     {
@@ -638,9 +790,11 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         float target = quantizeToScale (smoothedMidi, root, scaleType);
         targetMidi.store (target);
         detectedMidi.store (smoothedMidi);
-        float full = std::pow (2.0f, (target - smoothedMidi) / 12.0f);
-        full = juce::jlimit (0.6f, 1.6f, full);
-        desiredRatio = 1.0f + (full - 1.0f) * tune01;
+        const float semisOff = target - smoothedMidi;
+        float full = 1.0f;
+        if (std::abs (semisOff) >= 0.15f)
+            full = juce::jlimit (0.94f, 1.06f, std::pow (2.0f, semisOff / 12.0f));
+        desiredRatio = 1.0f + (full - 1.0f) * tune01 * 0.5f;
     }
     else
     {
@@ -652,7 +806,9 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     currentRatio += alpha * (desiredRatio - currentRatio);
     shifterL.setRatio (currentRatio);
     shifterR.setRatio (currentRatio);
-    const bool tuneActive = tune01 > 0.01f && std::abs (currentRatio - 1.0f) > 0.0005f;
+    // Run #42: near-unity ratios pass dry - the shifter no longer
+    // runs (and colours the vocal) for a sub-half-percent pull.
+    const bool tuneActive = tune01 > 0.01f && std::abs (currentRatio - 1.0f) > 0.005f;
 
     // --- per-sample: gate + de-ess + pitch shift
     {

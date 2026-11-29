@@ -94,6 +94,22 @@ public:
     float getAutoDyn() const { return autoDyn.load(); }
     float getAutoSpace() const { return autoSpace.load(); }
 
+    // Live spectrum for the editor (Run #42): 8 band levels in dBFS,
+    // -70..0, published by the audio thread from a real FFT of the
+    // input signal. Analysis only - it never touches the audio.
+    static constexpr int spectrumNumBands = 8;
+    float getSpectrumBandDb (int band) const
+    {
+        if (band < 0 || band >= spectrumNumBands) return -70.0f;
+        return spectrumBandDb[band].load();
+    }
+
+    // Key the last LEARN pass detected on its own (Run #42): -1 means
+    // no clear winner was heard yet; otherwise 0..11 (C..B), with
+    // scale 0 = Major, 1 = Minor, 2 = Chromatic.
+    int getLearnDetectedKey() const { return learnDetectedKey.load(); }
+    int getLearnDetectedScale() const { return learnDetectedScale.load(); }
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 private:
@@ -160,6 +176,13 @@ private:
     void finalizeLearn (bool applyResults);
     void resetLearnAccumulators();
 
+    // Live spectrum analysis (Run #42): feeds the EQ display's animated
+    // bars from the real input signal. Copies the input into a FIFO,
+    // runs a 1024-point FFT when it fills, and publishes 8 smoothed
+    // band levels. Analysis only - no latency, no audio change.
+    void feedSpectrum (const juce::AudioBuffer<float>& buffer, int numChannels);
+    void runSpectrumFft();
+
     // Learn state (audio thread, except the published readouts)
     bool learnArmed = false;
     bool learnPrevParam = false;
@@ -176,6 +199,27 @@ private:
     std::atomic<float> learnAppliedCleanup { 0.0f }, learnAppliedTone { 0.0f },
                        learnAppliedDyn { 0.0f }, learnAppliedSpace { 0.0f };
     std::atomic<float> learnMeasuredLufs { 0.0f };
+
+    // Key auto-detection (Run #42, listen-only): while a LEARN pass is
+    // armed, every detected pitch votes for its pitch class. finalizeLearn
+    // picks the root + scale whose notes cover the most votes and writes
+    // them into the Key / Scale parameters - it never retunes the vocal
+    // itself. No votes, or no clear winner, leaves Key / Scale alone.
+    float learnPitchHist[12] {};
+    int learnPitchVotes = 0;
+    std::atomic<int> learnDetectedKey { -1 };
+    std::atomic<int> learnDetectedScale { 1 };
+
+    // Live spectrum state (audio thread only, except the published
+    // atomics the editor reads). 1024-point FFT, Hann window, 8
+    // log-spaced bands from 40 Hz to 20 kHz.
+    static constexpr int spectrumFftOrder = 10;
+    static constexpr int spectrumFftSize = 1 << spectrumFftOrder;
+    juce::dsp::FFT spectrumFft { spectrumFftOrder };
+    std::array<float, spectrumFftSize> spectrumFifo {};
+    int spectrumFifoPos = 0;
+    std::array<float, 2 * spectrumFftSize> spectrumFftData {};
+    std::atomic<float> spectrumBandDb[spectrumNumBands] {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalReadyProcessor)
 };
