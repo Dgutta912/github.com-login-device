@@ -218,14 +218,16 @@ void GuttaElementProcessor::finalizeLearn (bool applyResults)
 
     // Loudness: the limiter drive does the work of closing the gap to
     // the -14 LUFS target (bounded to +/-8 dB); the ceiling stays at -1.
-    const float gainNeeded = juce::jlimit (-8.0f, 8.0f, learnTargetLufs - measured);
+    // Run #33: loudness correction capped at +/-5 dB (was +/-8), so a
+    // quiet track no longer gets its limiter driven hard by one pass.
+    const float gainNeeded = juce::jlimit (-5.0f, 5.0f, learnTargetLufs - measured);
     setParam ("limiter", juce::jlimit (0.0f, 24.0f,
         limiterParam->load (std::memory_order_relaxed) + gainNeeded));
 
     // ELEMENT amount follows the loudness need gently: a quiet track
     // wants more of the chain, an already-hot one wants less.
     setParam ("element", juce::jlimit (40.0f, 160.0f,
-        elementParam->load (std::memory_order_relaxed) + gainNeeded * 3.0f));
+        elementParam->load (std::memory_order_relaxed) + gainNeeded * 2.0f));
 
     // Balance: nudge each band's EQ halfway toward the house reference
     // (band level relative to the overall level, dB), bounded to +/-3 dB

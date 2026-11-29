@@ -6,6 +6,13 @@ namespace
 {
     namespace C = ElementColours;
 
+    // Run #33: LEARN FINISHED pop state. Element's headers live only
+    // in the repo (not in this fileset), so this state is file-scope
+    // instead of a class member - one Element editor exists at a time.
+    int g_elementLastLearnStatus = 0;
+    double g_elementLearnPopUntilMs = 0.0;
+    bool g_elementLearnPopActive = false;
+
     using IIRCoeffs = juce::dsp::IIR::Coefficients<float>;
 
     float freqToX (float freq, juce::Rectangle<float> plot)
@@ -58,14 +65,24 @@ namespace crownlearn
             g.setColour (highlighted ? darkRed : panelEdge);
         }
         g.drawRoundedRectangle (bounds, 9.0f, 1.3f);
+        // Run #33: thick gold frame (red once learned) so the crown button
+        // reads as the hero control, like the mockup's gold crown panel.
+        g.setColour (learnFinished ? brandRed : juce::Colour (0xfff2c14e));
+        g.drawRoundedRectangle (bounds.reduced (2.5f), 7.0f, 2.2f);
 
         // Crown geometry: the drawing lives in a 100 x 66 unit space and
         // is scaled to fit the button height, anchored to the left so a
         // wide button can carry its text beside the crown.
+        // Run #33: the crown is the hero of the face (mockup: big gold
+        // crown, ~1/3 of the panel). It used to scale to button height only
+        // and sit left, so in a wide button it was a small pill and the
+        // face read as plain. Now it fills the button in BOTH directions
+        // and is centred, so the crown is as big as the button allows.
         const float availH = bounds.getHeight() - 8.0f;
-        const float s = juce::jmax (0.05f, availH / 66.0f);
+        const float availW = bounds.getWidth() - 14.0f;
+        const float s = juce::jmax (0.05f, juce::jmin (availH / 66.0f, availW / 100.0f));
         const float crownW = 100.0f * s, crownH = 66.0f * s;
-        const float x0 = bounds.getX() + 7.0f;
+        const float x0 = bounds.getCentreX() - crownW * 0.5f;
         const float y0 = bounds.getCentreY() - crownH * 0.5f;
         const auto tr = juce::AffineTransform::scale (s, s)
                             .followedBy (juce::AffineTransform::translation (x0, y0));
@@ -112,7 +129,7 @@ namespace crownlearn
         bodyDraw.applyTransform (tr);
         g.fillPath (bodyDraw);
         g.setColour (learnFinished ? brandRed : juce::Colour (0xff8a5f0e));
-        g.strokePath (bodyDraw, juce::PathStrokeType (1.4f));
+        g.strokePath (bodyDraw, juce::PathStrokeType (2.0f));
 
         // Jewels: ruby centre, sapphire left, emerald right - red family
         // once finished.
@@ -146,7 +163,7 @@ namespace crownlearn
                                                      juce::Colour (0xff9c6a10), x0, y0 + 66.0f * s, false));
         g.fillPath (bandDraw);
         g.setColour (learnFinished ? darkRed : juce::Colour (0xff8a5f0e));
-        g.strokePath (bandDraw, juce::PathStrokeType (1.1f));
+        g.strokePath (bandDraw, juce::PathStrokeType (1.6f));
 
         const auto bandRect = juce::Rectangle<float> (x0 + 2.0f * s, y0 + 46.0f * s,
                                                       96.0f * s, 20.0f * s);
@@ -157,7 +174,7 @@ namespace crownlearn
         // On a wide button, the button's own text rides beside the crown
         // at full size so the control always reads clearly.
         const float textX = x0 + crownW + 10.0f;
-        if (bounds.getRight() - textX > 56.0f)
+        if (crownW < bounds.getWidth() * 0.60f && bounds.getRight() - textX > 56.0f)
         {
             g.setColour (learnFinished ? brandRed : (learning ? textMain : textDim));
             g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
@@ -751,6 +768,13 @@ void GuttaElementContent::timerCallback()
     }
 
     const int learnStatus = processor.getLearnStatus();
+    // Run #33: FINISHED pop - when a pass flips 1 -> 2, the status
+    // line reads LEARNED! FINISHED for 3 s, then the LEARN SET line.
+    if (g_elementLastLearnStatus == 1 && learnStatus == 2)
+        g_elementLearnPopUntilMs = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+    g_elementLearnPopActive = learnStatus == 2
+        && juce::Time::getMillisecondCounterHiRes() < g_elementLearnPopUntilMs;
+    g_elementLastLearnStatus = learnStatus;
     juce::String learnText;
     juce::Colour learnColour = C::textDim;
 
@@ -781,6 +805,8 @@ void GuttaElementContent::timerCallback()
         learnText = "LEARN: PRESS IT, PLAY THE TRACK, THEN STOP - IT SETS ELEMENT, EQ + LIMITER TO RADIO LOUDNESS.";
     }
 
+    if (g_elementLearnPopActive)
+        learnText = "LEARNED!  FINISHED  -  CLEAN, DRY AND UPFRONT AT -14 LUFS";
     if (learnText != lastLearnText)
     {
         lastLearnText = learnText;
@@ -794,6 +820,10 @@ void GuttaElementContent::timerCallback()
     lookAndFeel.learnFinished = (learnStatus == 2);
     if (learnStatus == 1)
         learnButton.repaint();
+    // Run #33: repaint while learning / popping so the red progress
+    // line and the FINISHED frame actually move.
+    if (learnStatus == 1 || g_elementLearnPopActive)
+        repaint();
 }
 
 void GuttaElementContent::paint (juce::Graphics& g)
@@ -801,7 +831,14 @@ void GuttaElementContent::paint (juce::Graphics& g)
     // Layout follows the approved design: centred crown header, TONE
     // panel on top, INPUT / big ELEMENT / meters across the middle,
     // LIVE EQ under that, LIMITER - LEARN - OUTPUT along the bottom.
+    // Run #33: deep red-black body like the mockup (was flat near-black,
+    // which is why the face read as plain in LUNA).
     g.fillAll (C::background);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a0508), 0.0f, 0.0f,
+                                             juce::Colour (0x00000000), 0.0f, 320.0f, false));
+    g.fillRect (0, 0, getWidth(), 320);
+    g.setColour (C::red.withAlpha (0.30f));
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 12.0f, 2.0f);
 
     // Red top strip
     g.setColour (C::red);
@@ -823,16 +860,19 @@ void GuttaElementContent::paint (juce::Graphics& g)
         crown.addEllipse (45.2f, 0.2f, 9.6f, 9.6f);
         crown.addEllipse (85.8f, 6.6f, 8.4f, 8.4f);
         crown.addRoundedRectangle (2.0f, 46.0f, 96.0f, 20.0f, 3.0f);
-        crown.applyTransform (juce::AffineTransform::scale (0.36f, 0.36f)
-                                  .followedBy (juce::AffineTransform::translation (342.0f, 10.0f)));
+        // Run #33: header crown is bigger (0.55 scale, was 0.36) - the
+        // mockup's gold crown mark, not a tiny glyph.
+        crown.applyTransform (juce::AffineTransform::scale (0.55f, 0.55f)
+                                  .followedBy (juce::AffineTransform::translation (334.0f, 8.0f)));
         g.setColour (juce::Colour (0xfff2c14e));
         g.fillPath (crown);
     }
 
-    // Title + subtitle, centred
-    g.setColour (C::textMain);
-    g.setFont (juce::Font (juce::FontOptions (30.0f, juce::Font::bold)));
-    g.drawText ("GUTTA ELEMENT", 0, 38, getWidth(), 34, juce::Justification::centred);
+    // Title + subtitle, centred. Run #33: large GOLD title (was small
+    // white) - the mockup header.
+    g.setColour (juce::Colour (0xfff2c14e));
+    g.setFont (juce::Font (juce::FontOptions (36.0f, juce::Font::bold)));
+    g.drawText ("GUTTA ELEMENT", 0, 42, getWidth(), 36, juce::Justification::centred);
 
     g.setColour (C::red);
     g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
@@ -868,6 +908,36 @@ void GuttaElementContent::paint (juce::Graphics& g)
     // Bottom panel (LIMITER / LEARN / OUTPUT) and the footer strip
     drawPanel ({ 16, 720, 688, 128 });
     drawPanel ({ 16, 860, 688, 36 });
+
+    // Run #33: LEARN progress - a thin RED line under the LEARN crown
+    // that fills left to right while it listens (elapsed / 3 s), and
+    // a red frame around the crown for 3 s after it lands (the
+    // FINISHED pop). The crown is gold while learning, red-and-black
+    // once learned, and stays that way on reload.
+    {
+        const int ls = processor.getLearnStatus();
+        if (ls == 1 || ls == 2)
+        {
+            const float prog = ls == 2 ? 1.0f
+                : juce::jlimit (0.0f, 1.0f, processor.getLearnElapsedSeconds() / 3.0f);
+            auto bar = juce::Rectangle<float> (235.0f, 836.0f, 250.0f, 8.0f);
+            g.setColour (juce::Colour (0xff202027));
+            g.fillRoundedRectangle (bar, 4.0f);
+            if (prog > 0.001f)
+            {
+                g.setGradientFill (juce::ColourGradient (C::red, bar.getX(), bar.getY(),
+                                                         C::darkRed, bar.getRight(), bar.getY(), false));
+                g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * prog), 4.0f);
+            }
+            g.setColour (juce::Colour (0xfff2c14e));
+            g.drawRoundedRectangle (bar, 4.0f, 1.0f);
+            if (g_elementLearnPopActive)
+            {
+                g.setColour (C::red);
+                g.drawRoundedRectangle (juce::Rectangle<float> (235.0f, 736.0f, 250.0f, 96.0f).expanded (3.0f), 10.0f, 3.0f);
+            }
+        }
+    }
 }
 
 void GuttaElementContent::resized()
@@ -896,7 +966,9 @@ void GuttaElementContent::resized()
     limiterLabel.setBounds (36, 732, 120, 18);
     limiterSlider.setBounds (36, 752, 120, 88);
 
-    learnButton.setBounds (265, 746, 190, 76);
+    // Run #33: the crown is 250 x 96 (was 190 x 76) - a hero crown
+    // like the mockup, with the red progress line under it.
+    learnButton.setBounds (235, 736, 250, 96);
 
     outputLabel.setBounds (564, 732, 120, 18);
     outputSlider.setBounds (564, 752, 120, 88);
