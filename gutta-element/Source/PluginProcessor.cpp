@@ -123,9 +123,11 @@ void GuttaElementProcessor::updateEqFilters (float lowDb, float midDb,
 // Radio Ready uses) and the long-term low / mid / high balance from the
 // analysis bank.
 //
-// When the pass ends (crown pressed again, or the host transport stops
-// after at least ~3 s of actual signal) the measurement is written into
-// the real parameters: the limiter drive takes the loudness the rest of
+// When the pass ends (3.0 s of signal auto-finishes it while the track
+// keeps playing - Run #39 - or the crown is pressed again, the host
+// transport stops, or 3 s of silence follows signal) the measurement is
+// written into the real parameters: the limiter drive takes the loudness
+// the rest of
 // the way to the -14 LUFS house target (ceiling stays locked at -1),
 // ELEMENT follows the loudness need gently, and LOW / MID / HIGH are
 // nudged toward the house balance. Because the result lives in the
@@ -142,6 +144,14 @@ void GuttaElementProcessor::resetLearnAccumulators()
 void GuttaElementProcessor::updateLearn (double overallBlockMs,
                                          const double bandBlockMs[3], int numSamples)
 {
+    // Run #39: silence timer for the 3 s silence fallback below. Kept
+    // here (not a class member) because Gutta Element's PluginProcessor.h
+    // is not part of this run's upload set - only the two .cpp files in
+    // this folder go up - so the timer must live in this .cpp. One
+    // plugin instance is the normal case in a DAW; it is reset on every
+    // rising edge and on every signal block.
+    static double silenceSeconds = 0.0;
+
     const bool armedParam = learnParam->load (std::memory_order_relaxed) > 0.5f;
 
     // Transport state. Defaults to "playing" when the host offers no
@@ -157,6 +167,7 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
     if (armedParam && ! learnPrevParam)
     {
         resetLearnAccumulators();
+        silenceSeconds = 0.0;
         learnArmed = true;
         learnAutoFinalized.store (false, std::memory_order_relaxed);
         learnStatus.store (1, std::memory_order_relaxed);
@@ -182,6 +193,7 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
         }
         else if (overallBlockMs > 1.0e-6)   // signal only (above -60 dBFS RMS)
         {
+            silenceSeconds = 0.0;
             learnSignalSamples += (double) numSamples;
             learnOverallSum += overallBlockMs * (double) numSamples;
             for (int b = 0; b < 3; ++b)
@@ -189,6 +201,36 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
 
             learnElapsedSeconds.store ((float) (learnSignalSamples / currentSampleRate),
                                        std::memory_order_relaxed);
+
+            // Run #39: auto-finish while the transport is still playing.
+            // Before this, the pass only ended on a second crown press
+            // or a transport stop, so letting a track run left the crown
+            // gold forever. 3.0 s of signal is a complete pass: apply
+            // it, flip to status 2 (red/black, LEARNED! FINISHED), and
+            // let the editor switch the toggle off.
+            if (learnSignalSamples / currentSampleRate >= 3.0)
+            {
+                finalizeLearn (true);
+                learnArmed = false;
+                learnAutoFinalized.store (true, std::memory_order_relaxed);
+            }
+        }
+        else
+        {
+            // Run #39: silence fallback, same as Radio Ready's. Some
+            // hosts keep processing after the transport stops - or roll
+            // past the end of the song into digital silence - without
+            // ever reporting "not playing", so the stop transition
+            // above never fires. 3 s of dead air after signal ends the
+            // pass the same way, so LEARN can never hang forever.
+            silenceSeconds += (double) numSamples / currentSampleRate;
+
+            if (silenceSeconds >= 3.0 && learnSignalSamples > 0.0)
+            {
+                finalizeLearn (true);
+                learnArmed = false;
+                learnAutoFinalized.store (true, std::memory_order_relaxed);
+            }
         }
     }
 
