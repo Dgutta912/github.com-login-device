@@ -405,19 +405,29 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     // hot vocal cannot slam the knob. The ceiling stays at -1 dBFS.
     const float measuredLufs = (float) (20.0 * std::log10 (juce::jmax (avgRms, 1.0e-6f)) - 0.691);
     learnMeasuredLufs.store (measuredLufs);
-    const float gainNeeded = juce::jlimit (-8.0f, 8.0f, -14.0f - measuredLufs);
+    // Run #33: loudness correction capped at +/-4 dB (was +/-8). A quiet
+    // vocal no longer gets slammed up into the ceiling by LEARN.
+    const float gainNeeded = juce::jlimit (-4.0f, 4.0f, -14.0f - measuredLufs);
 
     // Same thresholds as updateAuto, landed as absolute starting points
     // around the factory defaults (Tone 50 / Dynamics 45 / Space 25).
-    const float tone = avgHigh < 0.05f ? 72.0f : (avgHigh > 0.22f ? 38.0f : 54.0f);
-    const float dyn = avgCrest > 14.0f ? 67.0f : (avgCrest < 7.0f ? 37.0f : 49.0f);
-    const float space = avgRms < 0.015f ? 19.0f : 30.0f;
+    // Run #33: LEARN is subtle and clean now. It used to land Tone 72 /
+    // Dyn 67 / Space 30, then AUTO MIX stacked another +22/+22/+5 on
+    // top - effective Tone 94, Dyn 89, Space 35: harsh, squashed and
+    // wet ("so much reverb and everything too much"). The pro-vocal
+    // target (dry, upfront, clear, tight low end - Kendrick "Not Like
+    // Us" vocal) wants moderate, musical values: Tone 62/44/52,
+    // Dyn 58/42/48, and Space kept LOW (12/18) so the vocal stays
+    // dry and in front, never a reverb wash.
+    const float tone = avgHigh < 0.05f ? 62.0f : (avgHigh > 0.22f ? 44.0f : 52.0f);
+    const float dyn = avgCrest > 14.0f ? 58.0f : (avgCrest < 7.0f ? 42.0f : 48.0f);
+    const float space = avgRms < 0.015f ? 12.0f : 18.0f;
 
     float cleanup = 45.0f;
     if (learnFloorRms > 0.0f)
     {
         const float floorDb = 20.0f * std::log10 (learnFloorRms);
-        cleanup = juce::jlimit (25.0f, 75.0f, juce::jmap (floorDb, -60.0f, -42.0f, 30.0f, 70.0f));
+        cleanup = juce::jlimit (30.0f, 60.0f, juce::jmap (floorDb, -60.0f, -42.0f, 35.0f, 60.0f));
     }
 
     auto setParam = [this] (const char* id, float value)
@@ -434,7 +444,7 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     // quiet vocal comes up and a hot one comes down toward -14 LUFS.
     // Note processBlock adds dyn01 * 5 dB on top of the output trim, so
     // the landed level is approximate, like Element's limiter drive.
-    setParam ("output", juce::jlimit (-24.0f, 12.0f,
+    setParam ("output", juce::jlimit (-6.0f, 6.0f,
         outputParam->load() + gainNeeded));
 
     learnAppliedCleanup.store (cleanup);
@@ -482,6 +492,20 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     float toneTarget = toneParam->load() + (autoOn ? autoTone.load() : 0.0f);
     float dynTarget = dynParam->load() + (autoOn ? autoDyn.load() : 0.0f);
     float spaceTarget = spaceParam->load() + (autoOn ? autoSpace.load() : 0.0f);
+    // Run #33: after a LEARN pass has landed, AUTO MIX only rides
+    // gently (x0.25) and the effective values are capped to the
+    // pro-vocal window (Tone <= 65, Dyn <= 60, Space <= 22), so a
+    // learned vocal can never drift back into harsh / squashed / wet.
+    // Manual knob moves before any LEARN are untouched.
+    if (learnStatus.load() == 2)
+    {
+        toneTarget = juce::jlimit (30.0f, 65.0f,
+            toneParam->load() + (autoOn ? autoTone.load() * 0.25f : 0.0f));
+        dynTarget = juce::jlimit (25.0f, 60.0f,
+            dynParam->load() + (autoOn ? autoDyn.load() * 0.25f : 0.0f));
+        spaceTarget = juce::jlimit (0.0f, 22.0f,
+            spaceParam->load() + (autoOn ? autoSpace.load() * 0.25f : 0.0f));
+    }
     effTone += 0.10f * (juce::jlimit (0.0f, 100.0f, toneTarget) - effTone);
     effDyn += 0.10f * (juce::jlimit (0.0f, 100.0f, dynTarget) - effDyn);
     effSpace += 0.10f * (juce::jlimit (0.0f, 100.0f, spaceTarget) - effSpace);
@@ -666,8 +690,10 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     if (space01 > 0.005f)
     {
         juce::dsp::Reverb::Parameters rp;
-        rp.roomSize = 0.5f + space01 * 0.3f;
-        rp.damping = 0.45f;
+        // Run #33: drier reverb at every Space setting - smaller room,
+        // darker damping, so the vocal stays upfront, never washy.
+        rp.roomSize = 0.35f + space01 * 0.25f;
+        rp.damping = 0.60f;
         rp.wetLevel = 1.0f;
         rp.dryLevel = 0.0f;
         rp.width = 1.0f;
@@ -677,8 +703,8 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         juce::dsp::ProcessContextReplacing<float> wetCtx (wetBlock);
         reverb.process (wetCtx);
 
-        const float revGain = space01 * 0.55f;
-        const float slapGain = space01 * 0.30f;
+        const float revGain = space01 * 0.32f;
+        const float slapGain = space01 * 0.16f;
         for (int ch = 0; ch < numCh; ++ch)
         {
             auto* d = buffer.getWritePointer (ch);
@@ -695,7 +721,10 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
     // --- OUTPUT + ceiling (-1 dB soft limit)
     {
-        float outGain = juce::Decibels::decibelsToGain (outputParam->load() + dyn01 * 5.0f);
+        // Run #33: dynamics makeup was +5 dB at full Dyn, on top of the
+        // LEARN output trim - another way a learned vocal got loud and
+        // harsh. Now +3 dB max.
+        float outGain = juce::Decibels::decibelsToGain (outputParam->load() + dyn01 * 3.0f);
         float blockPeak = 0.0f;
         for (int ch = 0; ch < numCh; ++ch)
         {
