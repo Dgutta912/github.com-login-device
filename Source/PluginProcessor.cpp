@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -81,41 +82,83 @@ RadioReadyProcessor::createParameterLayout()
 }
 
 //==============================================================================
+//==============================================================================
+// Run #45: allocation-free coefficient updates. JUCE's
+// Coefficients::make* factories return a fresh heap object (new
+// Coefficients) on every call, so assigning one inside processBlock
+// allocates on the audio thread - and with POCKET activity moving
+// every block, the pocket filters did that almost every block. The
+// ArrayCoefficients factories return the exact same six numbers as a
+// stack std::array instead; writing those straight into the existing
+// Coefficients object (via its public getRawCoefficients()) changes
+// the sound in no way at all and allocates nothing. All three
+// update*Filters functions below go through this now.
+static void setFilterCoeffs (juce::dsp::IIR::Coefficients<float>& coeffs,
+                             const std::array<float, 6>& values) noexcept
+{
+    auto* raw = coeffs.getRawCoefficients();
+    for (int i = 0; i < 6; ++i)
+        raw[i] = values[i];
+}
+
+// Run #45: soft safety clamp. The old hard jlimit clipped any sample
+// that poked past the -1 dBFS ceiling - with three plugins stacked and
+// the output trim up, limiter overshoot hit the clamp on transients
+// and clipped, which reads as distortion. This knee starts at 95% of
+// the ceiling, bends smoothly toward it, and never lets a sample
+// through above the ceiling, so the ceiling still holds but there is
+// no hard clip edge any more.
+static float softClipToCeiling (float x, float ceiling) noexcept
+{
+    const float ax = std::abs (x);
+    const float knee = 0.95f * ceiling;
+    if (ax <= knee)
+        return x;
+    const float t = (ax - knee) / (0.05f * ceiling);
+    return std::copysign (knee + 0.05f * ceiling * (1.0f - std::exp (-t)), x);
+}
+
 void RadioReadyProcessor::updateCleanFilters (float clean01)
 {
     // Always-on subsonic clean-up for a master bus.
-    *highPassFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighPass (
-        currentSampleRate, 35.0, 0.707);
+    setFilterCoeffs (*highPassFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeHighPass (
+            currentSampleRate, 35.0, 0.707));
 
     // Mud cut: 0 dB at Clean = 0, down to -4 dB at Clean = 100.
     const auto mudDb = -4.0f * clean01;
-    *mudFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
-        currentSampleRate, 300.0, 0.9, juce::Decibels::decibelsToGain (mudDb));
+    setFilterCoeffs (*mudFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (
+            currentSampleRate, 300.0, 0.9, juce::Decibels::decibelsToGain (mudDb)));
 }
 
 void RadioReadyProcessor::updateAirFilters (float air01)
 {
     // Presence: up to +4 dB at 4 kHz.
-    *presenceFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
-        currentSampleRate, 4000.0, 0.8,
-        juce::Decibels::decibelsToGain (4.0f * air01));
+    setFilterCoeffs (*presenceFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (
+            currentSampleRate, 4000.0, 0.8,
+            juce::Decibels::decibelsToGain (4.0f * air01)));
 
     // Air: up to +6 dB high shelf at 10 kHz.
-    *airShelfFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (
-        currentSampleRate, 10000.0, 0.7,
-        juce::Decibels::decibelsToGain (6.0f * air01));
+    setFilterCoeffs (*airShelfFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeHighShelf (
+            currentSampleRate, 10000.0, 0.7,
+            juce::Decibels::decibelsToGain (6.0f * air01)));
 }
 
 void RadioReadyProcessor::updatePocketFilters (float crowdDb, float liftDb)
 {
     // Crowd dip: the low-mid body of the beat (around 350 Hz) makes room.
-    *pocketCrowdFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
-        currentSampleRate, 350.0, 0.8, juce::Decibels::decibelsToGain (crowdDb));
+    setFilterCoeffs (*pocketCrowdFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (
+            currentSampleRate, 350.0, 0.8, juce::Decibels::decibelsToGain (crowdDb)));
 
     // Vocal lift: a gentle presence push (around 3 kHz) so the vocal
     // sits forward in the space the dip opened up.
-    *pocketLiftFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
-        currentSampleRate, 3000.0, 0.9, juce::Decibels::decibelsToGain (liftDb));
+    setFilterCoeffs (*pocketLiftFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (
+            currentSampleRate, 3000.0, 0.9, juce::Decibels::decibelsToGain (liftDb)));
 }
 
 //==============================================================================
@@ -625,6 +668,13 @@ double RadioReadyProcessor::computeLearnIntegratedLoudness() const
     return -0.691 + 10.0 * std::log10 (sumZ / count);
 }
 
+void RadioReadyProcessor::turnLearnToggleOff()
+{
+    if (auto* learnParameter = apvts.getParameter ("learnTrack"))
+        if (learnParameter->getValue() > 0.5f)
+            learnParameter->setValueNotifyingHost (0.0f);
+}
+
 void RadioReadyProcessor::finalizeLearn (bool applyResults)
 {
     const double integrated = computeLearnIntegratedLoudness();
@@ -635,6 +685,7 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
         // knobs exactly as they are (any previous learned result is
         // already in them) and just report that this pass did not land.
         learnStatus.store (3, std::memory_order_relaxed);
+        turnLearnToggleOff();
         return;
     }
 
@@ -712,6 +763,7 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
             newLoudKnob / 100.0f));
 
     learnStatus.store (2, std::memory_order_relaxed);
+    turnLearnToggleOff();
 }
 
 //==============================================================================
@@ -760,7 +812,12 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         filter.reset();
     }
 
-    analysisBuffer.setSize (getTotalNumOutputChannels(), samplesPerBlock);
+    // Run #45: sized generously (8192 samples), not exactly to the
+    // prepare block size. LUNA can hand a block bigger than the one
+    // prepareToPlay saw when the chain changes; the old exact sizing
+    // made runAnalysis silently skip every such block, so Listen /
+    // LEARN stopped hearing the input mid-chain.
+    analysisBuffer.setSize (getTotalNumOutputChannels(), 8192);
     analysisBuffer.clear();
 
     for (auto& ms : bandMeanSquare)
@@ -787,7 +844,14 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     learnArmed = false;
     learnPrevParam = learnTrackParam->load (std::memory_order_relaxed) > 0.5f;
     learnWasPlaying = true;
-    learnStatus.store (0, std::memory_order_relaxed);
+
+    // Run #45: only a pass still in progress is dropped. A landed pass
+    // (status 2, red/black crown) must survive re-prepare: LUNA
+    // re-prepares the chain whenever a plugin is added, moved or
+    // removed, and the old unconditional reset wiped the crown back to
+    // gold every time the chain changed.
+    if (learnStatus.load (std::memory_order_relaxed) == 1)
+        learnStatus.store (0, std::memory_order_relaxed);
 
     inputGainSmooth.reset (sampleRate, 0.02);
     outputGainSmooth.reset (sampleRate, 0.02);
@@ -834,6 +898,18 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     if (bypassed)
     {
+        // Run #45: flush the wet state once, on bypass entry. The glue
+        // compressor and the limiter were holding envelopes and gain
+        // from before the bypass, so the first bars back in could duck
+        // or burst. Resetting here means the chain comes back clean.
+        if (! wasBypassed)
+        {
+            glueCompressor.reset();
+            limiterEnvelope = 0.0f;
+            limiterGain = 1.0f;
+            wasBypassed = true;
+        }
+
         for (int ch = 0; ch < numChannels; ++ch)
         {
             const auto peak = buffer.getMagnitude (ch, 0, numSamples);
@@ -844,6 +920,8 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         gainReductionSmooth = 0.0f;
         return;
     }
+
+    wasBypassed = false;
 
     // Effective knob values: the knob settings (a learned result is
     // already written into the knobs by finalizeLearn, Run #29) plus
@@ -1022,8 +1100,10 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     }
 
     //--------------------------------------------------------------------------
-    // Output trim (smoothed ramp), then a final hard safety clamp so the
+    // Output trim (smoothed ramp), then a final soft safety clamp so the
     // -1.0 dBFS ceiling holds even if the output trim is pushed up.
+    // Run #45: soft knee instead of the old hard jlimit (see
+    // softClipToCeiling above) - no hard clip edge on transients.
     {
         const auto target = juce::Decibels::decibelsToGain (
             outputGainParam->load (std::memory_order_relaxed));
@@ -1037,7 +1117,7 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     {
         auto* data = buffer.getWritePointer (ch);
         for (int i = 0; i < numSamples; ++i)
-            data[i] = juce::jlimit (-ceiling, ceiling, data[i]);
+            data[i] = softClipToCeiling (data[i], ceiling);
 
         outputLevel[ch].store (buffer.getMagnitude (ch, 0, numSamples),
                                std::memory_order_relaxed);

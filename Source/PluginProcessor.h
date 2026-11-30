@@ -146,6 +146,14 @@ private:
     double computeLearnIntegratedLoudness() const;
     void resetLearnAccumulators();
 
+    // Run #45: switches the LEARN toggle itself off in the host when a
+    // pass ends (landed or too short). The editor timer only runs while
+    // the window is open; doing it here keeps the crown honest even if
+    // LEARN auto-finalized with the window closed. Same
+    // setValueNotifyingHost mechanism finalizeLearn already uses for
+    // the knobs, called once per pass, never per block.
+    void turnLearnToggleOff();
+
     // Live spectrum analysis (Run #42): feeds the EQ panel's animated
     // bars from the real input signal. Copies the input into a FIFO,
     // runs a 1024-point FFT when it fills, and publishes 8 smoothed
@@ -179,6 +187,11 @@ private:
     // Per-sample maximizer state (stereo-linked)
     float limiterEnvelope = 0.0f;
     float limiterGain = 1.0f;
+
+    // Run #45: tracks whether the previous block was bypassed, so the
+    // wet state (glue compressor + limiter) can be flushed once on
+    // bypass entry instead of bursting stale audio back into the chain.
+    bool wasBypassed = false;
 
     // Smoothed gain values (linear)
     juce::SmoothedValue<float> inputGainSmooth;
