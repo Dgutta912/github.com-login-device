@@ -294,6 +294,7 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
         learnSilenceSeconds = 0.0;
         learnArmed = true;
         learnAutoFinalized.store (false, std::memory_order_relaxed);
+        cancelLearnGlide();
         learnStatus.store (1, std::memory_order_relaxed);
     }
 
@@ -379,6 +380,64 @@ void GuttaElementProcessor::turnLearnToggleOff()
             learnParameter->setValueNotifyingHost (0.0f);
 }
 
+
+void GuttaElementProcessor::startLearnGlide (const char* id, float to01)
+{
+    if (learnGlideCount >= 6)
+        return;
+    auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id));
+    if (p == nullptr)
+        return;
+    const float from01 = p->getValue();
+    const float clampedTo = juce::jlimit (0.0f, 1.0f, to01);
+    if (std::abs (clampedTo - from01) < 0.001f)
+    {
+        p->setValueNotifyingHost (clampedTo);
+        return;
+    }
+    learnGlides[learnGlideCount++] = { id, from01, clampedTo, from01 };
+}
+
+void GuttaElementProcessor::stepLearnGlide()
+{
+    if (learnGlideStepsLeft <= 0 || learnGlideCount == 0)
+        return;
+    const float t = 1.0f - (float) (learnGlideStepsLeft - 1) / (float) kLearnGlideSteps;
+    const float eased = t * t * (3.0f - 2.0f * t); // smoothstep: ease onto the value
+    for (int i = 0; i < learnGlideCount; ++i)
+    {
+        auto& gl = learnGlides[i];
+        auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (gl.id));
+        if (p == nullptr)
+            continue;
+        // User grabbed the knob mid-glide: their move wins, stop gliding it.
+        if (std::abs (p->getValue() - gl.last01) > 0.03f)
+        {
+            gl.to01 = gl.last01;
+            continue;
+        }
+        const float v = gl.from01 + (gl.to01 - gl.from01) * eased;
+        gl.last01 = v;
+        p->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, v));
+    }
+    if (--learnGlideStepsLeft == 0)
+    {
+        for (int i = 0; i < learnGlideCount; ++i)
+        {
+            auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (learnGlides[i].id));
+            if (p != nullptr && std::abs (p->getValue() - learnGlides[i].last01) <= 0.03f)
+                p->setValueNotifyingHost (learnGlides[i].to01);
+        }
+        learnGlideCount = 0;
+    }
+}
+
+void GuttaElementProcessor::cancelLearnGlide()
+{
+    learnGlideCount = 0;
+    learnGlideStepsLeft = 0;
+}
+
 void GuttaElementProcessor::finalizeLearn (bool applyResults)
 {
     if (! applyResults || learnSignalSamples <= 0.0)
@@ -394,10 +453,12 @@ void GuttaElementProcessor::finalizeLearn (bool applyResults)
     const float measured = (float) (10.0 * std::log10 (juce::jmax (overallAvg, 1.0e-12)) - 0.691);
     learnMeasuredLufs.store (measured, std::memory_order_relaxed);
 
+    // Run #46: LEARN writes glide (see startLearnGlide) instead of
+    // jumping, so the knobs visibly turn to the learned values.
     auto setParam = [this] (const char* id, float value)
     {
         if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
-            p->setValueNotifyingHost (p->convertTo0to1 (value));
+            startLearnGlide (id, p->convertTo0to1 (value));
     };
 
     // Loudness: the limiter drive does the work of closing the gap to
@@ -430,6 +491,7 @@ void GuttaElementProcessor::finalizeLearn (bool applyResults)
             bandParam[b]->load (std::memory_order_relaxed) + correction));
     }
 
+    learnGlideStepsLeft = kLearnGlideSteps;
     learnStatus.store (2, std::memory_order_relaxed);
     turnLearnToggleOff();
 }
@@ -488,6 +550,7 @@ float GuttaElementProcessor::BandCompressor::process (float& left, float& right)
 void GuttaElementProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
+    cancelLearnGlide();
 
     juce::dsp::ProcessSpec spec;
     spec.sampleRate = sampleRate;
@@ -607,6 +670,8 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const auto numSamples = buffer.getNumSamples();
     if (numChannels <= 0 || numSamples <= 0)
         return;
+
+    stepLearnGlide();
 
     // Run #42: feed the live spectrum analyzer from the raw input,
     // before any processing - and before the bypass early-return, so

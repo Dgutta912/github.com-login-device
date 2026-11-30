@@ -205,9 +205,11 @@ void ElementLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
     const float knobRadius = arcRadius - 8.0f;
     const float angle = startAngle + sliderPos * (endAngle - startAngle);
 
-    // Run #36 (Crown Me look): the value pops up in large gold numbers
-    // above the jewel knob while the mouse is over it or dragging it.
-    if (slider.isMouseOver() || slider.isMouseButtonDown())
+// Run #46 (blueprint: gold numbers ABOVE the knobs, always visible):
+// the value used to pop up only while the mouse was over a knob, so
+// after LEARN landed you could not see the numbers change at all.
+// The large gold pill is now drawn on every repaint, so a learned
+// value is visible the moment it lands - no hovering needed.
     {
         const juce::String valueText = slider.getTextFromValue (slider.getValue());
         g.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
@@ -457,13 +459,13 @@ void ElementEqCurvePanel::paint (juce::Graphics& g)
         static constexpr float bandCentreHz[8] = { 65.0f, 135.0f, 265.0f, 525.0f,
                                                    1050.0f, 2100.0f, 4200.0f, 12000.0f };
         const float barWidth = plot.getWidth() / 8.0f * 0.55f;
-        const float maxBarH = plot.getHeight() * 0.45f;
+        const float maxBarH = plot.getHeight() * 0.65f;
 
         for (int i = 0; i < 8; ++i)
         {
             const float db = processor.getSpectrumBandDb (i);
             const float norm = juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
-            spectrumDisplay[i] = juce::jmax (norm, spectrumDisplay[i] * 0.88f);
+            spectrumDisplay[i] = juce::jmax (norm, spectrumDisplay[i] * 0.80f);
             spectrumPeak[i] = juce::jmax (spectrumDisplay[i],
                                                   spectrumPeak[i] * 0.93f);
 
@@ -847,7 +849,7 @@ void GuttaElementContent::timerCallback()
 
     const int learnStatus = processor.getLearnStatus();
     // Run #33: FINISHED pop - when a pass flips 1 -> 2, the status
-    // line reads LEARNED! FINISHED for 3 s, then the LEARN SET line.
+    // line reads READY - LEARNED! FINISHED for 3 s, then the READY line below.
     if (lastLearnStatus == 1 && learnStatus == 2)
         learnPopUntilMs = juce::Time::getMillisecondCounterHiRes() + 3000.0;
     learnPopActive = learnStatus == 2
@@ -867,8 +869,8 @@ void GuttaElementContent::timerCallback()
     }
     else if (learnStatus == 2)
     {
-        learnText = "LEARN SET " + juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x93"))
-                  + "  -  TRACK MEASURED "
+        // Run #46: permanent READY - LEARNED! FINISHED line (was LEARN SET).
+        learnText = "READY - LEARNED! FINISHED  -  TRACK MEASURED "
                   + juce::String (processor.getLearnMeasuredLufs(), 1)
                   + " LUFS, SET TO -14";
         learnColour = C::red;
@@ -884,7 +886,7 @@ void GuttaElementContent::timerCallback()
     }
 
     if (learnPopActive)
-        learnText = "LEARNED!  FINISHED  -  CLEAN, DRY AND UPFRONT AT -14 LUFS";
+        learnText = "READY - LEARNED!  FINISHED  -  CLEAN, DRY AND UPFRONT AT -14 LUFS";
     if (learnText != lastLearnText)
     {
         lastLearnText = learnText;
@@ -925,6 +927,45 @@ void GuttaElementContent::paint (juce::Graphics& g)
         g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a0508), 0.0f, 0.0f,
                                                  juce::Colour (0x00000000), 0.0f, 320.0f, false));
         g.fillRect (0, 0, getWidth(), 320);
+    }
+
+    // Run #46 (blueprint: glamorous studio background, like the Magic Mic
+    // design): warm golden light washing down from the top, red velvet
+    // curtain drapes down both sides, sparkling bokeh dots, and a wide
+    // sideways-oval gold frame around the crown and title. Painted in code
+    // with fixed positions, so it looks the same on every open. (A true
+    // oval WINDOW is not possible in JUCE - host plugin windows are
+    // rectangles - so the oval is the face/frame drawn inside it.)
+    {
+        const float bw = (float) (getWidth());
+        const float bh = (float) (getHeight());
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0x55ffd98a), bw * 0.5f, 0.0f,
+                                                 juce::Colour (0x00000000), bw * 0.5f, 280.0f, false));
+        g.fillRect (0, 0, (int) bw, 280);
+        for (int side = 0; side < 2; ++side)
+        {
+            const float cx = side == 0 ? 0.0f : bw - 44.0f;
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff8a1218), cx, 0.0f,
+                                                     juce::Colour (0xff2a0508), cx + 44.0f, 0.0f, false));
+            g.fillRect ((int) cx, 0, 44, (int) bh);
+            g.setColour (juce::Colour (0x40ff7a6a));
+            for (int fold = 0; fold < 4; ++fold)
+                g.fillRect ((int) cx + 5 + fold * 11, 0, 3, (int) bh);
+        }
+        static const float bokeh[][3] = { {0.14f, 0.09f, 9.0f}, {0.24f, 0.05f, 6.0f},
+                                          {0.86f, 0.08f, 10.0f}, {0.93f, 0.15f, 6.0f},
+                                          {0.66f, 0.04f, 7.0f}, {0.35f, 0.13f, 5.0f},
+                                          {0.76f, 0.19f, 5.0f}, {0.06f, 0.22f, 6.0f} };
+        for (auto& b : bokeh)
+        {
+            g.setColour (juce::Colour (0x66ffd98a));
+            g.fillEllipse (b[0] * bw - b[2] * 0.5f, b[1] * bh - b[2] * 0.5f, b[2], b[2]);
+            g.setColour (juce::Colour (0x55ff3b30));
+            g.fillEllipse (b[0] * bw - b[2] * 0.25f, b[1] * bh - b[2] * 0.25f, b[2] * 0.5f, b[2] * 0.5f);
+        }
+        // Wide sideways-oval gold frame around the crown and title.
+        g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.85f));
+        g.drawEllipse (juce::Rectangle<float> (14.0f, 8.0f, bw - 28.0f, 200.0f), 2.0f);
     }
     g.setColour (C::red.withAlpha (learnDone ? 1.0f : 0.30f));
     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 12.0f,
