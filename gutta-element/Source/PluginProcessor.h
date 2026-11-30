@@ -19,6 +19,9 @@
 
     Chain (stereo only):
         Input trim (target-zone metering)
+        -> Soft clip            (tanh, threshold ~-1 dBFS - Run #48:
+                                 hot inputs ease into the sweet spot
+                                 instead of hitting the chain square)
         -> 3-band pre-EQ        (LOW / MID / HIGH, +/-6 dB each)
         -> Character curve      (fixed broad EQ, depth scaled by ELEMENT)
         -> 3-band multiband compression
@@ -27,7 +30,21 @@
         -> Harmonic saturation + high-band excitation (grows with ELEMENT)
         -> Stereo widening concentrated in the high band (grows with ELEMENT)
         -> Adaptive limiter     (drive = LIMITER knob, ceiling -1.0 dBFS)
+        -> Character tilt       (Run #48: CHARACTER knob, gentle low/high
+                                 tilt EQ, 50 = exactly flat, downstream of
+                                 the limiter - never touches another knob)
+        -> Gain Ride            (Run #48: RIDE knob, slow envelope follower
+                                 toward -14 dBFS RMS, max +/-3 dB, smoothed)
         -> Output trim          (final -1.0 dBFS safety clamp)
+
+    Voice memory (BLUEPRINT §3, Run #48): LEARN does not start from
+    scratch every pass. The values a landed pass writes are stored as
+    the voice's signature (learnedValues, persisted in the session
+    state - see getStateInformation) and the next pass REFINES from
+    them: each new measurement is blended 50/50 with the stored values,
+    so every LEARN pass gets closer to that voice's signature sound.
+    It works for ANY voice, any singer/rapper, any mic - the memory
+    holds what was measured, never a baked-in voice or key.
 
     ELEMENT (the Amount macro) is 0-200%, default 100%. It is a true
     macro, not a wet/dry mix: at 0% the character curve is flat, the
@@ -109,6 +126,43 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    // Run #47: GUTTA presets ("GUTTA Sweet Spot" 0, "GUTTA Trap King" 1,
+    // "GUTTA Pimp Talk" 2, "The King Is Back" 3, "GUTTA I'm Still Here" 4).
+    // applyPreset cancels any LEARN glide in flight, then writes every
+    // preset knob value straight into the APVTS with setValueNotifyingHost
+    // (convertTo0to1, the same mechanism finalizeLearn uses), so the knobs
+    // visibly move, the change saves with the session, and the values
+    // stick. It sets the knobs directly rather than gliding them: the
+    // presets touch 8 parameters, more than the 6-slot LEARN glide holds.
+    // LEARN still works afterwards - a later finalizeLearn writes its
+    // learned values over the preset, exactly as before.
+    // Run #48: presets also write the two "sauce" knobs to their defaults
+    // (ride 25%, character 50) UNLESS the user has explicitly set them
+    // (dragged the knob in the editor - see markRideUserSet /
+    // markCharacterUserSet). A preset never overrides a knob the user
+    // has deliberately placed.
+    void applyPreset (int index);
+
+    // Run #48: A-B compare ("the sauce", family standard). applyAB (1)
+    // snapshots ALL current knob values, then applies the pro sound -
+    // the stored LEARN target values (voice memory) if a pass has
+    // landed, else the current preset's values via applyPreset.
+    // applyAB (0) restores the snapshot exactly. `ab` itself persists
+    // in the APVTS; the snapshot is runtime-only and does not survive
+    // reload (documented - after a reload, switching to A with no
+    // snapshot taken this session leaves the knobs as they are). The
+    // stored LEARN values DO survive reload - they are persisted in
+    // the session state (see getStateInformation) - so B still recalls
+    // the learned sound after a reload.
+    void applyAB (int index);
+
+    // Run #48: the editor calls these when the user DRAGS the RIDE /
+    // CHARACTER knob (onDragStart - programmatic moves, presets and
+    // LEARN never set them). Once set, applyPreset leaves that knob
+    // alone instead of writing its default. Runtime-only, not persisted.
+    void markRideUserSet() noexcept { rideUserSet.store (true, std::memory_order_relaxed); }
+    void markCharacterUserSet() noexcept { characterUserSet.store (true, std::memory_order_relaxed); }
+
     // Fixed streaming-safe ceiling: -1.0 dBFS. Never above -1 (standing rule).
     static constexpr float ceilingDb = -1.0f;
 
@@ -123,6 +177,13 @@ private:
     using LRFilter = juce::dsp::LinkwitzRileyFilter<float>;
 
     void updateEqFilters (float lowDb, float midDb, float highDb, float amount01);
+
+    // Run #48: CHARACTER tilt EQ (downstream of the limiter, before the
+    // output trim). Mapping is exact and documented in the .cpp: 50 is
+    // perfectly flat (0 dB both shelves); 0 is +2 dB low / -2 dB high
+    // (warm, close, intimate); 100 is the mirror (-2 dB low / +2 dB
+    // high - open, bright, big stage); linear in between.
+    void updateCharacterTilt (float character);
 
     // Live spectrum (Run #42, per instance since Run #45): feeds the
     // EQ panel's animated bars from the real input signal. Copies the
@@ -195,6 +256,8 @@ private:
     std::atomic<float>* outputGainParam = nullptr;
     std::atomic<float>* bypassParam = nullptr;
     std::atomic<float>* learnParam = nullptr;
+    std::atomic<float>* rideParam = nullptr;      // Run #48
+    std::atomic<float>* characterParam = nullptr; // Run #48
 
     // Pre-EQ + character curve stages (block-based IIR)
     FilterChain lowShelfFilter;     // user LOW  (low shelf, 120 Hz)
@@ -203,6 +266,8 @@ private:
     FilterChain charLowFilter;      // character low boost (shelf, 100 Hz)
     FilterChain charMidFilter;      // character mid rise (wide peak, 650 Hz)
     FilterChain charHighFilter;     // character gentle top roll-off (shelf, 13 kHz)
+    FilterChain charTiltLowFilter;  // Run #48: CHARACTER tilt, low shelf 200 Hz
+    FilterChain charTiltHighFilter; // Run #48: CHARACTER tilt, high shelf 6 kHz
 
     // Multiband crossovers: one Linkwitz-Riley filter per channel per
     // split, using its dual-output processSample (complementary low/high
@@ -228,6 +293,43 @@ private:
     // Cached EQ values so coefficients only update on change
     float lastLowDb = 999.0f, lastMidDb = 999.0f, lastHighDb = 999.0f;
     float lastAmount01 = -1.0f;
+    float lastCharacter = -1.0f; // Run #48: force tilt update on first block
+
+    // Run #48: Gain Ride state (see processBlock). rideLevelDb is the
+    // slow envelope follower's level estimate (dBFS RMS); the target is
+    // the -14 dBFS house standard (rideTargetDb). rideGainSmooth eases
+    // the correction gain itself so the ride can never pump or zipper.
+    static constexpr float rideTargetDb = -14.0f;
+    float rideLevelDb = rideTargetDb;
+    juce::SmoothedValue<float> rideGainSmooth;
+
+    // Run #48: A-B snapshot (runtime-only, see applyAB) + voice memory.
+    // learnedValues is the voice's signature: the values the last landed
+    // LEARN pass wrote. It is PERSISTED in the session state (see
+    // getStateInformation / setStateInformation, "LearnedValues" child)
+    // so the memory survives reload, and the A-B B-side still recalls
+    // the learned sound after a reload. It holds what was MEASURED -
+    // never a baked-in voice, key or mic - so it works for ANY voice.
+    struct ABSnapshot
+    {
+        float inputGain = 0.0f, element = 100.0f, lowEq = 0.0f, midEq = 0.0f,
+              highEq = 0.0f, limiter = 5.0f, outputGain = 0.0f, ride = 25.0f,
+              character = 50.0f;
+        bool dynamics = true;
+        bool valid = false;
+    };
+    ABSnapshot abSnapshot;
+
+    struct LearnedValues { float element = 100.0f, lowEq = 0.0f, midEq = 0.0f,
+                            highEq = 0.0f, limiter = 5.0f; };
+    LearnedValues learnedValues;
+    bool hasLearnedValues = false;
+
+    // Run #48: set only by a real user drag of the knob (see
+    // markRideUserSet / markCharacterUserSet). Presets and LEARN
+    // never set these flags.
+    std::atomic<bool> rideUserSet { false };
+    std::atomic<bool> characterUserSet { false };
 
     // Meters
     std::atomic<float> inputLevel[2] { 0.0f, 0.0f };

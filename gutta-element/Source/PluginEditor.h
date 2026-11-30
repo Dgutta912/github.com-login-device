@@ -37,6 +37,15 @@ public:
     // turns red and black. Read by drawToggleButton for any button whose
     // component ID is "crownLearn".
     bool learnFinished = false;
+    // Run #48 fix (BLUEPRINT §10 item 8): the preset's accent colour,
+    // set by the editor alongside learnFinished. The LEARN crown's
+    // centre jewel uses it while NOT learned (black-and-red still wins
+    // once learned). Default gold = GUTTA Sweet Spot.
+    juce::Colour presetAccent { 0xfff2c14e };
+    // Run #48 fix: preset box pops — bold 13-14 pt gold text. The
+    // ComboBox font comes from the LookAndFeel, so it is set here
+    // (applies to the preset box and the A-B box alike).
+    juce::Font getComboBoxFont (juce::ComboBox&) override;
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider&) override;
@@ -58,8 +67,17 @@ public:
     explicit ElementEqCurvePanel (GuttaElementProcessor& p) : processor (p) {}
     void paint (juce::Graphics&) override;
 
+    // Run #48 fix (BLUEPRINT §10 item 8): the EQ follows the preset.
+    // The spectrum bars gradient becomes accent(top) -> gold(bottom)
+    // and the EQ curve line becomes the accent colour. Called by the
+    // editor on every preset change (picker + host-driven sync).
+    void setPresetScheme (int presetIndex);
+
 private:
     GuttaElementProcessor& processor;
+
+    // Preset accent colour (default gold = GUTTA Sweet Spot).
+    juce::Colour presetAccent { 0xfff2c14e };
 
     // Run #45: live spectrum display state, per instance. Used to be
     // file-scope globals in PluginEditor.cpp (the header was not in
@@ -91,7 +109,7 @@ private:
 
 //==============================================================================
 /** Design-size content: the approved face, laid out and painted at the
-    fixed design size (720 x 948). It never resizes itself; the editor
+    fixed design size (720 x 988). It never resizes itself; the editor
     below hosts it under an AffineTransform scale, so the look at design
     size is byte-for-byte the approved design and mouse handling works
     through the transform (JUCE maps events through component transforms). */
@@ -100,7 +118,7 @@ class GuttaElementContent final : public juce::Component,
 {
 public:
     static constexpr int designWidth = 720;
-    static constexpr int designHeight = 948;
+    static constexpr int designHeight = 988;
 
     explicit GuttaElementContent (GuttaElementProcessor&);
     ~GuttaElementContent() override;
@@ -117,10 +135,44 @@ private:
     juce::Slider elementSlider;
     juce::Slider lowSlider, midSlider, highSlider, limiterSlider;
     juce::Slider inputSlider, outputSlider;
+    juce::Slider rideSlider, characterSlider; // Run #48: "the sauce" knobs
     juce::Label elementLabel, lowLabel, midLabel, highLabel, limiterLabel;
     juce::Label inputLabel, outputLabel;
+    juce::Label rideLabel, characterLabel; // Run #48
+    // Run #48 fix (BLUEPRINT §2/§10 item 2): little two-word down/up
+    // sublabel under EVERY rotary knob, in small gold letters.
+    juce::Label elementSubLabel, lowSubLabel, midSubLabel, highSubLabel,
+                limiterSubLabel, inputSubLabel, outputSubLabel,
+                rideSubLabel, characterSubLabel;
     juce::ToggleButton dynamicsButton { "DYNAMICS" };
     juce::ToggleButton bypassButton { "BYPASS" };
+
+    // Run #47: GUTTA preset picker, in the PRESET strip at the BOTTOM
+    // of the window (y860-896, gold-on-black, pops with a gold glow —
+    // BLUEPRINT §10 items 3/4). It used to sit top-left; it was moved
+    // down when the design grew 948 -> 988 so the footer strip could
+    // shift down 40 px. lastAppliedPreset guards the onChange handler:
+    // the attachment restoring the saved preset when the window
+    // reopens must NOT re-apply the preset over knobs the user has
+    // tweaked since - only a genuine new pick calls applyPreset.
+    juce::ComboBox presetBox;
+    juce::Label presetLabel;
+    int lastAppliedPreset = 0;
+
+    // Run #48 fix (BLUEPRINT §10 item 8): applies the preset's visual
+    // scheme — EQ spectrum/curve accent, LEARN crown centre jewel,
+    // header crown tint — without touching any parameter. Called from
+    // the picker onChange and from the timerCallback host-driven sync.
+    void applyPresetVisuals (int presetIndex);
+
+    // Run #48: A-B compare box, in the PRESET strip at the BOTTOM
+    // (y860-896), centre-right next to the preset box — BLUEPRINT §10
+    // item 3 bottom row. lastAppliedAB guards the onChange handler the
+    // same way lastAppliedPreset does: the attachment restoring the
+    // saved A-B choice on window reopen must not re-apply anything.
+    juce::ComboBox abBox;
+    juce::Label abLabel;
+    int lastAppliedAB = 0;
 
     // Learn (crown standard): crown toggle + live status line.
     juce::ToggleButton learnButton { "LEARN" };
@@ -139,12 +191,16 @@ private:
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
 
     std::unique_ptr<SliderAttachment> elementAttachment, lowAttachment,
         midAttachment, highAttachment, limiterAttachment,
         inputAttachment, outputAttachment;
+    std::unique_ptr<SliderAttachment> rideAttachment, characterAttachment; // Run #48
     std::unique_ptr<ButtonAttachment> dynamicsAttachment, bypassAttachment;
     std::unique_ptr<ButtonAttachment> learnAttachment;
+    std::unique_ptr<ComboBoxAttachment> presetAttachment;
+    std::unique_ptr<ComboBoxAttachment> abAttachment; // Run #48
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaElementContent)
 };
@@ -152,7 +208,7 @@ private:
 //==============================================================================
 /** Resizable editor shell. Hosts the design-size content scaled with an
     AffineTransform. Default size fits a 13-inch MacBook Air screen
-    (1280 x 800): scale ~0.78, i.e. 562 x 739. Resize limits are
+    (1280 x 800): scale ~0.78, i.e. 562 x 771. Resize limits are
     50%-150% of design size, with the aspect ratio locked to the design
     so the approved layout is never distorted. */
 class GuttaElementEditor final : public juce::AudioProcessorEditor

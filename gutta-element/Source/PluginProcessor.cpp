@@ -120,6 +120,23 @@ static float softClipToCeiling (float x, float ceiling) noexcept
     return std::copysign (knee + 0.05f * ceiling * (1.0f - std::exp (-t)), x);
 }
 
+// Run #48: input soft clip (tanh, threshold ~-1 dBFS). Sits immediately
+// after the input trim, before the main chain: a hot input is eased
+// into the sweet spot instead of slamming the EQ / multiband stages
+// square. Below the threshold it is exactly the identity (x passes
+// through untouched); above it, it bends toward 1.0 asymptotically, so
+// it can never hard-clip. No parameter - the INPUT trim knob itself is
+// the control. (BLUEPRINT §3: input trim with soft clip.)
+static float softClipInput (float x) noexcept
+{
+    static constexpr float threshold = 0.8912509f; // -1 dBFS
+    const float ax = std::abs (x);
+    if (ax <= threshold)
+        return x;
+    return std::copysign (threshold + (1.0f - threshold)
+                          * std::tanh ((ax - threshold) / (1.0f - threshold)), x);
+}
+
 //==============================================================================
 GuttaElementProcessor::GuttaElementProcessor()
     : AudioProcessor (BusesProperties()
@@ -137,6 +154,8 @@ GuttaElementProcessor::GuttaElementProcessor()
     outputGainParam = apvts.getRawParameterValue ("outputGain");
     bypassParam = apvts.getRawParameterValue ("bypass");
     learnParam = apvts.getRawParameterValue ("learn");
+    rideParam = apvts.getRawParameterValue ("ride");
+    characterParam = apvts.getRawParameterValue ("character");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -194,7 +213,250 @@ GuttaElementProcessor::createParameterLayout()
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID ("learn", 1), "Learn", false));
 
+    // Run #47: GUTTA preset picker - appended after every parameter
+    // that existed then (after "learn"), so no existing parameter order,
+    // ID or default changes and old sessions/automation keep mapping.
+    // Choices, in order: 0 "GUTTA Sweet Spot" (default), 1 "GUTTA Trap
+    // King", 2 "GUTTA Pimp Talk", 3 "The King Is Back",
+    // 4 "GUTTA I'm Still Here".
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID ("preset", 1), "Preset",
+        juce::StringArray { "GUTTA Sweet Spot", "GUTTA Trap King",
+                            "GUTTA Pimp Talk", "The King Is Back",
+                            "GUTTA I'm Still Here" }, 0));
+
+    // Run #48: "the sauce" - BLUEPRINT §3 family-standard features,
+    // appended AFTER "preset" so nothing before them shifts.
+    // Order: ride, ab, character.
+    // Gain Ride: 0-100%, default 25% (subtle). 0 = off. Slow envelope
+    // follower riding level toward -14 dBFS, max +/-3 dB correction.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("ride", 1), "Gain Ride",
+        Range (0.0f, 100.0f, 0.1f), 25.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    // A-B compare: A = the user's current settings, B = the learned /
+    // preset pro sound (see applyAB). Default A.
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID ("ab", 1), "A-B",
+        juce::StringArray { "A", "B" }, 0));
+
+    // Character: 0-100%, default 50 (neutral). One-touch tilt EQ -
+    // 0 = intimate bedroom (warm, close), 100 = big stage (bright,
+    // open). A separate downstream stage; it never changes another
+    // knob's value.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("character", 1), "Character",
+        Range (0.0f, 100.0f, 0.1f), 50.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
     return { params.begin(), params.end() };
+}
+
+//==============================================================================
+// Run #47: GUTTA presets. Values are the preset table in
+// RUN-47-README.md - nothing here is invented. The preset choice and
+// the knob values are plain APVTS state, so a preset survives reload.
+// LEARN still works afterwards: a later finalizeLearn writes its
+// learned values over the preset, exactly as before.
+void GuttaElementProcessor::applyPreset (int index)
+{
+    index = juce::jlimit (0, 4, index);
+    cancelLearnGlide();
+
+    // Direct setValueNotifyingHost writes (convertTo0to1), the same
+    // mechanism finalizeLearn uses - not the LEARN glide, which only
+    // holds 6 parameters and a preset touches 8.
+    auto setParam = [this] (const char* id, float value)
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    };
+
+    // Order: inputGain dB, element %, lowEq dB, midEq dB, highEq dB,
+    // limiter dB, dynamics (1 = on), outputGain dB.
+    if (index == 1)       // GUTTA Trap King
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("element", 125.0f);
+        setParam ("lowEq", 1.0f);
+        setParam ("midEq", 0.0f);
+        setParam ("highEq", 1.5f);
+        setParam ("limiter", 8.0f);
+        setParam ("dynamics", 1.0f);
+        setParam ("outputGain", 0.0f);
+    }
+    else if (index == 2)  // GUTTA Pimp Talk (smooth, slick)
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("element", 85.0f);
+        setParam ("lowEq", 1.0f);
+        setParam ("midEq", 1.0f);
+        setParam ("highEq", -1.0f);
+        setParam ("limiter", 4.0f);
+        setParam ("dynamics", 1.0f);
+        setParam ("outputGain", 0.0f);
+    }
+    else if (index == 3)  // The King Is Back (bold, loud, front-and-centre)
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("element", 140.0f);
+        setParam ("lowEq", 1.5f);
+        setParam ("midEq", 0.5f);
+        setParam ("highEq", 2.0f);
+        setParam ("limiter", 10.0f);
+        setParam ("dynamics", 1.0f);
+        setParam ("outputGain", 0.0f);
+    }
+    else if (index == 4)  // GUTTA I'm Still Here (present, confident)
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("element", 115.0f);
+        setParam ("lowEq", 0.5f);
+        setParam ("midEq", 0.0f);
+        setParam ("highEq", 1.0f);
+        setParam ("limiter", 7.0f);
+        setParam ("dynamics", 1.0f);
+        setParam ("outputGain", 0.0f);
+    }
+    else                  // GUTTA Sweet Spot (default)
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("element", 100.0f);
+        setParam ("lowEq", 0.0f);
+        setParam ("midEq", 0.0f);
+        setParam ("highEq", 0.0f);
+        setParam ("limiter", 5.0f);
+        setParam ("dynamics", 1.0f);
+        setParam ("outputGain", 0.0f);
+    }
+
+    // Run #48: presets also set the two "sauce" knobs to their defaults
+    // - ride 25% (subtle), character 50 (neutral) - UNLESS the user has
+    // explicitly set them (dragged the knob in the editor, which sets
+    // rideUserSet / characterUserSet). A preset never overrides a knob
+    // the user has deliberately placed.
+    if (! rideUserSet.load (std::memory_order_relaxed))
+        setParam ("ride", 25.0f);
+    if (! characterUserSet.load (std::memory_order_relaxed))
+        setParam ("character", 50.0f);
+}
+
+//==============================================================================
+// Run #48: A-B compare (BLUEPRINT §3). B is the pro sound, A is the
+// user's own sound. Switching to B snapshots ALL current knob values
+// first (10 values: the 8 preset knobs + ride + character), so
+// switching back to A restores them exactly - neither set is ever lost
+// while switching in-session. The snapshot itself is runtime-only and
+// does not persist across reload (documented); the stored LEARN values
+// DO persist (voice memory, see getStateInformation), so B still
+// recalls the learned sound after a reload.
+void GuttaElementProcessor::applyAB (int index)
+{
+    index = juce::jlimit (0, 1, index);
+    cancelLearnGlide();
+
+    // Direct setValueNotifyingHost writes (convertTo0to1), the same
+    // mechanism applyPreset uses - not the LEARN glide, so a restore is
+    // exact and immediate and cannot be overwritten mid-flight.
+    auto setParam = [this] (const char* id, float value)
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    };
+    auto getParam = [this] (const char* id)
+    {
+        if (auto* p = apvts.getRawParameterValue (id))
+            return p->load (std::memory_order_relaxed);
+        return 0.0f;
+    };
+
+    if (index == 1)   // B: the learned / preset pro sound
+    {
+        // Snapshot ALL current knob values first.
+        abSnapshot.inputGain = getParam ("inputGain");
+        abSnapshot.element = getParam ("element");
+        abSnapshot.lowEq = getParam ("lowEq");
+        abSnapshot.midEq = getParam ("midEq");
+        abSnapshot.highEq = getParam ("highEq");
+        abSnapshot.limiter = getParam ("limiter");
+        abSnapshot.dynamics = getParam ("dynamics") > 0.5f;
+        abSnapshot.outputGain = getParam ("outputGain");
+        abSnapshot.ride = getParam ("ride");
+        abSnapshot.character = getParam ("character");
+        abSnapshot.valid = true;
+
+        if (learnStatus.load (std::memory_order_relaxed) == 2 && hasLearnedValues)
+        {
+            // A pass has landed: B is the stored LEARN target values
+            // (voice memory - the knobs as LEARN set them, even if the
+            // user has tweaked them since), plus the ride/character
+            // defaults. Input / output / dynamics stay as the user has
+            // them - LEARN never touches those.
+            setParam ("element", learnedValues.element);
+            setParam ("lowEq", learnedValues.lowEq);
+            setParam ("midEq", learnedValues.midEq);
+            setParam ("highEq", learnedValues.highEq);
+            setParam ("limiter", learnedValues.limiter);
+            setParam ("character", 50.0f);
+            // Never force the ride on: if the user set it to 0 (off),
+            // B keeps it off.
+            if (abSnapshot.ride > 0.5f)
+                setParam ("ride", 25.0f);
+        }
+        else
+        {
+            // No LEARN pass on record (including after a reload where
+            // no pass has landed yet): B is the current preset's values,
+            // via applyPreset - which also writes the ride/character
+            // defaults unless the user set them.
+            applyPreset ((int) getParam ("preset"));
+        }
+    }
+    else              // A: the user's own settings, restored exactly
+    {
+        if (! abSnapshot.valid)
+            return; // No snapshot taken this session (e.g. ab was already
+                    // B when the session reloaded): nothing to restore,
+                    // leave the knobs exactly as they are.
+        setParam ("inputGain", abSnapshot.inputGain);
+        setParam ("element", abSnapshot.element);
+        setParam ("lowEq", abSnapshot.lowEq);
+        setParam ("midEq", abSnapshot.midEq);
+        setParam ("highEq", abSnapshot.highEq);
+        setParam ("limiter", abSnapshot.limiter);
+        setParam ("dynamics", abSnapshot.dynamics ? 1.0f : 0.0f);
+        setParam ("outputGain", abSnapshot.outputGain);
+        setParam ("ride", abSnapshot.ride);
+        setParam ("character", abSnapshot.character);
+    }
+}
+
+//==============================================================================
+// Run #48: CHARACTER tilt EQ (BLUEPRINT §3: one-touch Character knob).
+// Exact mapping - t = -1 at 0, 0 at 50, +1 at 100:
+//   0   (intimate bedroom): +2 dB low shelf @ 200 Hz, -2 dB high shelf
+//       @ 6 kHz - warmer, closer, less bright (drier in feel: less top
+//       air, more body). No reverb or wet path exists in Element, so
+//       "drier / closer" is expressed purely as this warm tilt.
+//   50  (neutral): both shelves exactly 0 dB - the stage is bit-for-bit
+//       flat and cannot colour a mix the user has not asked it to.
+//   100 (big stage): -2 dB low, +2 dB high - brighter, more open, more
+//       present. Linear in between. A SEPARATE downstream stage: it
+//       never writes any other knob's value.
+void GuttaElementProcessor::updateCharacterTilt (float character)
+{
+    const float t = juce::jlimit (-1.0f, 1.0f, (character - 50.0f) / 50.0f);
+    const float lowDb = -2.0f * t;   // 0 -> +2 dB warm body; 100 -> -2 dB
+    const float highDb = 2.0f * t;   // 0 -> -2 dB softer top; 100 -> +2 dB air
+
+    setFilterCoeffs (*charTiltLowFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeLowShelf (
+            currentSampleRate, 200.0, 0.7, juce::Decibels::decibelsToGain (lowDb)));
+
+    setFilterCoeffs (*charTiltHighFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeHighShelf (
+            currentSampleRate, 6000.0, 0.7, juce::Decibels::decibelsToGain (highDb)));
 }
 
 //==============================================================================
@@ -465,14 +727,36 @@ void GuttaElementProcessor::finalizeLearn (bool applyResults)
     // the -14 LUFS target (bounded to +/-8 dB); the ceiling stays at -1.
     // Run #33: loudness correction capped at +/-5 dB (was +/-8), so a
     // quiet track no longer gets its limiter driven hard by one pass.
+    // Run #48 - VOICE MEMORY (BLUEPRINT §3): a LEARN pass never starts
+    // from scratch. If a previous pass landed (learnedValues holds this
+    // voice's signature - restored from the session state after a
+    // reload, see setStateInformation), the fresh measurement is
+    // computed from the STORED values and then blended 50/50 with them:
+    // new = 0.5 * fresh + 0.5 * stored. Each pass therefore refines the
+    // signature instead of resetting it, and the sound gets closer to
+    // that voice every time LEARN runs - even if the user picked a
+    // preset in between (a preset must never wipe the voice's memory).
+    // First pass (no stored values): exactly as before, from the
+    // current knob values.
     const float gainNeeded = juce::jlimit (-5.0f, 5.0f, learnTargetLufs - measured);
-    setParam ("limiter", juce::jlimit (0.0f, 24.0f,
-        limiterParam->load (std::memory_order_relaxed) + gainNeeded));
+
+    const float baseLimiter = hasLearnedValues ? learnedValues.limiter
+        : limiterParam->load (std::memory_order_relaxed);
+    const float baseElement = hasLearnedValues ? learnedValues.element
+        : elementParam->load (std::memory_order_relaxed);
+    const float freshLimiter = juce::jlimit (0.0f, 24.0f, baseLimiter + gainNeeded);
+    const float freshElement = juce::jlimit (40.0f, 160.0f, baseElement + gainNeeded * 2.0f);
+    const float newLimiter = hasLearnedValues ? 0.5f * (freshLimiter + learnedValues.limiter)
+                                              : freshLimiter;
+    const float newElement = hasLearnedValues ? 0.5f * (freshElement + learnedValues.element)
+                                              : freshElement;
+    learnedValues.limiter = newLimiter;
+    learnedValues.element = newElement;
 
     // ELEMENT amount follows the loudness need gently: a quiet track
     // wants more of the chain, an already-hot one wants less.
-    setParam ("element", juce::jlimit (40.0f, 160.0f,
-        elementParam->load (std::memory_order_relaxed) + gainNeeded * 2.0f));
+    setParam ("limiter", newLimiter);
+    setParam ("element", newElement);
 
     // Balance: nudge each band's EQ halfway toward the house reference
     // (band level relative to the overall level, dB), bounded to +/-3 dB
@@ -487,9 +771,29 @@ void GuttaElementProcessor::finalizeLearn (bool applyResults)
         const float relDb = (float) (10.0 * std::log10 (juce::jmax (bandAvg, 1.0e-12))
                                    - 10.0 * std::log10 (juce::jmax (overallAvg, 1.0e-12)));
         const float correction = juce::jlimit (-3.0f, 3.0f, (bandTargetRel[b] - relDb) * 0.5f);
-        setParam (bandParamId[b], juce::jlimit (-6.0f, 6.0f,
-            bandParam[b]->load (std::memory_order_relaxed) + correction));
+        // Run #48 voice memory: same 50/50 refine as limiter/element
+        // above - fresh value from the stored band value, blended back.
+        float* learnedBand[3] = { &learnedValues.lowEq, &learnedValues.midEq,
+                                  &learnedValues.highEq };
+        const float baseBand = hasLearnedValues ? *learnedBand[b]
+            : bandParam[b]->load (std::memory_order_relaxed);
+        const float freshBand = juce::jlimit (-6.0f, 6.0f, baseBand + correction);
+        const float newBand = hasLearnedValues ? 0.5f * (freshBand + *learnedBand[b])
+                                               : freshBand;
+        *learnedBand[b] = newBand;
+        setParam (bandParamId[b], newBand);
     }
+
+    // The signature is stored now, so the next pass - this session or
+    // after a reload - refines from it.
+    hasLearnedValues = true;
+
+    // Run #48: LEARN puts the Gain Ride at its 25% default - but never
+    // forces it on: if the user set ride to 0 (off), it stays off.
+    // (6th and last slot of the LEARN glide: limiter, element, low,
+    // mid, high, ride.)
+    if (rideParam->load (std::memory_order_relaxed) > 0.5f)
+        setParam ("ride", 25.0f);
 
     learnGlideStepsLeft = kLearnGlideSteps;
     learnStatus.store (2, std::memory_order_relaxed);
@@ -552,13 +856,23 @@ void GuttaElementProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     currentSampleRate = sampleRate;
     cancelLearnGlide();
 
+    // Run #48: this chain is zero-latency - no lookahead, no FFT in the
+    // audio path (the spectrum FFT is analysis-only, on a copy of the
+    // input, and never delays the signal), no pitch shifting. Report 0
+    // explicitly so the host never compensates for latency that is not
+    // there (BLUEPRINT §3: automatic latency compensation = report the
+    // TRUE latency; inventing a non-zero value would pull the track out
+    // of time in LUNA).
+    setLatencySamples (0);
+
     juce::dsp::ProcessSpec spec;
     spec.sampleRate = sampleRate;
     spec.maximumBlockSize = static_cast<juce::uint32> (samplesPerBlock);
     spec.numChannels = static_cast<juce::uint32> (getTotalNumOutputChannels());
 
     for (auto* chain : { &lowShelfFilter, &midPeakFilter, &highShelfFilter,
-                         &charLowFilter, &charMidFilter, &charHighFilter })
+                         &charLowFilter, &charMidFilter, &charHighFilter,
+                         &charTiltLowFilter, &charTiltHighFilter })
     {
         chain->prepare (spec);
         chain->reset();
@@ -610,6 +924,13 @@ void GuttaElementProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     lastMidDb = 999.0f;
     lastHighDb = 999.0f;
     lastAmount01 = -1.0f;
+    lastCharacter = -1.0f; // Run #48: force tilt update on first block
+
+    // Run #48: park the Gain Ride at unity with its follower on target,
+    // so the first block is not ridden by a stale level estimate.
+    rideGainSmooth.reset (sampleRate, 0.10);
+    rideGainSmooth.setCurrentAndTargetValue (1.0f);
+    rideLevelDb = rideTargetDb;
 
     // Learn analysis bank: low / mid / high splits matching the
     // multiband crossovers (500 Hz / 10 kHz), run over an input copy.
@@ -693,6 +1014,11 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 comp.reset();
             limiterEnvelope = 0.0f;
             limiterGain = 1.0f;
+            // Run #48: park the Gain Ride at unity with its follower on
+            // target, so the first bars back in are not ridden by a
+            // stale level estimate.
+            rideLevelDb = rideTargetDb;
+            rideGainSmooth.setCurrentAndTargetValue (1.0f);
             wasBypassed = true;
         }
 
@@ -734,6 +1060,18 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         inputGainSmooth.setTargetValue (target);
         const auto end = inputGainSmooth.skip (numSamples);
         buffer.applyGainRamp (0, numSamples, start, end);
+    }
+
+    // Run #48: soft clip immediately after the input trim (tanh,
+    // threshold ~-1 dBFS - see softClipInput above). Hot inputs ease
+    // into the sweet spot instead of hitting the chain square. The
+    // LEARN analysis below measures this soft-clipped signal, i.e.
+    // exactly what the chain hears.
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        auto* data = buffer.getWritePointer (ch);
+        for (int i = 0; i < numSamples; ++i)
+            data[i] = softClipInput (data[i]);
     }
 
     for (int ch = 0; ch < numChannels; ++ch)
@@ -930,6 +1268,72 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     }
 
     //--------------------------------------------------------------------------
+    // Run #48: CHARACTER tilt - a separate downstream stage (low shelf
+    // 200 Hz / high shelf 6 kHz, see updateCharacterTilt), applied after
+    // the limiter and before the output trim. It never writes any other
+    // knob's value: at 50 both shelves are exactly 0 dB. Coefficients
+    // update only on change (lastCharacter cache), same Run #45 rule as
+    // the EQ - no allocation, no per-block coefficient churn.
+    {
+        const float character = characterParam->load (std::memory_order_relaxed);
+        if (std::abs (character - lastCharacter) > 0.01f)
+        {
+            updateCharacterTilt (character);
+            lastCharacter = character;
+        }
+        charTiltLowFilter.process (context);
+        charTiltHighFilter.process (context);
+    }
+
+    //--------------------------------------------------------------------------
+    // Run #48: Gain Ride - intelligent gain riding (BLUEPRINT §3, "the
+    // sauce"). A slow envelope follower tracks the post-limiter RMS
+    // level (attack ~300 ms, release ~800 ms) and gently rides the level
+    // toward the -14 dBFS house target, scaled by the RIDE knob: at the
+    // 25% default the correction is at most +/-0.75 dB (subtle), at 100%
+    // at most +/-3 dB. Silence below -60 dBFS never moves the follower,
+    // so a gap cannot wind the gain up. The correction gain itself is
+    // smoothed (0.1 s) so it can never pump or zipper, and the -1 dBFS
+    // ceiling stage below still holds, so the ride can never clip.
+    // 0% = off (gain parked at unity). Applied after the main chain,
+    // before the output trim / ceiling.
+    {
+        const float ridePercent = rideParam->load (std::memory_order_relaxed);
+        float rideTargetGain = 1.0f;
+
+        if (ridePercent > 0.5f)
+        {
+            double sumSq = 0.0;
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                const auto* data = buffer.getReadPointer (ch);
+                for (int i = 0; i < numSamples; ++i)
+                    sumSq += (double) data[i] * (double) data[i];
+            }
+            const float rmsDb = (float) (10.0 * std::log10 (
+                sumSq / (double) (numSamples * numChannels) + 1.0e-12));
+
+            if (rmsDb > -60.0f)
+            {
+                const float attackCoef = 1.0f - std::exp (-1.0f / (0.300f * sr));
+                const float releaseCoef = 1.0f - std::exp (-1.0f / (0.800f * sr));
+                const float coef = rmsDb > rideLevelDb ? attackCoef : releaseCoef;
+                rideLevelDb += coef * (rmsDb - rideLevelDb);
+            }
+
+            const float correctionDb = juce::jlimit (-3.0f, 3.0f,
+                rideTargetDb - rideLevelDb) * (ridePercent / 100.0f);
+            rideTargetGain = juce::Decibels::decibelsToGain (correctionDb);
+        }
+
+        const float rideStart = rideGainSmooth.getCurrentValue();
+        rideGainSmooth.setTargetValue (rideTargetGain);
+        const float rideEnd = rideGainSmooth.skip (numSamples);
+        if (rideStart != 1.0f || rideEnd != 1.0f)
+            buffer.applyGainRamp (0, numSamples, rideStart, rideEnd);
+    }
+
+    //--------------------------------------------------------------------------
     // 8. Output trim (smoothed ramp), then a final soft safety clamp so
     //    the -1.0 dBFS ceiling holds even if the output trim is pushed up.
     // Run #45: soft knee instead of the old hard jlimit (see
@@ -1006,6 +1410,25 @@ void GuttaElementProcessor::getStateInformation (juce::MemoryBlock& destData)
             applied->setAttribute ("value", 1);
             xml->addChildElement (applied);
         }
+        // Run #48: persist the voice memory (BLUEPRINT §3). The landed
+        // LEARN values live in the knobs, but the knobs are the user's
+        // to change afterwards (a preset pick, a tweak) - and the next
+        // LEARN pass must refine from the VOICE's signature, not from
+        // whatever the knobs happen to hold now. So the signature is
+        // stored separately, as plain attributes, and restored in
+        // setStateInformation. It is not a parameter, so it cannot
+        // shift automation. Values are what was MEASURED - never a
+        // baked-in voice, key or mic.
+        if (hasLearnedValues)
+        {
+            auto* memory = new juce::XmlElement ("LearnedValues");
+            memory->setAttribute ("element", (double) learnedValues.element);
+            memory->setAttribute ("lowEq", (double) learnedValues.lowEq);
+            memory->setAttribute ("midEq", (double) learnedValues.midEq);
+            memory->setAttribute ("highEq", (double) learnedValues.highEq);
+            memory->setAttribute ("limiter", (double) learnedValues.limiter);
+            xml->addChildElement (memory);
+        }
         copyXmlToBinary (*xml, destData);
     }
 }
@@ -1022,6 +1445,21 @@ void GuttaElementProcessor::setStateInformation (const void* data, int sizeInByt
             if (auto* applied = xml->getChildByName ("LearnApplied"))
                 if (applied->getIntAttribute ("value", 0) != 0)
                     learnStatus.store (2, std::memory_order_relaxed);
+            // Run #48: restore the voice memory (see getStateInformation
+            // above), so the next LEARN pass refines from this voice's
+            // signature even after a reload, and the A-B B-side still
+            // recalls the learned sound. Missing attributes fall back to
+            // the defaults, so an older session (no LearnedValues child)
+            // loads exactly as before.
+            if (auto* memory = xml->getChildByName ("LearnedValues"))
+            {
+                learnedValues.element = (float) memory->getDoubleAttribute ("element", 100.0);
+                learnedValues.lowEq = (float) memory->getDoubleAttribute ("lowEq", 0.0);
+                learnedValues.midEq = (float) memory->getDoubleAttribute ("midEq", 0.0);
+                learnedValues.highEq = (float) memory->getDoubleAttribute ("highEq", 0.0);
+                learnedValues.limiter = (float) memory->getDoubleAttribute ("limiter", 5.0);
+                hasLearnedValues = true;
+            }
         }
     }
 }
