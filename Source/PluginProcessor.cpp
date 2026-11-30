@@ -489,6 +489,7 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
         resetLearnAccumulators();
         learnArmed = true;
         learnAutoFinalized.store (false, std::memory_order_relaxed);
+        cancelLearnGlide();
         learnStatus.store (1, std::memory_order_relaxed);
     }
 
@@ -675,6 +676,64 @@ void RadioReadyProcessor::turnLearnToggleOff()
             learnParameter->setValueNotifyingHost (0.0f);
 }
 
+
+void RadioReadyProcessor::startLearnGlide (const char* id, float to01)
+{
+    if (learnGlideCount >= 6)
+        return;
+    auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id));
+    if (p == nullptr)
+        return;
+    const float from01 = p->getValue();
+    const float clampedTo = juce::jlimit (0.0f, 1.0f, to01);
+    if (std::abs (clampedTo - from01) < 0.001f)
+    {
+        p->setValueNotifyingHost (clampedTo);
+        return;
+    }
+    learnGlides[learnGlideCount++] = { id, from01, clampedTo, from01 };
+}
+
+void RadioReadyProcessor::stepLearnGlide()
+{
+    if (learnGlideStepsLeft <= 0 || learnGlideCount == 0)
+        return;
+    const float t = 1.0f - (float) (learnGlideStepsLeft - 1) / (float) kLearnGlideSteps;
+    const float eased = t * t * (3.0f - 2.0f * t); // smoothstep: ease onto the value
+    for (int i = 0; i < learnGlideCount; ++i)
+    {
+        auto& gl = learnGlides[i];
+        auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (gl.id));
+        if (p == nullptr)
+            continue;
+        // User grabbed the knob mid-glide: their move wins, stop gliding it.
+        if (std::abs (p->getValue() - gl.last01) > 0.03f)
+        {
+            gl.to01 = gl.last01;
+            continue;
+        }
+        const float v = gl.from01 + (gl.to01 - gl.from01) * eased;
+        gl.last01 = v;
+        p->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, v));
+    }
+    if (--learnGlideStepsLeft == 0)
+    {
+        for (int i = 0; i < learnGlideCount; ++i)
+        {
+            auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (learnGlides[i].id));
+            if (p != nullptr && std::abs (p->getValue() - learnGlides[i].last01) <= 0.03f)
+                p->setValueNotifyingHost (learnGlides[i].to01);
+        }
+        learnGlideCount = 0;
+    }
+}
+
+void RadioReadyProcessor::cancelLearnGlide()
+{
+    learnGlideCount = 0;
+    learnGlideStepsLeft = 0;
+}
+
 void RadioReadyProcessor::finalizeLearn (bool applyResults)
 {
     const double integrated = computeLearnIntegratedLoudness();
@@ -750,17 +809,21 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
                       loudParam->load (std::memory_order_relaxed) + 20.0f,
                       total01 * 100.0f - loudCorrection));
 
-    if (auto* cleanParameter = apvts.getParameter ("clean"))
-        cleanParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
-            (cleanParam->load (std::memory_order_relaxed) + cleanDelta) / 100.0f));
+    // Run #46: learned values GLIDE to their new spots over ~24 blocks
+    // (~0.5 s) instead of jumping, so the jeweled knobs visibly turn
+    // and the gold numbers count to the learned values.
+    startLearnGlide ("clean", (cleanParam->load (std::memory_order_relaxed) + cleanDelta) / 100.0f);
 
-    if (auto* airParameter = apvts.getParameter ("air"))
-        airParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
-            (airParam->load (std::memory_order_relaxed) + airDelta) / 100.0f));
+    startLearnGlide ("air", (airParam->load (std::memory_order_relaxed) + airDelta) / 100.0f);
 
-    if (auto* loudParameter = apvts.getParameter ("loud"))
-        loudParameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f,
-            newLoudKnob / 100.0f));
+    startLearnGlide ("loud", newLoudKnob / 100.0f);
+    // Run #46: PUNCH moves with LEARN too (was the one knob that never
+    // moved) - it follows the loudness correction, capped at +/-20.
+    startLearnGlide ("punch", juce::jlimit (0.0f, 100.0f,
+        juce::jlimit (punchParam->load (std::memory_order_relaxed) - 20.0f,
+                      punchParam->load (std::memory_order_relaxed) + 20.0f,
+                      punchParam->load (std::memory_order_relaxed) + gainDb * 2.0f)) / 100.0f);
+    learnGlideStepsLeft = kLearnGlideSteps;
 
     learnStatus.store (2, std::memory_order_relaxed);
     turnLearnToggleOff();
@@ -770,6 +833,7 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
 void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
+    cancelLearnGlide();
 
     juce::dsp::ProcessSpec spec;
     spec.sampleRate = sampleRate;
@@ -888,6 +952,8 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const auto numSamples = buffer.getNumSamples();
     if (numChannels <= 0 || numSamples <= 0)
         return;
+
+    stepLearnGlide();
 
     // Run #42: feed the live spectrum analyzer from the raw input,
     // before any processing - and before the bypass early-return, so
