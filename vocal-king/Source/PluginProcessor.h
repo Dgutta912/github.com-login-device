@@ -182,6 +182,23 @@ private:
     // point into the real CLEANUP / TONE / DYNAMICS / SPACE parameters.
     void updateLearn (float rms, float highRatio, float crestDb, double blockSeconds);
     void finalizeLearn (bool applyResults);
+
+    // Run #46 LEARN glide: finalizeLearn used to jump every knob to its
+    // learned value in one block, so the knobs never visibly turned and
+    // the numbers never counted. Learned values now glide from the old
+    // knob position to the new one over 24 blocks (~0.5 s, smoothstepped)
+    // so the jeweled knobs turn and the gold numbers count up in front
+    // of the user. If the user grabs a knob mid-glide, their move wins
+    // and that knob stops gliding. A new LEARN pass or a re-prepare
+    // cancels any glide in flight. Audio-thread only.
+    struct LearnGlide { const char* id; float from01; float to01; float last01; };
+    static constexpr int kLearnGlideSteps = 24;
+    LearnGlide learnGlides[6];
+    int learnGlideCount = 0;
+    int learnGlideStepsLeft = 0;
+    void startLearnGlide (const char* id, float to01);
+    void stepLearnGlide();
+    void cancelLearnGlide();
     void resetLearnAccumulators();
 
     // Run #45: switches the LEARN toggle itself off in the host when a

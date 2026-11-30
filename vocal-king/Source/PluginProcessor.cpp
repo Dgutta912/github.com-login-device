@@ -160,6 +160,7 @@ static void setFilterCoeffs (juce::dsp::IIR::Coefficients<float>& coeffs,
 void VocalReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
+    cancelLearnGlide();
     juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) samplesPerBlock, 2 };
 
     hpf.prepare (spec);
@@ -492,6 +493,7 @@ void VocalReadyProcessor::updateLearn (float rms, float highRatio, float crestDb
         resetLearnAccumulators();
         learnArmed = true;
         learnAutoFinalized.store (false);
+        cancelLearnGlide();
         learnStatus.store (1);
     }
 
@@ -581,6 +583,64 @@ void VocalReadyProcessor::turnLearnToggleOff()
             learnParameter->setValueNotifyingHost (0.0f);
 }
 
+
+void VocalReadyProcessor::startLearnGlide (const char* id, float to01)
+{
+    if (learnGlideCount >= 6)
+        return;
+    auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id));
+    if (p == nullptr)
+        return;
+    const float from01 = p->getValue();
+    const float clampedTo = juce::jlimit (0.0f, 1.0f, to01);
+    if (std::abs (clampedTo - from01) < 0.001f)
+    {
+        p->setValueNotifyingHost (clampedTo);
+        return;
+    }
+    learnGlides[learnGlideCount++] = { id, from01, clampedTo, from01 };
+}
+
+void VocalReadyProcessor::stepLearnGlide()
+{
+    if (learnGlideStepsLeft <= 0 || learnGlideCount == 0)
+        return;
+    const float t = 1.0f - (float) (learnGlideStepsLeft - 1) / (float) kLearnGlideSteps;
+    const float eased = t * t * (3.0f - 2.0f * t); // smoothstep: ease onto the value
+    for (int i = 0; i < learnGlideCount; ++i)
+    {
+        auto& gl = learnGlides[i];
+        auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (gl.id));
+        if (p == nullptr)
+            continue;
+        // User grabbed the knob mid-glide: their move wins, stop gliding it.
+        if (std::abs (p->getValue() - gl.last01) > 0.03f)
+        {
+            gl.to01 = gl.last01;
+            continue;
+        }
+        const float v = gl.from01 + (gl.to01 - gl.from01) * eased;
+        gl.last01 = v;
+        p->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, v));
+    }
+    if (--learnGlideStepsLeft == 0)
+    {
+        for (int i = 0; i < learnGlideCount; ++i)
+        {
+            auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (learnGlides[i].id));
+            if (p != nullptr && std::abs (p->getValue() - learnGlides[i].last01) <= 0.03f)
+                p->setValueNotifyingHost (learnGlides[i].to01);
+        }
+        learnGlideCount = 0;
+    }
+}
+
+void VocalReadyProcessor::cancelLearnGlide()
+{
+    learnGlideCount = 0;
+    learnGlideStepsLeft = 0;
+}
+
 void VocalReadyProcessor::finalizeLearn (bool applyResults)
 {
     if (! applyResults || learnBlocks == 0)
@@ -629,10 +689,12 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
         cleanup = juce::jlimit (30.0f, 60.0f, juce::jmap (floorDb, -60.0f, -42.0f, 35.0f, 60.0f));
     }
 
+    // Run #46: LEARN writes glide (see startLearnGlide) instead of
+    // jumping, so the knobs visibly turn to the learned values.
     auto setParam = [this] (const char* id, float value)
     {
         if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
-            p->setValueNotifyingHost (p->convertTo0to1 (value));
+            startLearnGlide (id, p->convertTo0to1 (value));
     };
 
     setParam ("cleanup", cleanup);
@@ -645,6 +707,7 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     // the landed level is approximate, like Element's limiter drive.
     setParam ("output", juce::jlimit (-6.0f, 6.0f,
         outputParam->load() + gainNeeded));
+    learnGlideStepsLeft = kLearnGlideSteps;
 
     // Run #42: KEY AUTO-DETECTION, listen-only. The pass voted for a
     // pitch class on every detected note (see processBlock). Pick the
@@ -700,6 +763,8 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const int numSamples = buffer.getNumSamples();
     const int numCh = juce::jmin (2, buffer.getNumChannels());
     if (numSamples == 0) return;
+
+    stepLearnGlide();
 
     // Run #42: feed the live spectrum analyzer from the raw input,
     // before any processing - and before the bypass early-return, so
