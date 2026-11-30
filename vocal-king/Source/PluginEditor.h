@@ -15,9 +15,15 @@ public:
     // Run #42: live spectrum levels (dBFS, -70..0) from the processor's
     // real FFT of the input. The timer pushes fresh levels every tick.
     void setSpectrum (const float* db, int count);
+    // Run #48 (BLUEPRINT §5): the spectrum bars and EQ curve follow
+    // the current preset's accent colour - accent on top, gold at the
+    // bottom - so the EQ always matches the preset. Gold frame stays gold.
+    void setPresetScheme (int presetIndex);
     void paint (juce::Graphics& g) override;
 
 private:
+    // Preset accent for the spectrum / curve (default = Sweet Spot gold).
+    juce::Colour presetAccent { 0xfff2c14e };
     float tone01 = 0.5f;
     double sr = 48000.0;
     bool autoOn = false;
@@ -51,7 +57,10 @@ private:
 class KingLookAndFeel;
 
 //==============================================================================
-// The plugin face at its approved design size (800 x 840, near-square).
+// The plugin face at its approved design size (800 x 1000; Run #48:
+// a third knob row - TRIM / RIDE / CHARACTER + AUTO MIX (A-B moved to
+// the control panel, BLUEPRINT §10 item 3) - was added below
+// the Run #47 face, which is unchanged above it).
 // All painting and
 // layout happen in this fixed design space; the editor below scales this
 // component with an AffineTransform so the window can resize without the
@@ -61,7 +70,7 @@ class VocalKingContent : public juce::Component,
 {
 public:
     static constexpr int designWidth = 800;
-    static constexpr int designHeight = 840;
+    static constexpr int designHeight = 1000;
 
     explicit VocalKingContent (VocalReadyProcessor& processor);
     ~VocalKingContent() override;
@@ -86,21 +95,49 @@ private:
     {
         juce::Slider slider;
         juce::Label label;
+        // Run #48 (BLUEPRINT §2): small gold two-word down/up label
+        // under the knob ("down dirty / up clean" etc.) - set in
+        // setupKnob, laid out at the bottom of the knob cell.
+        juce::Label subLabel;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
 
     Knob cleanupKnob, tuneKnob, retuneKnob, toneKnob, dynKnob, spaceKnob, outputKnob;
+    Knob trimKnob, rideKnob, characterKnob;
 
     juce::ComboBox keyBox, scaleBox;
     juce::Label keyLabel, scaleLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAttachment, scaleAttachment;
 
+    // Run #47: GUTTA preset picker (BOTTOM of the window, in the
+    // control panel's first row between SCALE and AUTO MIX - Run #48
+    // moved it out of the old top-left strip, BLUEPRINT §2/§10 item 3:
+    // no preset bar at the top). Gold-on-black, popping gold halo.
+    // lastAppliedPreset guards the onChange handler: the attachment
+    // restoring the saved preset when the window reopens must NOT
+    // re-apply the preset over knobs the user has tweaked since -
+    // only a genuine new pick calls applyPreset. The timer also
+    // syncs host-driven preset changes the same way.
+    juce::ComboBox presetBox;
+    juce::Label presetLabel;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> presetAttachment;
+    int lastAppliedPreset = 0;
+
     juce::ToggleButton autoButton { "AUTO MIX" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoAttachment;
 
-    // Learn (crown standard): crown toggle beside AUTO MIX + status line.
+    // Learn (crown standard): crown toggle in the control panel's
+    // bottom-right corner + status line beside it on the left.
     juce::ToggleButton learnButton { "LEARN" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> learnAttachment;
+
+    // Run #48: A-B compare - two buttons (no attachment: the processor
+    // owns the snapshot, the editor only calls proc.setAB and mirrors
+    // the `ab` parameter's state in timerCallback).
+    juce::TextButton abButtonA { "A" };
+    juce::TextButton abButtonB { "B" };
+    juce::Label abLabel;
+    int lastAB = -1;
     juce::Label learnLabel;
     juce::String lastLearnText;
 
@@ -119,7 +156,14 @@ private:
     float lastEqTone = -1.0f;
     bool lastEqAuto = false;
 
-    void setupKnob (Knob& knob, const juce::String& paramId, const juce::String& text);
+    void setupKnob (Knob& knob, const juce::String& paramId, const juce::String& text,
+                    const juce::String& subText);
+    // Run #48 (BLUEPRINT §5): apply a preset's visual scheme - the
+    // EQ spectrum/curve accent and the LEARN crown's centre jewel -
+    // without touching any parameter. Called from presetBox.onChange,
+    // from the timer's host-driven preset sync, and once in the
+    // constructor so a reopened window shows the saved preset's colours.
+    void applyPresetVisuals (int presetIndex);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalKingContent)
 };
@@ -128,7 +172,7 @@ private:
 // Resizable editor: hosts the design-size content and scales it (uniformly,
 // centred) to whatever size the host/user gives the window. Limits are
 // 50%-100% of the design size (aspect locked, like Gutta Element); the
-// default 624 x 655 (~0.78 scale) fits a 1280 x 800 13-inch MacBook Air
+// default 624 x 780 (~0.78 scale) fits a 1280 x 800 13-inch MacBook Air
 // screen. Mouse handling works through the transform.
 class VocalReadyEditor : public juce::AudioProcessorEditor
 {

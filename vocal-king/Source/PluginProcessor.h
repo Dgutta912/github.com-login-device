@@ -17,26 +17,36 @@
 class PitchShifter
 {
 public:
-    void prepare (double sampleRate, int windowSize = 1024);
+    // Run #48: the shifter's window IS its delay. The two crossfaded
+    // taps read d1 = phase * window and d2 = (phase + 0.5) * window,
+    // each sweeping 0..window as phase cycles, so the mean signal delay
+    // is window / 2 (1024 / 2 = 512 samples) while Tune is active and
+    // 0 when the signal passes dry (Tune off, or a near-unity ratio).
+    // getMeanLatencySamples() measures that from this code - it is not
+    // a guessed 1024, and the old hard-coded 1024 latency is gone.
+    static constexpr int defaultWindowSamples = 1024;
+    void prepare (double sampleRate, int windowSize = defaultWindowSamples);
     void reset();
     void setRatio (float newRatio) { ratio = newRatio; }
     float processSample (float input);
+    int getMeanLatencySamples() const { return window / 2; }
 
 private:
     static constexpr int bufferSize = 16384;
     std::array<float, bufferSize> buffer {};
     int writePos = 0;
     double phase = 0.0;
-    int window = 1024;
+    int window = defaultWindowSamples;
     float ratio = 1.0f;
     double sr = 44100.0;
 };
 
-class VocalReadyProcessor : public juce::AudioProcessor
+class VocalReadyProcessor : public juce::AudioProcessor,
+                            private juce::AudioProcessorValueTreeState::Listener
 {
 public:
     VocalReadyProcessor();
-    ~VocalReadyProcessor() override = default;
+    ~VocalReadyProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
@@ -112,6 +122,33 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    // Run #48: GUTTA presets ("GUTTA Sweet Spot" 0, "GUTTA Trap King" 1,
+    // "GUTTA Pimp Talk" 2, "The King Is Back" 3, "GUTTA I'm Still Here" 4).
+    // applyPreset cancels any LEARN glide in flight,
+    // then writes every preset knob value straight into the APVTS with
+    // setValueNotifyingHost (convertTo0to1, the same mechanism
+    // finalizeLearn uses), so the knobs visibly move, the change saves
+    // with the session, and the values stick. It sets the knobs
+    // directly rather than gliding them: the five presets touch 10
+    // parameters (plus ride / character), more than the 6-slot LEARN
+    // glide holds. Tune stays 0 (OFF) in every preset - no robotic
+    // sound. Key / Scale here are only defaults; LEARN still
+    // auto-detects the singer's key, and a later finalizeLearn writes
+    // its learned values over the preset.
+    void applyPreset (int index);
+
+    // Run #48: A-B compare (see PluginProcessor.cpp). A = the user's
+    // current settings, B = the learned / preset pro sound. Switching to
+    // B snapshots every knob into per-instance storage and applies the
+    // learned target (if a LEARN pass has landed, this session or a
+    // remembered one - voice memory) or the current preset's values;
+    // switching back to A restores the snapshot exactly. The `ab` choice
+    // itself persists in the APVTS, and the learned target persists too
+    // (voice memory); the A snapshot does NOT persist across reload -
+    // after a reload, A has nothing to restore until B is pressed again.
+    void setAB (int index);
+    int getAB() const { return abCurrent.load(); }
+
 private:
     juce::AudioProcessorValueTreeState apvts;
 
@@ -127,6 +164,10 @@ private:
     std::atomic<float>* outputParam = nullptr;
     std::atomic<float>* learnParam = nullptr;
     std::atomic<float>* bypassParam = nullptr;
+    std::atomic<float>* trimParam = nullptr;
+    std::atomic<float>* rideParam = nullptr;
+    std::atomic<float>* abParam = nullptr;
+    std::atomic<float>* characterParam = nullptr;
 
     double currentSampleRate = 44100.0;
 
@@ -163,6 +204,10 @@ private:
     bool wasBypassed = false;         // flush wet FX once on bypass entry
     bool spaceWasOn = false;          // flush reverb/slap once on Space rising edge
     bool tuneLatencyReported = false; // last latency figure told to the host
+
+    // Run #48: family-standard state (audio thread only, except where noted).
+    float rideGainDb = 0.0f;            // smoothed gain-ride correction, clamped to +/-3 dB
+    float charLpL = 0.0f, charLpR = 0.0f; // CHARACTER air-tilt one-pole states
     int detectSkip = 0;               // pitch detection runs every 2nd fill
     float lastDetectedMidi = -1.0f;   // returned on skipped detections
     float lastTone01 = -1.0f;         // tone coefficients update only on change
@@ -242,6 +287,51 @@ private:
     int learnPitchVotes = 0;
     std::atomic<int> learnDetectedKey { -1 };
     std::atomic<int> learnDetectedScale { 1 };
+
+    // Run #48: LEARN target kept for A-B's B side and for VOICE MEMORY
+    // (BLUEPRINT §3). Written by finalizeLearn on the audio thread,
+    // read by setAB on the UI thread, hence atomics. It IS persisted
+    // across reload (VoiceMemory in the state XML, see
+    // getStateInformation / setStateInformation), so the memory - and
+    // the 50/50 refinement in finalizeLearn - works across sessions.
+    // learnPassCount counts landed LEARN passes remembered for this voice.
+    std::atomic<bool> hasLearnedTarget { false };
+    std::atomic<int> learnPassCount { 0 };
+    std::atomic<float> learnedCleanup { 0.0f }, learnedTone { 0.0f },
+                       learnedDyn { 0.0f }, learnedSpace { 0.0f },
+                       learnedOutput { 0.0f };
+    std::atomic<int> learnedKey { 9 };
+    std::atomic<int> learnedScale { 1 };
+
+    // Run #48: A-B snapshot (UI thread only - setAB is called from the
+    // editor - and never persisted: see setAB above).
+    struct ABSnapshot
+    {
+        float cleanup = 0.0f, tune = 0.0f, key = 9.0f, scale = 1.0f,
+              retune = 70.0f, tone = 50.0f, dynamics = 45.0f, space = 25.0f,
+              autoMix = 1.0f, output = 0.0f, trim = 0.0f, ride = 25.0f,
+              character = 50.0f, preset = 0.0f;
+    };
+    ABSnapshot abSnapshot {};
+    bool abHasSnapshot = false;
+    std::atomic<int> abCurrent { 0 };
+
+    // Run #48: true while the user has explicitly moved RIDE /
+    // CHARACTER (tracked by parameterChanged, below). applyPreset only
+    // writes their 25 / 50 defaults while the matching flag is false.
+    // internalParamWrite is set while applyPreset / finalizeLearn /
+    // restoreABSnapshot write parameters themselves, so those system
+    // writes are never mistaken for a user move.
+    std::atomic<bool> rideUserSet { false };
+    std::atomic<bool> characterUserSet { false };
+    std::atomic<bool> internalParamWrite { false };
+
+    void parameterChanged (const juce::String& parameterID, float newValue) override;
+    void writeParamValue (const char* id, float value);
+    float readParamValue (const char* id);
+    void snapshotAB();
+    void restoreABSnapshot();
+    void applyLearnedTarget();
 
     // Live spectrum state (audio thread only, except the published
     // atomics the editor reads). 1024-point FFT, Hann window, 8

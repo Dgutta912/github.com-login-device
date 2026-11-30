@@ -66,6 +66,13 @@ VocalReadyProcessor::VocalReadyProcessor()
     outputParam  = apvts.getRawParameterValue ("output");
     learnParam   = apvts.getRawParameterValue ("learn");
     bypassParam  = apvts.getRawParameterValue ("bypass");
+    trimParam    = apvts.getRawParameterValue ("trim");
+    rideParam    = apvts.getRawParameterValue ("ride");
+    abParam      = apvts.getRawParameterValue ("ab");
+    characterParam = apvts.getRawParameterValue ("character");
+    abCurrent.store ((int) abParam->load());
+    apvts.addParameterListener ("ride", this);
+    apvts.addParameterListener ("character", this);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout VocalReadyProcessor::createParameterLayout()
@@ -135,7 +142,266 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalReadyProcessor::createP
         juce::ParameterID ("bypass", 1), "Bypass", false,
         juce::AudioParameterBoolAttributes()));
 
+    // Run #47: GUTTA preset picker - appended LAST, after every existing
+    // parameter (including "bypass"), so no existing parameter order,
+    // ID or default changes and old sessions/automation keep mapping.
+    // Choices, in order: 0 "GUTTA Sweet Spot" (default), 1 "GUTTA Trap
+    // King", 2 "GUTTA Pimp Talk", 3 "The King Is Back",
+    // 4 "GUTTA I'm Still Here" (Run #48).
+    params.push_back (std::make_unique<AudioParameterChoice> (
+        juce::ParameterID ("preset", 1), "Preset",
+        StringArray { "GUTTA Sweet Spot", "GUTTA Trap King",
+                      "GUTTA Pimp Talk", "The King Is Back",
+                      "GUTTA I'm Still Here" }, 0,
+        juce::AudioParameterChoiceAttributes()));
+
+    // Run #48: family-standard parameters, appended AFTER "preset" in
+    // this order - trim, ride, ab, character - so no existing parameter
+    // order, ID or default changes and old sessions/automation keep
+    // mapping. "trim" is new because Vocal King had no input-gain
+    // parameter to reuse; the others are the Run #48 sauce.
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("trim", 1), "Input Trim", Range (-24.0f, 12.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("ride", 1), "Gain Ride", pctRange(), 25.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<AudioParameterChoice> (
+        juce::ParameterID ("ab", 1), "A-B",
+        StringArray { "A", "B" }, 0,
+        juce::AudioParameterChoiceAttributes()));
+
+    params.push_back (std::make_unique<AudioParameterFloat> (
+        juce::ParameterID ("character", 1), "Character", pctRange(), 50.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
     return { params.begin(), params.end() };
+}
+
+//==============================================================================
+// Run #48: GUTTA presets (Run #47's four, plus "GUTTA I'm Still Here"
+// as index 4). Values are the preset table in RUN-47-README.md plus
+// the Run #48 values in RUN-48-README.md - nothing here is invented.
+// The preset choice and the knob values are plain APVTS state, so a
+// preset survives reload. Tune stays 0 (OFF) in every preset - no
+// robotic sound. Key / Scale here are only defaults (A Minor in every
+// preset); LEARN still auto-detects the singer's key, and a later
+// finalizeLearn writes its learned values over the preset, exactly as
+// before. A preset also writes RIDE 25 / CHARACTER 50 - unless the
+// user has explicitly moved them (rideUserSet / characterUserSet,
+// tracked by parameterChanged); see the end of this function.
+void VocalReadyProcessor::applyPreset (int index)
+{
+    index = juce::jlimit (0, 4, index);
+    cancelLearnGlide();
+    internalParamWrite.store (true);
+
+    // Direct setValueNotifyingHost writes (convertTo0to1), the same
+    // mechanism finalizeLearn uses - not the LEARN glide, which only
+    // holds 6 parameters and a preset touches 10.
+    auto setParam = [this] (const char* id, float value)
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    };
+
+    // Order: cleanup %, tune %, key index, scale index, retune %,
+    // tone %, dynamics %, space %, auto (1 = on), output dB.
+    if (index == 1)       // GUTTA Trap King
+    {
+        setParam ("cleanup", 55.0f);
+        setParam ("tune", 0.0f);
+        setParam ("key", 9.0f);    // A
+        setParam ("scale", 1.0f);  // Minor
+        setParam ("retune", 70.0f);
+        setParam ("tone", 60.0f);
+        setParam ("dynamics", 60.0f);
+        setParam ("space", 15.0f);
+        setParam ("auto", 1.0f);
+        setParam ("output", 0.0f);
+    }
+    else if (index == 2)  // GUTTA Pimp Talk (smooth, slick)
+    {
+        setParam ("cleanup", 30.0f);
+        setParam ("tune", 0.0f);
+        setParam ("key", 9.0f);    // A
+        setParam ("scale", 1.0f);  // Minor
+        setParam ("retune", 70.0f);
+        setParam ("tone", 42.0f);
+        setParam ("dynamics", 35.0f);
+        setParam ("space", 40.0f);
+        setParam ("auto", 1.0f);
+        setParam ("output", 0.0f);
+    }
+    else if (index == 3)  // The King Is Back (bold, loud, front-and-centre)
+    {
+        setParam ("cleanup", 50.0f);
+        setParam ("tune", 0.0f);
+        setParam ("key", 9.0f);    // A
+        setParam ("scale", 1.0f);  // Minor
+        setParam ("retune", 70.0f);
+        setParam ("tone", 58.0f);
+        setParam ("dynamics", 65.0f);
+        setParam ("space", 20.0f);
+        setParam ("auto", 1.0f);
+        setParam ("output", 0.0f);
+    }
+    else if (index == 4)  // GUTTA I'm Still Here (comeback, still standing)
+    {
+        setParam ("cleanup", 45.0f);
+        setParam ("tune", 0.0f);
+        setParam ("key", 9.0f);    // A
+        setParam ("scale", 1.0f);  // Minor
+        setParam ("retune", 70.0f);
+        setParam ("tone", 55.0f);
+        setParam ("dynamics", 55.0f);
+        setParam ("space", 20.0f);
+        setParam ("auto", 1.0f);
+        setParam ("output", 0.0f);
+    }
+    else                  // GUTTA Sweet Spot (default)
+    {
+        setParam ("cleanup", 40.0f);
+        setParam ("tune", 0.0f);
+        setParam ("key", 9.0f);    // A
+        setParam ("scale", 1.0f);  // Minor
+        setParam ("retune", 70.0f);
+        setParam ("tone", 50.0f);
+        setParam ("dynamics", 45.0f);
+        setParam ("space", 25.0f);
+        setParam ("auto", 1.0f);
+        setParam ("output", 0.0f);
+    }
+
+    // Run #48: presets set RIDE to 25 and CHARACTER to 50 - their
+    // defaults - unless the user has explicitly moved them. A value off
+    // the default that the user set stays exactly where the user put
+    // it, so a preset pick never forces the ride back on or the
+    // character back to neutral after a deliberate change.
+    if (! rideUserSet.load())
+        setParam ("ride", 25.0f);
+    if (! characterUserSet.load())
+        setParam ("character", 50.0f);
+    internalParamWrite.store (false);
+}
+
+//==============================================================================
+// Run #48: A-B compare + APVTS listener + parameter helpers.
+//==============================================================================
+VocalReadyProcessor::~VocalReadyProcessor()
+{
+    apvts.removeParameterListener ("ride", this);
+    apvts.removeParameterListener ("character", this);
+}
+
+void VocalReadyProcessor::parameterChanged (const juce::String& parameterID, float /*newValue*/)
+{
+    // System writes (presets, LEARN, A-B restore) set internalParamWrite
+    // first, so only a genuine user move - a knob drag, automation, or a
+    // host edit - marks RIDE / CHARACTER as explicitly set.
+    if (internalParamWrite.load())
+        return;
+    if (parameterID == "ride")
+        rideUserSet.store (true);
+    else if (parameterID == "character")
+        characterUserSet.store (true);
+}
+
+void VocalReadyProcessor::writeParamValue (const char* id, float value)
+{
+    if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+        p->setValueNotifyingHost (p->convertTo0to1 (value));
+}
+
+float VocalReadyProcessor::readParamValue (const char* id)
+{
+    if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+        return p->convertFrom0to1 (p->getValue());
+    return 0.0f;
+}
+
+void VocalReadyProcessor::snapshotAB()
+{
+    abSnapshot.cleanup   = readParamValue ("cleanup");
+    abSnapshot.tune      = readParamValue ("tune");
+    abSnapshot.key       = readParamValue ("key");
+    abSnapshot.scale     = readParamValue ("scale");
+    abSnapshot.retune    = readParamValue ("retune");
+    abSnapshot.tone      = readParamValue ("tone");
+    abSnapshot.dynamics  = readParamValue ("dynamics");
+    abSnapshot.space     = readParamValue ("space");
+    abSnapshot.autoMix   = readParamValue ("auto");
+    abSnapshot.output    = readParamValue ("output");
+    abSnapshot.trim      = readParamValue ("trim");
+    abSnapshot.ride      = readParamValue ("ride");
+    abSnapshot.character = readParamValue ("character");
+    abSnapshot.preset    = readParamValue ("preset");
+}
+
+void VocalReadyProcessor::restoreABSnapshot()
+{
+    // A system write, not a user move: guarded so RIDE / CHARACTER are
+    // not marked explicitly set by restoring the user's own values.
+    internalParamWrite.store (true);
+    writeParamValue ("cleanup", abSnapshot.cleanup);
+    writeParamValue ("tune", abSnapshot.tune);
+    writeParamValue ("key", abSnapshot.key);
+    writeParamValue ("scale", abSnapshot.scale);
+    writeParamValue ("retune", abSnapshot.retune);
+    writeParamValue ("tone", abSnapshot.tone);
+    writeParamValue ("dynamics", abSnapshot.dynamics);
+    writeParamValue ("space", abSnapshot.space);
+    writeParamValue ("auto", abSnapshot.autoMix);
+    writeParamValue ("output", abSnapshot.output);
+    writeParamValue ("trim", abSnapshot.trim);
+    writeParamValue ("ride", abSnapshot.ride);
+    writeParamValue ("character", abSnapshot.character);
+    writeParamValue ("preset", abSnapshot.preset);
+    internalParamWrite.store (false);
+}
+
+void VocalReadyProcessor::applyLearnedTarget()
+{
+    // B side from the last LEARN pass (persisted as voice memory, so it
+    // also works after a reload). Guarded as a system write; RIDE /
+    // CHARACTER are left exactly as the user had them - the learned
+    // target holds no values for them.
+    internalParamWrite.store (true);
+    writeParamValue ("cleanup", learnedCleanup.load());
+    writeParamValue ("tone", learnedTone.load());
+    writeParamValue ("dynamics", learnedDyn.load());
+    writeParamValue ("space", learnedSpace.load());
+    writeParamValue ("output", learnedOutput.load());
+    writeParamValue ("key", (float) learnedKey.load());
+    writeParamValue ("scale", (float) learnedScale.load());
+    internalParamWrite.store (false);
+}
+
+void VocalReadyProcessor::setAB (int index)
+{
+    index = juce::jlimit (0, 1, index);
+    if (index == abCurrent.load())
+        return;
+
+    if (index == 1) // -> B: snapshot A, then apply the pro sound
+    {
+        snapshotAB();
+        abHasSnapshot = true;
+        if (hasLearnedTarget.load())
+            applyLearnedTarget();
+        else
+            applyPreset ((int) readParamValue ("preset"));
+    }
+    else if (abHasSnapshot) // -> A: restore the snapshot exactly
+    {
+        restoreABSnapshot();
+        abHasSnapshot = false;
+    }
+
+    abCurrent.store (index);
+    writeParamValue ("ab", (float) index);
 }
 
 //==============================================================================
@@ -203,6 +469,11 @@ void VocalReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     detectSkip = 0;
     lastDetectedMidi = -1.0f;
     lastTone01 = -1.0f;
+    rideGainDb = 0.0f;
+    charLpL = 0.0f;
+    charLpR = 0.0f;
+    abCurrent.store ((int) abParam->load());
+    abHasSnapshot = false;
 
     // Learn: any pass in progress is dropped; a landed result lives in
     // the parameter values themselves, so nothing else needs restoring.
@@ -220,10 +491,13 @@ void VocalReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     effDyn = dynParam->load();
     effSpace = spaceParam->load();
 
-    // Run #29: the old setLatencySamples (1024) was removed to match
-    // Gutta Element, which reports 0 latency. The 1024-sample figure was
-    // never verified against the pitch-shifter's true signal delay, so it
-    // must only be re-added if that delay is actually measured.
+    // Run #48: latency, measured (see PitchShifter::getMeanLatencySamples
+    // in the header). The old hard-coded 1024 was the shifter's WINDOW,
+    // not its delay: the two crossfaded taps sweep 0..1024 samples, so
+    // the mean delay is 1024/2 = 512 samples while Tune is active and 0
+    // when it is not. processBlock reports that dynamically; nothing is
+    // reported from here, and the 1024-point spectrum FFT / 2048-sample
+    // pitch detector are analysis-only and add no signal latency.
     // The pitch-shifter DSP itself is unchanged.
 }
 
@@ -678,15 +952,48 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     // Us" vocal) wants moderate, musical values: Tone 62/44/52,
     // Dyn 58/42/48, and Space kept LOW (12/18) so the vocal stays
     // dry and in front, never a reverb wash.
-    const float tone = avgHigh < 0.05f ? 62.0f : (avgHigh > 0.22f ? 44.0f : 52.0f);
-    const float dyn = avgCrest > 14.0f ? 58.0f : (avgCrest < 7.0f ? 42.0f : 48.0f);
-    const float space = avgRms < 0.015f ? 12.0f : 18.0f;
+    float tone = avgHigh < 0.05f ? 62.0f : (avgHigh > 0.22f ? 44.0f : 52.0f);
+    float dyn = avgCrest > 14.0f ? 58.0f : (avgCrest < 7.0f ? 42.0f : 48.0f);
+    float space = avgRms < 0.015f ? 12.0f : 18.0f;
 
     float cleanup = 45.0f;
     if (learnFloorRms > 0.0f)
     {
         const float floorDb = 20.0f * std::log10 (learnFloorRms);
         cleanup = juce::jlimit (30.0f, 60.0f, juce::jmap (floorDb, -60.0f, -42.0f, 35.0f, 60.0f));
+    }
+
+    // Run #48 VOICE MEMORY (BLUEPRINT §3, the stand-out feature): the
+    // plugin learns the voice OVER TIME, not just in one session. Each
+    // new measurement is blended 50/50 with what the last LEARN pass
+    // learned, so the plugin gets closer to THIS voice's signature
+    // sound every pass instead of jumping back to factory defaults.
+    // Works for ANY voice, any singer/rapper, any mic - the memory is
+    // of the voice that sang into it, not of one singer. The stored
+    // values survive reload (VoiceMemory in the state XML), so the
+    // memory works across sessions, not just inside one.
+    float landedOutput = juce::jlimit (-6.0f, 6.0f, outputParam->load() + gainNeeded);
+    if (hasLearnedTarget.load())
+    {
+        cleanup = 0.5f * cleanup + 0.5f * learnedCleanup.load();
+        tone    = 0.5f * tone    + 0.5f * learnedTone.load();
+        dyn     = 0.5f * dyn     + 0.5f * learnedDyn.load();
+        space   = 0.5f * space   + 0.5f * learnedSpace.load();
+        landedOutput = 0.5f * landedOutput + 0.5f * learnedOutput.load();
+    }
+
+    // BLUEPRINT §9a: LEARN moves capped at +/-20 points per knob (and
+    // loudness at +/-4 dB, see gainNeeded above). No single pass can
+    // throw a knob across the dial, however the vocal measured.
+    {
+        auto capMove = [] (float target, float current)
+        {
+            return juce::jlimit (current - 20.0f, current + 20.0f, target);
+        };
+        cleanup = juce::jlimit (0.0f, 100.0f, capMove (cleanup, cleanupParam->load()));
+        tone    = juce::jlimit (0.0f, 100.0f, capMove (tone, toneParam->load()));
+        dyn     = juce::jlimit (0.0f, 100.0f, capMove (dyn, dynParam->load()));
+        space   = juce::jlimit (0.0f, 100.0f, capMove (space, spaceParam->load()));
     }
 
     // Run #46: LEARN writes glide (see startLearnGlide) instead of
@@ -705,8 +1012,7 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     // quiet vocal comes up and a hot one comes down toward -14 LUFS.
     // Note processBlock adds dyn01 * 5 dB on top of the output trim, so
     // the landed level is approximate, like Element's limiter drive.
-    setParam ("output", juce::jlimit (-6.0f, 6.0f,
-        outputParam->load() + gainNeeded));
+    setParam ("output", landedOutput);
     learnGlideStepsLeft = kLearnGlideSteps;
 
     // Run #42: KEY AUTO-DETECTION, listen-only. The pass voted for a
@@ -735,7 +1041,15 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
                 if (score > bestScore) { bestScore = score; bestRoot = root; bestScale = scale; }
             }
         }
-        if (bestRoot >= 0 && bestScore >= 0.5f * (float) learnPitchVotes)
+        // Run #48 VOICE MEMORY, key: a key is categorical, so it cannot
+        // be blended 50/50 like a knob. The remembered key wins unless
+        // the new pass disagrees with STRONG evidence (at least 12 votes
+        // and at least 3/4 of them in-scale) - one short or scattered
+        // pass never overwrites the voice's remembered key.
+        const bool keySwitchAllowed = ! hasLearnedTarget.load()
+            || bestRoot == learnedKey.load()
+            || (learnPitchVotes >= 12 && bestScore >= 0.75f * (float) learnPitchVotes);
+        if (bestRoot >= 0 && bestScore >= 0.5f * (float) learnPitchVotes && keySwitchAllowed)
         {
             learnDetectedKey.store (bestRoot);
             learnDetectedScale.store (bestScale);
@@ -746,6 +1060,27 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
                 scaleParameter->setValueNotifyingHost (
                     scaleParameter->convertTo0to1 ((float) bestScale));
         }
+    }
+
+    // Run #48: keep this pass as A-B's B side and as the voice memory
+    // (persisted in the state XML, so it survives reload), and
+    // set RIDE to its 25% default - but never force it on if the user
+    // turned it off (ride == 0 stays 0). The ride write is a system
+    // write (guarded), so it is not read as the user moving the knob.
+    hasLearnedTarget.store (true);
+    learnedCleanup.store (cleanup);
+    learnedTone.store (tone);
+    learnedDyn.store (dyn);
+    learnedSpace.store (space);
+    learnedOutput.store (landedOutput);
+    learnedKey.store ((int) keyParam->load());
+    learnedScale.store ((int) scaleParam->load());
+    learnPassCount.store (learnPassCount.load() + 1);
+    if (std::abs (rideParam->load()) > 0.01f)
+    {
+        internalParamWrite.store (true);
+        writeParamValue ("ride", 25.0f);
+        internalParamWrite.store (false);
     }
 
     learnAppliedCleanup.store (cleanup);
@@ -792,6 +1127,9 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             gateEnv = 0.0f;
             gateGain = 1.0f;
             deessEnv = 0.0f;
+            rideGainDb = 0.0f;
+            charLpL = 0.0f;
+            charLpR = 0.0f;
             wasBypassed = true;
         }
 
@@ -809,6 +1147,30 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     }
 
     wasBypassed = false;
+
+    // --- Run #48: INPUT TRIM + soft clip, before the main chain.
+    // Hot inputs hit the sweet spot instead of hard distortion: the
+    // trim (-24..+12 dB) is applied first, then a gentle tanh soft clip
+    // with its knee at -1 dBFS (0.89125 linear) that asymptotes to
+    // 1.0 (0 dBFS) instead of chopping the waveform. Below the knee the
+    // signal is untouched. Bypassed audio never reaches this stage.
+    {
+        const float trimGain = juce::Decibels::decibelsToGain (trimParam->load());
+        constexpr float softThresh = 0.8912509f; // -1 dBFS
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            auto* d = buffer.getWritePointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                float x = d[i] * trimGain;
+                const float a = std::abs (x);
+                if (a > softThresh)
+                    x = std::copysign (softThresh + (1.0f - softThresh)
+                        * std::tanh ((a - softThresh) / (1.0f - softThresh)), x);
+                d[i] = x;
+            }
+        }
+    }
 
     const float cleanup01 = cleanupParam->load() / 100.0f;
     const float tune01 = tuneParam->load() / 100.0f;
@@ -839,7 +1201,13 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     effSpace += 0.10f * (juce::jlimit (0.0f, 100.0f, spaceTarget) - effSpace);
     const float tone01 = effTone / 100.0f;
     const float dyn01 = effDyn / 100.0f;
-    const float space01 = effSpace / 100.0f;
+    // Run #48: CHARACTER scales the Space amount - 0.5x at 0 (intimate,
+    // drier), 1.0x at 50 (neutral), 1.5x at 100 (big stage), clamped to
+    // the knob's own 0..1 range. It never writes the SPACE knob: the
+    // knob's stored value is untouched, only the effective amount moves.
+    const float character01 = characterParam->load() / 100.0f;
+    const float space01 = juce::jlimit (0.0f, 1.0f,
+        (effSpace / 100.0f) * (0.5f + character01));
 
     // --- input analysis for AUTO
     {
@@ -970,17 +1338,21 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     // runs (and colours the vocal) for a sub-half-percent pull.
     const bool tuneActive = tune01 > 0.01f && std::abs (currentRatio - 1.0f) > 0.005f;
 
-    // Run #45: report the shifter's real delay to the host. The two
-    // crossfaded delay taps read 0..1024 samples behind the input, so
-    // the mean delay while Tune is active is ~512 samples. Reporting
-    // 0 (as Run #29 did) left LUNA's delay compensation wrong whenever
-    // Tune was on - the vocal sat ~10 ms late against the beat and
+    // Run #48: report the shifter's real delay to the host, measured
+    // from the delay-line code (PitchShifter::getMeanLatencySamples):
+    // the two crossfaded taps sweep 0..1024 samples behind the input,
+    // so the mean delay while Tune is active is 1024/2 = 512 samples
+    // (~10.7 ms at 48 kHz), and 0 when Tune is off / passing dry.
+    // Reporting 0 (as Run #29 did) left LUNA's delay compensation wrong
+    // whenever Tune was on - the vocal sat late against the beat and
     // every other plugin in the chain. Tune is OFF by default, so a
-    // fresh instance still reports 0 and stays sample-aligned.
+    // fresh instance still reports 0 and stays sample-aligned. The
+    // hard-coded 1024 latency is gone: no setLatencySamples (1024)
+    // remains anywhere in this file.
     if (tuneActive != tuneLatencyReported)
     {
         tuneLatencyReported = tuneActive;
-        setLatencySamples (tuneActive ? 512 : 0);
+        setLatencySamples (tuneActive ? shifterL.getMeanLatencySamples() : 0);
     }
 
     // --- per-sample: gate + de-ess + pitch shift
@@ -1105,6 +1477,66 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
+    // --- Run #48: CHARACTER air tilt - a SEPARATE downstream stage.
+    // It never touches the TONE knob or its filters: a one-pole split
+    // lifts or cuts only the air band after SPACE. Mapping (exact):
+    //   0   -> -2 dB air (warmer, closer, intimate bedroom)
+    //   50  ->  0 dB (exactly neutral: hfGain is 1, so y == x)
+    //   100 -> +3 dB air (more present, big stage)
+    {
+        const float tiltDb = character01 < 0.5f
+            ? -2.0f * (0.5f - character01) / 0.5f
+            : 3.0f * (character01 - 0.5f) / 0.5f;
+        const float hfGain = juce::Decibels::decibelsToGain (tiltDb);
+        const float lpAlpha = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi
+                                               * 800.0f / (float) currentSampleRate);
+        auto* dL = buffer.getWritePointer (0);
+        auto* dR = numCh > 1 ? buffer.getWritePointer (1) : nullptr;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            charLpL += lpAlpha * (dL[i] - charLpL);
+            dL[i] = charLpL + (dL[i] - charLpL) * hfGain;
+            if (dR != nullptr)
+            {
+                charLpR += lpAlpha * (dR[i] - charLpR);
+                dR[i] = charLpR + (dR[i] - charLpR) * hfGain;
+            }
+        }
+    }
+
+    // --- Run #48: GAIN RIDE ("the sauce", family standard). After
+    // LEARN, a slow envelope follower gently rides the level toward the
+    // -14 dBFS RMS vocal target: attack ~300 ms (gain rising), release
+    // ~800 ms (gain falling), smoothed every block, correction capped at
+    // +/-3 dB and scaled by the RIDE knob (0 = off, 100 = full +/-3 dB).
+    // It can never clip (capped, and the -1 dB ceiling still follows)
+    // and never pumps (300/800 ms smoothing, no per-sample chasing).
+    // Near-silence (RMS below -60 dBFS) holds the last correction
+    // instead of boosting room noise. Applied as a smoothed gain after
+    // the main chain, before the output trim / ceiling below. LEARN sets
+    // ride to 25% (see finalizeLearn) but never forces it on from 0.
+    float rideGain = 1.0f;
+    {
+        double sumSq = 0.0;
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            auto* d = buffer.getReadPointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+                sumSq += (double) d[i] * d[i];
+        }
+        const float rms = (float) std::sqrt (sumSq / juce::jmax (1, numSamples * numCh));
+        const float ride01 = rideParam->load() / 100.0f;
+        float desiredDb = rideGainDb; // hold (silence, or ride off and settled)
+        if (rms > 0.001f) // -60 dBFS: below this, hold instead of riding noise up
+            desiredDb = juce::jlimit (-3.0f, 3.0f, -14.0f - 20.0f * std::log10 (rms)) * ride01;
+        else if (ride01 <= 0.0f)
+            desiredDb = 0.0f;
+        const float tau = desiredDb > rideGainDb ? 0.3f : 0.8f;
+        const float coeff = 1.0f - std::exp ((float) (-blockSeconds / tau));
+        rideGainDb = juce::jlimit (-3.0f, 3.0f, rideGainDb + coeff * (desiredDb - rideGainDb));
+        rideGain = juce::Decibels::decibelsToGain (rideGainDb);
+    }
+
     // --- OUTPUT + ceiling (-1 dB soft limit)
     {
         // Run #33: dynamics makeup was +5 dB at full Dyn, on top of the
@@ -1117,7 +1549,7 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             auto* d = buffer.getWritePointer (ch);
             for (int i = 0; i < numSamples; ++i)
             {
-                float x = d[i] * outGain;
+                float x = d[i] * rideGain * outGain;
                 float a = std::abs (x);
                 if (a > 0.75f)
                 {
@@ -1158,6 +1590,27 @@ void VocalReadyProcessor::getStateInformation (juce::MemoryBlock& destData)
             applied->setAttribute ("value", 1);
             xml->addChildElement (applied);
         }
+        // Run #48 VOICE MEMORY (BLUEPRINT §3): persist what LEARN
+        // learned about this voice - the blended knob values, the
+        // detected key/scale, and how many landed passes they came
+        // from - so the next session refines from them instead of
+        // starting over. The knob values themselves are already in the
+        // APVTS state; this is the remembered LEARN result, which is
+        // what finalizeLearn blends the next measurement 50/50 with.
+        // The A-B snapshot is deliberately NOT persisted (see setAB).
+        if (hasLearnedTarget.load())
+        {
+            auto* vm = new juce::XmlElement ("VoiceMemory");
+            vm->setAttribute ("cleanup", (double) learnedCleanup.load());
+            vm->setAttribute ("tone", (double) learnedTone.load());
+            vm->setAttribute ("dynamics", (double) learnedDyn.load());
+            vm->setAttribute ("space", (double) learnedSpace.load());
+            vm->setAttribute ("output", (double) learnedOutput.load());
+            vm->setAttribute ("key", learnedKey.load());
+            vm->setAttribute ("scale", learnedScale.load());
+            vm->setAttribute ("passes", learnPassCount.load());
+            xml->addChildElement (vm);
+        }
         copyXmlToBinary (*xml, destData);
     }
 }
@@ -1168,6 +1621,26 @@ void VocalReadyProcessor::setStateInformation (const void* data, int sizeInBytes
 
     if (xml == nullptr)
         return;
+
+    // Run #48 VOICE MEMORY: read the persisted learned values and
+    // detach the child BEFORE replaceState, so it is not stored in the
+    // ValueTree itself (and does not duplicate on every save).
+    bool hasVoiceMemory = false;
+    float vmCleanup = 0.0f, vmTone = 0.0f, vmDyn = 0.0f, vmSpace = 0.0f, vmOutput = 0.0f;
+    int vmKey = 9, vmScale = 1, vmPasses = 0;
+    if (auto* vm = xml->getChildByName ("VoiceMemory"))
+    {
+        hasVoiceMemory = true;
+        vmCleanup = (float) vm->getDoubleAttribute ("cleanup", 0.0);
+        vmTone    = (float) vm->getDoubleAttribute ("tone", 0.0);
+        vmDyn     = (float) vm->getDoubleAttribute ("dynamics", 0.0);
+        vmSpace   = (float) vm->getDoubleAttribute ("space", 0.0);
+        vmOutput  = (float) vm->getDoubleAttribute ("output", 0.0);
+        vmKey     = vm->getIntAttribute ("key", 9);
+        vmScale   = vm->getIntAttribute ("scale", 1);
+        vmPasses  = vm->getIntAttribute ("passes", 0);
+        xml->removeChildElement (vm, true);
+    }
 
     if (xml->hasTagName (apvts.state.getType()))
     {
@@ -1188,6 +1661,36 @@ void VocalReadyProcessor::setStateInformation (const void* data, int sizeInBytes
         juce::ValueTree newState ("PARAMETERS");
         newState.copyPropertiesAndChildrenFrom (oldState, nullptr);
         apvts.replaceState (newState);
+    }
+
+    // Run #48: re-sync the session-only state after a state load. The
+    // A-B snapshot is NOT persisted (see setAB), so a reload clears it:
+    // A has nothing to restore until B is pressed again. The LEARN
+    // target IS persisted (voice memory, restored below), so B uses
+    // the remembered learned sound after a reload.
+    // The ride / character "explicitly set" flags follow the loaded
+    // values: a loaded value off the 25 / 50 default counts as set.
+    abCurrent.store (juce::jlimit (0, 1, (int) readParamValue ("ab")));
+    abHasSnapshot = false;
+    hasLearnedTarget.store (false);
+    rideUserSet.store (std::abs (readParamValue ("ride") - 25.0f) > 0.01f);
+    characterUserSet.store (std::abs (readParamValue ("character") - 50.0f) > 0.01f);
+
+    // Run #48 VOICE MEMORY restore (see the read above): the remembered
+    // LEARN result comes back, so the next LEARN pass refines from it
+    // 50/50 and A-B's B side is the remembered pro sound, not the
+    // preset fallback. The A snapshot itself is still session-only.
+    if (hasVoiceMemory)
+    {
+        hasLearnedTarget.store (true);
+        learnedCleanup.store (vmCleanup);
+        learnedTone.store (vmTone);
+        learnedDyn.store (vmDyn);
+        learnedSpace.store (vmSpace);
+        learnedOutput.store (vmOutput);
+        learnedKey.store (vmKey);
+        learnedScale.store (vmScale);
+        learnPassCount.store (vmPasses);
     }
 }
 
