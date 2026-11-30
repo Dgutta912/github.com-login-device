@@ -23,6 +23,10 @@ RadioReadyProcessor::RadioReadyProcessor()
     listenParam = apvts.getRawParameterValue ("listen");
     learnTrackParam = apvts.getRawParameterValue ("learnTrack");
     learnTargetParam = apvts.getRawParameterValue ("learnTarget");
+    // Run #48: appended after `preset` (see createParameterLayout).
+    rideParam = apvts.getRawParameterValue ("ride");
+    abParam = apvts.getRawParameterValue ("ab");
+    characterParam = apvts.getRawParameterValue ("character");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -78,7 +82,226 @@ RadioReadyProcessor::createParameterLayout()
         juce::ParameterID ("learnTarget", 1), "Learn Target",
         juce::StringArray { "-14 LUFS", "-13 LUFS", "-16 LUFS" }, 0));
 
+    // Run #47: GUTTA preset picker - appended LAST, after every existing
+    // parameter (including "bypass"), so no existing parameter order,
+    // ID or default changes and old sessions/automation keep mapping.
+    // Choices, in order: 0 "GUTTA Sweet Spot" (default), 1 "GUTTA Trap
+    // King", 2 "GUTTA Pimp Talk", 3 "The King Is Back",
+    // 4 "GUTTA I'm Still Here".
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID ("preset", 1), "Preset",
+        juce::StringArray { "GUTTA Sweet Spot", "GUTTA Trap King",
+                            "GUTTA Pimp Talk", "The King Is Back",
+
+                            "GUTTA I'm Still Here" }, 0));
+
+    // Run #48: the "sauce", appended AFTER the existing `preset`
+    // parameter (never reordered, never renamed - no existing parameter
+    // order, ID or default changes, so old sessions/automation keep
+    // mapping). Order: ride, ab, character.
+    //
+    // ride - "Gain Ride", 0-100 %, default 25 (subtle). Intelligent
+    // gain riding after LEARN; 0 = off.
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("ride", 1), "Gain Ride", percentRange(), 25.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    // ab - "A-B", ["A", "B"], default 0 (A). A = the user's current
+    // settings, B = the learned / preset pro sound (see applyAB).
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID ("ab", 1), "A-B",
+        juce::StringArray { "A", "B" }, 0));
+
+    // character - "Character", 0-100 %, default 50 (neutral). One-touch
+    // character: 0 = intimate bedroom, 100 = big stage (see
+    // updateCharacterFilters for the exact mapping).
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("character", 1), "Character", percentRange(), 50.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
     return { params.begin(), params.end() };
+}
+
+//==============================================================================
+// Run #47: GUTTA presets. Values are the preset table in
+// RUN-47-README.md - nothing here is invented. The preset choice and
+// the knob values are plain APVTS state, so a preset survives reload.
+// LEARN still works afterwards: a later finalizeLearn writes its
+// learned values over the preset, exactly as before.
+void RadioReadyProcessor::applyPreset (int index)
+{
+    index = juce::jlimit (0, 4, index);
+    cancelLearnGlide();
+
+    // Direct setValueNotifyingHost writes (convertTo0to1), the same
+    // mechanism finalizeLearn uses - not the LEARN glide, which only
+    // holds 6 parameters and a preset touches 10.
+    auto setParam = [this] (const char* id, float value)
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    };
+
+    // Order: inputGain dB, clean %, punch %, air %, pocket %, loud %,
+    // outputGain dB, learnTarget index ("-14 LUFS" = 0 in all presets),
+    // ride % (= 25 in every preset), character % (= 50 in every preset).
+    // Run #48: a preset resets ride and character to their defaults -
+    // a preset is a whole sound, sauce included.
+    if (index == 1)       // GUTTA Trap King
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("clean", 45.0f);
+        setParam ("punch", 65.0f);
+        setParam ("air", 55.0f);
+        setParam ("pocket", 45.0f);
+        setParam ("loud", 65.0f);
+        setParam ("outputGain", 0.0f);
+        setParam ("learnTarget", 0.0f);
+        setParam ("ride", 25.0f);
+        setParam ("character", 50.0f);
+    }
+    else if (index == 2)  // GUTTA Pimp Talk (smooth, slick)
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("clean", 25.0f);
+        setParam ("punch", 30.0f);
+        setParam ("air", 35.0f);
+        setParam ("pocket", 50.0f);
+        setParam ("loud", 45.0f);
+        setParam ("outputGain", 0.0f);
+        setParam ("learnTarget", 0.0f);
+        setParam ("ride", 25.0f);
+        setParam ("character", 50.0f);
+    }
+    else if (index == 3)  // The King Is Back (bold, loud, front-and-centre)
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("clean", 50.0f);
+        setParam ("punch", 70.0f);
+        setParam ("air", 60.0f);
+        setParam ("pocket", 55.0f);
+        setParam ("loud", 75.0f);
+        setParam ("outputGain", 0.0f);
+        setParam ("learnTarget", 0.0f);
+        setParam ("ride", 25.0f);
+        setParam ("character", 50.0f);
+    }
+    else if (index == 4)  // GUTTA I'm Still Here (present, confident)
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("clean", 40.0f);
+        setParam ("punch", 55.0f);
+        setParam ("air", 50.0f);
+        setParam ("pocket", 40.0f);
+        setParam ("loud", 60.0f);
+        setParam ("outputGain", 0.0f);
+        setParam ("learnTarget", 0.0f);
+        setParam ("ride", 25.0f);
+        setParam ("character", 50.0f);
+    }
+    else                  // GUTTA Sweet Spot (default)
+    {
+        setParam ("inputGain", 0.0f);
+        setParam ("clean", 30.0f);
+        setParam ("punch", 35.0f);
+        setParam ("air", 30.0f);
+        setParam ("pocket", 30.0f);
+        setParam ("loud", 40.0f);
+        setParam ("outputGain", 0.0f);
+        setParam ("learnTarget", 0.0f);
+        setParam ("ride", 25.0f);
+        setParam ("character", 50.0f);
+    }
+}
+
+//==============================================================================
+// Run #48: A-B. Called by the editor when the A/B button is tapped;
+// the `ab` parameter itself is set by the editor first, so this only
+// has to move the knobs. Direct setValueNotifyingHost writes (the
+// applyPreset / finalizeLearn mechanism), not the LEARN glide.
+//
+// A -> B (index 1): snapshot ALL current knob values first, then apply
+// the B sound. B is the stored learned values when a LEARN pass has
+// landed (hasLearnedValues - the voice memory, which also survives
+// reload via the <LearnedValues> state child), otherwise the current
+// preset's values via applyPreset (which also resets ride/character to
+// their defaults). The learned path only moves the four knobs LEARN
+// owns (clean / air / loud / punch); input, pocket, output, ride,
+// character and the learn target stay exactly as they were on A.
+// Calling applyAB (1) while already on B re-applies the B sound
+// WITHOUT re-snapshotting, so a second tap can never overwrite the A
+// snapshot with the B values.
+// B -> A (index 0): restore the snapshot exactly, then drop it, so the
+// next A -> B switch takes a fresh snapshot of the (restored) A sound.
+// A tap to A with no snapshot in memory does nothing.
+void RadioReadyProcessor::applyAB (int index)
+{
+    index = juce::jlimit (0, 1, index);
+
+    auto setParam = [this] (const char* id, float value)
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    };
+    auto getParam = [this] (const char* id)
+    {
+        if (auto* p = apvts.getRawParameterValue (id))
+            return p->load (std::memory_order_relaxed);
+        return 0.0f;
+    };
+
+    if (index == 1)
+    {
+        if (! abSnapshotValid)
+        {
+            // Fresh A -> B switch: snapshot everything first.
+            abSnapshot.inputGain = getParam ("inputGain");
+            abSnapshot.clean = getParam ("clean");
+            abSnapshot.punch = getParam ("punch");
+            abSnapshot.air = getParam ("air");
+            abSnapshot.pocket = getParam ("pocket");
+            abSnapshot.loud = getParam ("loud");
+            abSnapshot.outputGain = getParam ("outputGain");
+            abSnapshot.ride = getParam ("ride");
+            abSnapshot.character = getParam ("character");
+            abSnapshot.learnTarget = getParam ("learnTarget");
+            abSnapshotValid = true;
+        }
+
+        if (hasLearnedValues)
+        {
+            // B = the learned pro sound (voice memory).
+            setParam ("clean", learnedClean);
+            setParam ("air", learnedAir);
+            setParam ("loud", learnedLoud);
+            setParam ("punch", learnedPunch);
+        }
+        else
+        {
+            // No LEARN pass has ever landed: B = the current preset's
+            // pro sound. applyPreset cancels any LEARN glide in flight,
+            // which is what we want here too.
+            const int presetIndex = juce::jlimit (0, 4, (int) std::lround (getParam ("preset")));
+            applyPreset (presetIndex);
+        }
+    }
+    else
+    {
+        if (! abSnapshotValid)
+            return;
+
+        setParam ("inputGain", abSnapshot.inputGain);
+        setParam ("clean", abSnapshot.clean);
+        setParam ("punch", abSnapshot.punch);
+        setParam ("air", abSnapshot.air);
+        setParam ("pocket", abSnapshot.pocket);
+        setParam ("loud", abSnapshot.loud);
+        setParam ("outputGain", abSnapshot.outputGain);
+        setParam ("ride", abSnapshot.ride);
+        setParam ("character", abSnapshot.character);
+        setParam ("learnTarget", abSnapshot.learnTarget);
+        abSnapshotValid = false;
+    }
 }
 
 //==============================================================================
@@ -116,6 +339,24 @@ static float softClipToCeiling (float x, float ceiling) noexcept
         return x;
     const float t = (ax - knee) / (0.05f * ceiling);
     return std::copysign (knee + 0.05f * ceiling * (1.0f - std::exp (-t)), x);
+}
+
+// Run #48: input soft clip. A hot input (anything past ~-1 dBFS, the
+// same threshold as the ceiling) is bent with a gentle tanh knee
+// instead of hard-clipping: below the threshold the sample passes
+// through untouched, above it the excess is compressed toward 1.0
+// (full scale) and never exceeds it. Applied once, immediately after
+// the input trim and before the main chain, so a hot mic / hot mix
+// lands in the sweet spot without hard distortion. No parameter of its
+// own - it rides on the existing inputGain trim.
+static float softClipInput (float x) noexcept
+{
+    constexpr float threshold = 0.89125094f; // -1 dBFS in linear gain
+    const float ax = std::abs (x);
+    if (ax <= threshold)
+        return x;
+    const float excess = (ax - threshold) / (1.0f - threshold);
+    return std::copysign (threshold + (1.0f - threshold) * std::tanh (excess), x);
 }
 
 void RadioReadyProcessor::updateCleanFilters (float clean01)
@@ -159,6 +400,44 @@ void RadioReadyProcessor::updatePocketFilters (float crowdDb, float liftDb)
     setFilterCoeffs (*pocketLiftFilter.state,
         juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (
             currentSampleRate, 3000.0, 0.9, juce::Decibels::decibelsToGain (liftDb)));
+}
+
+// Run #48: Character - one-touch character, a SEPARATE downstream
+// stage (two shelves + a small width change) that never writes into any
+// other knob's stored value. Exact mapping, with t = (character - 50)
+// / 50, so t runs -1 (bedroom) .. 0 (neutral) .. +1 (big stage):
+//
+//     low shelf  @ 200 Hz : gain = -2.0 * t dB
+//     high shelf @ 8 kHz  : gain = +2.5 * t dB
+//     stereo side gain   : 1.0 + 0.12 * t  (applied in processBlock)
+//
+//   character  t     low    high   side    reads as
+//     0       -1.0  +2.0   -2.5   0.88    intimate bedroom: closer,
+//                                                 warmer, drier, narrower
+//    50        0.0   0.0    0.0   1.00    NEUTRAL - both shelves are
+//                                                 exactly unity (0 dB gain
+//                                                 = magnitude 1) and the
+//                                                 width pass is identity,
+//                                                 so the stage is bit-for-bit
+//                                                 transparent at 50
+//   100      +1.0  -2.0   +2.5   1.12    big stage: more air and
+//                                                 presence, wider, more space
+//
+// "Space" here is air + width only - Character adds no reverb and no
+// wet/dry blend, so the vocal stays dry and upfront at every setting.
+// Coefficients use the same allocation-free ArrayCoefficients path as
+// the other stages (Run #45 rule), and update only when the knob moves.
+void RadioReadyProcessor::updateCharacterFilters (float character01)
+{
+    const float t = character01 * 2.0f - 1.0f; // 0..1 -> -1..+1
+    setFilterCoeffs (*characterLowShelf.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeLowShelf (
+            currentSampleRate, 200.0, 0.7,
+            juce::Decibels::decibelsToGain (-2.0f * t)));
+    setFilterCoeffs (*characterHighShelf.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeHighShelf (
+            currentSampleRate, 8000.0, 0.7,
+            juce::Decibels::decibelsToGain (2.5f * t)));
 }
 
 //==============================================================================
@@ -490,6 +769,28 @@ void RadioReadyProcessor::updateLearn (double overallBlockMs, int numSamples)
         learnArmed = true;
         learnAutoFinalized.store (false, std::memory_order_relaxed);
         cancelLearnGlide();
+        // Run #48 (voice memory): snapshot the knob values this pass
+        // starts from. finalizeLearn builds its fresh targets from
+        // these start values and blends 50/50 with the stored learned
+        // values when one is on record, so every pass refines the
+        // voice's signature instead of starting over.
+        learnStartClean = cleanParam->load (std::memory_order_relaxed);
+        learnStartAir = airParam->load (std::memory_order_relaxed);
+        learnStartLoud = loudParam->load (std::memory_order_relaxed);
+        learnStartPunch = punchParam->load (std::memory_order_relaxed);
+        if (! hasLearnedValues && learnStatus.load (std::memory_order_relaxed) == 2)
+        {
+            // Learned session from before Run #48 (no <LearnedValues>
+            // child in the saved state): the knobs themselves carry the
+            // last learned result, so seed the memory from them and the
+            // blend still has a base.
+            learnedClean = learnStartClean;
+            learnedAir = learnStartAir;
+            learnedLoud = learnStartLoud;
+            learnedPunch = learnStartPunch;
+            hasLearnedValues = true;
+        }
+        learnStartHadLearned = hasLearnedValues;
         learnStatus.store (1, std::memory_order_relaxed);
     }
 
@@ -794,9 +1095,13 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
     // projection holds at any knob position. The existing -1.0 dBFS
     // ceiling / limiter keeps true peak safe while the drive is applied.
     // Run #33: loudness correction capped at +/-5 dB (was +/-8).
+    // Run #48 (voice memory): the fresh targets below are built from the
+    // knob values at the START of this pass (learnStart*, captured when
+    // the pass was armed), not from whatever the knobs hold at finalize
+    // time, so the blend that follows has a well-defined base.
     const float gainDb = juce::jlimit (-5.0f, 5.0f, target - (float) integrated);
     const float base01 = juce::jlimit (0.0f, 1.0f,
-        (loudParam->load (std::memory_order_relaxed) + loudCorrection) / 100.0f);
+        (learnStartLoud + loudCorrection) / 100.0f);
     const float desiredMakeup = juce::jlimit (0.0f, 18.0f, 18.0f * base01 * base01 + gainDb);
     const float total01 = std::sqrt (desiredMakeup / 18.0f);
     // total01 is the desired EFFECTIVE Loud (knob + live Listen
@@ -804,25 +1109,60 @@ void RadioReadyProcessor::finalizeLearn (bool applyResults)
     // itself lands on the projected value without double-counting it.
     // Run #33: one LEARN pass may move LOUD by at most 20 points, so
     // the master bus never jumps from gentle to driven in one pass.
-    const float newLoudKnob = juce::jlimit (0.0f, 100.0f,
-        juce::jlimit (loudParam->load (std::memory_order_relaxed) - 20.0f,
-                      loudParam->load (std::memory_order_relaxed) + 20.0f,
+    const float freshLoud = juce::jlimit (0.0f, 100.0f,
+        juce::jlimit (learnStartLoud - 20.0f,
+                      learnStartLoud + 20.0f,
                       total01 * 100.0f - loudCorrection));
+    const float freshClean = juce::jlimit (0.0f, 100.0f, learnStartClean + cleanDelta);
+    const float freshAir = juce::jlimit (0.0f, 100.0f, learnStartAir + airDelta);
+    // Run #46: PUNCH moves with LEARN too (was the one knob that never
+    // moved) - it follows the loudness correction, capped at +/-20.
+    const float freshPunch = juce::jlimit (0.0f, 100.0f,
+        juce::jlimit (learnStartPunch - 20.0f,
+                      learnStartPunch + 20.0f,
+                      learnStartPunch + gainDb * 2.0f));
+
+    // Run #48: VOICE MEMORY (BLUEPRINT section 3). A LEARN pass no
+    // longer starts over from factory defaults: when a learned result is
+    // already on record (hasLearnedValues - this session, or restored
+    // from the <LearnedValues> state child after reload), the new
+    // measurement is blended 50/50 with the stored learned values, so
+    // the plugin gets closer to THIS voice's signature sound every time
+    // LEARN runs instead of re-learning from scratch. First pass ever:
+    // no stored values, so the fresh measurement lands whole. The blend
+    // also halves any single-pass jump, on top of the +/-20 caps above.
+    // Any voice, any singer/rapper, any mic - the memory is only ever
+    // of what was measured, never of one person.
+    const float finalClean = learnStartHadLearned ? 0.5f * (freshClean + learnedClean) : freshClean;
+    const float finalAir = learnStartHadLearned ? 0.5f * (freshAir + learnedAir) : freshAir;
+    const float finalLoud = learnStartHadLearned ? 0.5f * (freshLoud + learnedLoud) : freshLoud;
+    const float finalPunch = learnStartHadLearned ? 0.5f * (freshPunch + learnedPunch) : freshPunch;
+
+    // Store the blended result as the new voice memory (and the B side
+    // of the A-B button). The knobs themselves carry it too - the glide
+    // below writes the same values into the real knobs, so the result
+    // survives reload as plain APVTS state plus the LearnApplied flag.
+    learnedClean = finalClean;
+    learnedAir = finalAir;
+    learnedLoud = finalLoud;
+    learnedPunch = finalPunch;
+    hasLearnedValues = true;
+
+    // Run #48: LEARN sets a sensible ride amount (25) - but never
+    // forces it on. If the user turned the ride OFF (0), it stays off.
+    if (rideParam != nullptr && rideParam->load (std::memory_order_relaxed) > 0.5f)
+        if (auto* rideParameter = apvts.getParameter ("ride"))
+            rideParameter->setValueNotifyingHost (rideParameter->convertTo0to1 (25.0f));
 
     // Run #46: learned values GLIDE to their new spots over ~24 blocks
     // (~0.5 s) instead of jumping, so the jeweled knobs visibly turn
     // and the gold numbers count to the learned values.
-    startLearnGlide ("clean", (cleanParam->load (std::memory_order_relaxed) + cleanDelta) / 100.0f);
+    startLearnGlide ("clean", finalClean / 100.0f);
 
-    startLearnGlide ("air", (airParam->load (std::memory_order_relaxed) + airDelta) / 100.0f);
+    startLearnGlide ("air", finalAir / 100.0f);
 
-    startLearnGlide ("loud", newLoudKnob / 100.0f);
-    // Run #46: PUNCH moves with LEARN too (was the one knob that never
-    // moved) - it follows the loudness correction, capped at +/-20.
-    startLearnGlide ("punch", juce::jlimit (0.0f, 100.0f,
-        juce::jlimit (punchParam->load (std::memory_order_relaxed) - 20.0f,
-                      punchParam->load (std::memory_order_relaxed) + 20.0f,
-                      punchParam->load (std::memory_order_relaxed) + gainDb * 2.0f)) / 100.0f);
+    startLearnGlide ("loud", finalLoud / 100.0f);
+    startLearnGlide ("punch", finalPunch / 100.0f);
     learnGlideStepsLeft = kLearnGlideSteps;
 
     learnStatus.store (2, std::memory_order_relaxed);
@@ -834,6 +1174,15 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
     cancelLearnGlide();
+
+    // Run #48: TRUE latency, reported to the host. Radio Ready has no
+    // lookahead, no FFT in the audio path (the spectrum FFT is analysis
+    // only) and no pitch shifting - every stage is a minimum-phase IIR
+    // or a per-sample waveshaper, so the chain is zero-latency and the
+    // host must be told 0. Reporting any non-zero value here would
+    // misalign the master bus against every other track in LUNA.
+    // (BLUEPRINT section 3: no hard-coded wrong latency.)
+    setLatencySamples (0);
 
     juce::dsp::ProcessSpec spec;
     spec.sampleRate = sampleRate;
@@ -847,6 +1196,9 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     pocketCrowdFilter.prepare (spec);
     pocketLiftFilter.prepare (spec);
     glueCompressor.prepare (spec);
+    // Run #48: Character tilt shelves.
+    characterLowShelf.prepare (spec);
+    characterHighShelf.prepare (spec);
 
     highPassFilter.reset();
     mudFilter.reset();
@@ -855,6 +1207,8 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     pocketCrowdFilter.reset();
     pocketLiftFilter.reset();
     glueCompressor.reset();
+    characterLowShelf.reset();
+    characterHighShelf.reset();
 
     updatePocketFilters (0.0f, 0.0f); // transparent until Pocket asks for more
 
@@ -925,6 +1279,24 @@ void RadioReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     loudDriveSmooth.setCurrentAndTargetValue (1.0f);
     saturationDriveSmooth = 1.0f;
 
+    // Run #48: gain ride starts neutral (0 dB correction, envelope at
+    // the -14 LUFS target) and the Character stage is forced to refresh
+    // its coefficients on the first block.
+    rideGainSmooth.reset (sampleRate, 0.10);
+    rideGainSmooth.setCurrentAndTargetValue (1.0f);
+    rideEnvelopeDb = -14.0;
+    rideSumSquares = 0.0;
+    lastCharacter = -1.0f; // force coefficient update on first block
+
+    // Run #48: the voice memory (learnedClean/Air/Loud/Punch,
+    // hasLearnedValues) is deliberately NOT reset here. LUNA
+    // re-prepares the chain whenever a plugin is added, moved or
+    // removed, and wiping the memory then would make the plugin forget
+    // the voice on every chain change - the same bug Run #45 fixed for
+    // the learn status. The memory lives in the APVTS knobs and the
+    // <LearnedValues> state child, and only a new landed LEARN pass
+    // (or a fresh session) changes it.
+
     limiterEnvelope = 0.0f;
     limiterGain = 1.0f;
     gainReductionSmooth = 0.0f;
@@ -973,6 +1345,11 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             glueCompressor.reset();
             limiterEnvelope = 0.0f;
             limiterGain = 1.0f;
+            // Run #48: the gain ride comes back neutral too, so a
+            // bypassed stretch cannot leave a stale correction behind.
+            rideGainSmooth.setCurrentAndTargetValue (1.0f);
+            rideEnvelopeDb = -14.0;
+            rideSumSquares = 0.0;
             wasBypassed = true;
         }
 
@@ -1012,6 +1389,17 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         inputGainSmooth.setTargetValue (target);
         const auto end = inputGainSmooth.skip (numSamples);
         buffer.applyGainRamp (0, numSamples, start, end);
+    }
+
+    // Run #48: input soft clip (see softClipInput) - immediately after
+    // the input trim, before the main chain and before the input meter,
+    // so the meter shows what the chain actually receives. A plain
+    // per-sample loop: no allocation on the audio thread.
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        auto* data = buffer.getWritePointer (ch);
+        for (int i = 0; i < numSamples; ++i)
+            data[i] = softClipInput (data[i]);
     }
 
     for (int ch = 0; ch < numChannels; ++ch)
@@ -1125,6 +1513,9 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     auto* channelData1 = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
 
     float limiterGrDb = 0.0f;
+    // Run #48: fresh ride accumulator for this block (filled inside the
+    // limiter loop below from the post-limiter samples - no extra pass).
+    rideSumSquares = 0.0;
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -1156,6 +1547,12 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         l *= limiterGain;
         r *= limiterGain;
 
+        // Run #48: feed the gain-ride envelope follower with the
+        // post-limiter signal (mono counts once, stereo counts both).
+        rideSumSquares += (double) l * (double) l;
+        if (channelData1 != nullptr)
+            rideSumSquares += (double) r * (double) r;
+
         if (limiterGain < 1.0f)
             limiterGrDb = juce::jmax (limiterGrDb,
                                       juce::Decibels::gainToDecibels (1.0f / limiterGain));
@@ -1163,6 +1560,89 @@ void RadioReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         channelData0[i] = l;
         if (channelData1 != nullptr)
             channelData1[i] = r;
+    }
+
+    //--------------------------------------------------------------------------
+    // Run #48: Character stage - a SEPARATE downstream stage (tilt
+    // shelves + a small width change; exact mapping in
+    // updateCharacterFilters). Coefficients refresh only when the knob
+    // moves (Run #45 rule). At character 50 the shelves are exactly
+    // unity and the width gain is exactly 1.0, so the stage is
+    // transparent there; it never writes into any other knob's value.
+    {
+        const float character01 = juce::jlimit (0.0f, 1.0f,
+            characterParam->load (std::memory_order_relaxed) / 100.0f);
+        if (std::abs (character01 - lastCharacter) > 0.001f)
+        {
+            updateCharacterFilters (character01);
+            lastCharacter = character01;
+        }
+        characterLowShelf.process (context);
+        characterHighShelf.process (context);
+
+        // Width: scale the stereo side signal by 1 + 0.12*t, where
+        // t = character01*2-1 (-1 bedroom .. +1 big stage). At 50 the
+        // gain is exactly 1.0, so this pass is identity.
+        if (numChannels > 1)
+        {
+            const float sideGain = 1.0f + 0.12f * (character01 * 2.0f - 1.0f);
+            auto* lData = buffer.getWritePointer (0);
+            auto* rData = buffer.getWritePointer (1);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float mid = 0.5f * (lData[i] + rData[i]);
+                const float side = 0.5f * (lData[i] - rData[i]) * sideGain;
+                lData[i] = mid + side;
+                rData[i] = mid - side;
+            }
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    // Run #48: Gain ride. A slow envelope follower on the post-limiter,
+    // post-Character level gently rides the gain toward the -14 LUFS
+    // target: attack ~300 ms (level rising), release ~800 ms (level
+    // falling), correction clamped to +/-3 dB and scaled by the ride
+    // knob (ride 25 rides at most +/-0.75 dB, ride 100 the full +/-3
+    // dB). The correction is smoothed (rideGainSmooth, 100 ms ramp) and
+    // applied BEFORE the output trim, and the -1 dBFS ceiling clamp
+    // still runs after the output trim, so the ride can never clip and
+    // never pump. 0 = off (gain pinned at 1.0). Silence below -60 dBFS
+    // does not move the envelope, so the ride never boosts noise.
+    {
+        const float ride01 = juce::jlimit (0.0f, 1.0f,
+            rideParam->load (std::memory_order_relaxed) / 100.0f);
+
+        if (ride01 > 0.001f)
+        {
+            const double meanSquare = rideSumSquares / (double) (numSamples * numChannels);
+            const float blockDb = juce::Decibels::gainToDecibels (
+                (float) std::sqrt (std::max (meanSquare, 1.0e-12)), -70.0f);
+
+            if (blockDb > -60.0f)
+            {
+                const double blockSeconds = (double) numSamples / currentSampleRate;
+                const double tau = blockDb > rideEnvelopeDb ? 0.300 : 0.800;
+                const double alpha = 1.0 - std::exp (-blockSeconds / tau);
+                rideEnvelopeDb += alpha * ((double) blockDb - rideEnvelopeDb);
+            }
+
+            // Block RMS in dBFS is used as the loudness estimate here -
+            // the same approximation LEARN documents - so the ride and
+            // LEARN agree on the -14 target.
+            const float correctionDb = juce::jlimit (-3.0f, 3.0f,
+                (float) (-14.0 - rideEnvelopeDb)) * ride01;
+            rideGainSmooth.setTargetValue (
+                juce::Decibels::decibelsToGain (correctionDb));
+        }
+        else
+        {
+            rideGainSmooth.setTargetValue (1.0f);
+        }
+
+        const float rideStart = rideGainSmooth.getCurrentValue();
+        const float rideEnd = rideGainSmooth.skip (numSamples);
+        buffer.applyGainRamp (0, numSamples, rideStart, rideEnd);
     }
 
     //--------------------------------------------------------------------------
@@ -1233,6 +1713,22 @@ void RadioReadyProcessor::getStateInformation (juce::MemoryBlock& destData)
             applied->setAttribute ("value", 1);
             paramsXml->addChildElement (applied);
         }
+        // Run #48: persist the voice memory (BLUEPRINT section 3).
+        // The learned knob values themselves are already plain APVTS
+        // state, but the stored learned values are what the NEXT pass
+        // blends with and what the A-B button's B side plays - so they
+        // are saved as their own child and restored in
+        // setStateInformation. Without this, a reload would keep the
+        // sound but lose the memory of how it was learned.
+        if (hasLearnedValues)
+        {
+            auto* learned = new juce::XmlElement ("LearnedValues");
+            learned->setAttribute ("clean", (double) learnedClean);
+            learned->setAttribute ("air", (double) learnedAir);
+            learned->setAttribute ("loud", (double) learnedLoud);
+            learned->setAttribute ("punch", (double) learnedPunch);
+            paramsXml->addChildElement (learned);
+        }
         copyXmlToBinary (*paramsXml, destData);
     }
 }
@@ -1255,6 +1751,10 @@ void RadioReadyProcessor::setStateInformation (const void* data, int sizeInBytes
         learnMeasuredLufs.store (0.0f, std::memory_order_relaxed);
         learnStatus.store (0, std::memory_order_relaxed);
     };
+
+    // Run #48: the voice memory is rebuilt by whichever branch below
+    // restores the state - a failed / empty load leaves no memory.
+    hasLearnedValues = false;
 
     auto syncTargetFromParam = [this]
     {
@@ -1293,6 +1793,20 @@ void RadioReadyProcessor::setStateInformation (const void* data, int sizeInBytes
             if (auto* applied = xml->getChildByName ("LearnApplied"))
                 if (applied->getIntAttribute ("value", 0) != 0)
                     learnStatus.store (2, std::memory_order_relaxed);
+            // Run #48: restore the voice memory from the <LearnedValues>
+            // child (see getStateInformation). No child means no stored
+            // memory - a fresh session, or one saved before Run #48.
+            // (A pre-Run-48 learned session still recovers its memory
+            // from the knobs when the next pass is armed - see
+            // updateLearn - because the knobs hold the learned result.)
+            if (auto* learned = xml->getChildByName ("LearnedValues"))
+            {
+                learnedClean = (float) learned->getDoubleAttribute ("clean", 30.0);
+                learnedAir = (float) learned->getDoubleAttribute ("air", 30.0);
+                learnedLoud = (float) learned->getDoubleAttribute ("loud", 40.0);
+                learnedPunch = (float) learned->getDoubleAttribute ("punch", 35.0);
+                hasLearnedValues = true;
+            }
         }
         else if (xml->hasTagName ("GuttaRadioReadyState"))
         {
@@ -1332,6 +1846,18 @@ void RadioReadyProcessor::setStateInformation (const void* data, int sizeInBytes
                 applyOldLearnPointsToKnobs (oldCleanPoints, oldAirPoints, oldLoudPoints);
 
             learnStatus.store (oldApplied ? 2 : 0, std::memory_order_relaxed);
+
+            // Run #48: seed the voice memory from the folded knobs when
+            // the old session had a learned result (the old format kept
+            // no punch point, so punch seeds from the knob as it stands).
+            if (oldApplied)
+            {
+                learnedClean = cleanParam->load (std::memory_order_relaxed);
+                learnedAir = airParam->load (std::memory_order_relaxed);
+                learnedLoud = loudParam->load (std::memory_order_relaxed);
+                learnedPunch = punchParam->load (std::memory_order_relaxed);
+                hasLearnedValues = true;
+            }
         }
     }
 }

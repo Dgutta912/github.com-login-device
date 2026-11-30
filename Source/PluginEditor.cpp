@@ -13,6 +13,23 @@ namespace
         const float t = std::log2 (freq / 20.0f) / std::log2 (20000.0f / 20.0f);
         return plot.getX() + juce::jlimit (0.0f, 1.0f, t) * plot.getWidth();
     }
+
+    // BLUEPRINT §5: preset colour scheme — defined ONCE here and shared
+    // by the EQ panel (EqCurvePanel::setPresetScheme) and the LEARN
+    // crown centre jewel (RadioReadyLookAndFeel::presetAccent). The
+    // gold frame stays gold in every preset.
+    inline juce::Colour presetAccentColour (int index)
+    {
+        switch (juce::jlimit (0, 4, index))
+        {
+            case 1:  return juce::Colour (0xffd21f2c); // Trap King red
+            case 2:  return juce::Colour (0xfff06a8a); // Pimp Talk pink-red
+            case 3:  return juce::Colour (0xff9b5de5); // King Is Back purple
+            case 4:  return juce::Colour (0xff7ec8e3); // I'm Still Here ice-blue
+            case 0:
+            default: return juce::Colour (0xfff2c14e); // Sweet Spot gold
+        }
+    }
 }
 
 //==============================================================================
@@ -34,38 +51,21 @@ namespace crownlearn
                                  juce::Colour panelLight, juce::Colour panelEdge,
                                  juce::Colour brandRed, juce::Colour darkRed,
                                  juce::Colour textMain, juce::Colour textDim,
+                                 juce::Colour presetAccent,
                                  const juce::String& bandText = "LEARN")
     {
         auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
         const bool learning = button.getToggleState() && ! learnFinished;
 
-        // Pill background: black once finished, deep red while learning,
-        // plain panel while idle.
-        if (learnFinished)
-        {
-            g.setColour (juce::Colour (0xff0b0b0d));
-            g.fillRoundedRectangle (bounds, 9.0f);
-            g.setColour (brandRed);
-        }
-        else if (learning)
-        {
-            g.setGradientFill (juce::ColourGradient (darkRed, bounds.getX(), bounds.getY(),
-                                                     juce::Colour (0xff2a0508), bounds.getX(),
-                                                     bounds.getBottom(), false));
-            g.fillRoundedRectangle (bounds, 9.0f);
-            g.setColour (brandRed);
-        }
-        else
-        {
-            g.setColour (panelLight);
-            g.fillRoundedRectangle (bounds, 9.0f);
-            g.setColour (highlighted ? darkRed : panelEdge);
-        }
-        g.drawRoundedRectangle (bounds, 9.0f, 1.3f);
-        // Run #33: thick gold frame (red once learned) so the crown button
-        // reads as the hero control, like the mockup's gold crown panel.
-        g.setColour (learnFinished ? brandRed : juce::Colour (0xfff2c14e));
-        g.drawRoundedRectangle (bounds.reduced (2.5f), 7.0f, 2.2f);
+        // BLUEPRINT §10 items 3 and 6: NO PILL — the crown IS the
+        // button. There is no pill background fill and no frame behind
+        // the crown any more (the old pill + gold/red frame fills were
+        // removed here); the crown is drawn straight onto the panel,
+        // with only the pulsing red halo while learning and the LEARN
+        // band on the crown itself. panelLight / panelEdge /
+        // highlighted are kept in the signature for the call sites but
+        // no longer paint anything here.
+        juce::ignoreUnused (highlighted, panelLight, panelEdge);
 
         // Crown geometry: the drawing lives in a 100 x 66 unit space and
         // is scaled to fit the button height, anchored to the left so a
@@ -112,6 +112,17 @@ namespace crownlearn
             g.fillPath (glow);
         }
 
+        // BLUEPRINT: crown ALWAYS visible on READY — gold before LEARN, black-and-red after
+        // (BLUEPRINT section 2). This is the ONE crown drawing for both
+        // states: the same silhouette, jewels and band are drawn whether
+        // learnFinished is true or false - only the colours change (gold
+        // gradient -> black body with red outline and red band). The
+        // LEARN crown button is never hidden and never swapped for a
+        // different shape on READY; the window flip to black-and-red in
+        // paintContent only repaints the background, panels and title
+        // around it. Verified in Run #48: the READY paint path had no
+        // separate crown and omitted nothing - this comment marks the
+        // guarantee so it is never missed again.
         // Body fill: gold gradient - black once the learn has landed.
         juce::ColourGradient grad (learnFinished ? juce::Colour (0xff2b2b31)
                                                  : juce::Colour (0xffffe9a8),
@@ -129,7 +140,9 @@ namespace crownlearn
         g.strokePath (bodyDraw, juce::PathStrokeType (2.0f));
 
         // Jewels: ruby centre, sapphire left, emerald right - red family
-        // once finished.
+        // once finished. BLUEPRINT §5: while NOT learned the centre
+        // jewel takes the preset accent colour (gold / red / pink-red /
+        // purple / ice-blue); black-and-red still wins once learned.
         auto drawJewel = [&] (float ux, float uy, float uw, float uh, juce::Colour c)
         {
             juce::Path j;
@@ -141,7 +154,8 @@ namespace crownlearn
             g.fillEllipse (x0 + (ux + uw * 0.30f) * s, y0 + (uy + uh * 0.24f) * s,
                            uw * s * 0.22f, uh * s * 0.22f);
         };
-        drawJewel (43.5f, 29.0f, 13.0f, 15.0f, juce::Colour (0xffd21f2c));
+        drawJewel (43.5f, 29.0f, 13.0f, 15.0f,
+                   learnFinished ? juce::Colour (0xffd21f2c) : presetAccent);
         drawJewel (22.8f, 35.0f, 8.4f, 9.6f,
                    learnFinished ? darkRed : juce::Colour (0xff2f6fd0));
         drawJewel (68.8f, 35.0f, 8.4f, 9.6f,
@@ -194,6 +208,15 @@ RadioReadyLookAndFeel::RadioReadyLookAndFeel()
     setColour (juce::ToggleButton::tickColourId, C::red);
     setColour (juce::ToggleButton::textColourId, C::textMain);
     setColour (juce::Label::textColourId, C::textMain);
+}
+
+juce::Font RadioReadyLookAndFeel::getComboBoxFont (juce::ComboBox& box)
+{
+    // The PRESET box pops: bold 14 pt gold-on-black text. Every other
+    // ComboBox (the LEARN target selector) keeps the default font.
+    if (box.getComponentID() == "presetBox")
+        return juce::Font (juce::FontOptions (14.0f, juce::Font::bold));
+    return LookAndFeel_V4::getComboBoxFont (box);
 }
 
 void RadioReadyLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
@@ -355,14 +378,14 @@ void RadioReadyLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleBut
     {
         crownlearn::drawCrownButton (g, button, learnFinished, highlighted,
                                      C::panelLight, C::panelEdge, C::red, C::darkRed,
-                                     C::textMain, C::textDim, "LEARN");
+                                     C::textMain, C::textDim, presetAccent, "LEARN");
         return;
     }
     if (button.getComponentID() == "crownListen")
     {
         crownlearn::drawCrownButton (g, button, false, highlighted,
                                      C::panelLight, C::panelEdge, C::red, C::darkRed,
-                                     C::textMain, C::textDim, "LISTEN");
+                                     C::textMain, C::textDim, presetAccent, "LISTEN");
         return;
     }
 
@@ -400,6 +423,12 @@ void RadioReadyLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleBut
 }
 
 //==============================================================================
+void EqCurvePanel::setPresetScheme (int presetIndex)
+{
+    presetAccent = presetAccentColour (presetIndex);
+    repaint();
+}
+
 void EqCurvePanel::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds().toFloat();
@@ -493,9 +522,12 @@ void EqCurvePanel::paint (juce::Graphics& g)
             {
                 auto bar = juce::Rectangle<float> (cx - barWidth * 0.5f,
                                                    plot.getBottom() - h, barWidth, h);
-                g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff2c14e),
-                                                         bar.getX(), bar.getBottom(),
-                                                         C::red, bar.getX(), bar.getY(), false));
+                // BLUEPRINT §5: spectrum bars are accent (top) -> gold
+                // (bottom) for the current preset — never fixed gold/red.
+                g.setGradientFill (juce::ColourGradient (presetAccent,
+                                                         bar.getX(), bar.getY(),
+                                                         juce::Colour (0xfff2c14e),
+                                                         bar.getX(), bar.getBottom(), false));
                 g.fillRoundedRectangle (bar, 2.0f);
             }
             const float peakH = spectrumPeak[i] * maxBarH;
@@ -546,7 +578,9 @@ void EqCurvePanel::paint (juce::Graphics& g)
             curve.lineTo (x, y);
     }
 
-    const juce::Colour curveColour = bypassed ? C::textDim : C::red;
+    // BLUEPRINT §5: the EQ curve line is the preset accent colour
+    // (gold / red / pink-red / purple / ice-blue), not fixed red.
+    const juce::Colour curveColour = bypassed ? C::textDim : presetAccent;
 
     // Filled area under the curve
     juce::Path fill = curve;
@@ -808,7 +842,8 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
     addAndMakeVisible (content);
 
     auto setupKnob = [this] (juce::Slider& slider, juce::Label& label,
-                             const juce::String& name)
+                             juce::Label& subLabel,
+                             const juce::String& name, const juce::String& subText)
     {
         slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 18);
@@ -822,16 +857,24 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
         // Run #36 (Crown Me look): knob names in gold, like the titles.
         label.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
         addAndMakeVisible (label);
+
+        // BLUEPRINT §2: little two-word down/up label under the knob.
+        subLabel.setText (subText, juce::dontSendNotification);
+        subLabel.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+        subLabel.setJustificationType (juce::Justification::centred);
+        subLabel.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
+        addAndMakeVisible (subLabel);
     };
 
-    setupKnob (cleanSlider, cleanLabel, "CLEAN");
-    setupKnob (punchSlider, punchLabel, "PUNCH");
-    setupKnob (airSlider, airLabel, "AIR");
-    setupKnob (pocketSlider, pocketLabel, "POCKET");
-    setupKnob (loudSlider, loudLabel, "LOUD");
+    setupKnob (cleanSlider, cleanLabel, cleanSubLabel, "CLEAN", "down dull / up clear");
+    setupKnob (punchSlider, punchLabel, punchSubLabel, "PUNCH", "down soft / up hard");
+    setupKnob (airSlider, airLabel, airSubLabel, "AIR", "down dark / up bright");
+    setupKnob (pocketSlider, pocketLabel, pocketSubLabel, "POCKET", "down loose / up tight");
+    setupKnob (loudSlider, loudLabel, loudSubLabel, "LOUD", "down quiet / up loud");
 
     auto setupTrim = [this] (juce::Slider& slider, juce::Label& label,
-                             const juce::String& name)
+                             juce::Label& subLabel,
+                             const juce::String& name, const juce::String& subText)
     {
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 18);
@@ -843,10 +886,43 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
         label.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
         label.setColour (juce::Label::textColourId, C::textDim);
         addAndMakeVisible (label);
+
+        // BLUEPRINT §2: little two-word down/up label under the trim.
+        subLabel.setText (subText, juce::dontSendNotification);
+        subLabel.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+        subLabel.setJustificationType (juce::Justification::centred);
+        subLabel.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
+        addAndMakeVisible (subLabel);
     };
 
-    setupTrim (inputSlider, inputLabel, "INPUT dB");
-    setupTrim (outputSlider, outputLabel, "OUTPUT dB");
+    setupTrim (inputSlider, inputLabel, inputSubLabel, "INPUT dB", "down quiet / up loud");
+    setupTrim (outputSlider, outputLabel, outputSubLabel, "OUTPUT dB", "down quiet / up loud");
+
+    // Run #48: Gain Ride + Character trims (gold labels, so the sauce
+    // controls read as part of the Crown Me face, not as plain trims).
+    setupTrim (rideSlider, rideLabel, rideSubLabel, "RIDE", "down off / up steady");
+    setupTrim (characterSlider, characterLabel, characterSubLabel, "CHARACTER", "down intimate / up big stage");
+    rideLabel.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
+    characterLabel.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
+
+    // Run #48: A-B button. A tap flips between the user's current
+    // settings (A) and the learned / preset pro sound (B) - see
+    // RadioReadyProcessor::applyAB. The next side is derived from the
+    // `ab` parameter itself, not from the button's toggle state, so the
+    // result is correct no matter when the toggle flips relative to
+    // this handler. The timer keeps the button's state and text in step
+    // with the parameter (including the saved value on reload).
+    addAndMakeVisible (abButton);
+    abButton.onClick = [this]
+    {
+        auto& abState = processor.getValueTreeState();
+        auto* abParam = abState.getParameter ("ab");
+        if (abParam == nullptr)
+            return;
+        const int next = abParam->getValue() > 0.5f ? 0 : 1;
+        abParam->setValueNotifyingHost (abParam->convertTo0to1 ((float) next));
+        processor.applyAB (next);
+    };
 
     addAndMakeVisible (bypassButton);
 
@@ -905,22 +981,85 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
     loudAttachment = std::make_unique<SliderAttachment> (state, "loud", loudSlider);
     inputAttachment = std::make_unique<SliderAttachment> (state, "inputGain", inputSlider);
     outputAttachment = std::make_unique<SliderAttachment> (state, "outputGain", outputSlider);
+    // Run #48: Gain Ride + Character attachments (abButton has none -
+    // see the abButton comment in the header).
+    rideAttachment = std::make_unique<SliderAttachment> (state, "ride", rideSlider);
+    characterAttachment = std::make_unique<SliderAttachment> (state, "character", characterSlider);
     bypassAttachment = std::make_unique<ButtonAttachment> (state, "bypass", bypassButton);
     listenAttachment = std::make_unique<ButtonAttachment> (state, "listen", listenButton);
     learnAttachment = std::make_unique<ButtonAttachment> (state, "learnTrack", learnButton);
     learnTargetAttachment = std::make_unique<ComboBoxAttachment> (state, "learnTarget", learnTargetBox);
 
+    // Run #47: GUTTA preset picker, gold-on-black to match the Crown Me
+    // look, in the BOTTOM LEARN row (BLUEPRINT §10 item 3 — no preset
+    // bar at the top; the LEARN target selector took the top strip).
+    // Items come from the "preset" parameter itself, so the list can
+    // never drift from the processor's choices. onChange calls
+    // processor.applyPreset - but only for a genuine new pick (see
+    // lastAppliedPreset in the header): the attachment restoring the
+    // saved preset on window reopen must not reset tweaked knobs.
+    // The box pops with a gold glow halo (paintContent) and bold 14 pt
+    // gold text (RadioReadyLookAndFeel::getComboBoxFont, via the
+    // "presetBox" component ID below).
+    presetLabel.setText ("PRESET", juce::dontSendNotification);
+    presetLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+    presetLabel.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
+    addAndMakeVisible (presetLabel);
+
+    presetBox.setComponentID ("presetBox");
+    if (auto* presetParam = state.getParameter ("preset"))
+        presetBox.addItemList (presetParam->getAllValueStrings(), 1);
+    presetBox.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff0a0a0c));
+    presetBox.setColour (juce::ComboBox::textColourId, juce::Colour (0xfff2c14e));
+    presetBox.setColour (juce::ComboBox::outlineColourId, juce::Colour (0xfff2c14e));
+    presetBox.setColour (juce::ComboBox::arrowColourId, C::red);
+    presetBox.setColour (juce::ComboBox::buttonColourId, juce::Colour (0xff141418));
+    addAndMakeVisible (presetBox);
+
+    presetAttachment = std::make_unique<ComboBoxAttachment> (state, "preset", presetBox);
+    lastAppliedPreset = juce::jlimit (0, 4, presetBox.getSelectedItemIndex());
+    presetBox.onChange = [this]
+    {
+        const int idx = presetBox.getSelectedItemIndex();
+        if (idx >= 0 && idx != lastAppliedPreset)
+        {
+            lastAppliedPreset = idx;
+            processor.applyPreset (idx);
+            applyPresetVisuals (idx);
+        }
+    };
+
+    // Initialise the preset colour scheme (EQ + crown jewel) from the
+    // saved preset, so the face matches the preset on first open.
+    applyPresetVisuals (lastAppliedPreset);
+
+    // Run #48: match the A-B button to the saved `ab` value on open
+    // (the timer keeps it in step afterwards).
+    if (auto* abParam = state.getParameter ("ab"))
+    {
+        const bool isB = abParam->getValue() > 0.5f;
+        abButton.setToggleState (isB, juce::dontSendNotification);
+        abButton.setButtonText (isB ? "A/B: B" : "A/B: A");
+    }
+
     // Move every control into the design-size content component, in the
     // same order they were added to the editor, so z-order is unchanged.
     // (addAndMakeVisible on the new parent reparents automatically.)
     juce::Component* controls[] = {
-        &cleanSlider, &cleanLabel, &punchSlider, &punchLabel,
-        &airSlider, &airLabel, &pocketSlider, &pocketLabel,
-        &loudSlider, &loudLabel,
-        &inputSlider, &inputLabel, &outputSlider, &outputLabel,
+        &cleanSlider, &cleanLabel, &cleanSubLabel,
+        &punchSlider, &punchLabel, &punchSubLabel,
+        &airSlider, &airLabel, &airSubLabel,
+        &pocketSlider, &pocketLabel, &pocketSubLabel,
+        &loudSlider, &loudLabel, &loudSubLabel,
+        &inputSlider, &inputLabel, &inputSubLabel,
+        &outputSlider, &outputLabel, &outputSubLabel,
         &bypassButton, &listenButton, &listenIndicator, &readoutLabel,
         &learnButton, &learnTargetBox, &learnTargetLabel, &learnLabel,
-        &eqPanel, &meterPanel, &pocketPanel
+        &eqPanel, &meterPanel, &pocketPanel,
+        &presetBox, &presetLabel,
+        &rideSlider, &rideLabel, &rideSubLabel,
+        &characterSlider, &characterLabel, &characterSubLabel,
+        &abButton
     };
     for (auto* control : controls)
         content.addAndMakeVisible (control);
@@ -938,6 +1077,14 @@ RadioReadyEditor::RadioReadyEditor (RadioReadyProcessor& p)
 RadioReadyEditor::~RadioReadyEditor()
 {
     setLookAndFeel (nullptr);
+}
+
+void RadioReadyEditor::applyPresetVisuals (int presetIndex)
+{
+    const int idx = juce::jlimit (0, 4, presetIndex);
+    eqPanel.setPresetScheme (idx);
+    lookAndFeel.presetAccent = presetAccentColour (idx);
+    content.repaint();
 }
 
 void RadioReadyEditor::timerCallback()
@@ -1031,6 +1178,39 @@ void RadioReadyEditor::timerCallback()
         learnLabel.setColour (juce::Label::textColourId, learnColour);
     }
 
+    // Run #48: keep the A-B button honest - its toggle state and text
+    // follow the `ab` parameter (set by the onClick handler, restored
+    // from the session on reload). dontSendNotification, so syncing
+    // never re-fires the click handler.
+    if (auto* abParam = processor.getValueTreeState().getParameter ("ab"))
+    {
+        const bool isB = abParam->getValue() > 0.5f;
+        if (abButton.getToggleState() != isB)
+            abButton.setToggleState (isB, juce::dontSendNotification);
+        const juce::String abText = isB ? "A/B: B" : "A/B: A";
+        if (abButton.getButtonText() != abText)
+            abButton.setButtonText (abText);
+    }
+
+    // BLUEPRINT §5: host-driven preset changes (automation, a preset
+    // loaded from the host) move the `preset` parameter without firing
+    // presetBox.onChange — the ComboBoxAttachment updates the box with
+    // dontSendNotification — so sync here. If the parameter differs
+    // from lastAppliedPreset, apply it and update the visuals exactly
+    // like a user pick. On open they already agree (lastAppliedPreset
+    // was initialised from the box after the attachment restored it),
+    // so this never re-applies a preset over tweaked knobs on reopen.
+    if (auto* presetRaw = processor.getValueTreeState().getRawParameterValue ("preset"))
+    {
+        const int idx = juce::jlimit (0, 4, (int) std::round (presetRaw->load (std::memory_order_relaxed)));
+        if (idx != lastAppliedPreset)
+        {
+            lastAppliedPreset = idx;
+            processor.applyPreset (idx);
+            applyPresetVisuals (idx);
+        }
+    }
+
     // Crown standard: gold while idle / learning, red and black once a
     // learn pass has been applied (status 2). Repaint while learning so
     // the crown's halo pulses.
@@ -1076,11 +1256,12 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
 
     // Run #46 (blueprint: glamorous studio background, like the Magic Mic
     // design): warm golden light washing down from the top, red velvet
-    // curtain drapes down both sides, sparkling bokeh dots, and a wide
-    // sideways-oval gold frame around the crown and title. Painted in code
-    // with fixed positions, so it looks the same on every open. (A true
-    // oval WINDOW is not possible in JUCE - host plugin windows are
-    // rectangles - so the oval is the face/frame drawn inside it.)
+    // curtain drapes down both sides, sparkling bokeh dots, and a
+    // RECTANGULAR ornate gold frame around the crown and title.
+    // Painted in code with fixed positions, so it looks the same on
+    // every open. (JUCE windows are rectangles — the frame is the face
+    // drawn inside the rectangle. The sideways-oval frame is REJECTED,
+    // BLUEPRINT §2 / §10 item 1 — never draw an oval frame.)
     {
         const float bw = (float) (designWidth);
         const float bh = (float) (designHeight);
@@ -1108,10 +1289,21 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
             g.setColour (juce::Colour (0x55ff3b30));
             g.fillEllipse (b[0] * bw - b[2] * 0.25f, b[1] * bh - b[2] * 0.25f, b[2] * 0.5f, b[2] * 0.5f);
         }
-        // Wide sideways-oval gold frame around the crown and title.
+        // Rectangular ornate gold frame around the crown and title
+        // (BLUEPRINT §2 / §10 item 1 — rectangular, NOT the rejected
+        // sideways-oval): double border, outer ~3 px gold, inner
+        // ~1.5 px darker gold, same inset rect the oval used.
+        auto frameRect = juce::Rectangle<float> (14.0f, 8.0f, bw - 28.0f, 200.0f);
         g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.85f));
-        g.drawEllipse (juce::Rectangle<float> (14.0f, 8.0f, bw - 28.0f, 200.0f), 2.0f);
+        g.drawRoundedRectangle (frameRect, 10.0f, 3.0f);
+        g.setColour (juce::Colour (0xff8a5f0e).withAlpha (0.9f));
+        g.drawRoundedRectangle (frameRect.reduced (5.0f), 8.0f, 1.5f);
     }
+    // Run #48: the READY flip below only repaints the window AROUND the
+    // crown - the LEARN crown button itself is a child component drawn
+    // by the LookAndFeel (see crownlearn::drawCrownButton), never hidden
+    // or painted over here. BLUEPRINT: crown ALWAYS visible on READY -
+    // gold before LEARN, black-and-red after.
     if (learnDone)
     {
         g.setColour (C::red);
@@ -1162,18 +1354,33 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
     g.setColour (learnDone ? C::red : C::panelEdge);
     g.drawRoundedRectangle (bottomPanel.reduced (0.5f), 10.0f, learnDone ? 2.0f : 1.0f);
 
+    // BLUEPRINT §10 item 4: the PRESET box POPS — a gold glow halo
+    // (soft gold wash, then a 2 px gold outline) drawn behind the
+    // presetBox bounds. This runs in paintContent, before the child
+    // components paint, so the halo sits behind the box itself. The
+    // gold frame stays gold in every preset.
+    {
+        auto presetBounds = presetBox.getBounds().toFloat();
+        g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.16f));
+        g.fillRoundedRectangle (presetBounds.expanded (6.0f), 8.0f);
+        g.setColour (juce::Colour (0xfff2c14e));
+        g.drawRoundedRectangle (presetBounds.expanded (3.0f), 8.0f, 2.0f);
+    }
+
     // Run #33: LEARN progress - a thin RED line under the LEARN crown
     // that fills left to right while it listens (elapsed / 4 s), and
     // a red frame around the crown for 3 s after it lands (the
     // FINISHED pop). The crown is gold while learning, red-and-black
-    // once learned, and stays that way on reload.
+    // once learned, and stays that way on reload. The crown lives in
+    // the BOTTOM-RIGHT corner (576, 700, 208 x 72), so the line and
+    // the pop frame sit under / around it there — not bottom-left.
     {
         const int ls = processor.getLearnStatus();
         if (ls == 1 || ls == 2)
         {
             const float prog = ls == 2 ? 1.0f
                 : juce::jlimit (0.0f, 1.0f, processor.getLearnElapsedSeconds() / 4.0f);
-            auto bar = juce::Rectangle<float> (28.0f, 774.0f, 340.0f, 10.0f);
+            auto bar = juce::Rectangle<float> (576.0f, 774.0f, 208.0f, 10.0f);
             g.setColour (juce::Colour (0xff202027));
             g.fillRoundedRectangle (bar, 5.0f);
             if (prog > 0.001f)
@@ -1187,7 +1394,7 @@ void RadioReadyEditor::paintContent (juce::Graphics& g)
             if (learnPopActive)
             {
                 g.setColour (C::red);
-                g.drawRoundedRectangle (juce::Rectangle<float> (28.0f, 700.0f, 340.0f, 72.0f).expanded (3.0f), 10.0f, 3.0f);
+                g.drawRoundedRectangle (juce::Rectangle<float> (576.0f, 700.0f, 208.0f, 72.0f).expanded (3.0f), 10.0f, 3.0f);
             }
         }
     }
@@ -1213,55 +1420,122 @@ void RadioReadyEditor::resized()
 void RadioReadyEditor::layoutContent()
 {
     // Run #29 vertical stack, design 800x860 (near-square, Element-like).
-    // Every control from the old wide-rectangle layout is present, in rows:
-    //   header (painted)            y 12-64
+    //   header (painted)            y 12-64  (rectangular ornate gold
+    //                                 frame, BLUEPRINT §2 — oval REJECTED)
     //   EQ curve + meters           y 72-292
     //   knobs row 1: CLEAN/PUNCH/AIR, row 2: POCKET/LOUD + Pocket panel
-    //                                 y 304-576
+    //                                 y 304-576, each knob with its
+    //                                 little down/up sublabel underneath
     //   trims + LISTEN crown + bypass, readout row
-    //   LEARN crown + target selector, learn status line
-    //                                 y 588-844 (bottom panel)
-    // All bounds are inside 800x860 and no two controls overlap.
+    //                                 y 588-696 (bottom panel)
+    //   LEARN row, left to right (BLUEPRINT §10 item 3): RIDE /
+    //   CHARACTER trims left, PRESET bottom centre, A-B bottom
+    //   centre-right, crown LEARN in the BOTTOM-RIGHT corner,
+    //   learn status line underneath
+    //                                 y 700-836 (bottom panel)
+    // All bounds are inside 800x860 and no two controls overlap
+    // (checked row by row — see the notes at each row).
+
+    // LEARN target selector, TOP strip in the free gap between the
+    // title glyphs (end ~x400) and the ceiling badge (starts x582),
+    // above the EQ panel (starts y72). The PRESET picker used to live
+    // here; it moved to the bottom LEARN row (BLUEPRINT §10 item 3 —
+    // no preset bar at the top). It sits on the painted rectangular
+    // frame background only - no crown, knob, EQ or LEARN control is
+    // under it.
+    learnTargetLabel.setBounds (414, 8, 156, 16);
+    learnTargetBox.setBounds (414, 26, 156, 30);
 
     // Top row: EQ curve (left) + meters (right)
     eqPanel.setBounds (16, 72, 500, 220);
     meterPanel.setBounds (532, 72, 252, 220);
 
-    // Knob row 1: CLEAN / PUNCH / AIR (three across)
+    // Knob row 1: CLEAN / PUNCH / AIR (three across). Sliders 100 tall
+    // so the little down/up sublabel fits at y432-444, inside the knob
+    // panel (ends y576) and clear of row 2 (names y448).
     cleanLabel.setBounds (74, 312, 140, 18);
-    cleanSlider.setBounds (74, 330, 140, 110);
+    cleanSlider.setBounds (74, 330, 140, 100);
+    cleanSubLabel.setBounds (74, 432, 140, 12);
     punchLabel.setBounds (330, 312, 140, 18);
-    punchSlider.setBounds (330, 330, 140, 110);
+    punchSlider.setBounds (330, 330, 140, 100);
+    punchSubLabel.setBounds (330, 432, 140, 12);
     airLabel.setBounds (586, 312, 140, 18);
-    airSlider.setBounds (586, 330, 140, 110);
+    airSlider.setBounds (586, 330, 140, 100);
+    airSubLabel.setBounds (586, 432, 140, 12);
 
-    // Knob row 2: POCKET / LOUD, with the Pocket readout to the right
-    pocketLabel.setBounds (74, 452, 140, 18);
-    pocketSlider.setBounds (74, 470, 140, 100);
-    loudLabel.setBounds (330, 452, 140, 18);
-    loudSlider.setBounds (330, 470, 140, 100);
+    // Knob row 2: POCKET / LOUD, with the Pocket readout to the right.
+    // Sliders y466 h96 (end 562), sublabels y564-576 — flush with the
+    // knob panel bottom (y576), and only under knobs at x74-470, so
+    // they never touch the Pocket panel (x500-784, y448-570).
+    pocketLabel.setBounds (74, 448, 140, 18);
+    pocketSlider.setBounds (74, 466, 140, 96);
+    pocketSubLabel.setBounds (74, 564, 140, 12);
+    loudLabel.setBounds (330, 448, 140, 18);
+    loudSlider.setBounds (330, 466, 140, 96);
+    loudSubLabel.setBounds (330, 564, 140, 12);
     pocketPanel.setBounds (500, 448, 284, 122);
 
-    // Bottom panel: trims left, LISTEN crown centre, bypass right
-    inputLabel.setBounds (28, 612, 72, 20);
-    inputSlider.setBounds (102, 611, 260, 22);
-    outputLabel.setBounds (28, 640, 72, 20);
-    outputSlider.setBounds (102, 639, 260, 22);
+    // Bottom panel: trims left, LISTEN crown centre, bypass right.
+    // Each trim slider carries its down/up sublabel directly underneath
+    // it (input y622-634, output y660-672), clear of the next row and
+    // of the LISTEN crown (x390+, sublabels end x362).
+    inputLabel.setBounds (28, 600, 72, 20);
+    inputSlider.setBounds (102, 600, 260, 22);
+    inputSubLabel.setBounds (102, 622, 260, 12);
+    outputLabel.setBounds (28, 638, 72, 20);
+    outputSlider.setBounds (102, 638, 260, 22);
+    outputSubLabel.setBounds (102, 660, 260, 12);
 
     // LISTEN crown (taller, 60, so the crown reads like the LEARN crown)
     listenButton.setBounds (390, 600, 240, 60);
     bypassButton.setBounds (636, 604, 148, 52);
 
-    // Readout row under the trims / crowns
-    readoutLabel.setBounds (28, 676, 590, 20);
-    listenIndicator.setBounds (636, 676, 148, 20);
+    // Readout row under the trims / crowns (h14, ends y696, so the
+    // LEARN row at y700 stays clear).
+    readoutLabel.setBounds (28, 682, 590, 14);
+    listenIndicator.setBounds (636, 682, 148, 14);
 
-    // Learn Track row. Run #33: the crown is 340 x 72 (was 260 x 52) -
-    // a hero crown like the mockup, with the red progress line under it.
-    learnButton.setBounds (28, 700, 340, 72);
-    learnTargetLabel.setBounds (382, 724, 60, 20);
-    learnTargetBox.setBounds (444, 718, 120, 32);
+    // LEARN row, left to right (BLUEPRINT §10 item 3).
+    // RIDE / CHARACTER trims, bottom-left: stacked, each with its
+    // down/up sublabel under the slider (ride y723-735, character
+    // y761-773). They moved here from the bottom-right strip because
+    // the crown now owns that corner; nothing is dropped.
+    rideLabel.setBounds (28, 700, 76, 20);
+    rideSlider.setBounds (106, 700, 130, 22);
+    rideSubLabel.setBounds (28, 723, 208, 12);
+    characterLabel.setBounds (28, 738, 76, 20);
+    characterSlider.setBounds (106, 738, 130, 22);
+    characterSubLabel.setBounds (28, 761, 208, 12);
 
-    // Learn status line, full width
-    learnLabel.setBounds (28, 784, 756, 36);
+    // PRESET, bottom centre (box centre x386, ~true centre): label
+    // above the popping gold box. The halo in paintContent follows
+    // these bounds, so it moves with the box.
+    presetLabel.setBounds (296, 700, 180, 16);
+    presetBox.setBounds (296, 718, 180, 34);
+
+    // A-B, bottom centre-right, next to the preset box, aligned with
+    // it (y718 h34). Clear of the crown (starts x576) and of the red
+    // progress line (y774, x576-784 only) and the status line (y800).
+    abButton.setBounds (488, 718, 80, 34);
+
+    // Crown LEARN, BOTTOM-RIGHT corner (right edge x784 = bottom panel
+    // right edge, y700-772). 208 wide, down from 340: the crown graphic
+    // itself is height-limited so it draws the same size as before —
+    // only the empty width around it shrank. At this width the side
+    // text ("LEARN TRACK") is suppressed by the width guard in
+    // crownlearn::drawCrownButton (only ~41 px beside the crown, the
+    // guard needs >56), so no clipped partial text ever renders; the
+    // LEARN band on the crown reads LEARN, and the status line below
+    // explains the rest. The thin red progress line sits under it at
+    // y774 (paintContent) and the READY line at y800.
+    learnButton.setBounds (576, 700, 208, 72);
+
+    // Learn status line, full width, directly under the LEARN row
+    // (row ends y772, progress line y774-784, status y800-836 — inside
+    // the bottom panel, ends y844, and inside the 860 design height).
+    // It reads "READY - LEARNED! FINISHED" permanently once learned
+    // (timerCallback, learnStatus 2, persisted via the LearnApplied
+    // state child — verified in PluginProcessor.cpp
+    // get/setStateInformation — so it stays after reload).
+    learnLabel.setBounds (28, 800, 756, 36);
 }

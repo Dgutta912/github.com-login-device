@@ -12,6 +12,8 @@
 
     Chain (stereo only):
         Input trim
+        -> Input soft clip (Run #48: gentle tanh knee at ~-1 dBFS, so a
+           hot input lands in the sweet spot instead of hard-clipping)
         -> Clean stage   (35 Hz high-pass + mud cut ~300 Hz, depth = Clean)
         -> Glue comp     (Punch = threshold/ratio blend, slow attack)
         -> Presence/Air  (4 kHz presence + 10 kHz shelf, amount = Air)
@@ -22,6 +24,10 @@
         -> Saturation    (tanh soft clip, drive tied to Loud)
         -> Maximizer     (makeup gain = Loud, linked peak limiter,
                           -1.0 dBFS ceiling, enforced again at the very end)
+        -> Character     (Run #48: one-touch tilt + width, bedroom to
+                          big stage; never touches any other knob's value)
+        -> Gain ride     (Run #48: slow envelope follower riding level
+                          toward the -14 LUFS target, max +/-3 dB)
         -> Output trim
 
     Listen (Auto) mode runs a filter-bank analysis over the input and adds
@@ -121,6 +127,35 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    // Run #47: GUTTA presets ("GUTTA Sweet Spot" 0, "GUTTA Trap King" 1,
+    // "GUTTA Pimp Talk" 2, "The King Is Back" 3, "GUTTA I'm Still Here" 4). applyPreset cancels any LEARN glide in flight,
+    // then writes every preset knob value straight into the APVTS with
+    // setValueNotifyingHost (convertTo0to1, the same mechanism
+    // finalizeLearn uses), so the knobs visibly move, the change saves
+    // with the session, and the values stick. It sets the knobs
+    // directly rather than gliding them: the presets touch 10
+    // parameters, more than the 6-slot LEARN glide holds. LEARN still
+    // works afterwards - a later finalizeLearn writes its learned
+    // values over the preset, exactly as before.
+    // Run #48: a preset also resets ride to 25 and character to 50
+    // (their defaults) - a preset is a whole sound, sauce included.
+    void applyPreset (int index);
+
+    // Run #48: A-B. A = the user's current settings, B = the learned /
+    // preset pro sound. Switching to B snapshots ALL current knob values
+    // (input, clean, punch, air, pocket, loud, output, ride, character,
+    // learn target) into per-instance storage, then applies the B sound:
+    // the stored learned values when a LEARN pass has landed (see
+    // hasLearnedValues), otherwise the current preset's values via
+    // applyPreset. Switching back to A restores the snapshot exactly.
+    // The `ab` choice itself is plain APVTS state and survives reload;
+    // the snapshot does NOT persist across reload (documented): after a
+    // reload, B re-derives from the stored learned values / preset, and
+    // A is whatever the knobs hold. Neither set is lost while switching
+    // in-session: the snapshot is only overwritten on a fresh A -> B
+    // switch, and the B sound is always re-derivable.
+    void applyAB (int index);
+
     // Fixed radio/streaming ceiling: -1.0 dBFS.
     static constexpr float ceilingDb = -1.0f;
 
@@ -132,6 +167,9 @@ private:
     void updateCleanFilters (float clean01);
     void updateAirFilters (float air01);
     void updatePocketFilters (float crowdDb, float liftDb);
+    // Run #48: Character tilt filters (low shelf + high shelf, see
+    // updateCharacterFilters in the .cpp for the exact mapping).
+    void updateCharacterFilters (float character01);
 
     // Listen mode: run the analysis filters over a copy of the (trimmed)
     // input, update the smoothed band/loudness estimates and, when Listen
@@ -191,6 +229,11 @@ private:
     std::atomic<float>* listenParam = nullptr;
     std::atomic<float>* learnTrackParam = nullptr;
     std::atomic<float>* learnTargetParam = nullptr;
+    // Run #48 (appended after `preset` in the layout - see
+    // createParameterLayout): gain ride, A-B, character.
+    std::atomic<float>* rideParam = nullptr;
+    std::atomic<float>* abParam = nullptr;
+    std::atomic<float>* characterParam = nullptr;
 
     // DSP stages
     FilterChain highPassFilter;    // 35 Hz clean-up
@@ -200,6 +243,11 @@ private:
     FilterChain pocketCrowdFilter; // ~350 Hz dynamic dip, from Pocket
     FilterChain pocketLiftFilter;  // ~3 kHz dynamic lift, from Pocket
     juce::dsp::Compressor<float> glueCompressor;
+    // Run #48: Character tilt shelves (200 Hz low shelf + 8 kHz high
+    // shelf), a separate downstream stage - never written into any
+    // other knob's value.
+    FilterChain characterLowShelf;
+    FilterChain characterHighShelf;
 
     // Per-sample maximizer state (stereo-linked)
     float limiterEnvelope = 0.0f;
@@ -209,6 +257,65 @@ private:
     // wet state (glue compressor + limiter) can be flushed once on
     // bypass entry instead of bursting stale audio back into the chain.
     bool wasBypassed = false;
+
+    //==========================================================================
+    // Run #48: the "sauce" - gain ride, Character, A-B, voice memory.
+    // All per-instance state (Run #45 rule: no shared state between
+    // instances, no statics holding audio state). Nothing here allocates
+    // on the audio thread.
+    //
+    // Gain ride: slow envelope follower on the post-limiter level.
+    // rideEnvelopeDb tracks the block RMS with a ~300 ms attack and a
+    // ~800 ms release; the correction is clamped to +/-3 dB, scaled by
+    // the ride knob (ride 25 = at most +/-0.75 dB), and applied through
+    // the smoothed rideGainSmooth before the output trim, so it can
+    // never pump and never clip (the -1 dBFS ceiling still runs after
+    // the output trim). rideSumSquares is the per-block accumulator,
+    // filled inside the limiter loop - no extra pass over the buffer.
+    juce::SmoothedValue<float> rideGainSmooth;
+    double rideEnvelopeDb = -14.0;
+    double rideSumSquares = 0.0;
+
+    // Character: cached knob value so the tilt coefficients only update
+    // on change (Run #45 rule: coefficient updates only on change).
+    float lastCharacter = -1.0f;
+
+    // A-B snapshot: every knob value as it was on the A side, taken on
+    // a fresh A -> B switch. Restored exactly on B -> A. In-memory only
+    // (see applyAB) - it does not persist across reload.
+    struct ABSnapshot
+    {
+        float inputGain = 0.0f, clean = 30.0f, punch = 35.0f, air = 30.0f;
+        float pocket = 30.0f, loud = 40.0f, outputGain = 0.0f;
+        float ride = 25.0f, character = 50.0f, learnTarget = 0.0f;
+    };
+    ABSnapshot abSnapshot;
+    bool abSnapshotValid = false;
+
+    // Voice memory (BLUEPRINT section 3 - the stand-out): the learned
+    // values from the last landed LEARN pass. They are written into the
+    // real knobs by finalizeLearn, so they survive reload as plain
+    // APVTS state (plus the LearnApplied flag), AND they are kept here
+    // so the NEXT pass can blend with them instead of starting over.
+    // hasLearnedValues is false until the first pass lands (a fresh
+    // plugin, or a session with no learned result, starts from the
+    // measurement alone). Works for ANY voice, any singer/rapper, any
+    // mic: the memory is of what was measured, never of one person.
+    // Persisted in the state XML as a <LearnedValues> child (see
+    // getStateInformation / setStateInformation) so the memory survives
+    // reload even if the knobs were moved to a preset afterwards.
+    float learnedClean = 30.0f, learnedAir = 30.0f;
+    float learnedLoud = 40.0f, learnedPunch = 35.0f;
+    bool hasLearnedValues = false;
+
+    // Knob values at the moment the current LEARN pass was armed, and
+    // whether a learned result was already on record then. finalizeLearn
+    // builds its fresh targets from these start values (not from
+    // whatever the knobs hold at finalize time) so the 50/50 voice-memory
+    // blend has a well-defined base.
+    float learnStartClean = 30.0f, learnStartAir = 30.0f;
+    float learnStartLoud = 40.0f, learnStartPunch = 35.0f;
+    bool learnStartHadLearned = false;
 
     // Smoothed gain values (linear)
     juce::SmoothedValue<float> inputGainSmooth;

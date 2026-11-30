@@ -38,6 +38,13 @@ public:
     // (LISTEN) - both share the one crown drawing, so the band reads
     // LEARN on both; the LISTEN button's own text rides beside it.
     bool learnFinished = false;
+    // BLUEPRINT §5: preset accent colour — the LEARN crown's centre
+    // jewel uses this while NOT learned (black-and-red still wins once
+    // learned). Set by the editor alongside learnFinished whenever the
+    // preset changes (see applyPresetVisuals); passed into
+    // crownlearn::drawCrownButton.
+    juce::Colour presetAccent { 0xfff2c14e };
+    juce::Font getComboBoxFont (juce::ComboBox& box) override;
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider&) override;
@@ -59,9 +66,15 @@ class EqCurvePanel final : public juce::Component
 public:
     explicit EqCurvePanel (RadioReadyProcessor& p) : processor (p) {}
     void paint (juce::Graphics&) override;
+    // BLUEPRINT §5: preset colour scheme — the spectrum bars gradient
+    // becomes accent (top) -> gold (bottom) and the EQ curve line
+    // becomes the accent colour. Called by the editor on every preset
+    // change (user pick, host-driven change, and on open).
+    void setPresetScheme (int presetIndex);
 
 private:
     RadioReadyProcessor& processor;
+    juce::Colour presetAccent { 0xfff2c14e };
     // Live spectrum display state (Run #42): per-paint smoothed bar
     // heights and peak-hold caps. The levels themselves come from the
     // processor's real FFT of the input - never a canned animation.
@@ -127,6 +140,13 @@ public:
 private:
     void timerCallback() override;
 
+    // BLUEPRINT §5: apply the preset colour scheme to the whole face —
+    // EQ panel spectrum/curve (EqCurvePanel::setPresetScheme) and the
+    // LEARN crown centre jewel (lookAndFeel.presetAccent). The gold
+    // frame stays gold. Called from presetBox.onChange, from the
+    // timerCallback host-driven sync, and once on open.
+    void applyPresetVisuals (int presetIndex);
+
     // Design-size content holder: every control lives inside this
     // component at design coordinates, and the editor applies an
     // AffineTransform scale to it. JUCE maps mouse events back through
@@ -146,7 +166,23 @@ private:
     juce::Slider inputSlider, outputSlider;
     juce::Label cleanLabel, punchLabel, airLabel, pocketLabel, loudLabel;
     juce::Label inputLabel, outputLabel;
+    // BLUEPRINT §2: little two-word down/up sublabel under EVERY knob
+    // and EVERY trim slider (small gold letters). Created in
+    // setupKnob / setupTrim, laid out in layoutContent().
+    juce::Label cleanSubLabel, punchSubLabel, airSubLabel, pocketSubLabel, loudSubLabel;
+    juce::Label inputSubLabel, outputSubLabel;
     juce::ToggleButton bypassButton { "BYPASS" };
+
+    // Run #48: Gain Ride + Character trims, and the A-B button.
+    // ride/character are plain slider attachments. abButton has NO
+    // attachment (ab is a Choice parameter, not a bool) - its onClick
+    // flips the "ab" parameter and calls processor.applyAB, and the
+    // editor timer keeps its toggle state and text in step with the
+    // parameter (see PluginEditor.cpp), including after reload.
+    juce::Slider rideSlider, characterSlider;
+    juce::Label rideLabel, characterLabel;
+    juce::Label rideSubLabel, characterSubLabel;
+    juce::ToggleButton abButton { "A/B: A" };
 
     // Listen (Auto) mode controls
     juce::ToggleButton listenButton { "LISTEN - AUTO" };
@@ -160,6 +196,18 @@ private:
     juce::Label learnTargetLabel;
     juce::Label learnLabel;
     juce::String lastLearnText;
+
+    // Run #47: GUTTA preset picker (bottom LEARN row, gold-on-black,
+    // pops with a gold glow halo — see paintContent). lastAppliedPreset
+    // guards the onChange handler: the attachment restores the saved
+    // preset when the window reopens, and that restore must NOT
+    // re-apply the preset over knobs the user has tweaked since - only
+    // a genuine new pick calls applyPreset. The timerCallback also
+    // watches the `preset` parameter itself, so host-driven preset
+    // changes apply too (see applyPresetVisuals).
+    juce::ComboBox presetBox;
+    juce::Label presetLabel;
+    int lastAppliedPreset = 0;
 
     // Run #33: LEARN progress pop. lastLearnStatus tracks the flip
     // 1 -> 2; learnFinishedPopUntilMs is when the "LEARNED! FINISHED"
@@ -179,10 +227,14 @@ private:
     std::unique_ptr<SliderAttachment> cleanAttachment, punchAttachment,
         airAttachment, pocketAttachment, loudAttachment,
         inputAttachment, outputAttachment;
+    // Run #48: Gain Ride + Character attachments (abButton has none -
+    // see the abButton comment above).
+    std::unique_ptr<SliderAttachment> rideAttachment, characterAttachment;
     std::unique_ptr<ButtonAttachment> bypassAttachment;
     std::unique_ptr<ButtonAttachment> listenAttachment;
     std::unique_ptr<ButtonAttachment> learnAttachment;
     std::unique_ptr<ComboBoxAttachment> learnTargetAttachment;
+    std::unique_ptr<ComboBoxAttachment> presetAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RadioReadyEditor)
 };
