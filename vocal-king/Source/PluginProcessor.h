@@ -159,6 +159,14 @@ private:
     juce::AudioBuffer<float> scratchA, scratchB;
     float effTone = 50.0f, effDyn = 45.0f, effSpace = 25.0f;
 
+    // Run #45: chain-safety state (audio thread only).
+    bool wasBypassed = false;         // flush wet FX once on bypass entry
+    bool spaceWasOn = false;          // flush reverb/slap once on Space rising edge
+    bool tuneLatencyReported = false; // last latency figure told to the host
+    int detectSkip = 0;               // pitch detection runs every 2nd fill
+    float lastDetectedMidi = -1.0f;   // returned on skipped detections
+    float lastTone01 = -1.0f;         // tone coefficients update only on change
+
     std::atomic<float> outPeak { 0.0f };
 
     std::atomic<float> detectedMidi { -1.0f }, targetMidi { -1.0f };
@@ -175,6 +183,14 @@ private:
     void updateLearn (float rms, float highRatio, float crestDb, double blockSeconds);
     void finalizeLearn (bool applyResults);
     void resetLearnAccumulators();
+
+    // Run #45: switches the LEARN toggle itself off in the host when a
+    // pass ends (landed or too short). The editor timer only runs while
+    // the window is open; doing it here keeps the crown honest even if
+    // LEARN auto-finalized with the window closed. Same
+    // setValueNotifyingHost mechanism finalizeLearn already uses for
+    // the knobs, called once per pass, never per block.
+    void turnLearnToggleOff();
 
     // Live spectrum analysis (Run #42): feeds the EQ display's animated
     // bars from the real input signal. Copies the input into a FIFO,

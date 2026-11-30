@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <array>
 #include <cmath>
 
 //==============================================================================
@@ -138,6 +139,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalReadyProcessor::createP
 }
 
 //==============================================================================
+//==============================================================================
+// Run #45: allocation-free coefficient updates. JUCE's
+// Coefficients::make* factories return a fresh heap object (new
+// Coefficients) on every call, so assigning one inside processBlock
+// allocates on the audio thread - and the TONE section below did that
+// for three filters on EVERY block. The ArrayCoefficients factories
+// return the exact same six numbers as a stack std::array instead;
+// writing those straight into the existing Coefficients object (via
+// its public getRawCoefficients()) changes the sound in no way at all
+// and allocates nothing.
+static void setFilterCoeffs (juce::dsp::IIR::Coefficients<float>& coeffs,
+                             const std::array<float, 6>& values) noexcept
+{
+    auto* raw = coeffs.getRawCoefficients();
+    for (int i = 0; i < 6; ++i)
+        raw[i] = values[i];
+}
+
 void VocalReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
@@ -168,8 +187,21 @@ void VocalReadyProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     shifterL.prepare (sampleRate);
     shifterR.prepare (sampleRate);
 
-    scratchA.setSize (2, samplesPerBlock);
-    scratchB.setSize (2, samplesPerBlock);
+    // Run #45: sized generously (8192 samples), not exactly to the
+    // prepare block size. LUNA can hand a block bigger than the one
+    // prepareToPlay saw when the chain changes; the old exact sizing
+    // made makeCopyOf reallocate on the audio thread (or the analysis
+    // silently stop) on every such block.
+    scratchA.setSize (2, 8192);
+    scratchB.setSize (2, 8192);
+
+    // Run #45: reset the chain-safety state.
+    wasBypassed = false;
+    spaceWasOn = false;
+    tuneLatencyReported = false;
+    detectSkip = 0;
+    lastDetectedMidi = -1.0f;
+    lastTone01 = -1.0f;
 
     // Learn: any pass in progress is dropped; a landed result lives in
     // the parameter values themselves, so nothing else needs restoring.
@@ -207,42 +239,77 @@ bool VocalReadyProcessor::isBusesLayoutSupported (const BusesLayout& layouts) co
 //==============================================================================
 float VocalReadyProcessor::detectPitch (const float* mono, int numSamples)
 {
-    const double sr = currentSampleRate;
-    int minLag = (int) (sr / 420.0);
-    int maxLag = (int) (sr / 55.0);
-    maxLag = juce::jmin (maxLag, numSamples - 1);
+    // Run #45: one autocorrelation pass, stride 2, throttled to every
+    // second fill (~86 ms). The old version ran THREE full O(n^2)
+    // passes over the whole 2048-sample window on every fill (best-lag
+    // scan plus two more corrAt passes for the parabola) - roughly
+    // 4-5 million multiply-adds in a single block, a per-detection CPU
+    // spike on the audio thread and the single most likely cause of
+    // dropouts when Vocal King sits in a chain. The new version
+    // computes the normalized autocorrelation once into a stack array,
+    // reads the parabola from that array, and detects on every second
+    // sample (voice pitch lives well below 1 kHz, so nothing is lost).
+    // Cost drops by more than 10x; the smoothed pitch the shifter and
+    // the key votes use is unchanged in character.
+    if (++detectSkip < 2)
+        return lastDetectedMidi;
+    detectSkip = 0;
 
-    double bestCorr = 0.0;
+    const double decimatedRate = (currentSampleRate > 0.0 ? currentSampleRate : 48000.0) * 0.5;
+    const int n = numSamples / 2; // decimated window (1024 samples at 48 kHz)
+    if (n < 8)
+        return lastDetectedMidi;
+
+    const int minLag = juce::jmax (1, (int) std::round (decimatedRate / 420.0));
+    const int maxLag = juce::jmin (n - 2, (int) std::round (decimatedRate / 55.0));
+    if (maxLag <= minLag)
+        return lastDetectedMidi;
+
+    double mean = 0.0;
+    for (int i = 0; i < n; ++i)
+        mean += mono[2 * i];
+    mean /= (double) n;
+
+    double energy = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double d = mono[2 * i] - mean;
+        energy += d * d;
+    }
+    if (energy <= 1.0e-9)
+        return lastDetectedMidi;
+
+    // One autocorrelation pass over the decimated window.
+    float corr[1024] {};
+    for (int lag = minLag; lag <= maxLag; ++lag)
+    {
+        double s = 0.0;
+        for (int i = 0; i + lag < n; ++i)
+            s += (mono[2 * i] - mean) * (mono[2 * (i + lag)] - mean);
+        corr[lag] = (float) (s / energy);
+    }
+
+    float bestCorr = 0.25f;
     int bestLag = -1;
     for (int lag = minLag; lag <= maxLag; ++lag)
     {
-        double num = 0.0, denA = 0.0, denB = 0.0;
-        for (int i = 0; i + lag < numSamples; ++i)
+        if (corr[lag] > bestCorr)
         {
-            double a = mono[i], b = mono[i + lag];
-            num += a * b; denA += a * a; denB += b * b;
+            bestCorr = corr[lag];
+            bestLag = lag;
         }
-        double corr = num / std::sqrt (juce::jmax (denA * denB, 1.0e-12));
-        if (corr > bestCorr) { bestCorr = corr; bestLag = lag; }
     }
-    if (bestLag < 0 || bestCorr < 0.35) return -1.0f;
+    if (bestLag < 0)
+        return lastDetectedMidi;
 
-    // parabolic interpolation around the peak
-    auto corrAt = [&] (int lag) -> double
-    {
-        double num = 0.0, denA = 0.0, denB = 0.0;
-        for (int i = 0; i + lag < numSamples; ++i)
-        {
-            double a = mono[i], b = mono[i + lag];
-            num += a * b; denA += a * a; denB += b * b;
-        }
-        return num / std::sqrt (juce::jmax (denA * denB, 1.0e-12));
-    };
-    double c0 = corrAt (bestLag - 1), c1 = bestCorr, c2 = corrAt (bestLag + 1);
-    double shift = 0.5 * (c0 - c2) / juce::jmax (c0 - 2.0 * c1 + c2, 1.0e-9);
-    double lagF = (double) bestLag + juce::jlimit (-0.5, 0.5, shift);
-    double freq = sr / lagF;
-    return (float) (69.0 + 12.0 * std::log2 (freq / 440.0));
+    // Parabolic interpolation around the peak, from the same array.
+    const double c0 = corr[bestLag - 1], c1 = corr[bestLag], c2 = corr[bestLag + 1];
+    const double denom = c0 - 2.0 * c1 + c2;
+    double shift = denom != 0.0 ? 0.5 * (c0 - c2) / denom : 0.0;
+    shift = juce::jlimit (-0.5, 0.5, shift);
+    const double freq = decimatedRate / ((double) bestLag + shift);
+    lastDetectedMidi = (float) (69.0 + 12.0 * std::log2 (freq / 440.0));
+    return lastDetectedMidi;
 }
 
 float VocalReadyProcessor::quantizeToScale (float midiNote, int root, int scaleType)
@@ -507,6 +574,13 @@ void VocalReadyProcessor::updateLearn (float rms, float highRatio, float crestDb
     learnWasPlaying = playing;
 }
 
+void VocalReadyProcessor::turnLearnToggleOff()
+{
+    if (auto* learnParameter = apvts.getParameter ("learn"))
+        if (learnParameter->getValue() > 0.5f)
+            learnParameter->setValueNotifyingHost (0.0f);
+}
+
 void VocalReadyProcessor::finalizeLearn (bool applyResults)
 {
     if (! applyResults || learnBlocks == 0)
@@ -514,6 +588,7 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
         // Too short, or nothing heard: keep the current knobs and just
         // report that this pass did not land.
         learnStatus.store (3);
+        turnLearnToggleOff();
         return;
     }
 
@@ -615,6 +690,7 @@ void VocalReadyProcessor::finalizeLearn (bool applyResults)
     learnAppliedDyn.store (dyn);
     learnAppliedSpace.store (space);
     learnStatus.store (2);
+    turnLearnToggleOff();
 }
 
 //==============================================================================
@@ -637,6 +713,23 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     // bypassed, exactly as in Element.
     if (bypassParam->load() > 0.5f)
     {
+        // Run #45: flush the wet FX once, on bypass entry. The reverb
+        // and slap delay were holding old audio while bypassed, so
+        // coming back in burst stale sound into the chain; the gate /
+        // de-ess envelopes could also duck the first bars back.
+        // Resetting here means the chain comes back clean.
+        if (! wasBypassed)
+        {
+            reverb.reset();
+            slapDelay.reset();
+            shifterL.reset();
+            shifterR.reset();
+            gateEnv = 0.0f;
+            gateGain = 1.0f;
+            deessEnv = 0.0f;
+            wasBypassed = true;
+        }
+
         float blockPeak = 0.0f;
         for (int ch = 0; ch < numCh; ++ch)
             blockPeak = juce::jmax (blockPeak, buffer.getMagnitude (ch, 0, numSamples));
@@ -649,6 +742,8 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
         return;
     }
+
+    wasBypassed = false;
 
     const float cleanup01 = cleanupParam->load() / 100.0f;
     const float tune01 = tuneParam->load() / 100.0f;
@@ -810,6 +905,19 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     // runs (and colours the vocal) for a sub-half-percent pull.
     const bool tuneActive = tune01 > 0.01f && std::abs (currentRatio - 1.0f) > 0.005f;
 
+    // Run #45: report the shifter's real delay to the host. The two
+    // crossfaded delay taps read 0..1024 samples behind the input, so
+    // the mean delay while Tune is active is ~512 samples. Reporting
+    // 0 (as Run #29 did) left LUNA's delay compensation wrong whenever
+    // Tune was on - the vocal sat ~10 ms late against the beat and
+    // every other plugin in the chain. Tune is OFF by default, so a
+    // fresh instance still reports 0 and stays sample-aligned.
+    if (tuneActive != tuneLatencyReported)
+    {
+        tuneLatencyReported = tuneActive;
+        setLatencySamples (tuneActive ? 512 : 0);
+    }
+
     // --- per-sample: gate + de-ess + pitch shift
     {
         auto* L = buffer.getWritePointer (0);
@@ -853,13 +961,25 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     }
 
     // --- TONE
+    // Run #45: coefficients update only when the effective Tone has
+    // actually moved (0.002 step), and through the allocation-free
+    // setFilterCoeffs helper. The old code rebuilt all three filters
+    // with heap-allocating make* factories on EVERY block - the
+    // single most allocation-heavy spot in this plugin.
+    if (std::abs (tone01 - lastTone01) > 0.002f)
     {
         float lowDb = (0.5f - tone01) * 8.0f;
         float presDb = (tone01 - 0.5f) * 10.0f;
         float airDb = (tone01 - 0.5f) * 12.0f;
-        *lowShelf.state = *juce::dsp::IIR::Coefficients<float>::makeLowShelf (currentSampleRate, 220.0f, 0.7f, juce::Decibels::decibelsToGain (lowDb));
-        *presence.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (currentSampleRate, 4200.0f, 0.9f, juce::Decibels::decibelsToGain (presDb));
-        *airShelf.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (currentSampleRate, 11000.0f, 0.7f, juce::Decibels::decibelsToGain (airDb));
+        setFilterCoeffs (*lowShelf.state,
+            juce::dsp::IIR::ArrayCoefficients<float>::makeLowShelf (currentSampleRate, 220.0f, 0.7f, juce::Decibels::decibelsToGain (lowDb)));
+        setFilterCoeffs (*presence.state,
+            juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (currentSampleRate, 4200.0f, 0.9f, juce::Decibels::decibelsToGain (presDb)));
+        setFilterCoeffs (*airShelf.state,
+            juce::dsp::IIR::ArrayCoefficients<float>::makeHighShelf (currentSampleRate, 11000.0f, 0.7f, juce::Decibels::decibelsToGain (airDb)));
+        lastTone01 = tone01;
+    }
+    {
         juce::dsp::AudioBlock<float> block (buffer);
         juce::dsp::ProcessContextReplacing<float> ctx (block);
         lowShelf.process (ctx);
@@ -877,6 +997,17 @@ void VocalReadyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     }
 
     // --- SPACE (parallel reverb + slap)
+    // Run #45: flush the reverb and slap delay once, on the rising
+    // edge of Space. At Space 0 the delay line is never pushed or
+    // popped, so it holds stale audio; turning Space up used to release
+    // that stale audio as a burst. Resetting here clears it.
+    if (space01 > 0.005f && ! spaceWasOn)
+    {
+        reverb.reset();
+        slapDelay.reset();
+    }
+    spaceWasOn = space01 > 0.005f;
+
     if (space01 > 0.005f)
     {
         juce::dsp::Reverb::Parameters rp;

@@ -400,8 +400,6 @@ public:
     }
 };
 
-static KingLookAndFeel kingLookAndFeel;
-
 //==============================================================================
 void ToneEqDisplay::setTone (float newTone01, double sampleRate, bool autoActive, float autoOffsetPoints)
 {
@@ -667,10 +665,16 @@ void PeakMeter::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+// Run #45: defined out of line (in the header it is only declared) so
+// the per-instance KingLookAndFeel unique_ptr can be destroyed here,
+// where the class is complete.
+VocalKingContent::~VocalKingContent() = default;
+
 VocalKingContent::VocalKingContent (VocalReadyProcessor& p)
     : proc (p)
 {
-    setLookAndFeel (&kingLookAndFeel);
+    lookAndFeel = std::make_unique<KingLookAndFeel>();
+    setLookAndFeel (lookAndFeel.get());
     setSize (designWidth, designHeight);
 
     setupKnob (cleanupKnob, "cleanup", "CLEANUP");
@@ -1081,7 +1085,7 @@ void VocalKingContent::timerCallback()
     // Crown standard: gold while idle / learning, red and black once a
     // learn pass has been applied (status 2). Repaint while learning so
     // the crown's halo pulses.
-    kingLookAndFeel.learnFinished = (learnStatus == 2);
+    lookAndFeel->learnFinished = (learnStatus == 2);
     if (learnStatus == 1)
         learnButton.repaint();
     // Run #33: repaint the whole face while learning / popping so the

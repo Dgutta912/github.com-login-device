@@ -43,6 +43,13 @@ private:
     int holdTicks = 0;
 };
 
+// Run #45: forward declaration - the class itself lives in
+// PluginEditor.cpp, but each VocalKingContent now owns its own
+// instance (see the lookAndFeel member below) instead of sharing one
+// file-scope LookAndFeel whose learnFinished flag two open Vocal King
+// windows fought over.
+class KingLookAndFeel;
+
 //==============================================================================
 // The plugin face at its approved design size (800 x 840, near-square).
 // All painting and
@@ -57,7 +64,7 @@ public:
     static constexpr int designHeight = 840;
 
     explicit VocalKingContent (VocalReadyProcessor& processor);
-    ~VocalKingContent() override = default;
+    ~VocalKingContent() override;
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -67,6 +74,13 @@ private:
     static juce::String midiToName (float midi);
 
     VocalReadyProcessor& proc;
+
+    // Run #45: per-instance LookAndFeel. The old code shared one
+    // file-scope KingLookAndFeel across every Vocal King editor, and
+    // its learnFinished flag (gold crown vs red/black crown) was
+    // written by whichever window's timer ran last. Each window now
+    // owns its own.
+    std::unique_ptr<KingLookAndFeel> lookAndFeel;
 
     struct Knob
     {
