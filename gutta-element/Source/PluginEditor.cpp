@@ -6,19 +6,6 @@ namespace
 {
     namespace C = ElementColours;
 
-    // Run #33: LEARN FINISHED pop state. Element's headers live only
-    // in the repo (not in this fileset), so this state is file-scope
-    // instead of a class member - one Element editor exists at a time.
-    int g_elementLastLearnStatus = 0;
-    double g_elementLearnPopUntilMs = 0.0;
-    bool g_elementLearnPopActive = false;
-
-    // Run #42: live spectrum display state (same file-scope pattern -
-    // Element's headers live only in the repo). Levels come from the
-    // processor's real FFT of the input via guttaElementSpectrumDb().
-    float g_elementSpectrumDisplay[8] {};
-    float g_elementSpectrumPeak[8] {};
-
     using IIRCoeffs = juce::dsp::IIR::Coefficients<float>;
 
     float freqToX (float freq, juce::Rectangle<float> plot)
@@ -27,12 +14,6 @@ namespace
         return plot.getX() + juce::jlimit (0.0f, 1.0f, t) * plot.getWidth();
     }
 }
-
-// Run #42: spectrum bridge to PluginProcessor.cpp (its header is not
-// in this run's upload set, so the levels cross over as an extern free
-// function instead of a processor method - see the note at the top of
-// PluginProcessor.cpp). Band level in dBFS, -70..0.
-extern float guttaElementSpectrumDb (int band) noexcept;
 
 //==============================================================================
 // The DGUTTA crown LEARN button - Gutta's locked crown standard, the same
@@ -480,14 +461,14 @@ void ElementEqCurvePanel::paint (juce::Graphics& g)
 
         for (int i = 0; i < 8; ++i)
         {
-            const float db = guttaElementSpectrumDb (i);
+            const float db = processor.getSpectrumBandDb (i);
             const float norm = juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
-            g_elementSpectrumDisplay[i] = juce::jmax (norm, g_elementSpectrumDisplay[i] * 0.88f);
-            g_elementSpectrumPeak[i] = juce::jmax (g_elementSpectrumDisplay[i],
-                                                  g_elementSpectrumPeak[i] * 0.93f);
+            spectrumDisplay[i] = juce::jmax (norm, spectrumDisplay[i] * 0.88f);
+            spectrumPeak[i] = juce::jmax (spectrumDisplay[i],
+                                                  spectrumPeak[i] * 0.93f);
 
             const float cx = freqToX (bandCentreHz[i], plot);
-            const float h = g_elementSpectrumDisplay[i] * maxBarH;
+            const float h = spectrumDisplay[i] * maxBarH;
             if (h > 1.0f)
             {
                 auto bar = juce::Rectangle<float> (cx - barWidth * 0.5f,
@@ -497,7 +478,7 @@ void ElementEqCurvePanel::paint (juce::Graphics& g)
                                                          C::red, bar.getX(), bar.getY(), false));
                 g.fillRoundedRectangle (bar, 2.0f);
             }
-            const float peakH = g_elementSpectrumPeak[i] * maxBarH;
+            const float peakH = spectrumPeak[i] * maxBarH;
             if (peakH > 1.0f)
             {
                 g.setColour (C::red);
@@ -867,11 +848,11 @@ void GuttaElementContent::timerCallback()
     const int learnStatus = processor.getLearnStatus();
     // Run #33: FINISHED pop - when a pass flips 1 -> 2, the status
     // line reads LEARNED! FINISHED for 3 s, then the LEARN SET line.
-    if (g_elementLastLearnStatus == 1 && learnStatus == 2)
-        g_elementLearnPopUntilMs = juce::Time::getMillisecondCounterHiRes() + 3000.0;
-    g_elementLearnPopActive = learnStatus == 2
-        && juce::Time::getMillisecondCounterHiRes() < g_elementLearnPopUntilMs;
-    g_elementLastLearnStatus = learnStatus;
+    if (lastLearnStatus == 1 && learnStatus == 2)
+        learnPopUntilMs = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+    learnPopActive = learnStatus == 2
+        && juce::Time::getMillisecondCounterHiRes() < learnPopUntilMs;
+    lastLearnStatus = learnStatus;
     juce::String learnText;
     juce::Colour learnColour = C::textDim;
 
@@ -902,7 +883,7 @@ void GuttaElementContent::timerCallback()
         learnText = "LEARN: PRESS IT, PLAY THE TRACK, THEN STOP - IT SETS ELEMENT, EQ + LIMITER TO RADIO LOUDNESS.";
     }
 
-    if (g_elementLearnPopActive)
+    if (learnPopActive)
         learnText = "LEARNED!  FINISHED  -  CLEAN, DRY AND UPFRONT AT -14 LUFS";
     if (learnText != lastLearnText)
     {
@@ -919,7 +900,7 @@ void GuttaElementContent::timerCallback()
         learnButton.repaint();
     // Run #33: repaint while learning / popping so the red progress
     // line and the FINISHED frame actually move.
-    if (learnStatus == 1 || g_elementLearnPopActive)
+    if (learnStatus == 1 || learnPopActive)
         repaint();
 }
 
@@ -1042,7 +1023,7 @@ void GuttaElementContent::paint (juce::Graphics& g)
             }
             g.setColour (juce::Colour (0xfff2c14e));
             g.drawRoundedRectangle (bar, 4.0f, 1.0f);
-            if (g_elementLearnPopActive)
+            if (learnPopActive)
             {
                 g.setColour (C::red);
                 g.drawRoundedRectangle (juce::Rectangle<float> (235.0f, 736.0f, 250.0f, 96.0f).expanded (3.0f), 10.0f, 3.0f);

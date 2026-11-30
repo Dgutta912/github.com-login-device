@@ -6,99 +6,118 @@
 #include <cmath>
 
 //==============================================================================
-// Live spectrum (Run #42) - file-scope state, because Gutta Element's
-// PluginProcessor.h is NOT part of this run's upload set (only the two
-// .cpp files in this folder go up), so no new member can be declared in
-// the class - the same reason the LEARN silence timer lives inside
-// updateLearn as a function-local static. One plugin instance is the
-// normal case in a DAW. The editor reads the published levels through
-// the extern free function guttaElementSpectrumDb(), declared in
-// PluginEditor.cpp. Analysis only: a 1024-point FFT of the input, no
-// latency, no audio change.
-namespace
+// Run #45: live spectrum, now per instance. Until Run #44 the FFT, the
+// FIFO and the band levels lived as file-scope statics in this .cpp
+// (the header was not in the upload set), so two Element instances in
+// one session - a chain, or two tracks - shared one analyzer and
+// corrupted each other's EQ bars. The state now lives in
+// PluginProcessor.h (which is in the Run #45 upload set) and the
+// editor reads it through getSpectrumBandDb(). Analysis only: a
+// 1024-point FFT of the input, no latency, no audio change.
+void GuttaElementProcessor::runSpectrumFft()
 {
-    juce::dsp::FFT guttaElementSpectrumFft (10);
-    std::array<float, 1024> guttaElementSpectrumFifo {};
-    int guttaElementSpectrumFifoPos = 0;
-    std::array<float, 2048> guttaElementSpectrumFftData {};
-    std::atomic<float> guttaElementSpectrumBandDb[8] {};
-
-    void guttaElementRunSpectrumFft (double sampleRate)
+    // Hann window into the FFT work buffer (first half time domain,
+    // second half zero - performFrequencyOnlyForwardTransform needs
+    // a 2*N buffer and returns magnitudes in the first N/2 bins).
+    const float twoPi = juce::MathConstants<float>::twoPi;
+    for (int i = 0; i < 1024; ++i)
     {
-        // Hann window into the FFT work buffer (first half time domain,
-        // second half zero - performFrequencyOnlyForwardTransform needs
-        // a 2*N buffer and returns magnitudes in the first N/2 bins).
-        const float twoPi = juce::MathConstants<float>::twoPi;
-        for (int i = 0; i < 1024; ++i)
-        {
-            const float w = 0.5f * (1.0f - std::cos (twoPi * (float) i / 1023.0f));
-            guttaElementSpectrumFftData[(size_t) i] = guttaElementSpectrumFifo[(size_t) i] * w;
-            guttaElementSpectrumFftData[(size_t) (1024 + i)] = 0.0f;
-        }
-
-        guttaElementSpectrumFft.performFrequencyOnlyForwardTransform (
-            guttaElementSpectrumFftData.data());
-
-        // 8 log-spaced bands, 40 Hz - 20 kHz. Bin k sits at k*sr/N.
-        static constexpr float bandEdges[9] = { 40.0f, 90.0f, 180.0f, 350.0f, 700.0f,
-                                                1400.0f, 2800.0f, 5600.0f, 20000.0f };
-        const double binHz = sampleRate / 1024.0;
-
-        for (int b = 0; b < 8; ++b)
-        {
-            const int lo = juce::jmax (1, (int) (bandEdges[b] / binHz));
-            const int hi = juce::jmin (511, (int) (bandEdges[b + 1] / binHz));
-            double sum = 0.0;
-            int count = 0;
-            for (int k = lo; k <= hi; ++k)
-            {
-                sum += (double) guttaElementSpectrumFftData[(size_t) k];
-                ++count;
-            }
-            // FFT magnitude for a sine of amplitude A is ~A*N/4 with a
-            // Hann window, so divide back out to a dBFS-ish level.
-            const float level = count > 0 ? (float) (sum / (double) count * 4.0 / 1024.0) : 0.0f;
-            const float db = juce::jlimit (-70.0f, 0.0f,
-                juce::Decibels::gainToDecibels (level, -70.0f));
-
-            // Fast attack, slow release - bars jump with the music and
-            // fall back smoothly instead of flickering.
-            const float prev = guttaElementSpectrumBandDb[b].load (std::memory_order_relaxed);
-            const float coeff = db > prev ? 0.65f : 0.08f;
-            guttaElementSpectrumBandDb[b].store (prev + coeff * (db - prev),
-                                                std::memory_order_relaxed);
-        }
+        const float w = 0.5f * (1.0f - std::cos (twoPi * (float) i / 1023.0f));
+        spectrumFftData[i] = spectrumFifo[i] * w;
+        spectrumFftData[1024 + i] = 0.0f;
     }
 
-    void guttaElementFeedSpectrum (const juce::AudioBuffer<float>& buffer,
-                                   int numChannels, double sampleRate)
+    spectrumFft.performFrequencyOnlyForwardTransform (spectrumFftData);
+
+    // 8 log-spaced bands, 40 Hz - 20 kHz. Bin k sits at k*sr/N.
+    static constexpr float bandEdges[9] = { 40.0f, 90.0f, 180.0f, 350.0f, 700.0f,
+                                            1400.0f, 2800.0f, 5600.0f, 20000.0f };
+    const double binHz = currentSampleRate / 1024.0;
+
+    for (int b = 0; b < 8; ++b)
     {
-        const int numSamples = buffer.getNumSamples();
-        if (numSamples <= 0 || numChannels <= 0)
-            return;
-
-        const auto* left = buffer.getReadPointer (0);
-        const auto* right = numChannels > 1 ? buffer.getReadPointer (1) : nullptr;
-
-        for (int i = 0; i < numSamples; ++i)
+        const int lo = juce::jmax (1, (int) (bandEdges[b] / binHz));
+        const int hi = juce::jmin (511, (int) (bandEdges[b + 1] / binHz));
+        double sum = 0.0;
+        int count = 0;
+        for (int k = lo; k <= hi; ++k)
         {
-            const float mono = right != nullptr ? 0.5f * (left[i] + right[i]) : left[i];
-            guttaElementSpectrumFifo[(size_t) guttaElementSpectrumFifoPos++] = mono;
+            sum += (double) spectrumFftData[k];
+            ++count;
+        }
+        // FFT magnitude for a sine of amplitude A is ~A*N/4 with a
+        // Hann window, so divide back out to a dBFS-ish level.
+        const float level = count > 0 ? (float) (sum / (double) count * 4.0 / 1024.0) : 0.0f;
+        const float db = juce::jlimit (-70.0f, 0.0f,
+            juce::Decibels::gainToDecibels (level, -70.0f));
 
-            if (guttaElementSpectrumFifoPos >= 1024)
-            {
-                guttaElementSpectrumFifoPos = 0;
-                guttaElementRunSpectrumFft (sampleRate);
-            }
+        // Fast attack, slow release - bars jump with the music and
+        // fall back smoothly instead of flickering.
+        const float prev = spectrumBandDb[b].load (std::memory_order_relaxed);
+        const float coeff = db > prev ? 0.65f : 0.08f;
+        spectrumBandDb[b].store (prev + coeff * (db - prev),
+                                 std::memory_order_relaxed);
+    }
+}
+
+void GuttaElementProcessor::feedSpectrum (const juce::AudioBuffer<float>& buffer,
+                                          int numChannels)
+{
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0 || numChannels <= 0)
+        return;
+
+    const auto* left = buffer.getReadPointer (0);
+    const auto* right = numChannels > 1 ? buffer.getReadPointer (1) : nullptr;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float mono = right != nullptr ? 0.5f * (left[i] + right[i]) : left[i];
+        spectrumFifo[spectrumFifoPos++] = mono;
+
+        if (spectrumFifoPos >= 1024)
+        {
+            spectrumFifoPos = 0;
+            runSpectrumFft();
         }
     }
 }
 
-// Editor bridge (see note above): band level in dBFS, -70..0.
-float guttaElementSpectrumDb (int band) noexcept
+// Editor bridge: band level in dBFS, -70..0, for this instance.
+float GuttaElementProcessor::getSpectrumBandDb (int band) const noexcept
 {
     if (band < 0 || band >= 8) return -70.0f;
-    return guttaElementSpectrumBandDb[band].load (std::memory_order_relaxed);
+    return spectrumBandDb[band].load (std::memory_order_relaxed);
+}
+
+//==============================================================================
+// Run #45: allocation-free coefficient updates. JUCE's
+// Coefficients::make* factories return a fresh heap object (new
+// Coefficients) on every call, so assigning one inside processBlock
+// allocates on the audio thread. The ArrayCoefficients factories
+// return the exact same six numbers as a stack std::array instead;
+// writing those straight into the existing Coefficients object (via
+// its public getRawCoefficients()) changes the sound in no way at all
+// and allocates nothing. updateEqFilters below goes through this now.
+static void setFilterCoeffs (juce::dsp::IIR::Coefficients<float>& coeffs,
+                             const std::array<float, 6>& values) noexcept
+{
+    auto* raw = coeffs.getRawCoefficients();
+    for (int i = 0; i < 6; ++i)
+        raw[i] = values[i];
+}
+
+// Run #45: soft safety clamp, same as Radio Ready (see there for the
+// note) - the old hard jlimit clipped limiter overshoot on transients
+// when the chain ran hot, which reads as distortion.
+static float softClipToCeiling (float x, float ceiling) noexcept
+{
+    const float ax = std::abs (x);
+    const float knee = 0.95f * ceiling;
+    if (ax <= knee)
+        return x;
+    const float t = (ax - knee) / (0.05f * ceiling);
+    return std::copysign (knee + 0.05f * ceiling * (1.0f - std::exp (-t)), x);
 }
 
 //==============================================================================
@@ -185,14 +204,20 @@ void GuttaElementProcessor::updateEqFilters (float lowDb, float midDb,
     const float a = juce::jlimit (0.0f, 2.0f, amount01);
 
     // --- User pre-EQ (not scaled by ELEMENT) -------------------------------
-    *lowShelfFilter.state = *juce::dsp::IIR::Coefficients<float>::makeLowShelf (
-        currentSampleRate, 120.0, 0.7, juce::Decibels::decibelsToGain (lowDb));
+    // Run #45: allocation-free updates through setFilterCoeffs (see the
+    // note above) - the old code heap-allocated six Coefficients
+    // objects here on every EQ/amount change, on the audio thread.
+    setFilterCoeffs (*lowShelfFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeLowShelf (
+            currentSampleRate, 120.0, 0.7, juce::Decibels::decibelsToGain (lowDb)));
 
-    *midPeakFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
-        currentSampleRate, 800.0, 0.9, juce::Decibels::decibelsToGain (midDb));
+    setFilterCoeffs (*midPeakFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (
+            currentSampleRate, 800.0, 0.9, juce::Decibels::decibelsToGain (midDb)));
 
-    *highShelfFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (
-        currentSampleRate, 8000.0, 0.7, juce::Decibels::decibelsToGain (highDb));
+    setFilterCoeffs (*highShelfFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeHighShelf (
+            currentSampleRate, 8000.0, 0.7, juce::Decibels::decibelsToGain (highDb)));
 
     // --- Fixed character curve (scaled by ELEMENT) --------------------------
     // Shape follows the published measurements of the reference chain at
@@ -200,14 +225,17 @@ void GuttaElementProcessor::updateEqFilters (float lowDb, float midDb,
     // +4 dB centred across 200 Hz - 2 kHz. The top roll-off is deliberately
     // gentler than the reference (-1.2 dB at 13 kHz instead of a heavy
     // shelf down) so Gutta's top end stays open and clear.
-    *charLowFilter.state = *juce::dsp::IIR::Coefficients<float>::makeLowShelf (
-        currentSampleRate, 100.0, 0.7, juce::Decibels::decibelsToGain (2.2f * a));
+    setFilterCoeffs (*charLowFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeLowShelf (
+            currentSampleRate, 100.0, 0.7, juce::Decibels::decibelsToGain (2.2f * a)));
 
-    *charMidFilter.state = *juce::dsp::IIR::Coefficients<float>::makePeakFilter (
-        currentSampleRate, 650.0, 0.55, juce::Decibels::decibelsToGain (4.0f * a));
+    setFilterCoeffs (*charMidFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (
+            currentSampleRate, 650.0, 0.55, juce::Decibels::decibelsToGain (4.0f * a)));
 
-    *charHighFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf (
-        currentSampleRate, 13000.0, 0.7, juce::Decibels::decibelsToGain (-1.2f * a));
+    setFilterCoeffs (*charHighFilter.state,
+        juce::dsp::IIR::ArrayCoefficients<float>::makeHighShelf (
+            currentSampleRate, 13000.0, 0.7, juce::Decibels::decibelsToGain (-1.2f * a)));
 }
 
 //==============================================================================
@@ -242,14 +270,12 @@ void GuttaElementProcessor::resetLearnAccumulators()
 void GuttaElementProcessor::updateLearn (double overallBlockMs,
                                          const double bandBlockMs[3], int numSamples)
 {
-    // Run #39: silence timer for the 3 s silence fallback below. Kept
-    // here (not a class member) because Gutta Element's PluginProcessor.h
-    // is not part of this run's upload set - only the two .cpp files in
-    // this folder go up - so the timer must live in this .cpp. One
-    // plugin instance is the normal case in a DAW; it is reset on every
-    // rising edge and on every signal block.
-    static double silenceSeconds = 0.0;
-
+    // Run #45: silence timer is now the per-instance member
+    // learnSilenceSeconds (declared in PluginProcessor.h). It used to
+    // be a function-local static here, shared by every Element
+    // instance in the session, so two instances raced each other's
+    // LEARN timing. It is reset on every rising edge and on every
+    // signal block.
     const bool armedParam = learnParam->load (std::memory_order_relaxed) > 0.5f;
 
     // Transport state. Defaults to "playing" when the host offers no
@@ -265,7 +291,7 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
     if (armedParam && ! learnPrevParam)
     {
         resetLearnAccumulators();
-        silenceSeconds = 0.0;
+        learnSilenceSeconds = 0.0;
         learnArmed = true;
         learnAutoFinalized.store (false, std::memory_order_relaxed);
         learnStatus.store (1, std::memory_order_relaxed);
@@ -291,7 +317,7 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
         }
         else if (overallBlockMs > 1.0e-6)   // signal only (above -60 dBFS RMS)
         {
-            silenceSeconds = 0.0;
+            learnSilenceSeconds = 0.0;
             learnSignalSamples += (double) numSamples;
             learnOverallSum += overallBlockMs * (double) numSamples;
             for (int b = 0; b < 3; ++b)
@@ -321,9 +347,9 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
             // ever reporting "not playing", so the stop transition
             // above never fires. 3 s of dead air after signal ends the
             // pass the same way, so LEARN can never hang forever.
-            silenceSeconds += (double) numSamples / currentSampleRate;
+            learnSilenceSeconds += (double) numSamples / currentSampleRate;
 
-            if (silenceSeconds >= 3.0 && learnSignalSamples > 0.0)
+            if (learnSilenceSeconds >= 3.0 && learnSignalSamples > 0.0)
             {
                 finalizeLearn (true);
                 learnArmed = false;
@@ -333,7 +359,7 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
             // Run #42: armed but nothing ever played - 10 s of dead air
             // with zero signal heard. Report TOO SHORT instead of
             // hanging on gold forever waiting for audio that never came.
-            if (silenceSeconds >= 10.0 && learnSignalSamples <= 0.0)
+            if (learnSilenceSeconds >= 10.0 && learnSignalSamples <= 0.0)
             {
                 finalizeLearn (false);
                 learnArmed = false;
@@ -346,6 +372,13 @@ void GuttaElementProcessor::updateLearn (double overallBlockMs,
     learnWasPlaying = playing;
 }
 
+void GuttaElementProcessor::turnLearnToggleOff()
+{
+    if (auto* learnParameter = apvts.getParameter ("learn"))
+        if (learnParameter->getValue() > 0.5f)
+            learnParameter->setValueNotifyingHost (0.0f);
+}
+
 void GuttaElementProcessor::finalizeLearn (bool applyResults)
 {
     if (! applyResults || learnSignalSamples <= 0.0)
@@ -353,6 +386,7 @@ void GuttaElementProcessor::finalizeLearn (bool applyResults)
         // Too short, or nothing above the gate: keep the current knobs
         // and just report that this pass did not land.
         learnStatus.store (3, std::memory_order_relaxed);
+        turnLearnToggleOff();
         return;
     }
 
@@ -397,6 +431,7 @@ void GuttaElementProcessor::finalizeLearn (bool applyResults)
     }
 
     learnStatus.store (2, std::memory_order_relaxed);
+    turnLearnToggleOff();
 }
 
 //==============================================================================
@@ -528,8 +563,19 @@ void GuttaElementProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
         chain.reset();
     }
 
-    learnBuffer.setSize (getTotalNumOutputChannels(), samplesPerBlock);
+    // Run #45: sized generously (8192 samples), not exactly to the
+    // prepare block size. LUNA can hand a block bigger than the one
+    // prepareToPlay saw when the chain changes; the old exact sizing
+    // made the LEARN analysis silently skip every such block, so LEARN
+    // stopped hearing the input mid-chain.
+    learnBuffer.setSize (getTotalNumOutputChannels(), 8192);
     learnBuffer.clear();
+
+    // Run #45: reset the per-instance chain-safety state.
+    spectrumFifoPos = 0;
+    learnSilenceSeconds = 0.0;
+    wasBypassed = false;
+    dynamicsWasOn = false;
 
     // Any pass in progress is dropped; a landed result lives in the
     // parameter values themselves, so nothing else needs restoring.
@@ -565,12 +611,26 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // Run #42: feed the live spectrum analyzer from the raw input,
     // before any processing - and before the bypass early-return, so
     // the EQ bars stay alive on the input even while bypassed.
-    guttaElementFeedSpectrum (buffer, numChannels, currentSampleRate);
+    // Run #45: per-instance feed (was the shared guttaElementFeedSpectrum).
+    feedSpectrum (buffer, numChannels);
 
     const bool bypassed = bypassParam->load (std::memory_order_relaxed) > 0.5f;
 
     if (bypassed)
     {
+        // Run #45: flush the wet state once, on bypass entry. The band
+        // compressors and the limiter were holding envelopes and gain
+        // from before the bypass, so the first bars back in could duck
+        // or burst. Resetting here means the chain comes back clean.
+        if (! wasBypassed)
+        {
+            for (auto& comp : bandComp)
+                comp.reset();
+            limiterEnvelope = 0.0f;
+            limiterGain = 1.0f;
+            wasBypassed = true;
+        }
+
         for (int ch = 0; ch < numChannels; ++ch)
         {
             const auto peak = buffer.getMagnitude (ch, 0, numSamples);
@@ -583,11 +643,22 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         return;
     }
 
+    wasBypassed = false;
+
     const float amountPercent = elementParam->load (std::memory_order_relaxed);
     const float amount01 = amountPercent / 100.0f;                    // 0..2
     const float depth = juce::jlimit (0.0f, 1.0f, amount01);          // 0..1 macro depth
     const float extra = juce::jmax (0.0f, amount01 - 1.0f);           // push past 100%
     const bool dynamicsOn = dynamicsParam->load (std::memory_order_relaxed) > 0.5f;
+
+    // Run #45: flush the band compressors once, on the Dynamics rising
+    // edge. With Dynamics off the comps are not run, so their envelopes
+    // hold stale values; switching Dynamics on used to release that
+    // stale gain as a burst.
+    if (dynamicsOn && ! dynamicsWasOn)
+        for (auto& comp : bandComp)
+            comp.reset();
+    dynamicsWasOn = dynamicsOn;
 
     //--------------------------------------------------------------------------
     // 1. Input trim (smoothed ramp), then input metering.
@@ -794,8 +865,10 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     }
 
     //--------------------------------------------------------------------------
-    // 8. Output trim (smoothed ramp), then a final hard safety clamp so
+    // 8. Output trim (smoothed ramp), then a final soft safety clamp so
     //    the -1.0 dBFS ceiling holds even if the output trim is pushed up.
+    // Run #45: soft knee instead of the old hard jlimit (see
+    // softClipToCeiling above) - no hard clip edge on transients.
     {
         const auto target = juce::Decibels::decibelsToGain (
             outputGainParam->load (std::memory_order_relaxed));
@@ -809,7 +882,7 @@ void GuttaElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     {
         auto* data = buffer.getWritePointer (ch);
         for (int i = 0; i < numSamples; ++i)
-            data[i] = juce::jlimit (-ceiling, ceiling, data[i]);
+            data[i] = softClipToCeiling (data[i], ceiling);
 
         outputLevel[ch].store (buffer.getMagnitude (ch, 0, numSamples),
                                std::memory_order_relaxed);

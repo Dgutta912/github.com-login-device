@@ -60,6 +60,12 @@ public:
 
 private:
     GuttaElementProcessor& processor;
+
+    // Run #45: live spectrum display state, per instance. Used to be
+    // file-scope globals in PluginEditor.cpp (the header was not in
+    // the upload set); two open Element windows shared one set of bars.
+    float spectrumDisplay[8] {};
+    float spectrumPeak[8] {};
 };
 
 //==============================================================================
@@ -120,6 +126,13 @@ private:
     juce::ToggleButton learnButton { "LEARN" };
     juce::Label learnLabel;
     juce::String lastLearnText;
+
+    // Run #45: LEARN FINISHED pop state, per instance. Used to be
+    // file-scope globals in PluginEditor.cpp (the header was not in
+    // the upload set); two open Element windows shared one pop timer.
+    int lastLearnStatus = 0;
+    double learnPopUntilMs = 0.0;
+    bool learnPopActive = false;
 
     ElementEqCurvePanel eqPanel;
     ElementMeterPanel meterPanel;

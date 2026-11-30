@@ -98,6 +98,12 @@ public:
         return learnAutoFinalized.exchange (false, std::memory_order_relaxed);
     }
 
+    // Run #45: live spectrum band level (dBFS, -70..0) for the editor's
+    // animated EQ bars. Reads this instance's own FFT state - the old
+    // extern guttaElementSpectrumDb() bridge (shared across instances)
+    // is gone.
+    float getSpectrumBandDb (int band) const noexcept;
+
     // House loudness standard the Learn pass aims at (ceiling stays -1).
     static constexpr float learnTargetLufs = -14.0f;
 
@@ -118,12 +124,28 @@ private:
 
     void updateEqFilters (float lowDb, float midDb, float highDb, float amount01);
 
+    // Live spectrum (Run #42, per instance since Run #45): feeds the
+    // EQ panel's animated bars from the real input signal. Copies the
+    // input into a FIFO, runs a 1024-point FFT when it fills, and
+    // publishes 8 smoothed band levels. Analysis only - no latency,
+    // no audio change.
+    void feedSpectrum (const juce::AudioBuffer<float>& buffer, int numChannels);
+    void runSpectrumFft();
+
     // Learn: accumulation over the (trimmed) input while armed, and the
     // finalization that writes the measured starting point into the real
     // parameters (ELEMENT / LOW / MID / HIGH / LIMITER).
     void updateLearn (double overallBlockMs, const double bandBlockMs[3], int numSamples);
     void finalizeLearn (bool applyResults);
     void resetLearnAccumulators();
+
+    // Run #45: switches the LEARN toggle itself off in the host when a
+    // pass ends (landed or too short). The editor timer only runs while
+    // the window is open; doing it here keeps the crown honest even if
+    // LEARN auto-finalized with the window closed. Same
+    // setValueNotifyingHost mechanism finalizeLearn already uses for
+    // the knobs, called once per pass, never per block.
+    void turnLearnToggleOff();
 
     // One stereo-linked feed-forward band compressor, per-sample.
     struct BandCompressor
@@ -224,6 +246,22 @@ private:
     std::atomic<float> learnMeasuredLufs { 0.0f };
     std::atomic<float> learnElapsedSeconds { 0.0f };
     std::atomic<bool> learnAutoFinalized { false };
+
+    // Run #45: live spectrum state, per instance. Until Run #44 this
+    // lived as file-scope statics in PluginProcessor.cpp (the header
+    // was not in the upload set), so two Element instances in one
+    // session - a chain, or two tracks - shared one FFT/FIFO and one
+    // LEARN silence timer and corrupted each other's EQ bars and LEARN
+    // timing. The header is in the Run #45 upload set now, so the
+    // state lives here, one copy per instance.
+    juce::dsp::FFT spectrumFft { 10 };
+    float spectrumFifo[1024] {};
+    int spectrumFifoPos = 0;
+    float spectrumFftData[2048] {};
+    std::atomic<float> spectrumBandDb[8] {};
+    double learnSilenceSeconds = 0.0; // was a function-local static in updateLearn
+    bool wasBypassed = false;         // flush wet state once on bypass entry
+    bool dynamicsWasOn = false;       // flush band comps once on Dynamics rising edge
 
     double currentSampleRate = 44100.0;
 
