@@ -1,0 +1,216 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_dsp/juce_dsp.h>
+
+#include "PluginProcessor.h"
+
+//==============================================================================
+/** Brand palette: black and red dominate (his identity); gold is the
+    royal tie across every preset scheme. Same palette as the family -
+    the brand colours do not change. */
+namespace MagicMicColours
+{
+    inline const juce::Colour background { 0xff0a0a0c };
+    inline const juce::Colour panel      { 0xff141418 };
+    inline const juce::Colour panelLight { 0xff1d1d23 };
+    inline const juce::Colour panelEdge  { 0xff30303a };
+    inline const juce::Colour gridLine   { 0xff232329 };
+    inline const juce::Colour red        { 0xffe01e26 };
+    inline const juce::Colour darkRed    { 0xff8f1218 };
+    inline const juce::Colour gold       { 0xfff2c14e };
+    inline const juce::Colour textMain   { 0xfff5f1e6 };
+    inline const juce::Colour textDim    { 0xff9a9aa3 };
+}
+
+//==============================================================================
+/** Family look and feel (house chassis): jeweled rotary knobs with
+    the gold pill number ALWAYS visible above, pill toggles, and the
+    crown LEARN button - TRANSPARENT over the approved artwork's crown
+    (drawToggleButton paints only its state ring; the crown itself is
+    Gutta's artwork, never a vector drawing). */
+class MagicMicLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    MagicMicLookAndFeel();
+
+    // Crown LEARN button state (Gutta's crown standard): the editor's
+    // timer keeps this in step with the processor's learn status - true
+    // once a learn pass has been applied, which is when the gold crown
+    // turns the colour of the current preset's microphone (red and
+    // black on Trap King). Read by drawToggleButton for any button whose
+    // component ID is "crownLearn".
+    bool learnFinished = false;
+    // The preset's accent colour (house Run #48 pattern): the LEARN
+    // crown's centre jewel uses it while NOT learned (black-and-red
+    // still wins once learned). Default gold = GUTTA Sweet Spot.
+    juce::Colour presetAccent { 0xfff2c14e };
+    // The current preset index (0-4), kept in step with presetAccent by
+    // applyPresetVisuals: drawRotarySlider reads the mic scheme for it
+    // so the knob gems take the preset colour too (blueprint: mic +
+    // knobs + EQ change colour together). Default 0 = Sweet Spot.
+    int presetIndex = 0;
+    // Preset box pops - bold gold text (applies to all combo boxes).
+    juce::Font getComboBoxFont (juce::ComboBox&) override;
+    // The GUTTA preset picker (component ID "presetBox") is drawn as
+    // the blueprint's popping box - raised, 3D, ornate glowing gold
+    // border, preset name in embedded Pirata One blackletter - exactly
+    // covering the artwork's printed preset box. Every other combo
+    // keeps the stock V4 drawing.
+    void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown,
+                       int buttonX, int buttonY, int buttonW, int buttonH,
+                       juce::ComboBox&) override;
+    // Popup menus match the preset box: dark face, gold blackletter.
+    juce::Font getPopupMenuFont() override;
+    void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
+                           float sliderPosProportional, float rotaryStartAngle,
+                           float rotaryEndAngle, juce::Slider&) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int width, int height,
+                           float sliderPos, float minSliderPos, float maxSliderPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawToggleButton (juce::Graphics&, juce::ToggleButton&,
+                           bool shouldDrawButtonAsHighlighted,
+                           bool shouldDrawButtonAsDown) override;
+};
+
+//==============================================================================
+/** Live spectrum / EQ panel (bottom-LEFT of the face): 8 glowing bars
+    from the processor's real IIR analysis bank, gradient accent (top)
+    to gold (bottom), peak-hold caps, and a smooth gold curve riding
+    the bar tops - the "expensive EQ" look from the blueprint. The
+    accent follows the preset scheme, so the EQ always matches the mic
+    in the window. */
+class MagicMicSpectrumPanel final : public juce::Component
+{
+public:
+    explicit MagicMicSpectrumPanel (MagicMicProcessor& p) : processor (p) {}
+    void paint (juce::Graphics&) override;
+
+    // The EQ follows the preset (house Run #48 pattern).
+    void setPresetScheme (int presetIndex);
+
+private:
+    MagicMicProcessor& processor;
+    juce::Colour presetAccent { 0xfff2c14e };
+    float spectrumDisplay[8] {};
+    float spectrumPeak[8] {};
+};
+
+//==============================================================================
+/** Design-size content: the approved framed royal face at the fixed
+    design size (1200 x 800 - the exact aspect of Gutta's approved
+    face artwork, which is painted as the background; the real controls
+    overlay it). It never resizes itself; the editor below hosts it
+    under an AffineTransform scale (house chassis pattern), so the
+    look at design size is the approved design and mouse handling
+    works through the transform. */
+class MagicMicContent final : public juce::Component,
+                              private juce::Timer
+{
+public:
+    static constexpr int designWidth = 1200;
+    static constexpr int designHeight = 800;
+
+    explicit MagicMicContent (MagicMicProcessor&);
+    ~MagicMicContent() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void timerCallback() override;
+
+    // Applies the preset's visual scheme - spectrum accent, LEARN crown
+    // centre jewel, knob gems - without touching any parameter. The mic in the
+    // window is drawn in paint() straight from the preset parameter, so
+    // it can never drift from the picker.
+    void applyPresetVisuals (int presetIndex);
+
+    MagicMicProcessor& processor;
+    MagicMicLookAndFeel lookAndFeel;
+
+    // The five approved preset faces (base64 artwork in FaceData.h):
+    // faceImages[preset] is painted full-bleed behind the controls, so
+    // the shipped face IS Gutta's approved design - gold frame, crown
+    // on top, big mic, printed knob row / EQ / preset box / crown -
+    // with the real controls overlaid on the matching printed parts.
+    juce::Image faceImages[5];
+
+    // ONE row of 12 knobs, blueprint order.
+    juce::Slider driveSlider, bodySlider, airSlider, deessSlider,
+                 inputSlider, outputSlider, mixSlider, reverbSlider,
+                 delaySlider, characterSlider, rideSlider, memorySlider;
+    juce::Label driveLabel, bodyLabel, airLabel, deessLabel,
+                inputLabel, outputLabel, mixLabel, reverbLabel,
+                delayLabel, characterLabel, rideLabel, memoryLabel;
+    // Little two-word down/up sublabel under EVERY knob, small gold.
+    juce::Label driveSubLabel, bodySubLabel, airSubLabel, deessSubLabel,
+                inputSubLabel, outputSubLabel, mixSubLabel, reverbSubLabel,
+                delaySubLabel, characterSubLabel, rideSubLabel, memorySubLabel;
+
+    // MIC + SPACE strip: model / reverb preset / delay preset combos.
+    juce::ComboBox modelBox, reverbPresetBox, delayPresetBox;
+    juce::Label modelStripLabel, reverbStripLabel, delayStripLabel;
+    // Model name label under the mic window.
+    juce::Label modelLabel;
+
+    juce::ToggleButton bypassButton { "BYPASS" };
+
+    // GUTTA preset picker in the popping gold box (bottom centre) and
+    // the A-B box (bottom centre-right). The guards keep the attachment
+    // restoring a saved choice on window reopen from re-applying it
+    // over knobs the user has tweaked since (house pattern).
+    juce::ComboBox presetBox;
+    juce::Label presetLabel;
+    int lastAppliedPreset = 0;
+
+    juce::ComboBox abBox;
+    juce::Label abLabel;
+    int lastAppliedAB = 0;
+
+    // Learn: crown toggle (bottom-RIGHT) + status label under it.
+    juce::ToggleButton learnButton { "LEARN" };
+    juce::Label learnLabel;
+    juce::String lastLearnText;
+
+    // LEARN FINISHED pop state, per instance (house pattern).
+    int lastLearnStatus = 0;
+    double learnPopUntilMs = 0.0;
+    bool learnPopActive = false;
+
+    MagicMicSpectrumPanel spectrumPanel;
+
+    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
+    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+
+    std::unique_ptr<SliderAttachment> driveAttachment, bodyAttachment,
+        airAttachment, deessAttachment, inputAttachment, outputAttachment,
+        mixAttachment, reverbAttachment, delayAttachment, characterAttachment,
+        rideAttachment, memoryAttachment;
+    std::unique_ptr<ButtonAttachment> bypassAttachment;
+    std::unique_ptr<ButtonAttachment> learnAttachment;
+    std::unique_ptr<ComboBoxAttachment> modelAttachment, reverbPresetAttachment,
+        delayPresetAttachment, presetAttachment, abAttachment;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MagicMicContent)
+};
+
+//==============================================================================
+/** Resizable editor shell (house chassis): hosts the design-size
+    content scaled with an AffineTransform. Default size fits a
+    1280 x 800 screen; resize limits are 50%-150% of design size, with
+    the aspect ratio locked to the design. */
+class MagicMicEditor final : public juce::AudioProcessorEditor
+{
+public:
+    explicit MagicMicEditor (MagicMicProcessor&);
+
+    void resized() override;
+
+private:
+    MagicMicContent content;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MagicMicEditor)
+};
