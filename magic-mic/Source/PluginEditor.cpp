@@ -37,6 +37,91 @@ namespace
     }
 }
 
+namespace
+{
+    // The gold crown drawn OVER the artwork's bottom-right crown while
+    // LEARN has NOT landed yet (idle or listening). The artwork's own
+    // crown is the black/red LEARNED crown, so the moment a pass lands
+    // this gold overlay disappears and the black/red crown shows
+    // through - the blueprint's gold -> black/red flip, visible in the
+    // rendered editor (acceptance test, 2026-12-01: "the crown NEVER
+    // flipped colours"). Classic 5-point silhouette, gold gradient,
+    // orb tips, jewelled band - drawn to sit naturally on the printed
+    // crown's footprint inside the LEARN button.
+    void drawGoldCrownOverlay (juce::Graphics& g, juce::Rectangle<float> area)
+    {
+        const float x = area.getX(), y = area.getY();
+        const float w = area.getWidth(), h = area.getHeight();
+        const float bandTop = y + h * 0.70f;
+        const float bandBot = y + h * 0.97f;
+        const float valley = y + h * 0.52f;
+
+        // Silhouette: band + five points (centre tallest).
+        juce::Path crown;
+        crown.startNewSubPath (x, bandBot);
+        crown.lineTo (x, bandTop);
+        const float tipY[5] = { 0.34f, 0.20f, 0.05f, 0.20f, 0.34f };
+        for (int i = 0; i < 5; ++i)
+        {
+            const float tipX = x + w * (0.08f + 0.21f * (float) i);
+            crown.lineTo (tipX, y + h * tipY[i]);
+            if (i < 4)
+                crown.lineTo (x + w * (0.185f + 0.21f * (float) i), valley);
+        }
+        crown.lineTo (x + w, bandTop);
+        crown.lineTo (x + w, bandBot);
+        crown.closeSubPath();
+
+        juce::ColourGradient gold (juce::Colour (0xffffe9a8), x, y,
+                                   juce::Colour (0xffa8741a), x, bandBot, false);
+        gold.addColour (0.55, juce::Colour (0xfff2c14e));
+        g.setGradientFill (gold);
+        g.fillPath (crown);
+        g.setColour (juce::Colour (0xff6e4d0c));
+        g.strokePath (crown, juce::PathStrokeType (1.6f));
+
+        // Orb tips.
+        for (int i = 0; i < 5; ++i)
+        {
+            const float tipX = x + w * (0.08f + 0.21f * (float) i);
+            const float tipTop = y + h * tipY[i];
+            const float r = w * 0.032f;
+            g.setColour (juce::Colour (0xfff7e08b));
+            g.fillEllipse (tipX - r, tipTop - r, r * 2.0f, r * 2.0f);
+            g.setColour (juce::Colour (0xff6e4d0c));
+            g.drawEllipse (tipX - r, tipTop - r, r * 2.0f, r * 2.0f, 1.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.9f));
+            g.fillEllipse (tipX - r * 0.35f, tipTop - r * 0.45f, r * 0.55f, r * 0.55f);
+        }
+
+        // Jewelled band: ruby / diamond alternating, gold settings.
+        const float bandMid = (bandTop + bandBot) * 0.5f;
+        for (int i = 0; i < 5; ++i)
+        {
+            const float jx = x + w * (0.13f + 0.185f * (float) i);
+            const float r = w * (i == 2 ? 0.045f : 0.034f);
+            g.setColour (i % 2 == 0 ? juce::Colour (0xffd21f2c)
+                                    : juce::Colour (0xfff4f8ff));
+            g.fillEllipse (jx - r, bandMid - r, r * 2.0f, r * 2.0f);
+            g.setColour (juce::Colour (0xff6e4d0c));
+            g.drawEllipse (jx - r, bandMid - r, r * 2.0f, r * 2.0f, 1.0f);
+        }
+
+        // Centre ruby on the tall point.
+        const float cx = x + w * 0.5f, cy = y + h * 0.38f, t = w * 0.045f;
+        juce::Path gem;
+        gem.startNewSubPath (cx, cy - t);
+        gem.lineTo (cx + t, cy);
+        gem.lineTo (cx, cy + t);
+        gem.lineTo (cx - t, cy);
+        gem.closeSubPath();
+        g.setColour (juce::Colour (0xffd21f2c));
+        g.fillPath (gem);
+        g.setColour (juce::Colour (0xff6e4d0c));
+        g.strokePath (gem, juce::PathStrokeType (1.0f));
+    }
+}
+
 //==============================================================================
 MagicMicLookAndFeel::MagicMicLookAndFeel()
 {
@@ -209,31 +294,35 @@ void MagicMicLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y,
 void MagicMicLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                             bool highlighted, bool)
 {
-    // The crown LEARN button is TRANSPARENT: the crown the user presses
-    // is the one in the approved face artwork underneath (2026-12-01
-    // design fix - the shipped face is Gutta's artwork, not a vector
-    // drawing). This draws only the state ring around it: a faint gold
-    // outline when idle (so it reads as a button), a pulsing red halo
-    // while LEARN is listening, a steady red ring once a pass landed.
+    // The crown LEARN button sits on the artwork's bottom-right crown.
+    // While LEARN has not landed, a GOLD crown is drawn over the
+    // artwork (idle: with a faint outline; listening: with a pulsing
+    // red halo). The moment a pass lands, the gold overlay is gone and
+    // the artwork's own BLACK/RED crown shows through, ringed in red -
+    // the gold -> black/red flip Gutta watches for.
     if (button.getComponentID() == "crownLearn")
     {
         auto bounds = button.getLocalBounds().toFloat().reduced (2.0f);
-        if (button.getToggleState() && ! learnFinished)
+        if (! learnFinished)
         {
-            const double t = juce::Time::getMillisecondCounterHiRes();
-            const float pulse = 0.45f + 0.30f * (float) std::sin (t * 0.006);
-            g.setColour (C::red.withAlpha (pulse));
-            g.drawRoundedRectangle (bounds, 14.0f, 3.0f);
-        }
-        else if (learnFinished)
-        {
-            g.setColour (C::red.withAlpha (0.85f));
-            g.drawRoundedRectangle (bounds, 14.0f, 2.5f);
+            drawGoldCrownOverlay (g, bounds.reduced (12.0f, 16.0f));
+            if (button.getToggleState())
+            {
+                const double t = juce::Time::getMillisecondCounterHiRes();
+                const float pulse = 0.45f + 0.30f * (float) std::sin (t * 0.006);
+                g.setColour (C::red.withAlpha (pulse));
+                g.drawRoundedRectangle (bounds, 14.0f, 3.0f);
+            }
+            else
+            {
+                g.setColour (juce::Colour (0xfff2c14e).withAlpha (highlighted ? 0.65f : 0.30f));
+                g.drawRoundedRectangle (bounds, 14.0f, 1.5f);
+            }
         }
         else
         {
-            g.setColour (juce::Colour (0xfff2c14e).withAlpha (highlighted ? 0.65f : 0.30f));
-            g.drawRoundedRectangle (bounds, 14.0f, 1.5f);
+            g.setColour (C::red.withAlpha (0.85f));
+            g.drawRoundedRectangle (bounds, 14.0f, 2.5f);
         }
         return;
     }
@@ -732,10 +821,17 @@ void MagicMicContent::timerCallback()
         learnLabel.setColour (juce::Label::textColourId, learnColour);
     }
 
-    // Crown standard: gold while idle / learning, red and black once a
-    // learn pass has been applied (status 2). Repaint while learning so
-    // the crown's halo pulses and the red progress line fills.
-    lookAndFeel.learnFinished = (learnStatus == 2);
+    // Crown standard: gold while idle / learning, black and red once a
+    // learn pass has been applied (status 2). The button MUST be
+    // repainted on the exact tick the state flips - otherwise the gold
+    // crown overlay can linger on screen after the pass has landed
+    // (a "crown never flipped" failure mode in its own right).
+    const bool finishedNow = (learnStatus == 2);
+    if (finishedNow != lookAndFeel.learnFinished)
+    {
+        lookAndFeel.learnFinished = finishedNow;
+        learnButton.repaint();
+    }
     if (learnStatus == 1)
     {
         learnButton.repaint();
@@ -756,7 +852,8 @@ void MagicMicContent::paint (juce::Graphics& g)
     // overlay on its matching printed element - the jeweled knobs sit
     // on the printed knobs, the live spectrum runs inside the printed
     // EQ window, the preset box covers the printed preset box, and the
-    // transparent crown LEARN button sits on the printed crown.
+    // crown LEARN button sits on the printed crown (gold overlay until
+    // a learn pass lands, then the artwork's black/red crown).
     const int pi = juce::jlimit (0, 4, lastAppliedPreset);
     if (faceImages[pi].isValid())
         g.drawImage (faceImages[pi], getLocalBounds().toFloat(),

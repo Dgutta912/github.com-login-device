@@ -69,7 +69,11 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    // Tail: the parallel FX bus rings on after the input stops (reverb
+    // plus a feedback delay line up to ~1.9 s). Reporting 0.0 made hosts
+    // truncate that tail on stop / offline render; 2.5 s covers it.
+    // (The dry path itself is still zero-latency - see prepareToPlay.)
+    double getTailLengthSeconds() const override { return 2.5; }
 
     //==========================================================================
     int getNumPrograms() override { return 1; }

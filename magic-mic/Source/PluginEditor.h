@@ -27,7 +27,9 @@ namespace MagicMicColours
 //==============================================================================
 /** Family look and feel (Element chassis): jeweled rotary knobs with
     the gold pill number ALWAYS visible above, pill toggles, and the
-    crown LEARN button routed through the shared crownlearn drawing. */
+    crown LEARN button - TRANSPARENT over the approved artwork's crown
+    (drawToggleButton paints only its state ring; the crown itself is
+    Gutta's artwork, never a vector drawing). */
 class MagicMicLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
