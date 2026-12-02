@@ -29,6 +29,9 @@ jobs:
           codesign --force --deep -s - "dist/Gutta Magic Mic.vst3" || true
           codesign --force --deep -s - "dist/Gutta Magic Mic.component" || true
 
+      # TEST BEFORE IT SHIPS (Gutta's standing rule, 2026-11-28):
+      # install the AU and run Apple's own auval. No `|| true`:
+      # a failed test = red build = nothing ships.
       - name: Test the AU actually opens (auval)
         run: |
           mkdir -p ~/Library/Audio/Plug-Ins/Components
