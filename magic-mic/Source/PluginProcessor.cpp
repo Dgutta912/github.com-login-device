@@ -15,9 +15,28 @@
 static void setFilterCoeffs (juce::dsp::IIR::Coefficients<float>& coeffs,
                              const std::array<float, 6>& values) noexcept
 {
+    // CRITICAL (found by the 2026-12-01 LUNA failure + headless harness):
+    // JUCE's Coefficients do NOT store the raw factory array. assignImpl()
+    // normalises by a0 and DROPS a0, so the stored raw array for a biquad
+    // is the FIVE values { b0, b1, b2, a1, a2 } (all divided by a0). The
+    // ArrayCoefficients factories return the SIX unnormalised values
+    // { b0, b1, b2, a0, a1, a2 }. The old version of this function copied
+    // all six straight in, which shifted a0 into the a1 slot and a1 into
+    // the a2 slot (and wrote a2 past the stored array): every stage it
+    // touched got garbage feedback coefficients, blew up to NaN within a
+    // block or two, and the whole plugin output pure NaN - which hosts
+    // render as SILENCE (the -48.0 / -48.0 meters in Gutta's LUNA photo).
+    // This version performs exactly assignImpl()'s normalisation, by
+    // hand, into the existing object - same numbers JUCE would store,
+    // still zero allocation.
+    const float a0 = values[3];
+    const float a0Inv = (a0 != 0.0f && std::isfinite (a0)) ? 1.0f / a0 : 0.0f;
     auto* raw = coeffs.getRawCoefficients();
-    for (int i = 0; i < 6; ++i)
-        raw[i] = values[i];
+    raw[0] = values[0] * a0Inv;
+    raw[1] = values[1] * a0Inv;
+    raw[2] = values[2] * a0Inv;
+    raw[3] = values[4] * a0Inv;
+    raw[4] = values[5] * a0Inv;
 }
 
 // Input soft clip (Element Run #48 pattern): tanh, threshold ~-1 dBFS.
@@ -1181,8 +1200,16 @@ void MagicMicProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
             if (rmsDb > -60.0f)
             {
-                const float attackCoef = 1.0f - std::exp (-1.0f / (0.300f * sr));
-                const float releaseCoef = 1.0f - std::exp (-1.0f / (0.800f * sr));
+                // Per-BLOCK follower coefficients (2026-12-01 harness
+                // find): these used to be per-SAMPLE constants applied
+                // once per block, which made the follower ~500x too
+                // slow - its time constant stretched to minutes, so
+                // GAIN RIDE measurably did almost nothing. The intended
+                // 300 ms attack / 800 ms release are over the block
+                // duration, as written here.
+                const float blockSeconds = (float) numSamples / sr;
+                const float attackCoef = 1.0f - std::exp (-blockSeconds / 0.300f);
+                const float releaseCoef = 1.0f - std::exp (-blockSeconds / 0.800f);
                 const float coef = rmsDb > rideLevelDb ? attackCoef : releaseCoef;
                 rideLevelDb += coef * (rmsDb - rideLevelDb);
             }
@@ -1321,6 +1348,17 @@ void MagicMicProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     //     ceiling holds sample-exact no matter what the trim did.
     {
         const float ceiling = juce::Decibels::decibelsToGain (ceilingDb);
+
+        // NaN firewall (2026-12-01 lesson): if any upstream state ever
+        // goes non-finite, reset the limiter instead of latching NaN
+        // forever, and never let a non-finite sample reach the host -
+        // hosts render NaN as silence, which is how a single bad stage
+        // used to kill the whole plugin.
+        if (! std::isfinite (limiterEnvelope) || ! std::isfinite (limiterGain))
+        {
+            limiterEnvelope = 0.0f;
+            limiterGain = 1.0f;
+        }
         const float envAttack = std::exp (-1.0f / (0.0001f * sr));   // ~0.1 ms
         const float envRelease = std::exp (-1.0f / (0.100f * sr));   // ~100 ms
         const float gainAttack = std::exp (-1.0f / (0.0002f * sr));  // ~0.2 ms
@@ -1345,6 +1383,9 @@ void MagicMicProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 limiterGain = targetGain + gainAttack * (limiterGain - targetGain);
             else
                 limiterGain = targetGain + gainRelease * (limiterGain - targetGain);
+
+            if (! std::isfinite (wL)) wL = 0.0f;
+            if (! std::isfinite (wR)) wR = 0.0f;
 
             wL = juce::jlimit (-ceiling, ceiling, wL * limiterGain);
             wR = juce::jlimit (-ceiling, ceiling, wR * limiterGain);

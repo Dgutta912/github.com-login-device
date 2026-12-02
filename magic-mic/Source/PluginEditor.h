@@ -43,6 +43,11 @@ public:
     // crown's centre jewel uses it while NOT learned (black-and-red
     // still wins once learned). Default gold = GUTTA Sweet Spot.
     juce::Colour presetAccent { 0xfff2c14e };
+    // The current preset index (0-4), kept in step with presetAccent by
+    // applyPresetVisuals: drawRotarySlider reads the mic scheme for it
+    // so the knob gems take the preset colour too (blueprint: mic +
+    // knobs + EQ change colour together). Default 0 = Sweet Spot.
+    int presetIndex = 0;
     // Preset box pops - bold gold text (applies to all combo boxes).
     juce::Font getComboBoxFont (juce::ComboBox&) override;
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
@@ -81,16 +86,18 @@ private:
 
 //==============================================================================
 /** Design-size content: the approved framed royal face at the fixed
-    design size (960 x 880). It never resizes itself; the editor below
-    hosts it under an AffineTransform scale (Element chassis pattern),
-    so the look at design size is the approved design and mouse
-    handling works through the transform. */
+    design size (1200 x 800 - the exact aspect of Gutta's approved
+    face artwork, which is painted as the background; the real controls
+    overlay it). It never resizes itself; the editor below hosts it
+    under an AffineTransform scale (Element chassis pattern), so the
+    look at design size is the approved design and mouse handling
+    works through the transform. */
 class MagicMicContent final : public juce::Component,
                               private juce::Timer
 {
 public:
-    static constexpr int designWidth = 960;
-    static constexpr int designHeight = 880;
+    static constexpr int designWidth = 1200;
+    static constexpr int designHeight = 800;
 
     explicit MagicMicContent (MagicMicProcessor&);
     ~MagicMicContent() override;
@@ -102,13 +109,20 @@ private:
     void timerCallback() override;
 
     // Applies the preset's visual scheme - spectrum accent, LEARN crown
-    // centre jewel - without touching any parameter. The mic in the
+    // centre jewel, knob gems - without touching any parameter. The mic in the
     // window is drawn in paint() straight from the preset parameter, so
     // it can never drift from the picker.
     void applyPresetVisuals (int presetIndex);
 
     MagicMicProcessor& processor;
     MagicMicLookAndFeel lookAndFeel;
+
+    // The five approved preset faces (base64 artwork in FaceData.h):
+    // faceImages[preset] is painted full-bleed behind the controls, so
+    // the shipped face IS Gutta's approved design - gold frame, crown
+    // on top, big mic, printed knob row / EQ / preset box / crown -
+    // with the real controls overlaid on the matching elements.
+    juce::Image faceImages[5];
 
     // ONE row of 12 knobs, blueprint order.
     juce::Slider driveSlider, bodySlider, airSlider, deessSlider,

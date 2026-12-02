@@ -52,6 +52,10 @@ target_sources(DGUTTA_MagicMic
         Source/PluginEditor.h
 )
 
+# The five approved preset faces are embedded in the editor as base64
+# text (Source/FaceData.h, decoded at startup) - no binary-data step,
+# so the GitHub push can never corrupt the artwork bytes.
+
 target_compile_definitions(DGUTTA_MagicMic
     PUBLIC
         JUCE_WEB_BROWSER=0

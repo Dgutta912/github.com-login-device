@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "FaceData.h"
 
 #include <cmath>
 
@@ -33,146 +34,6 @@ namespace
             { juce::Colour (0xfff4f8ff), juce::Colour (0xff9aa7b8), juce::Colour (0xff7ec8e3) },
         };
         return schemes[juce::jlimit (0, 4, presetIndex)];
-    }
-}
-
-//==============================================================================
-// The DGUTTA crown LEARN button - Gutta's locked crown standard, the
-// same drawing in every plugin of the family (shared chassis code from
-// Gutta Element). An ornate three-point crown with ball finials, three
-// jewels and LEARN on its band, drawn as vector paths so it stays sharp
-// at any size. GOLD while idle or learning (with a pulsing red halo
-// while it listens); the moment a learn pass has been applied it turns
-// RED AND BLACK. The LookAndFeel routes any toggle button with
-// component ID "crownLearn" here.
-namespace crownlearn
-{
-    inline void drawCrownButton (juce::Graphics& g, juce::ToggleButton& button,
-                                 bool learnFinished, bool highlighted,
-                                 juce::Colour panelLight, juce::Colour panelEdge,
-                                 juce::Colour brandRed, juce::Colour darkRed,
-                                 juce::Colour textMain, juce::Colour textDim,
-                                 juce::Colour presetAccent = juce::Colour (0xfff2c14e),
-                                 const juce::String& bandText = "LEARN")
-    {
-        auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
-        const bool learning = button.getToggleState() && ! learnFinished;
-
-        // NO PILL - the crown IS the button (family standard). Kept:
-        // the crown drawing itself, the pulsing halo while learning,
-        // and the LEARN band on the crown.
-        juce::ignoreUnused (panelLight, panelEdge, highlighted);
-
-        // Crown geometry: the drawing lives in a 100 x 66 unit space
-        // and fills the button in BOTH directions, centred, so the
-        // crown is as big as the button allows.
-        const float availH = bounds.getHeight() - 8.0f;
-        const float availW = bounds.getWidth() - 14.0f;
-        const float s = juce::jmax (0.05f, juce::jmin (availH / 66.0f, availW / 100.0f));
-        const float crownW = 100.0f * s, crownH = 66.0f * s;
-        const float x0 = bounds.getCentreX() - crownW * 0.5f;
-        const float y0 = bounds.getCentreY() - crownH * 0.5f;
-        const auto tr = juce::AffineTransform::scale (s, s)
-                            .followedBy (juce::AffineTransform::translation (x0, y0));
-
-        // Silhouette: three points, ball finials on the tips.
-        juce::Path body;
-        body.startNewSubPath (4.0f, 46.0f);
-        body.lineTo (10.0f, 14.0f);
-        body.lineTo (30.0f, 30.0f);
-        body.lineTo (50.0f, 8.0f);
-        body.lineTo (70.0f, 30.0f);
-        body.lineTo (90.0f, 14.0f);
-        body.lineTo (96.0f, 46.0f);
-        body.closeSubPath();
-        body.addEllipse (5.8f, 6.6f, 8.4f, 8.4f);
-        body.addEllipse (45.2f, 0.2f, 9.6f, 9.6f);
-        body.addEllipse (85.8f, 6.6f, 8.4f, 8.4f);
-
-        // Pulsing red halo while it is listening / learning.
-        if (learning)
-        {
-            const double t = juce::Time::getMillisecondCounterHiRes();
-            const float pulse = 0.30f + 0.20f * (float) std::sin (t * 0.006);
-            auto glow = body;
-            glow.applyTransform (juce::AffineTransform::translation (-50.0f, -33.0f)
-                                     .followedBy (juce::AffineTransform::scale (1.07f, 1.07f))
-                                     .followedBy (juce::AffineTransform::translation (50.0f, 33.0f))
-                                     .followedBy (tr));
-            g.setColour (brandRed.withAlpha (pulse));
-            g.fillPath (glow);
-        }
-
-        // BLUEPRINT: crown ALWAYS visible on READY - gold before LEARN,
-        // black-and-red after. The SAME crown path is drawn in both
-        // states; only the colours change once a pass has landed.
-        juce::ColourGradient grad (learnFinished ? juce::Colour (0xff2b2b31)
-                                                 : juce::Colour (0xffffe9a8),
-                                   x0, y0,
-                                   learnFinished ? juce::Colour (0xff070708)
-                                                 : juce::Colour (0xffc8891a),
-                                   x0, y0 + crownH, false);
-        if (! learnFinished)
-            grad.addColour (0.55, juce::Colour (0xfff2c14e));
-        g.setGradientFill (grad);
-        auto bodyDraw = body;
-        bodyDraw.applyTransform (tr);
-        g.fillPath (bodyDraw);
-        g.setColour (learnFinished ? brandRed : juce::Colour (0xff8a5f0e));
-        g.strokePath (bodyDraw, juce::PathStrokeType (2.0f));
-
-        // Jewels: centre jewel uses the preset accent while NOT learned
-        // (black-and-red still wins once learned).
-        auto drawJewel = [&] (float ux, float uy, float uw, float uh, juce::Colour c)
-        {
-            juce::Path j;
-            j.addEllipse (ux, uy, uw, uh);
-            j.applyTransform (tr);
-            g.setColour (c);
-            g.fillPath (j);
-            g.setColour (juce::Colours::white.withAlpha (0.75f));
-            g.fillEllipse (x0 + (ux + uw * 0.30f) * s, y0 + (uy + uh * 0.24f) * s,
-                           uw * s * 0.22f, uh * s * 0.22f);
-        };
-        drawJewel (43.5f, 29.0f, 13.0f, 15.0f,
-                   learnFinished ? juce::Colour (0xffd21f2c) : presetAccent);
-        drawJewel (22.8f, 35.0f, 8.4f, 9.6f,
-                   learnFinished ? darkRed : juce::Colour (0xff2f6fd0));
-        drawJewel (68.8f, 35.0f, 8.4f, 9.6f,
-                   learnFinished ? darkRed : juce::Colour (0xff2fae5f));
-
-        // The band, with LEARN written on it.
-        juce::Path band;
-        band.addRoundedRectangle (2.0f, 46.0f, 96.0f, 20.0f, 3.0f);
-        auto bandDraw = band;
-        bandDraw.applyTransform (tr);
-        if (learnFinished)
-            g.setGradientFill (juce::ColourGradient (brandRed, x0, y0 + 46.0f * s,
-                                                     darkRed, x0, y0 + 66.0f * s, false));
-        else
-            g.setGradientFill (juce::ColourGradient (juce::Colour (0xffc8891a), x0, y0 + 46.0f * s,
-                                                     juce::Colour (0xff9c6a10), x0, y0 + 66.0f * s, false));
-        g.fillPath (bandDraw);
-        g.setColour (learnFinished ? darkRed : juce::Colour (0xff8a5f0e));
-        g.strokePath (bandDraw, juce::PathStrokeType (1.6f));
-
-        const auto bandRect = juce::Rectangle<float> (x0 + 2.0f * s, y0 + 46.0f * s,
-                                                      96.0f * s, 20.0f * s);
-        g.setColour (learnFinished ? juce::Colour (0xff0a0a0c) : juce::Colour (0xff2a1a02));
-        g.setFont (juce::Font (juce::FontOptions (bandRect.getHeight() * 0.58f, juce::Font::bold)));
-        g.drawText (bandText, bandRect, juce::Justification::centred);
-
-        // On a wide button, the button's own text rides beside the crown.
-        const float textX = x0 + crownW + 10.0f;
-        if (crownW < bounds.getWidth() * 0.60f && bounds.getRight() - textX > 56.0f)
-        {
-            g.setColour (learnFinished ? brandRed : (learning ? textMain : textDim));
-            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-            g.drawText (button.getButtonText(),
-                        juce::Rectangle<float> (textX, bounds.getY(),
-                                                bounds.getRight() - textX - 4.0f, bounds.getHeight()),
-                        juce::Justification::centredLeft);
-        }
     }
 }
 
@@ -243,25 +104,34 @@ void MagicMicLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
     g.strokePath (track, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved,
                                                juce::PathStrokeType::rounded));
 
-    // Value arc (red)
+    // Value arc (preset accent - the knob recolours with the preset)
     if (sliderPos > 0.001f)
     {
         juce::Path valueArc;
         valueArc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
                                 startAngle, angle, true);
-        g.setColour (C::red);
+        g.setColour (presetAccent);
         g.strokePath (valueArc, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved,
                                                       juce::PathStrokeType::rounded));
     }
 
-    // The knob is a jewel - a faceted diamond with a ruby base, set in
-    // a gold rim (family Crown look).
+    // The knob is a jewel set in a gold rim (family Crown look), and
+    // its gem takes the CURRENT PRESET's scheme - the same light /
+    // dark / jewel colours as the mic in the window (blueprint: mic +
+    // knobs + EQ change colour together when a preset is pressed).
+    // The gold rim, gold pointer and gold number pill never change.
     juce::Rectangle<float> knobBounds (centre.x - knobRadius, centre.y - knobRadius,
                                        knobRadius * 2.0f, knobRadius * 2.0f);
-    juce::ColourGradient gem (juce::Colour (0xfff4f8ff), centre.x, knobBounds.getY(),
-                              juce::Colour (0xffd21f2c), centre.x, knobBounds.getBottom(), false);
-    gem.addColour (0.45, juce::Colour (0xffcfe0ff));
-    gem.addColour (0.72, juce::Colour (0xff9db8e8));
+    const auto knobScheme = micSchemeForPreset (presetIndex);
+    juce::ColourGradient gem (knobScheme.light, centre.x, knobBounds.getY(),
+                              knobScheme.dark, centre.x, knobBounds.getBottom(), false);
+    gem.addColour (0.45, knobScheme.light.interpolatedWith (knobScheme.dark, 0.35f));
+    // Only a whisper of the jewel colour at the very bottom rim: the
+    // old 0.72 stop washed the whole lower face in the jewel colour,
+    // which made the GOLD Sweet Spot knobs render red (the jewel is
+    // ruby) - the face must stay light -> dark (the preset's metal),
+    // with the jewel living in the tiny centre cap below.
+    gem.addColour (0.9, knobScheme.jewel.interpolatedWith (knobScheme.dark, 0.6f));
     g.setGradientFill (gem);
     g.fillEllipse (knobBounds);
     g.setColour (juce::Colour (0xfff2c14e));
@@ -304,8 +174,8 @@ void MagicMicLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
     g.setColour (juce::Colour (0xfff2c14e));
     g.fillPath (pointer);
 
-    // Centre cap: a ruby set in gold
-    g.setColour (juce::Colour (0xffd21f2c));
+    // Centre cap: a jewel in the preset's colour, set in gold
+    g.setColour (knobScheme.jewel);
     g.fillEllipse (centre.x - 3.0f, centre.y - 3.0f, 6.0f, 6.0f);
     g.setColour (juce::Colour (0xfff2c14e));
     g.drawEllipse (centre.x - 3.0f, centre.y - 3.0f, 6.0f, 6.0f, 1.0f);
@@ -339,13 +209,32 @@ void MagicMicLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y,
 void MagicMicLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                                             bool highlighted, bool)
 {
-    // The crown LEARN button draws itself here. No pill behind it -
-    // the crown IS the button (family standard).
+    // The crown LEARN button is TRANSPARENT: the crown the user presses
+    // is the one in the approved face artwork underneath (2026-12-01
+    // design fix - the shipped face is Gutta's artwork, not a vector
+    // drawing). This draws only the state ring around it: a faint gold
+    // outline when idle (so it reads as a button), a pulsing red halo
+    // while LEARN is listening, a steady red ring once a pass landed.
     if (button.getComponentID() == "crownLearn")
     {
-        crownlearn::drawCrownButton (g, button, learnFinished, highlighted,
-                                     C::panelLight, C::panelEdge, C::red, C::darkRed,
-                                     C::textMain, C::textDim, presetAccent, "LEARN");
+        auto bounds = button.getLocalBounds().toFloat().reduced (2.0f);
+        if (button.getToggleState() && ! learnFinished)
+        {
+            const double t = juce::Time::getMillisecondCounterHiRes();
+            const float pulse = 0.45f + 0.30f * (float) std::sin (t * 0.006);
+            g.setColour (C::red.withAlpha (pulse));
+            g.drawRoundedRectangle (bounds, 14.0f, 3.0f);
+        }
+        else if (learnFinished)
+        {
+            g.setColour (C::red.withAlpha (0.85f));
+            g.drawRoundedRectangle (bounds, 14.0f, 2.5f);
+        }
+        else
+        {
+            g.setColour (juce::Colour (0xfff2c14e).withAlpha (highlighted ? 0.65f : 0.30f));
+            g.drawRoundedRectangle (bounds, 14.0f, 1.5f);
+        }
         return;
     }
 
@@ -382,104 +271,6 @@ void MagicMicLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButto
                 juce::Justification::centredLeft);
 }
 
-//==============================================================================
-// The king-staff microphone, drawn lying sideways in the centre window
-// (the approved Magic Mic cover): a jeweled vintage mic body running
-// horizontally - crown base on the left, grille head on the right -
-// coloured by the preset scheme. Gold hardware ties it to the frame
-// for every preset.
-static void drawKingStaffMic (juce::Graphics& g, juce::Rectangle<float> area,
-                              int presetIndex)
-{
-    const auto scheme = micSchemeForPreset (presetIndex);
-    const float cx = area.getCentreX();
-    const float cy = area.getCentreY();
-    const float micW = area.getWidth() * 0.86f;
-    const float micH = area.getHeight() * 0.46f;
-    const float x0 = cx - micW * 0.5f;
-    const float y0 = cy - micH * 0.5f;
-
-    // Soft shadow under the mic.
-    g.setColour (juce::Colours::black.withAlpha (0.45f));
-    g.fillEllipse (x0 + micW * 0.06f, y0 + micH * 0.92f, micW * 0.88f, micH * 0.22f);
-
-    // Crown base at the left end: a small three-point crown standing
-    // as the mic's tail mount, in the scheme's metal.
-    {
-        juce::Path crown;
-        crown.startNewSubPath (4.0f, 46.0f);
-        crown.lineTo (10.0f, 14.0f);
-        crown.lineTo (30.0f, 30.0f);
-        crown.lineTo (50.0f, 8.0f);
-        crown.lineTo (70.0f, 30.0f);
-        crown.lineTo (90.0f, 14.0f);
-        crown.lineTo (96.0f, 46.0f);
-        crown.closeSubPath();
-        crown.addRoundedRectangle (2.0f, 46.0f, 96.0f, 20.0f, 3.0f);
-        const float cs = (micH * 1.05f) / 66.0f;
-        crown.applyTransform (juce::AffineTransform::scale (cs, cs)
-            .followedBy (juce::AffineTransform::translation (x0 - 52.0f * cs,
-                                                             cy - 33.0f * cs)));
-        juce::ColourGradient cg (scheme.light, x0, cy - micH * 0.5f,
-                                 scheme.dark, x0, cy + micH * 0.5f, false);
-        g.setGradientFill (cg);
-        g.fillPath (crown);
-        g.setColour (juce::Colour (0xfff2c14e));
-        g.strokePath (crown, juce::PathStrokeType (1.4f));
-    }
-
-    // Mic body: long rounded capsule, scheme gradient along its height.
-    auto bodyRect = juce::Rectangle<float> (x0, y0, micW, micH);
-    juce::ColourGradient bg (scheme.light, x0, y0, scheme.dark, x0, y0 + micH, false);
-    bg.addColour (0.5, scheme.light.interpolatedWith (scheme.dark, 0.35f));
-    g.setGradientFill (bg);
-    g.fillRoundedRectangle (bodyRect, micH * 0.5f);
-    g.setColour (juce::Colour (0xfff2c14e));
-    g.drawRoundedRectangle (bodyRect.reduced (0.5f), micH * 0.5f, 1.6f);
-
-    // Gold rings along the staff.
-    g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.9f));
-    for (float t : { 0.16f, 0.30f, 0.62f })
-        g.fillRect (x0 + micW * t, y0 + 2.0f, 3.0f, micH - 4.0f);
-
-    // Grille head (right ~34%): vertical mesh lines + a gold band.
-    {
-        auto grille = juce::Rectangle<float> (x0 + micW * 0.66f, y0 + micH * 0.08f,
-                                              micW * 0.30f, micH * 0.84f);
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
-        g.fillRoundedRectangle (grille, micH * 0.4f);
-        g.setColour (scheme.light.withAlpha (0.85f));
-        for (int i = 0; i < 9; ++i)
-        {
-            const float gx = grille.getX() + grille.getWidth() * (0.08f + 0.105f * (float) i);
-            g.drawLine (gx, grille.getY() + 4.0f, gx, grille.getBottom() - 4.0f, 1.2f);
-        }
-        g.setColour (juce::Colour (0xfff2c14e));
-        g.drawRoundedRectangle (grille.reduced (0.5f), micH * 0.4f, 1.4f);
-        g.fillRect (grille.getX() - 4.0f, y0 + 2.0f, 3.0f, micH - 4.0f);
-    }
-
-    // Jewels studding the body: scheme jewel colour with white sparkle.
-    for (int i = 0; i < 5; ++i)
-    {
-        const float jx = x0 + micW * (0.36f + 0.055f * (float) i);
-        const float jy = cy + ((i % 2 == 0) ? -micH * 0.22f : micH * 0.16f);
-        const float jr = micH * 0.085f;
-        g.setColour (scheme.jewel);
-        g.fillEllipse (jx - jr, jy - jr, jr * 2.0f, jr * 2.0f);
-        g.setColour (juce::Colour (0xfff2c14e));
-        g.drawEllipse (jx - jr, jy - jr, jr * 2.0f, jr * 2.0f, 1.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.85f));
-        g.fillEllipse (jx - jr * 0.35f, jy - jr * 0.45f, jr * 0.4f, jr * 0.4f);
-    }
-
-    // Highlight sheen along the top of the capsule.
-    g.setColour (juce::Colours::white.withAlpha (0.20f));
-    g.fillRoundedRectangle (x0 + micW * 0.05f, y0 + micH * 0.10f,
-                            micW * 0.55f, micH * 0.14f, micH * 0.07f);
-}
-
-//==============================================================================
 void MagicMicSpectrumPanel::setPresetScheme (int presetIndex)
 {
     presetAccent = presetAccentColour (presetIndex);
@@ -490,34 +281,40 @@ void MagicMicSpectrumPanel::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds().toFloat();
 
-    g.setColour (C::panel);
+    // Translucent smoke over the artwork's EQ window: the approved
+    // face shows through, the live bars stay readable on top of it.
+    g.setColour (juce::Colour (0xc0101013));
     g.fillRoundedRectangle (bounds, 10.0f);
-    g.setColour (C::panelEdge);
+    g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.35f));
     g.drawRoundedRectangle (bounds.reduced (0.5f), 10.0f, 1.0f);
 
     auto& state = processor.getValueTreeState();
     const bool bypassed = state.getRawParameterValue ("bypass")->load (std::memory_order_relaxed) > 0.5f;
 
-    g.setColour (C::red);
-    g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
-    g.drawText ("LIVE EQ - MAGIC MIC SPECTRUM", 14.0f, 7.0f, 320.0f, 18.0f,
-                juce::Justification::centredLeft);
-
-    // In / out peak readouts, top right.
-    const float inDb = juce::Decibels::gainToDecibels (
-        juce::jmax (processor.getInputLevel (0), processor.getInputLevel (1)), -48.0f);
-    const float outDb = juce::Decibels::gainToDecibels (
-        juce::jmax (processor.getOutputLevel (0), processor.getOutputLevel (1)), -48.0f);
-    g.setColour (C::textDim);
-    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-    g.drawText ("IN " + juce::String (juce::jlimit (-48.0f, 0.0f, inDb), 1)
-                + "   OUT " + juce::String (juce::jlimit (-48.0f, 0.0f, outDb), 1) + " dB",
-                juce::Rectangle<float> (bounds.getWidth() - 214.0f, 4.0f, 200.0f, 20.0f),
-                juce::Justification::centredRight);
+    // (No title text: the artwork already prints "EQ - LIVE SPECTRUM"
+    // above this window. The IN / OUT readouts below are live data the
+    // artwork cannot show, so those stay.)
 
     // Plot geometry.
     const juce::Rectangle<float> plot (16.0f, 32.0f,
                                        bounds.getWidth() - 32.0f, bounds.getHeight() - 58.0f);
+
+    // In / out peak readouts: live data the artwork cannot print, so
+    // they stay - tucked into the plot's top-right corner on a smoke
+    // backing, clear of the artwork's printed "EQ - LIVE SPECTRUM".
+    const float inDb = juce::Decibels::gainToDecibels (
+        juce::jmax (processor.getInputLevel (0), processor.getInputLevel (1)), -48.0f);
+    const float outDb = juce::Decibels::gainToDecibels (
+        juce::jmax (processor.getOutputLevel (0), processor.getOutputLevel (1)), -48.0f);
+    const juce::Rectangle<float> readoutBox (plot.getRight() - 168.0f, plot.getY() + 2.0f,
+                                             164.0f, 17.0f);
+    g.setColour (juce::Colour (0xb3000000));
+    g.fillRoundedRectangle (readoutBox, 4.0f);
+    g.setColour (C::textDim);
+    g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+    g.drawText ("IN " + juce::String (juce::jlimit (-48.0f, 0.0f, inDb), 1)
+                + "   OUT " + juce::String (juce::jlimit (-48.0f, 0.0f, outDb), 1) + " dB",
+                readoutBox, juce::Justification::centredRight);
 
     g.setColour (C::gridLine);
     for (int i = 1; i < 4; ++i)
@@ -603,11 +400,30 @@ MagicMicContent::MagicMicContent (MagicMicProcessor& p)
 {
     setLookAndFeel (&lookAndFeel);
 
+    // Load the five approved preset faces (base64-embedded in
+    // FaceData.h). paint() draws the current preset's face full-bleed;
+    // every control below overlays its matching element in the artwork.
+    {
+        const char* encoded[5] = { FaceData::face0Base64, FaceData::face1Base64,
+                                   FaceData::face2Base64, FaceData::face3Base64,
+                                   FaceData::face4Base64 };
+        for (int i = 0; i < 5; ++i)
+        {
+            juce::MemoryOutputStream decoded;
+            if (juce::Base64::convertFromBase64 (decoded, encoded[i]))
+            {
+                decoded.flush();
+                faceImages[i] = juce::ImageFileFormat::loadFrom (decoded.getData(),
+                                                                 decoded.getDataSize());
+            }
+        }
+    }
+
     auto setupKnob = [this] (juce::Slider& slider, juce::Label& label,
                              const juce::String& name)
     {
         slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 18);
+        slider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
         slider.setColour (juce::Slider::textBoxTextColourId, C::textMain);
         slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         addAndMakeVisible (slider);
@@ -786,6 +602,28 @@ MagicMicContent::MagicMicContent (MagicMicProcessor& p)
         }
     };
 
+    // The artwork already prints "PRESET:", "A-B" and the model name
+    // captions in place, so the matching editor labels stay hidden -
+    // the real ComboBoxes sit on top of the artwork's boxes instead.
+    // Same for the 12 knob name / down-up labels: the artwork prints
+    // every one of them under its knobs, and printing ours on top
+    // produced a garbled double-print in the first face render.
+    presetLabel.setVisible (false);
+    abLabel.setVisible (false);
+    modelLabel.setVisible (false);
+    for (auto* l : { &driveLabel, &bodyLabel, &airLabel, &deessLabel,
+                     &inputLabel, &outputLabel, &mixLabel, &reverbLabel,
+                     &delayLabel, &characterLabel, &rideLabel, &memoryLabel,
+                     &driveSubLabel, &bodySubLabel, &airSubLabel, &deessSubLabel,
+                     &inputSubLabel, &outputSubLabel, &mixSubLabel, &reverbSubLabel,
+                     &delaySubLabel, &characterSubLabel, &rideSubLabel, &memorySubLabel })
+        l->setVisible (false);
+
+    // The model-strip captions sit over the artwork's curtain/frame,
+    // so they get a smoke backing for contrast.
+    for (auto* l : { &modelStripLabel, &reverbStripLabel, &delayStripLabel })
+        l->setColour (juce::Label::backgroundColourId, juce::Colour (0xb3000000));
+
     setSize (designWidth, designHeight);
     startTimerHz (30);
 }
@@ -799,6 +637,7 @@ void MagicMicContent::applyPresetVisuals (int presetIndex)
 {
     const int idx = juce::jlimit (0, 4, presetIndex);
     lookAndFeel.presetAccent = presetAccentColour (idx);
+    lookAndFeel.presetIndex = idx;
     spectrumPanel.setPresetScheme (idx);
     // The mic in the window is drawn in paint() from the preset
     // parameter itself; the gold frame is never recoloured.
@@ -909,196 +748,65 @@ void MagicMicContent::timerCallback()
 //==============================================================================
 void MagicMicContent::paint (juce::Graphics& g)
 {
-    const bool learnDone = processor.getLearnStatus() == 2;
-    const int presetIndex = juce::jlimit (0, 4,
-        (int) std::round (processor.getValueTreeState()
-                              .getRawParameterValue ("preset")->load (std::memory_order_relaxed)));
-
-    // Once LEARN has landed, the whole window turns BLACK AND RED and
-    // stays that way on reload (learn status is persisted).
-    if (learnDone)
-        g.fillAll (juce::Colour (0xff050506));
+    // THE FACE IS THE APPROVED ARTWORK (2026-12-01 design fix). Build
+    // #82 shipped a flat red/black vector drawing that looked nothing
+    // like the designs Gutta approved, so the vector scene (curtains,
+    // drawn crown, drawn mic) is gone: the current preset's approved
+    // face image is painted full-bleed and every real control is an
+    // overlay on its matching printed element - the jeweled knobs sit
+    // on the printed knobs, the live spectrum runs inside the printed
+    // EQ window, the preset box covers the printed preset box, and the
+    // transparent crown LEARN button sits on the printed crown.
+    const int pi = juce::jlimit (0, 4, lastAppliedPreset);
+    if (faceImages[pi].isValid())
+        g.drawImage (faceImages[pi], getLocalBounds().toFloat(),
+                     juce::RectanglePlacement::stretchToFit, false);
     else
-    {
         g.fillAll (C::background);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a0508), 0.0f, 0.0f,
-                                                 juce::Colour (0x00000000), 0.0f, 320.0f, false));
-        g.fillRect (0, 0, getWidth(), 320);
+
+    // The artwork bakes the words "READY - LEARNED! FINISHED" under
+    // its crown, which would be a lie before LEARN has run. Cover that
+    // spot with a smoke plate; the LIVE learn status label (a child
+    // component, painted after this) tells the truth on top of it.
+    g.setColour (juce::Colour (0xff0b0b0e));
+    g.fillRoundedRectangle (874.0f, 680.0f, 200.0f, 50.0f, 6.0f);
+
+    const auto ls = processor.getLearnStatus();
+
+    // The framed "pop" once a pass lands (checklist item 13).
+    if (learnPopActive)
+    {
+        const auto b = learnButton.getBounds().toFloat().expanded (7.0f);
+        g.setColour (C::red.withAlpha (0.85f));
+        g.drawRoundedRectangle (b, 14.0f, 3.0f);
+        g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.55f));
+        g.drawRoundedRectangle (b.expanded (3.0f), 16.0f, 1.5f);
     }
 
-    // Glamorous studio background (blueprint): warm golden light from
-    // the top, red velvet curtain drapes down both sides, sparkling
-    // bokeh, and a RECTANGULAR ornate gold frame around the crown and
-    // title. (The red sideways-oval design is REJECTED.)
-    {
-        const float bw = (float) (getWidth());
-        const float bh = (float) (getHeight());
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0x55ffd98a), bw * 0.5f, 0.0f,
-                                                 juce::Colour (0x00000000), bw * 0.5f, 280.0f, false));
-        g.fillRect (0, 0, (int) bw, 280);
-        for (int side = 0; side < 2; ++side)
-        {
-            const float cx = side == 0 ? 0.0f : bw - 44.0f;
-            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff8a1218), cx, 0.0f,
-                                                     juce::Colour (0xff2a0508), cx + 44.0f, 0.0f, false));
-            g.fillRect ((int) cx, 0, 44, (int) bh);
-            g.setColour (juce::Colour (0x40ff7a6a));
-            for (int fold = 0; fold < 4; ++fold)
-                g.fillRect ((int) cx + 5 + fold * 11, 0, 3, (int) bh);
-        }
-        static const float bokeh[][3] = { {0.14f, 0.09f, 9.0f}, {0.24f, 0.05f, 6.0f},
-                                          {0.86f, 0.08f, 10.0f}, {0.93f, 0.15f, 6.0f},
-                                          {0.66f, 0.04f, 7.0f}, {0.35f, 0.13f, 5.0f},
-                                          {0.76f, 0.19f, 5.0f}, {0.06f, 0.22f, 6.0f} };
-        for (auto& b : bokeh)
-        {
-            g.setColour (juce::Colour (0x66ffd98a));
-            g.fillEllipse (b[0] * bw - b[2] * 0.5f, b[1] * bh - b[2] * 0.5f, b[2], b[2]);
-            g.setColour (juce::Colour (0x55ff3b30));
-            g.fillEllipse (b[0] * bw - b[2] * 0.25f, b[1] * bh - b[2] * 0.25f, b[2] * 0.5f, b[2] * 0.5f);
-        }
-        // Rectangular ornate gold frame around the crown and title.
-        g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.85f));
-        g.drawRoundedRectangle (juce::Rectangle<float> (52.0f, 6.0f, bw - 104.0f, 118.0f),
-                                12.0f, 3.0f);
-        g.setColour (juce::Colour (0xffc8891a).withAlpha (0.85f));
-        g.drawRoundedRectangle (juce::Rectangle<float> (58.0f, 12.0f, bw - 116.0f, 106.0f),
-                                10.0f, 1.5f);
-    }
-    g.setColour (C::red.withAlpha (learnDone ? 1.0f : 0.30f));
-    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 12.0f,
-                            learnDone ? 3.0f : 2.0f);
-
-    // Red top strip
-    g.setColour (C::red);
-    g.fillRect (0, 0, getWidth(), 4);
-
-    // Gold crown on TOP centre (same three-point silhouette as the
-    // LEARN crown). Gold before LEARN - tinted with the preset accent,
-    // which is gold for Sweet Spot - red once learned. ALWAYS visible.
-    {
-        juce::Path crown;
-        crown.startNewSubPath (4.0f, 46.0f);
-        crown.lineTo (10.0f, 14.0f);
-        crown.lineTo (30.0f, 30.0f);
-        crown.lineTo (50.0f, 8.0f);
-        crown.lineTo (70.0f, 30.0f);
-        crown.lineTo (90.0f, 14.0f);
-        crown.lineTo (96.0f, 46.0f);
-        crown.closeSubPath();
-        crown.addEllipse (5.8f, 6.6f, 8.4f, 8.4f);
-        crown.addEllipse (45.2f, 0.2f, 9.6f, 9.6f);
-        crown.addEllipse (85.8f, 6.6f, 8.4f, 8.4f);
-        crown.addRoundedRectangle (2.0f, 46.0f, 96.0f, 20.0f, 3.0f);
-        crown.applyTransform (juce::AffineTransform::scale (0.62f, 0.62f)
-                                  .followedBy (juce::AffineTransform::translation (449.0f, 4.0f)));
-        g.setColour (learnDone ? C::red : presetAccentColour (presetIndex));
-        g.fillPath (crown);
-    }
-
-    // Title + subtitle, centred.
-    g.setColour (learnDone ? C::red : juce::Colour (0xfff2c14e));
-    g.setFont (juce::Font (juce::FontOptions (34.0f, juce::Font::bold)));
-    g.drawText ("GUTTA MAGIC MIC", 0, 48, getWidth(), 34, juce::Justification::centred);
-
-    g.setColour (C::red);
-    g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-    g.drawText ("DGUTTA912  -  MIC CHARACTER, IN THE CHARACTER OF THE GREATS  -  ANY MIC, YOUR VOICE",
-                0, 84, getWidth(), 18, juce::Justification::centred);
-
-    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-    g.drawText ("CEILING -1.0 dBFS", 0, 102, getWidth(), 14, juce::Justification::centred);
-
-    auto drawPanel = [&] (juce::Rectangle<int> r)
-    {
-        g.setColour (C::panel);
-        g.fillRoundedRectangle (r.toFloat(), 10.0f);
-        g.setColour (learnDone ? C::red : C::panelEdge);
-        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 10.0f, learnDone ? 2.0f : 1.0f);
-    };
-
-    // Centre window: the king-staff mic lying sideways, coloured by
-    // the preset scheme. The window glass is a deep red-black gradient.
-    {
-        auto win = juce::Rectangle<float> (140.0f, 132.0f, 680.0f, 190.0f);
-        juce::ColourGradient glass (juce::Colour (0xff2a0d10), win.getX(), win.getY(),
-                                    juce::Colour (0xff0a0508), win.getX(), win.getBottom(), false);
-        g.setGradientFill (glass);
-        g.fillRoundedRectangle (win, 12.0f);
-        g.setColour (juce::Colour (0xfff2c14e));
-        g.drawRoundedRectangle (win.reduced (0.5f), 12.0f, 2.0f);
-        g.setColour (juce::Colour (0xffc8891a).withAlpha (0.8f));
-        g.drawRoundedRectangle (win.reduced (5.0f), 9.0f, 1.0f);
-
-        drawKingStaffMic (g, win.reduced (16.0f, 22.0f), presetIndex);
-    }
-
-    // MIC + SPACE strip and the knob-row panel.
-    drawPanel ({ 16, 356, 928, 64 });
-    drawPanel ({ 16, 436, 928, 196 });
-
-    // Bottom panel behind preset / A-B / crown (the spectrum panel
-    // draws its own background, bottom-left).
-    drawPanel ({ 448, 648, 496, 216 });
-
-    // The PRESET box POPS: a gold glow halo plus a 2 px gold outline
-    // behind the preset box, drawn here so it sits behind the ComboBox.
-    {
-        auto halo = presetBox.getBounds().toFloat().expanded (3.0f);
-        if (! halo.isEmpty())
-        {
-            g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.35f));
-            g.fillRoundedRectangle (halo, 8.0f);
-            g.setColour (juce::Colour (0xfff2c14e));
-            g.drawRoundedRectangle (halo, 8.0f, 2.0f);
-        }
-    }
-
-    // LEARN progress: a thin RED line under the LEARN crown that fills
-    // left to right while it listens (elapsed / 3 s), and a red frame
-    // around the crown for 3 s after it lands (the FINISHED pop).
-    {
-        const int ls = processor.getLearnStatus();
-        if (ls == 1 || ls == 2)
-        {
-            const float prog = ls == 2 ? 1.0f
-                : juce::jlimit (0.0f, 1.0f, processor.getLearnElapsedSeconds() / 3.0f);
-            auto btn = learnButton.getBounds().toFloat();
-            auto bar = juce::Rectangle<float> (btn.getX(), btn.getBottom() + 6.0f,
-                                               btn.getWidth(), 8.0f);
-            g.setColour (juce::Colour (0xff202027));
-            g.fillRoundedRectangle (bar, 4.0f);
-            if (prog > 0.001f)
-            {
-                g.setGradientFill (juce::ColourGradient (C::red, bar.getX(), bar.getY(),
-                                                         C::darkRed, bar.getRight(), bar.getY(), false));
-                g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * prog), 4.0f);
-            }
-            g.setColour (juce::Colour (0xfff2c14e));
-            g.drawRoundedRectangle (bar, 4.0f, 1.0f);
-            if (learnPopActive)
-            {
-                g.setColour (C::red);
-                g.drawRoundedRectangle (btn.expanded (3.0f), 10.0f, 3.0f);
-            }
-        }
-    }
+    juce::ignoreUnused (ls);
 }
 
 void MagicMicContent::resized()
 {
-    // Model name label under the mic window.
-    modelLabel.setBounds (140, 326, 680, 20);
+    // Overlay layout on the 1200 x 800 approved artwork (positions
+    // measured from the face images: every control sits on the
+    // element the artwork prints for it).
+    //
+    // MIC MODEL / REVERB / DELAY pickers: the artwork has no strip
+    // for these, so they stack compactly over the left curtain -
+    // label over box per group, clear of the printed title and mic.
+    modelStripLabel.setBounds (84, 146, 176, 13);
+    modelBox.setBounds (84, 161, 176, 26);
+    reverbStripLabel.setBounds (84, 196, 176, 13);
+    reverbPresetBox.setBounds (84, 211, 176, 26);
+    delayStripLabel.setBounds (84, 246, 176, 13);
+    delayPresetBox.setBounds (84, 261, 176, 26);
+    modelLabel.setBounds (84, 292, 176, 14); // hidden; kept in layout
 
-    // MIC + SPACE strip (panel y356-420): label over box per group.
-    modelStripLabel.setBounds (32, 360, 280, 14);
-    modelBox.setBounds (32, 378, 280, 28);
-    reverbStripLabel.setBounds (340, 360, 280, 14);
-    reverbPresetBox.setBounds (340, 378, 280, 28);
-    delayStripLabel.setBounds (648, 360, 280, 14);
-    delayPresetBox.setBounds (648, 378, 280, 28);
-
-    // ONE row of 12 knobs (panel y436-632). Column pitch 928/12.
+    // ONE row of 12 knobs ON the printed knob row. Printed knob
+    // centres run x 152 -> 1040 at y 465; the slider's own centre is
+    // its knob centre, and its gold value pill lands on the printed
+    // knob number above.
     juce::Slider* sliders[12] = { &driveSlider, &bodySlider, &airSlider, &deessSlider,
                                   &inputSlider, &outputSlider, &mixSlider, &reverbSlider,
                                   &delaySlider, &characterSlider, &rideSlider, &memorySlider };
@@ -1108,34 +816,40 @@ void MagicMicContent::resized()
     juce::Label* subs[12] = { &driveSubLabel, &bodySubLabel, &airSubLabel, &deessSubLabel,
                               &inputSubLabel, &outputSubLabel, &mixSubLabel, &reverbSubLabel,
                               &delaySubLabel, &characterSubLabel, &rideSubLabel, &memorySubLabel };
-    const float pitch = 928.0f / 12.0f;
+    static const int knobCentreX[12] = { 155, 234, 314, 393, 472, 551,
+                                         631, 709, 790, 870, 952, 1039 };
     for (int i = 0; i < 12; ++i)
     {
-        const int centreX = 16 + (int) (pitch * ((float) i + 0.5f));
-        labels[i]->setBounds (centreX - 50, 450, 100, 16);
-        sliders[i]->setBounds (centreX - 37, 470, 74, 112);
-        subs[i]->setBounds (centreX - 58, 590, 116, 14);
+        const int centreX = knobCentreX[i];
+        sliders[i]->setBounds (centreX - 40, 429, 80, 104);
+        labels[i]->setBounds (centreX - 50, 524, 100, 15); // hidden; artwork prints them
+        subs[i]->setBounds (centreX - 58, 541, 116, 13);   // hidden; artwork prints them
     }
 
-    // Bottom row: spectrum bottom-LEFT.
-    spectrumPanel.setBounds (16, 648, 420, 200);
+    // Bottom row ON the artwork's bottom band: live spectrum inside
+    // the printed EQ window (bottom-left)...
+    spectrumPanel.setBounds (100, 562, 368, 168);
 
-    // PRESET centre in the popping gold box; A-B centre-right under it.
-    presetLabel.setBounds (452, 660, 240, 16);
-    presetBox.setBounds (452, 680, 240, 34);
-    abLabel.setBounds (452, 740, 50, 26);
-    abBox.setBounds (506, 738, 150, 30);
-    bypassButton.setBounds (452, 800, 150, 28);
+    // ...the preset picker inside the printed popping preset box
+    // (centre), A-B on the printed A/B buttons (centre-right), the
+    // bypass under them on plain panel...
+    presetLabel.setBounds (490, 596, 216, 16); // hidden; artwork prints it
+    presetBox.setBounds (490, 620, 216, 54);
+    abLabel.setBounds (734, 606, 112, 16);     // hidden; artwork prints it
+    abBox.setBounds (732, 628, 118, 50);
+    bypassButton.setBounds (732, 690, 118, 26);
 
-    // Crown LEARN in the bottom-RIGHT corner; status label under it.
-    learnButton.setBounds (724, 664, 220, 140);
-    learnLabel.setBounds (714, 824, 240, 36);
+    // ...and the transparent crown LEARN button ON the printed crown
+    // (bottom-right), its live status label on the smoke plate paint()
+    // lays over the artwork's baked-in READY text.
+    learnButton.setBounds (888, 580, 168, 104);
+    learnLabel.setBounds (880, 692, 188, 26);
 }
 
 //==============================================================================
-// Resizable editor shell: the design-size content lives at 960 x 880
-// and is scaled to whatever size the host/user picks. The default size
-// is 0.85 scale (816 x 748) so the whole face fits a 1280 x 800 screen;
+// Resizable editor shell: the design-size content lives at 1200 x 800
+// (the approved artwork's aspect) and is scaled to whatever size the
+// host/user picks. The default size is 0.8 scale (960 x 640);
 // limits are 50%-150% of design size, aspect locked to design.
 MagicMicEditor::MagicMicEditor (MagicMicProcessor& p)
     : AudioProcessorEditor (&p), content (p)
@@ -1157,7 +871,7 @@ MagicMicEditor::MagicMicEditor (MagicMicProcessor& p)
                      (int) (MagicMicContent::designWidth * 1.5),
                      (int) (MagicMicContent::designHeight * 1.5));
 
-    setSize (816, 748);
+    setSize (960, 640);
 }
 
 void MagicMicEditor::resized()
