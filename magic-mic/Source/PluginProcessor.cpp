@@ -1372,6 +1372,15 @@ void MagicMicProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             float wL = channelData0[i];
             float wR = channelData1 != nullptr ? channelData1[i] : wL;
 
+            // Sanitize BEFORE the envelope (verification fix, 2026-12-01):
+            // a non-finite sample that reaches the peak computation
+            // poisons limiterEnvelope with NaN for the rest of the block
+            // (every comparison against NaN is false, so the limiter
+            // disengages until the next block's firewall reset). Zeroing
+            // here means the envelope can never be poisoned at all.
+            if (! std::isfinite (wL)) wL = 0.0f;
+            if (! std::isfinite (wR)) wR = 0.0f;
+
             const float peak = juce::jmax (std::abs (wL), std::abs (wR));
             if (peak > limiterEnvelope)
                 limiterEnvelope = peak + envAttack * (limiterEnvelope - peak);
@@ -1383,9 +1392,6 @@ void MagicMicProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 limiterGain = targetGain + gainAttack * (limiterGain - targetGain);
             else
                 limiterGain = targetGain + gainRelease * (limiterGain - targetGain);
-
-            if (! std::isfinite (wL)) wL = 0.0f;
-            if (! std::isfinite (wR)) wR = 0.0f;
 
             wL = juce::jlimit (-ceiling, ceiling, wL * limiterGain);
             wR = juce::jlimit (-ceiling, ceiling, wR * limiterGain);
