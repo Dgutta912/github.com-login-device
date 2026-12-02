@@ -11,66 +11,33 @@ jobs:
       - name: Get the code
         uses: actions/checkout@v4
 
-      - name: Configure Radio Ready
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Configure Magic Mic
+        run: cmake -S magic-mic -B build-magic -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
-      - name: Build Radio Ready
-        run: cmake --build build --config Release -j 3
+      - name: Build Magic Mic
+        run: cmake --build build-magic --config Release -j 3
 
-      - name: Configure Vocal King
-        run: cmake -S vocal-king -B build-vocal -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-
-      - name: Build Vocal King
-        run: cmake --build build-vocal --config Release -j 3
-
-      - name: Configure Gutta Element
-        run: cmake -S gutta-element -B build-element -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-
-      - name: Build Gutta Element
-        run: cmake --build build-element --config Release -j 3
-
-      - name: Collect the finished plugins
+      - name: Collect the finished plugin
         run: |
           mkdir -p dist
-          cp -R "build/DGUTTA_RadioReady_artefacts/Release/VST3/Gutta Radio Ready.vst3" dist/
-          cp -R "build/DGUTTA_RadioReady_artefacts/Release/AU/Gutta Radio Ready.component" dist/
-          cp -R "build-vocal/DGUTTA_VocalReady_artefacts/Release/VST3/Gutta Vocal King.vst3" dist/
-          cp -R "build-vocal/DGUTTA_VocalReady_artefacts/Release/AU/Gutta Vocal King.component" dist/
-          cp -R "build-element/DGUTTA_GuttaElement_artefacts/Release/VST3/Gutta Element.vst3" dist/
-          cp -R "build-element/DGUTTA_GuttaElement_artefacts/Release/AU/Gutta Element.component" dist/
+          cp -R "build-magic/DGUTTA_MagicMic_artefacts/Release/VST3/Gutta Magic Mic.vst3" dist/
+          cp -R "build-magic/DGUTTA_MagicMic_artefacts/Release/AU/Gutta Magic Mic.component" dist/
           ls -R dist
 
-      - name: Sign so the Mac lets them load
+      - name: Sign so the Mac lets it load
         run: |
-          codesign --force --deep -s - "dist/Gutta Radio Ready.vst3" || true
-          codesign --force --deep -s - "dist/Gutta Radio Ready.component" || true
-          codesign --force --deep -s - "dist/Gutta Vocal King.vst3" || true
-          codesign --force --deep -s - "dist/Gutta Vocal King.component" || true
-          codesign --force --deep -s - "dist/Gutta Element.vst3" || true
-          codesign --force --deep -s - "dist/Gutta Element.component" || true
+          codesign --force --deep -s - "dist/Gutta Magic Mic.vst3" || true
+          codesign --force --deep -s - "dist/Gutta Magic Mic.component" || true
 
-      # ------------------------------------------------------------------
-      # TEST BEFORE IT SHIPS (Gutta's standing rule, 2026-11-28):
-      # install the AUs and run Apple's own auval on every plugin.
-      # auval exits non-zero if a plugin cannot open - the exact failure
-      # ("FATAL ERROR: OpenAComponent: result: -1") that reached Gutta's
-      # Mac with the earlier builds must fail the build HERE instead.
-      # No `|| true` on these lines on purpose: a failed test = red build
-      # = nothing ships.
-      # ------------------------------------------------------------------
-      - name: Test the AUs actually open (auval)
+      - name: Test the AU actually opens (auval)
         run: |
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "dist/Gutta Radio Ready.component" ~/Library/Audio/Plug-Ins/Components/
-          cp -R "dist/Gutta Vocal King.component" ~/Library/Audio/Plug-Ins/Components/
-          cp -R "dist/Gutta Element.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "dist/Gutta Magic Mic.component" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar 2>/dev/null || true
-          auval -v aufx Dgr1 Dgt9
-          auval -v aufx Dgv1 Dgt9
-          auval -v aufx Dge1 Dgt9
+          auval -v aufx Dgm1 Dgt9
 
       - name: Save the download
         uses: actions/upload-artifact@v4
         with:
-          name: DGUTTA-Plugins-Mac
+          name: DGUTTA-Magic-Mic-Mac
           path: dist
