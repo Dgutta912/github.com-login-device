@@ -25,11 +25,12 @@ namespace MagicMicColours
 }
 
 //==============================================================================
-/** Family look and feel (house chassis): jeweled rotary knobs with
-    the gold pill number ALWAYS visible above, pill toggles, and the
-    crown LEARN button - TRANSPARENT over the approved artwork's crown
-    (drawToggleButton paints only its state ring; the crown itself is
-    Gutta's artwork, never a vector drawing). */
+/** Family look and feel (house chassis): the artwork's own jeweled
+    knob sprites (AssetData.h) with the gold pill number ALWAYS
+    visible above, pill toggles, and the crown LEARN button - the
+    jeweled crown asset extracted from the approved artwork, drawn
+    over its stage plate with only its state ring painted around it.
+    No vector-drawn crown or knob faces anywhere. */
 class MagicMicLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
@@ -75,12 +76,12 @@ public:
 };
 
 //==============================================================================
-/** Live spectrum / EQ panel (bottom-LEFT of the face): 8 glowing bars
-    from the processor's real IIR analysis bank, gradient accent (top)
-    to gold (bottom), peak-hold caps, and a smooth gold curve riding
-    the bar tops - the "expensive EQ" look from the blueprint. The
-    accent follows the preset scheme, so the EQ always matches the mic
-    in the window. */
+/** Live spectrum / EQ panel (bottom-LEFT of the face): one smooth
+    spectrum curve interpolated from the processor's real IIR analysis
+    bank (8 bands), gradient fill beneath it, fine thin bars sampled
+    from the curve, peak-hold caps, and a glowing gold line on top -
+    the "expensive EQ" look from the blueprint. The accent follows the
+    preset scheme, so the EQ always matches the mic in the window. */
 class MagicMicSpectrumPanel final : public juce::Component
 {
 public:
