@@ -55,15 +55,23 @@ public:
     // Preset box pops - bold gold text (applies to all combo boxes).
     juce::Font getComboBoxFont (juce::ComboBox&) override;
     // The GUTTA preset picker (component ID "presetBox") is drawn as
-    // the blueprint's popping box - raised, 3D, ornate glowing gold
-    // border, preset name in embedded Pirata One blackletter - exactly
+    // the blueprint's popping box - raised, 3D, thick glowing gold
+    // frame, preset name in a clean bold gold serif - exactly
     // covering the artwork's printed preset box. Every other combo
     // keeps the stock V4 drawing.
     void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown,
                        int buttonX, int buttonY, int buttonW, int buttonH,
                        juce::ComboBox&) override;
-    // Popup menus match the preset box: dark face, gold blackletter.
+    // Popup menus match the preset box: dark face, gold serif.
     juce::Font getPopupMenuFont() override;
+    // The A-B compare buttons (component ID "abButton") get the
+    // family's gold outline over their face colour (gold when
+    // selected, dark when not - TextButton resolves the colour from
+    // the toggle state). Every other button keeps the stock V4
+    // drawing.
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour& backgroundColour,
+                               bool shouldDrawButtonAsHighlighted,
+                               bool shouldDrawButtonAsDown) override;
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider&) override;
@@ -76,12 +84,13 @@ public:
 };
 
 //==============================================================================
-/** Live spectrum / EQ panel (bottom-LEFT of the face): one smooth
-    spectrum curve interpolated from the processor's real IIR analysis
-    bank (8 bands), gradient fill beneath it, fine thin bars sampled
-    from the curve, peak-hold caps, and a glowing gold line on top -
-    the "expensive EQ" look from the blueprint. The accent follows the
-    preset scheme, so the EQ always matches the mic in the window. */
+/** Live spectrum / EQ panel (bottom-LEFT of the face): the design's
+    EQ look - a row of gold vertical spectrum bars whose heights
+    follow one smooth curve interpolated from the processor's real
+    IIR analysis bank (8 bands), with a glowing gold curve line drawn
+    over the bars and peak-hold caps on the band centres. The accent
+    follows the preset scheme, so the EQ always matches the mic in
+    the window. */
 class MagicMicSpectrumPanel final : public juce::Component
 {
 public:
@@ -128,6 +137,15 @@ private:
     // it can never drift from the picker.
     void applyPresetVisuals (int presetIndex);
 
+    // A-B compare buttons: updateABButtons keeps the two toggles'
+    // pressed state in step with the given index (0 = A, 1 = B); the
+    // gold/dark colouring follows from the toggle state via the
+    // colours set in the constructor. selectAB is the click path: it
+    // sets the "ab" parameter with gesture semantics, then runs the
+    // guarded applyAB exactly as the old ComboBox onChange did.
+    void updateABButtons (int index);
+    void selectAB (int index);
+
     MagicMicProcessor& processor;
     MagicMicLookAndFeel lookAndFeel;
 
@@ -159,14 +177,15 @@ private:
     juce::ToggleButton bypassButton { "BYPASS" };
 
     // GUTTA preset picker in the popping gold box (bottom centre) and
-    // the A-B box (bottom centre-right). The guards keep the attachment
-    // restoring a saved choice on window reopen from re-applying it
-    // over knobs the user has tweaked since (house pattern).
+    // the A-B compare buttons (bottom centre-right, two toggles in a
+    // radio group per the approved design). The guards keep a reopen
+    // restore from re-applying a saved choice over knobs the user has
+    // tweaked since (house pattern).
     juce::ComboBox presetBox;
     juce::Label presetLabel;
     int lastAppliedPreset = 0;
 
-    juce::ComboBox abBox;
+    juce::TextButton abButtonA { "A" }, abButtonB { "B" };
     juce::Label abLabel;
     int lastAppliedAB = 0;
 
@@ -193,7 +212,7 @@ private:
     std::unique_ptr<ButtonAttachment> bypassAttachment;
     std::unique_ptr<ButtonAttachment> learnAttachment;
     std::unique_ptr<ComboBoxAttachment> modelAttachment, reverbPresetAttachment,
-        delayPresetAttachment, presetAttachment, abAttachment;
+        delayPresetAttachment, presetAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MagicMicContent)
 };
