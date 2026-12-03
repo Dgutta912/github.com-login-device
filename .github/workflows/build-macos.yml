@@ -44,3 +44,28 @@ jobs:
         with:
           name: DGUTTA-Magic-Mic-Mac
           path: dist
+      - name: Configure Element
+        run: cmake -S element -B build-element -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build Element
+        run: cmake --build build-element --config Release -j 3
+      - name: Collect the finished Element plugin
+        run: |
+          mkdir -p dist-element
+          cp -R "build-element/DGUTTA_Element_artefacts/Release/VST3/Gutta Element.vst3" dist-element/
+          cp -R "build-element/DGUTTA_Element_artefacts/Release/AU/Gutta Element.component" dist-element/
+          ls -R dist-element
+      - name: Sign Element so the Mac lets it load
+        run: |
+          codesign --force --deep -s - "dist-element/Gutta Element.vst3" || true
+          codesign --force --deep -s - "dist-element/Gutta Element.component" || true
+      - name: Test the Element AU actually opens (auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "dist-element/Gutta Element.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Dge1 Dgt9
+      - name: Save the Element download
+        uses: actions/upload-artifact@v4
+        with:
+          name: DGUTTA-Element-Mac
+          path: dist-element
