@@ -170,8 +170,8 @@ MagicMicProcessor::createParameterLayout()
     // Voicings are "in the character of" the named mics (see header).
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID ("model", 1), "Mic Model",
-        juce::StringArray { "TLM 103 Character", "Atlantis Forward",
-                            "Atlantis Neutral", "Atlantis Gentle" }, 0));
+        juce::StringArray { "GUTTA Character", "GUTTA Crown Forward",
+                            "GUTTA Crown Neutral", "GUTTA Crown Gentle" }, 0));
 
     // Built-in space presets (BLUEPRINT section 4).
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
