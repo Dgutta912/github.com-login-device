@@ -482,11 +482,12 @@ void MagicMicProcessor::updateReverbParams (int presetIndex)
 // Learn (house chassis machinery, Magic Mic bands).
 //
 // While armed, every block of the (trimmed, soft-clipped) input is
-// integrated into a whole-pass measurement: average loudness (energy
-// average over signal blocks - silence below -60 dBFS RMS is skipped
-// entirely, so gaps do not drag the number; the -0.691 LU offset is the
-// family's documented approximation) and the long-term body / box /
-// presence / sibilance balance from the analysis bank.
+// integrated into a whole-pass measurement: the long-term body / box /
+// presence / sibilance balance from the analysis bank, and - over the
+// same signal blocks (silence below -60 dBFS RMS is skipped entirely,
+// so gaps do not drag the numbers; the -0.691 LU offset is the family's
+// documented approximation) - the loudness and band balance of the
+// finished OUTPUT, which is what finalizeLearn steers by.
 //
 // The pass ends on its own: 3.0 s of signal auto-finishes it while the
 // track keeps playing, the host transport stopping finishes it, 3 s of
@@ -498,6 +499,10 @@ void MagicMicProcessor::resetLearnAccumulators()
         sum = 0.0;
     learnOverallSum = 0.0;
     learnSignalSamples = 0.0;
+    for (auto& sum : learnOutBandSum)
+        sum = 0.0;
+    learnOutputSum = 0.0;
+    learnOutputSamples = 0.0;
     learnElapsedSeconds.store (0.0f, std::memory_order_relaxed);
 }
 
@@ -666,20 +671,47 @@ void MagicMicProcessor::finalizeLearn (bool applyResults)
     }
 
     const double overallAvg = learnOverallSum / learnSignalSamples;
-    const float measured = (float) (10.0 * std::log10 (juce::jmax (overallAvg, 1.0e-12)) - 0.691);
+
+    // ROOT-CAUSE FIX (2026-12-03 host-route triage): every LEARN error
+    // term used to be computed from the pre-chain INPUT measurement
+    // while the corrections land on the post-chain sound. The input
+    // never changes when a knob moves, so each new pass re-applied the
+    // full correction on top of the last one - repeated passes walked
+    // OUTPUT +7.2 points at a time straight through the -14 target
+    // (measured: -16.16 -> -14.04 -> -12.65 LUFS over passes 3-5) and
+    // walked BODY the same way. The loudness and band-balance errors
+    // are now measured at the chain OUTPUT over the same signal-gated
+    // blocks, so a pass sees the result of the previous pass and LEARN
+    // converges on the target instead of walking. Boxiness below
+    // stays input-referenced on purpose: it is a property of the mic
+    // itself, it is ASSIGNED (not nudged), and measuring it at the
+    // output would fight the de-box stage's own correction.
+    const bool haveOutput = learnOutputSamples > 0.0;
+    const double outOverallAvg = haveOutput ? learnOutputSum / learnOutputSamples
+                                            : overallAvg;
+    const float measured = (float) (10.0 * std::log10 (juce::jmax (outOverallAvg, 1.0e-12)) - 0.691);
     learnMeasuredLufs.store (measured, std::memory_order_relaxed);
 
-    // Band balance relative to the overall level (dB).
+    // Band balance relative to the overall level (dB), at the input
+    // (boxiness) and at the output (the steering terms).
     auto relDb = [this, overallAvg] (int b)
     {
         const double bandAvg = learnBandSum[b] / learnSignalSamples;
         return (float) (10.0 * std::log10 (juce::jmax (bandAvg, 1.0e-12))
                       - 10.0 * std::log10 (juce::jmax (overallAvg, 1.0e-12)));
     };
-    const float bodyRel = relDb (0);   // 100-250 Hz
-    const float boxRel = relDb (1);    // 200-500 Hz
-    const float presRel = relDb (2);   // 5-10 kHz
-    const float sibRel = relDb (3);    // 6-9 kHz
+    auto outRelDb = [this, outOverallAvg, haveOutput] (int b)
+    {
+        if (! haveOutput)
+            return 0.0f;
+        const double bandAvg = learnOutBandSum[b] / learnOutputSamples;
+        return (float) (10.0 * std::log10 (juce::jmax (bandAvg, 1.0e-12))
+                      - 10.0 * std::log10 (juce::jmax (outOverallAvg, 1.0e-12)));
+    };
+    const float boxRel = relDb (1);    // 200-500 Hz, at the input
+    const float bodyRel = haveOutput ? outRelDb (0) : relDb (0);   // 100-250 Hz
+    const float presRel = haveOutput ? outRelDb (2) : relDb (2);   // 5-10 kHz
+    const float sibRel  = haveOutput ? outRelDb (3) : relDb (3);   // 6-9 kHz
 
     // Measured boxiness of THIS input mic: how prominent the 200-500 Hz
     // box band is against the whole voice. A bandpass band at -12 dB
@@ -839,6 +871,25 @@ void MagicMicProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         sampleRate, 7500.0, 1.0);
 
     for (auto& chain : learnFilters)
+    {
+        chain.prepare (spec);
+        chain.reset();
+    }
+
+    // Output analysis bank: identical splits, fed with the finished
+    // (post-limiter) signal at the end of processBlock while a pass
+    // is armed - see finalizeLearn for why the steering terms are
+    // output-referenced.
+    *learnOutFilters[0].state = *juce::dsp::IIR::Coefficients<float>::makeBandPass (
+        sampleRate, 170.0, 0.6);
+    *learnOutFilters[1].state = *juce::dsp::IIR::Coefficients<float>::makeBandPass (
+        sampleRate, 320.0, 0.7);
+    *learnOutFilters[2].state = *juce::dsp::IIR::Coefficients<float>::makeBandPass (
+        sampleRate, 7000.0, 0.45);
+    *learnOutFilters[3].state = *juce::dsp::IIR::Coefficients<float>::makeBandPass (
+        sampleRate, 7500.0, 1.0);
+
+    for (auto& chain : learnOutFilters)
     {
         chain.prepare (spec);
         chain.reset();
@@ -1022,6 +1073,10 @@ void MagicMicProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         };
 
         const double overallBlock = meanSquareOf (buffer);
+        // Same -60 dBFS RMS gate updateLearn applies: the output
+        // accumulation at the end of this block joins the pass only
+        // if this block counted as signal.
+        learnBlockWasSignal = overallBlock > 1.0e-6;
         double bandBlock[4] = { 0.0, 0.0, 0.0, 0.0 };
 
         for (int b = 0; b < 4; ++b)
@@ -1405,6 +1460,46 @@ void MagicMicProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     for (int ch = 0; ch < numChannels; ++ch)
         outputLevel[ch].store (buffer.getMagnitude (ch, 0, numSamples),
                                std::memory_order_relaxed);
+
+    //--------------------------------------------------------------------------
+    // Learn output measurement: while a pass is armed, integrate the
+    // FINISHED signal (post-limiter - what the user actually hears)
+    // over the same signal-gated blocks the input analysis counted,
+    // overall and through the output band bank. finalizeLearn steers
+    // by these numbers so repeated passes converge (see there).
+    if (learnArmed && learnBlockWasSignal && numSamples <= scratchBuffer.getNumSamples())
+    {
+        double outSum = 0.0;
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            const auto* data = buffer.getReadPointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+                outSum += (double) data[i] * (double) data[i];
+        }
+        learnOutputSum += (outSum / (double) (numSamples * numChannels)) * (double) numSamples;
+        learnOutputSamples += (double) numSamples;
+
+        for (int b = 0; b < 4; ++b)
+        {
+            for (int ch = 0; ch < numChannels; ++ch)
+                scratchBuffer.copyFrom (ch, 0, buffer, ch, 0, numSamples);
+
+            juce::dsp::AudioBlock<float> analysisBlock (scratchBuffer);
+            auto subBlock = analysisBlock.getSubBlock (0, (size_t) numSamples)
+                                .getSubsetChannelBlock (0, (size_t) numChannels);
+            juce::dsp::ProcessContextReplacing<float> ctx (subBlock);
+            learnOutFilters[b].process (ctx);
+
+            double bandSum = 0.0;
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                const auto* data = scratchBuffer.getReadPointer (ch);
+                for (int i = 0; i < numSamples; ++i)
+                    bandSum += (double) data[i] * (double) data[i];
+            }
+            learnOutBandSum[b] += (bandSum / (double) (numSamples * numChannels)) * (double) numSamples;
+        }
+    }
 }
 
 //==============================================================================

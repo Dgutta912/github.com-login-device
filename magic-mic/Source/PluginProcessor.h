@@ -153,7 +153,9 @@ private:
     // Live spectrum: 8-band IIR analysis bank on a copy of the input.
     void feedSpectrum (const juce::AudioBuffer<float>& buffer, int numChannels, int numSamples);
 
-    // Learn: accumulation over the (trimmed) input while armed, and the
+    // Learn: accumulation over the (trimmed) input while armed (band
+    // balance + boxiness) and over the finished output over the same
+    // blocks (loudness + band balance - the steering terms), and the
     // finalization that writes the measured result into the real params.
     // Bands: 0 body 100-250 Hz, 1 box 200-500 Hz, 2 presence 5-10 kHz,
     // 3 sibilance 6-9 kHz.
@@ -292,6 +294,15 @@ private:
     //==========================================================================
     // Learn state (audio thread, except the published readouts).
     FilterChain learnFilters[4];
+    // Second analysis bank fed with the chain's OUTPUT (post-limiter).
+    // finalizeLearn steers by the output-referenced errors: the knobs
+    // act on the output, so an input-referenced error is re-applied in
+    // full on every pass and LEARN walks instead of converging (the
+    // 2026-12-03 host-route triage proved the walk: +7.2 output points
+    // per pass, sailing through the -14 target). The input bank still
+    // runs: boxiness is a property of the mic itself, measured at the
+    // input and assigned absolutely, so it stays input-referenced.
+    FilterChain learnOutFilters[4];
     juce::AudioBuffer<float> scratchBuffer;   // shared analysis/FX scratch copy
 
     bool learnArmed = false;
@@ -301,6 +312,10 @@ private:
     double learnBandSum[4] {};
     double learnOverallSum = 0.0;
     double learnSignalSamples = 0.0;
+    double learnOutBandSum[4] {};
+    double learnOutputSum = 0.0;
+    double learnOutputSamples = 0.0;
+    bool learnBlockWasSignal = false;
 
     std::atomic<int> learnStatus { 0 };
     std::atomic<float> learnMeasuredLufs { 0.0f };

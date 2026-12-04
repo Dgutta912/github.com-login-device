@@ -56,9 +56,11 @@ public:
     juce::Font getComboBoxFont (juce::ComboBox&) override;
     // The GUTTA preset picker (component ID "presetBox") is drawn as
     // the blueprint's popping box - raised, 3D, thick glowing gold
-    // frame, preset name in a clean bold gold serif - exactly
-    // covering the artwork's printed preset box. Every other combo
-    // keeps the stock V4 drawing.
+    // frame, near-black ornate face with a small gold crown on top,
+    // "GUTTA" in gold serif caps over the preset name in big elegant
+    // gold script (2026-12-03 styling pass) - exactly covering the
+    // artwork's printed preset box. Every other combo keeps the
+    // stock V4 drawing.
     void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown,
                        int buttonX, int buttonY, int buttonW, int buttonH,
                        juce::ComboBox&) override;

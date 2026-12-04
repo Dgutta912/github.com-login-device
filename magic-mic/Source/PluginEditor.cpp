@@ -1,6 +1,7 @@
 #include "PluginEditor.h"
 #include "FaceData.h"
 #include "AssetData.h"
+#include "ScriptFont.h"
 
 #include <cmath>
 
@@ -109,6 +110,66 @@ namespace
                                                    .withStyle ("Bold"));
         return juce::Font (juce::FontOptions (height, juce::Font::bold));
     }
+
+    // Elegant flowing script for the preset name inside the preset
+    // box (2026-12-03, from Gutta's design reference: "GUTTA" in gold
+    // serif caps over the preset name in big gold script, like the
+    // reference's "Trap King"). Great Vibes, embedded in ScriptFont.h
+    // (OFL 1.1) so it renders identically everywhere - no host machine
+    // needs a script font installed.
+    inline juce::Font scriptFont (float height)
+    {
+        static const juce::Typeface::Ptr typeface =
+            juce::Typeface::createSystemTypefaceFor (ScriptFontData::greatVibesTtf,
+                                                     (size_t) ScriptFontData::greatVibesTtfSize);
+        if (typeface != nullptr)
+            return juce::Font (juce::FontOptions ().withTypeface (typeface)
+                                                   .withHeight (height));
+        return numeralFont (height);
+    }
+
+    // Ornate gold frame helper shared by the bottom-row boxes
+    // (preset box, A-B box, crown box - 2026-12-03 styling pass):
+    // layered gold strokes, near-black face, small red gem at each
+    // corner, like the reference's exotic setup. Draws the face and
+    // frame only; callers draw their own contents inside `inner`.
+    inline void drawOrnateGoldBox (juce::Graphics& g, juce::Rectangle<float> bounds,
+                                   float corner = 14.0f)
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillRoundedRectangle (bounds.reduced (2.0f).translated (2.0f, 5.0f), corner);
+        g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.18f));
+        g.drawRoundedRectangle (bounds.reduced (1.5f), corner, 8.0f);
+        auto face = bounds.reduced (5.0f);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1a1a20), face.getX(), face.getY(),
+                                                 juce::Colour (0xff050506), face.getX(), face.getBottom(),
+                                                 false));
+        g.fillRoundedRectangle (face, corner - 3.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.09f));
+        g.drawLine (face.getX() + corner, face.getY() + 2.0f,
+                    face.getRight() - corner, face.getY() + 2.0f, 1.2f);
+        g.setColour (juce::Colour (0xff6e4d0c));
+        g.drawRoundedRectangle (bounds.reduced (1.2f), corner, 5.0f);
+        g.setColour (juce::Colour (0xfff2c14e));
+        g.drawRoundedRectangle (bounds.reduced (4.4f), corner - 2.0f, 3.0f);
+        g.setColour (juce::Colour (0xffffe9a8).withAlpha (0.85f));
+        g.drawRoundedRectangle (bounds.reduced (8.2f), corner - 5.0f, 1.3f);
+        // Corner gems.
+        for (auto c : { bounds.getTopLeft(), bounds.getTopRight(),
+                        bounds.getBottomLeft(), bounds.getBottomRight() })
+        {
+            const float gx = juce::jlimit (bounds.getX() + 7.0f, bounds.getRight() - 7.0f,
+                                           c.x + (c.x < bounds.getCentreX() ? 5.0f : -5.0f));
+            const float gy = juce::jlimit (bounds.getY() + 7.0f, bounds.getBottom() - 7.0f,
+                                           c.y + (c.y < bounds.getCentreY() ? 5.0f : -5.0f));
+            g.setColour (juce::Colour (0xff8f1218));
+            g.fillEllipse (gx - 4.0f, gy - 4.0f, 8.0f, 8.0f);
+            g.setColour (juce::Colour (0xffe01e26));
+            g.fillEllipse (gx - 2.6f, gy - 2.6f, 5.2f, 5.2f);
+            g.setColour (juce::Colours::white.withAlpha (0.75f));
+            g.fillEllipse (gx - 1.6f, gy - 1.8f, 1.8f, 1.8f);
+        }
+    }
 }
 
 //==============================================================================
@@ -159,128 +220,102 @@ void MagicMicLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height
         return;
     }
 
-    // THE POPPING PRESET BOX (blueprint + approved design): the
-    // component covers the artwork's whole printed preset box
-    // (measured 476,581 238x139 on the 1200x800 face), so what is
-    // drawn here IS the box - raised on a drop shadow, wrapped in a
-    // THICK glowing gold frame like the design's, "PRESET:" caption
-    // and the preset name in a clean bold gold serif, big enough to
-    // read at a glance. No stock control, no printed text showing
-    // through underneath.
+    // THE POPPING PRESET BOX (2026-12-03 styling pass, from Gutta's
+    // design reference - our v3 face and layout unchanged, only this
+    // box borrows the reference's setup): a near-black ORNATE box
+    // with a thick glowing gold frame, a SMALL GOLD CROWN sitting on
+    // top centre of the box, "GUTTA" in gold serif caps on the first
+    // line and the preset name in a BIG ELEGANT GOLD SCRIPT on the
+    // second line (the reference's "Trap King" lettering - the thing
+    // he loves). The component covers the artwork's whole printed
+    // preset box, so what is drawn here IS the box. No stock
+    // control, no printed text showing through underneath.
     auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height);
     const float corner = 16.0f;
 
-    // Drop shadow under the box - the raised-off-the-panel lift.
-    g.setColour (juce::Colours::black.withAlpha (0.55f));
-    g.fillRoundedRectangle (bounds.reduced (2.0f).translated (2.0f, 5.0f), corner);
-
-    // The glow: layered gold strokes spilling light onto the panel,
-    // warmed by the preset's accent so the box sits naturally on
-    // every face (red glow on Trap King, ice on Still Here).
-    g.setColour (presetAccent.withAlpha (0.16f));
-    g.drawRoundedRectangle (bounds.reduced (1.5f), corner, 9.0f);
-    g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.20f));
-    g.drawRoundedRectangle (bounds.reduced (3.0f), corner, 6.0f);
-
-    // Raised black face: near-black vertical gradient.
+    drawOrnateGoldBox (g, bounds, corner);
     auto face = bounds.reduced (5.0f);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1d1d24), face.getX(), face.getY(),
-                                             juce::Colour (0xff060608), face.getX(), face.getBottom(),
-                                             false));
-    g.fillRoundedRectangle (face, corner - 3.0f);
-    // Top sheen line, just under the frame - the 3D lift.
-    g.setColour (juce::Colours::white.withAlpha (0.10f));
-    g.drawLine (face.getX() + corner, face.getY() + 2.0f,
-                face.getRight() - corner, face.getY() + 2.0f, 1.2f);
 
-    // The thick gold frame, layered like the design's: a dark groove
-    // on the outside, a wide bright gold band, and a fine pale line
-    // inside - clearly raised, clearly glowing.
-    g.setColour (juce::Colour (0xff6e4d0c));
-    g.drawRoundedRectangle (bounds.reduced (1.2f), corner, 5.0f);
-    g.setColour (juce::Colour (0xfff2c14e));
-    g.drawRoundedRectangle (bounds.reduced (4.4f), corner - 2.0f, 3.2f);
-    g.setColour (juce::Colour (0xffffe9a8).withAlpha (0.85f));
-    g.drawRoundedRectangle (bounds.reduced (8.2f), corner - 5.0f, 1.3f);
+    // Accent glow warmed by the preset, under the frame.
+    g.setColour (presetAccent.withAlpha (0.14f));
+    g.drawRoundedRectangle (bounds.reduced (1.5f), corner, 9.0f);
 
-    // Caption, as printed on the artwork's box.
-    g.setColour (juce::Colour (0xfff2c14e));
-    g.setFont (numeralFont (12.5f));
-    g.drawText ("P R E S E T :", juce::Rectangle<float> (face.getX(), face.getY() + 9.0f,
-                                                         face.getWidth(), 14.0f),
-                juce::Justification::centred);
+    // Split the preset's full name: line 1 is always "GUTTA" (the
+    // brand, in gold serif caps); line 2 is the preset's own name in
+    // script, without the GUTTA prefix ("Trap King", "Sweet Spot",
+    // "Pimp Talk", "King Is Back", "I'm Still Here").
+    const auto fullName = box.getText();
+    juce::String scriptName = fullName;
+    if (scriptName.startsWith ("GUTTA "))
+        scriptName = scriptName.substring (6).trim();
+    if (scriptName.startsWith ("The "))
+        scriptName = scriptName.substring (4).trim();
 
-    // The preset name: clean bold gold serif on two lines, the way
-    // the design prints it ("GUTTA" over "Sweet Spot"), auto-fitted
-    // per line so the longest name ("GUTTA I'm Still Here") stays
-    // inside the box at a glance.
-    const auto name = box.getText();
-    juce::String line1, line2;
-    if (name.startsWith ("GUTTA "))
+    // "GUTTA" - gold serif caps with the reference's flanking rules.
     {
-        line1 = "GUTTA";
-        line2 = name.substring (6).trim();
-    }
-    else
-    {
-        const auto words = juce::StringArray::fromTokens (name, " ", "");
-        if (words.size() >= 3)
-        {
-            line1 = words[0] + " " + words[1];
-            juce::StringArray rest;
-            for (int i = 2; i < words.size(); ++i)
-                rest.add (words[i]);
-            line2 = rest.joinIntoString (" ");
-        }
-        else if (words.size() == 2)
-        {
-            line1 = words[0];
-            line2 = words[1];
-        }
-        else
-        {
-            line1 = name;
-        }
+        auto guttaArea = juce::Rectangle<float> (face.getX() + 12.0f, face.getY() + 26.0f,
+                                                 face.getWidth() - 24.0f, 26.0f);
+        g.setFont (numeralFont (21.0f));
+        const int textW = g.getCurrentFont().getStringWidth ("GUTTA");
+        g.setColour (juce::Colour (0xff6e4d0c));
+        g.drawText ("GUTTA", guttaArea.translated (0.0f, 1.4f), juce::Justification::centred);
+        g.setColour (juce::Colour (0xfff2c14e));
+        g.drawText ("GUTTA", guttaArea, juce::Justification::centred);
+        const float midY = guttaArea.getCentreY();
+        const float cx = guttaArea.getCentreX();
+        g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.8f));
+        g.drawLine (cx - textW * 0.5f - 26.0f, midY, cx - textW * 0.5f - 8.0f, midY, 1.4f);
+        g.drawLine (cx + textW * 0.5f + 8.0f, midY, cx + textW * 0.5f + 26.0f, midY, 1.4f);
     }
 
-    auto nameArea = juce::Rectangle<float> (face.getX() + 10.0f, face.getY() + 28.0f,
-                                            face.getWidth() - 44.0f, face.getHeight() - 36.0f);
-    auto drawNameLine = [&g, &nameArea] (const juce::String& text,
-                                         juce::Rectangle<float> area, float startSize)
+    // The preset name - big elegant gold script, auto-fitted so the
+    // longest name ("I'm Still Here") stays inside the box and reads
+    // at a glance. Dark-gold offset first, then a gold gradient face.
     {
-        if (text.isEmpty())
-            return;
-        float fontSize = startSize;
-        auto font = numeralFont (fontSize);
-        while (fontSize > 14.0f && font.getStringWidth (text) > (int) nameArea.getWidth())
+        auto scriptArea = juce::Rectangle<float> (face.getX() + 8.0f, face.getY() + 50.0f,
+                                                  face.getWidth() - 16.0f,
+                                                  face.getHeight() - 58.0f);
+        float fontSize = 62.0f;
+        auto font = scriptFont (fontSize);
+        while (fontSize > 24.0f && font.getStringWidth (scriptName) > (int) scriptArea.getWidth())
         {
-            fontSize -= 1.0f;
-            font = numeralFont (fontSize);
+            fontSize -= 2.0f;
+            font = scriptFont (fontSize);
         }
         g.setFont (font);
-        g.setColour (juce::Colour (0xff6e4d0c));
-        g.drawText (text, area.translated (0.0f, 1.6f), juce::Justification::centred);
-        g.setColour (juce::Colour (0xfff2c14e));
-        g.drawText (text, area, juce::Justification::centred);
-    };
-    if (line2.isNotEmpty())
-    {
-        const float lineH = nameArea.getHeight() * 0.52f;
-        drawNameLine (line1, nameArea.removeFromTop (lineH), 38.0f);
-        drawNameLine (line2, nameArea, 34.0f);
-    }
-    else
-    {
-        drawNameLine (line1, nameArea, 36.0f);
+        g.setColour (juce::Colour (0xff5e3d05));
+        g.drawText (scriptName, scriptArea.translated (0.0f, 2.0f), juce::Justification::centred);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffffe9a8),
+                                                 scriptArea.getCentreX(), scriptArea.getY(),
+                                                 juce::Colour (0xffd98a1e),
+                                                 scriptArea.getCentreX(), scriptArea.getBottom(),
+                                                 false));
+        g.drawText (scriptName, scriptArea, juce::Justification::centred);
     }
 
-    // Gold drop triangle at the right, like the artwork prints.
-    const float tx = face.getRight() - 21.0f;
-    const float ty = face.getCentreY() + 6.0f;
+    // Small gold crown sitting on top centre of the box (the
+    // reference's signature detail): the gold crown asset, drawn
+    // straddling the top frame line.
+    {
+        const auto& crown = crownAssetImage (0);
+        if (crown.isValid())
+        {
+            const float cw = 58.0f;
+            const float ch = cw * (float) crown.getHeight() / (float) crown.getWidth();
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.drawImage (crown, bounds.getCentreX() - cw * 0.5f, 1.0f - ch * 0.38f,
+                         cw, ch, 0, 0, crown.getWidth(), crown.getHeight());
+        }
+    }
+
+    // Small gold drop triangle, bottom-right corner - the picker
+    // affordance, kept clear of the script.
+    const float tx = face.getRight() - 15.0f;
+    const float ty = face.getBottom() - 13.0f;
     juce::Path tri;
-    tri.startNewSubPath (tx - 7.0f, ty - 4.5f);
-    tri.lineTo (tx + 7.0f, ty - 4.5f);
-    tri.lineTo (tx, ty + 5.5f);
+    tri.startNewSubPath (tx - 5.5f, ty - 3.5f);
+    tri.lineTo (tx + 5.5f, ty - 3.5f);
+    tri.lineTo (tx, ty + 4.5f);
     tri.closeSubPath();
     g.setColour (isButtonDown ? juce::Colour (0xffffe9a8) : juce::Colour (0xfff2c14e));
     g.fillPath (tri);
@@ -412,10 +447,11 @@ void MagicMicLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button&
         return;
     }
 
-    // A-B compare buttons: flat face in the resolved button colour
-    // (gold when selected, dark when not - TextButton picks it from
-    // the toggle state), pressed/hovered nudged a touch, and the
-    // family's gold outline around it.
+    // A-B compare buttons (2026-12-03 styling pass, reference
+    // setup): chunky SQUARE buttons with a thick gold outline -
+    // gold-filled when active, near-black with gold lettering when
+    // not. They sit inside their own framed box, drawn in
+    // MagicMicContent::paint behind them.
     auto bounds = button.getLocalBounds().toFloat().reduced (1.0f, 1.0f);
     auto baseColour = backgroundColour.withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.5f);
 
@@ -424,10 +460,16 @@ void MagicMicLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button&
     else if (shouldDrawButtonAsHighlighted)
         baseColour = baseColour.contrasting (0.05f);
 
+    g.setColour (juce::Colours::black.withAlpha (0.5f));
+    g.fillRoundedRectangle (bounds.translated (1.5f, 2.5f), 8.0f);
     g.setColour (baseColour);
-    g.fillRoundedRectangle (bounds, 6.0f);
+    g.fillRoundedRectangle (bounds, 8.0f);
+    g.setColour (juce::Colour (0xff6e4d0c));
+    g.drawRoundedRectangle (bounds, 8.0f, 4.5f);
     g.setColour (C::gold);
-    g.drawRoundedRectangle (bounds, 6.0f, 1.5f);
+    g.drawRoundedRectangle (bounds.reduced (2.2f), 6.5f, 2.4f);
+    g.setColour (juce::Colour (0xffffe9a8).withAlpha (0.8f));
+    g.drawRoundedRectangle (bounds.reduced (4.6f), 5.0f, 1.1f);
 }
 
 void MagicMicLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
@@ -478,6 +520,43 @@ void MagicMicLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButto
             g.setColour (presetAccent.withAlpha (0.9f));
             g.drawRoundedRectangle (bounds, 14.0f, 2.5f);
         }
+        return;
+    }
+
+    // The BYPASS pill under the A-B buttons (2026-12-03 styling
+    // pass, reference setup): a red-outlined pill on near-black,
+    // filled red while bypass is ON. Component ID "bypassPill".
+    if (button.getComponentID() == "bypassPill")
+    {
+        auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
+        const bool on = button.getToggleState();
+        if (on)
+        {
+            g.setGradientFill (juce::ColourGradient (C::red, bounds.getX(), bounds.getY(),
+                                                     C::darkRed, bounds.getX(), bounds.getBottom(),
+                                                     false));
+            g.fillRoundedRectangle (bounds, bounds.getHeight() * 0.5f);
+        }
+        else
+        {
+            g.setColour (juce::Colour (0xff0d0d10));
+            g.fillRoundedRectangle (bounds, bounds.getHeight() * 0.5f);
+        }
+        g.setColour (C::red.withAlpha (on ? 1.0f : 0.75f));
+        g.drawRoundedRectangle (bounds, bounds.getHeight() * 0.5f, on ? 2.0f : 1.4f);
+        // Play triangle + text.
+        const float cy = bounds.getCentreY();
+        juce::Path tri;
+        tri.startNewSubPath (bounds.getX() + 13.0f, cy - 5.0f);
+        tri.lineTo (bounds.getX() + 13.0f, cy + 5.0f);
+        tri.lineTo (bounds.getX() + 21.0f, cy);
+        tri.closeSubPath();
+        g.setColour (on ? juce::Colours::white : C::red);
+        g.fillPath (tri);
+        g.setColour (on ? juce::Colours::white : juce::Colour (0xfff5f1e6));
+        g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        g.drawText ("BYPASS", bounds.withLeft (bounds.getX() + 24.0f),
+                    juce::Justification::centredLeft);
         return;
     }
 
@@ -538,9 +617,25 @@ void MagicMicSpectrumPanel::paint (juce::Graphics& g)
     // above this window. The IN / OUT readouts below are live data the
     // artwork cannot show, so those stay.)
 
-    // Plot geometry.
-    const juce::Rectangle<float> plot (16.0f, 32.0f,
-                                       bounds.getWidth() - 32.0f, bounds.getHeight() - 58.0f);
+    // Plot geometry (2026-12-03 styling pass, reference setup):
+    // room at the left for the dB scale (0 / -12 / -24 / -36 / -48)
+    // and at the bottom for the frequency numbers, like the
+    // reference's lit EQ box.
+    const juce::Rectangle<float> plot (42.0f, 32.0f,
+                                       bounds.getWidth() - 56.0f, bounds.getHeight() - 58.0f);
+
+    // dB scale down the left, aligned with the gridlines.
+    {
+        static const char* dbLabels[5] = { "0dB", "-12dB", "-24dB", "-36dB", "-48dB" };
+        g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+        for (int i = 0; i < 5; ++i)
+        {
+            const float y = plot.getY() + plot.getHeight() * (float) i / 4.0f;
+            g.setColour (i == 0 ? juce::Colour (0xfff2c14e) : C::textDim);
+            g.drawText (dbLabels[i], juce::Rectangle<float> (0.0f, y - 6.0f, 38.0f, 12.0f),
+                        juce::Justification::centredRight);
+        }
+    }
 
     // In / out peak readouts: live data the artwork cannot print, so
     // they stay - tucked into the plot's top-right corner on a smoke
@@ -590,12 +685,20 @@ void MagicMicSpectrumPanel::paint (juce::Graphics& g)
             bandX[i] = plot.getX() + slotW * ((float) i + 0.5f);
             bandTop[i] = plot.getBottom() - spectrumDisplay[i] * maxBarH;
             bandPeakTop[i] = plot.getBottom() - spectrumPeak[i] * maxBarH;
+            juce::ignoreUnused (bandCentreHz, bandLabels);
+        }
 
+        // Frequency numbers along the bottom, the reference's set.
+        {
+            static const char* freqLabels[8] = { "20", "50", "100", "500",
+                                                 "1k", "5k", "10k", "20k" };
             g.setColour (C::textDim);
             g.setFont (juce::Font (juce::FontOptions (9.0f)));
-            g.drawText (bandLabels[i], bandX[i] - slotW * 0.5f, plot.getBottom() + 4.0f,
-                        slotW, 12.0f, juce::Justification::centred);
-            juce::ignoreUnused (bandCentreHz);
+            const float fw = plot.getWidth() / 8.0f;
+            for (int i = 0; i < 8; ++i)
+                g.drawText (freqLabels[i], plot.getX() + fw * (float) i,
+                            plot.getBottom() + 4.0f, fw, 12.0f,
+                            juce::Justification::centred);
         }
 
         // Catmull-Rom sample of the band tops (clamped ends), dense
@@ -627,11 +730,11 @@ void MagicMicSpectrumPanel::paint (juce::Graphics& g)
         // design's EQ texture (dozens of gold bars with a shared
         // vertical gradient: pale at the tips, deep gold at the
         // floor, so the row reads as lit metal).
-        juce::ColourGradient barGrad (juce::Colour (0xffffe9a8).withAlpha (0.95f),
+        juce::ColourGradient barGrad (juce::Colour (0xfffff3c4).withAlpha (1.0f),
                                       plot.getX(), plot.getY(),
-                                      juce::Colour (0xffb87718).withAlpha (0.85f),
+                                      juce::Colour (0xffc07f14).withAlpha (0.98f),
                                       plot.getX(), plot.getBottom(), false);
-        barGrad.addColour (0.45, juce::Colour (0xfff2c14e).withAlpha (0.90f));
+        barGrad.addColour (0.45, juce::Colour (0xfff2c14e).withAlpha (1.0f));
         g.setGradientFill (barGrad);
         constexpr int numBars = 44;
         const float barSlot = (right - left) / (float) numBars;
@@ -650,15 +753,18 @@ void MagicMicSpectrumPanel::paint (juce::Graphics& g)
                 g.fillRect (bandX[i] - slotW * 0.29f, bandPeakTop[i] - 2.0f,
                             slotW * 0.58f, 2.0f);
 
-        // The glowing gold line on top: wide halo, then the core.
-        g.setColour (presetAccent.withAlpha (0.18f));
-        g.strokePath (curve, juce::PathStrokeType (5.5f, juce::PathStrokeType::curved,
+        // The RED GLOWING CURVE over the gold bars (2026-12-03
+        // styling pass, reference setup - this replaces the gold
+        // curve on every preset; the bars stay gold and lit):
+        // wide red halo, red body, hot pale-red core.
+        g.setColour (juce::Colour (0xffe01e26).withAlpha (0.20f));
+        g.strokePath (curve, juce::PathStrokeType (7.0f, juce::PathStrokeType::curved,
                                                      juce::PathStrokeType::rounded));
-        g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.35f));
-        g.strokePath (curve, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved,
+        g.setColour (juce::Colour (0xffe01e26).withAlpha (0.55f));
+        g.strokePath (curve, juce::PathStrokeType (3.4f, juce::PathStrokeType::curved,
                                                      juce::PathStrokeType::rounded));
-        g.setColour (juce::Colour (0xffffe9a8));
-        g.strokePath (curve, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+        g.setColour (juce::Colour (0xffff6b5e));
+        g.strokePath (curve, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved,
                                                      juce::PathStrokeType::rounded));
     }
 
@@ -784,6 +890,7 @@ MagicMicContent::MagicMicContent (MagicMicProcessor& p)
     modelLabel.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
     addAndMakeVisible (modelLabel);
 
+    bypassButton.setComponentID ("bypassPill");
     addAndMakeVisible (bypassButton);
 
     // Learn: the crown toggle (crown standard) + its status line.
@@ -1151,6 +1258,19 @@ void MagicMicContent::paint (juce::Graphics& g)
         }
     }
 
+    // The A-B box (2026-12-03 styling pass, reference setup): the
+    // two chunky A / B buttons and the red BYPASS pill sit inside
+    // their own ornate framed box - near-black face, thick gold
+    // frame, corner gems - drawn here behind the buttons (children
+    // paint after this). The artwork's printed "A-B" caption stays
+    // visible at the top inside the box. Bottom row only; nothing
+    // above the bottom row changes.
+    drawOrnateGoldBox (g, juce::Rectangle<float> (722.0f, 574.0f, 138.0f, 156.0f), 12.0f);
+    g.setColour (juce::Colour (0xfff2c14e));
+    g.setFont (numeralFont (15.0f));
+    g.drawText ("A-B", juce::Rectangle<float> (722.0f, 584.0f, 138.0f, 20.0f),
+                juce::Justification::centred);
+
     // The crown's stage: the artwork bakes a black/red crown and the
     // words "READY - LEARNED! FINISHED" into its bottom-right panel,
     // which would lie twice over - the LEARN crown is gold until a
@@ -1261,7 +1381,11 @@ MagicMicEditor::MagicMicEditor (MagicMicProcessor& p)
 {
     addAndMakeVisible (content);
 
-    setResizable (true, false);
+    // Defect 3 fix (2026-12-03): the corner resizer must be enabled
+    // or several hosts (LUNA included) give the user nothing to
+    // drag - setResizable (true, false) left the window effectively
+    // fixed-size in LUNA even though the constrainer allowed it.
+    setResizable (true, true);
     if (auto* boundsConstrainer = getConstrainer())
     {
         boundsConstrainer->setFixedAspectRatio ((double) MagicMicContent::designWidth
