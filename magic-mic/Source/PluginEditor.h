@@ -52,18 +52,13 @@ public:
     // so the knob gems take the preset colour too (blueprint: mic +
     // knobs + EQ change colour together). Default 0 = Sweet Spot.
     int presetIndex = 0;
-    // Preset box pops - bold gold text (applies to all combo boxes).
+    // Combo boxes (model / reverb preset / delay preset) get bold
+    // 14 pt gold-on-black. The GUTTA preset picker is NOT a combo
+    // box any more - it is the fully custom-painted MagicMicPresetBox
+    // below (v5 fix: the ComboBox + drawComboBox path rendered as a
+    // washed-out blank gold-white rectangle in Gutta's LUNA - see
+    // MagicMicPresetBox).
     juce::Font getComboBoxFont (juce::ComboBox&) override;
-    // The GUTTA preset picker (component ID "presetBox") is drawn as
-    // the blueprint's popping box - raised, 3D, thick glowing gold
-    // frame, near-black ornate face with a small gold crown on top,
-    // "GUTTA" in gold serif caps over the preset name in big elegant
-    // gold script (2026-12-03 styling pass) - exactly covering the
-    // artwork's printed preset box. Every other combo keeps the
-    // stock V4 drawing.
-    void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown,
-                       int buttonX, int buttonY, int buttonW, int buttonH,
-                       juce::ComboBox&) override;
     // Popup menus match the preset box: dark face, gold serif.
     juce::Font getPopupMenuFont() override;
     // The A-B compare buttons (component ID "abButton") get the
@@ -107,6 +102,52 @@ private:
     juce::Colour presetAccent { 0xfff2c14e };
     float spectrumDisplay[8] {};
     float spectrumPeak[8] {};
+};
+
+//==============================================================================
+/** The GUTTA preset box (bottom centre): a fully custom-painted
+    component, NOT a stock ComboBox (the Element pass-3 pattern).
+
+    WHY (v5 fix, Gutta's LUNA photo 2026-12-03): the v4 box was a
+    juce::ComboBox with componentID "presetBox", a custom
+    LookAndFeel::drawComboBox painting the ornate black face, and the
+    combo's internal Label child made transparent so it would not
+    double-print. In our offscreen harness that rendered perfectly -
+    but in his real LUNA session (a RESTORED session state) the same
+    box painted as a washed-out WHITE/YELLOW BLANK rectangle: the
+    crown at its top centre showed, so drawComboBox started, but the
+    black face and the gold script never appeared. A stock ComboBox
+    has too many state-dependent paint paths (its internal Label
+    child painting the text with the box's background colour, focus /
+    state-restore repaints, host scaling) for a fully custom face to
+    survive every host state. This component has exactly ONE paint
+    path, driven only by currentIndex: the ornate near-black box, a
+    small gold crown on top, "GUTTA" in gold serif caps, the preset
+    name in big elegant gold script - identical in every state
+    (fresh, restored, any preset, any size). Clicking opens a
+    PopupMenu with the five blueprint preset names; the selection
+    drives the SAME "preset" APVTS parameter through the gesture
+    route a host uses, with the same single-apply guard as before. */
+class MagicMicPresetBox final : public juce::Component
+{
+public:
+    void setCurrentIndex (int idx)
+    {
+        const int clamped = juce::jlimit (0, 4, idx);
+        if (clamped != currentIndex) { currentIndex = clamped; repaint(); }
+    }
+    int getCurrentIndex() const noexcept { return currentIndex; }
+
+    std::function<void (int)> onSelect;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent&) override { hovered = true;  repaint(); }
+    void mouseExit  (const juce::MouseEvent&) override { hovered = false; repaint(); }
+
+private:
+    int currentIndex = 0;
+    bool hovered = false;
 };
 
 //==============================================================================
@@ -183,8 +224,7 @@ private:
     // radio group per the approved design). The guards keep a reopen
     // restore from re-applying a saved choice over knobs the user has
     // tweaked since (house pattern).
-    juce::ComboBox presetBox;
-    juce::Label presetLabel;
+    MagicMicPresetBox presetBox;
     int lastAppliedPreset = 0;
 
     juce::TextButton abButtonA { "A" }, abButtonB { "B" };
@@ -214,7 +254,7 @@ private:
     std::unique_ptr<ButtonAttachment> bypassAttachment;
     std::unique_ptr<ButtonAttachment> learnAttachment;
     std::unique_ptr<ComboBoxAttachment> modelAttachment, reverbPresetAttachment,
-        delayPresetAttachment, presetAttachment;
+        delayPresetAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MagicMicContent)
 };

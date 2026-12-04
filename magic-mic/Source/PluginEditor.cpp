@@ -192,14 +192,12 @@ MagicMicLookAndFeel::MagicMicLookAndFeel()
     setColour (juce::PopupMenu::headerTextColourId, juce::Colour (0xfff2c14e));
 }
 
-juce::Font MagicMicLookAndFeel::getComboBoxFont (juce::ComboBox& box)
+juce::Font MagicMicLookAndFeel::getComboBoxFont (juce::ComboBox&)
 {
-    // The preset box lettering is the design's bold gold serif (its
-    // face is drawn by drawComboBox, which fits the size itself);
-    // every other combo keeps bold 14 pt gold-on-black (family
-    // standard).
-    if (box.getComponentID() == "presetBox")
-        return numeralFont (20.0f);
+    // Every remaining combo (model / reverb preset / delay preset)
+    // keeps bold 14 pt gold-on-black (family standard). The GUTTA
+    // preset picker is not a combo box any more - see
+    // MagicMicPresetBox below.
     return juce::Font (juce::FontOptions (14.0f, juce::Font::bold));
 }
 
@@ -209,42 +207,45 @@ juce::Font MagicMicLookAndFeel::getPopupMenuFont()
     return numeralFont (17.0f);
 }
 
-void MagicMicLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height,
-                                        bool isButtonDown, int buttonX, int buttonY,
-                                        int buttonW, int buttonH, juce::ComboBox& box)
+//==============================================================================
+// THE POPPING PRESET BOX (v5: fully custom-painted component - the
+// Element pass-3 pattern). One list of the five blueprint preset
+// names, used by the paint and the popup menu. The paint below is
+// the v4 drawComboBox artwork (2026-12-03 styling pass, from Gutta's
+// design reference) moved into a component with exactly ONE paint
+// path: a near-black ORNATE box with a thick glowing gold frame, a
+// SMALL GOLD CROWN sitting on top centre, "GUTTA" in gold serif caps
+// on the first line and the preset name in a BIG ELEGANT GOLD SCRIPT
+// on the second. The component covers the artwork's whole printed
+// preset box, so what is painted here IS the box - in every state.
+namespace
 {
-    if (box.getComponentID() != "presetBox")
-    {
-        juce::LookAndFeel_V4::drawComboBox (g, width, height, isButtonDown,
-                                            buttonX, buttonY, buttonW, buttonH, box);
-        return;
-    }
+    const char* const magicMicPresetNames[] = {
+        "GUTTA Sweet Spot", "GUTTA Trap King", "GUTTA Pimp Talk",
+        "The King Is Back", "GUTTA I'm Still Here"
+    };
+    constexpr int numMagicMicPresets = 5;
+}
 
-    // THE POPPING PRESET BOX (2026-12-03 styling pass, from Gutta's
-    // design reference - our v3 face and layout unchanged, only this
-    // box borrows the reference's setup): a near-black ORNATE box
-    // with a thick glowing gold frame, a SMALL GOLD CROWN sitting on
-    // top centre of the box, "GUTTA" in gold serif caps on the first
-    // line and the preset name in a BIG ELEGANT GOLD SCRIPT on the
-    // second line (the reference's "Trap King" lettering - the thing
-    // he loves). The component covers the artwork's whole printed
-    // preset box, so what is drawn here IS the box. No stock
-    // control, no printed text showing through underneath.
-    auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height);
+void MagicMicPresetBox::paint (juce::Graphics& g)
+{
+    auto bounds = getLocalBounds().toFloat();
     const float corner = 16.0f;
+    const auto presetAccent = presetAccentColour (currentIndex);
 
     drawOrnateGoldBox (g, bounds, corner);
     auto face = bounds.reduced (5.0f);
 
     // Accent glow warmed by the preset, under the frame.
-    g.setColour (presetAccent.withAlpha (0.14f));
+    g.setColour (presetAccent.withAlpha (hovered ? 0.30f : 0.14f));
     g.drawRoundedRectangle (bounds.reduced (1.5f), corner, 9.0f);
 
     // Split the preset's full name: line 1 is always "GUTTA" (the
     // brand, in gold serif caps); line 2 is the preset's own name in
     // script, without the GUTTA prefix ("Trap King", "Sweet Spot",
     // "Pimp Talk", "King Is Back", "I'm Still Here").
-    const auto fullName = box.getText();
+    const auto fullName = juce::String (magicMicPresetNames[
+        juce::jlimit (0, numMagicMicPresets - 1, currentIndex)]);
     juce::String scriptName = fullName;
     if (scriptName.startsWith ("GUTTA "))
         scriptName = scriptName.substring (6).trim();
@@ -317,10 +318,24 @@ void MagicMicLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height
     tri.lineTo (tx + 5.5f, ty - 3.5f);
     tri.lineTo (tx, ty + 4.5f);
     tri.closeSubPath();
-    g.setColour (isButtonDown ? juce::Colour (0xffffe9a8) : juce::Colour (0xfff2c14e));
+    g.setColour (juce::Colour (0xfff2c14e));
     g.fillPath (tri);
+}
 
-    juce::ignoreUnused (buttonX, buttonY, buttonW, buttonH);
+void MagicMicPresetBox::mouseDown (const juce::MouseEvent&)
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getLookAndFeel());
+    for (int i = 0; i < numMagicMicPresets; ++i)
+        menu.addItem (i + 1, magicMicPresetNames[i], true, i == currentIndex);
+
+    menu.showMenuAsync (juce::PopupMenu::Options {}.withTargetComponent (this)
+                                                    .withMinimumWidth (getWidth()),
+                        [this] (int result)
+                        {
+                            if (result > 0 && onSelect != nullptr)
+                                onSelect (result - 1);
+                        });
 }
 
 void MagicMicLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
@@ -925,38 +940,32 @@ MagicMicContent::MagicMicContent (MagicMicProcessor& p)
     delayPresetAttachment = std::make_unique<ComboBoxAttachment> (state, "delayPreset", delayPresetBox);
 
     // GUTTA preset picker, in the popping gold box at the bottom
-    // centre. onChange calls processor.applyPreset - but only for a
-    // genuine new pick (see lastAppliedPreset): the attachment
-    // restoring the saved preset on window reopen must not reset
-    // tweaked knobs. It also applies the preset's visual scheme.
-    presetLabel.setText ("PRESET", juce::dontSendNotification);
-    presetLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-    presetLabel.setColour (juce::Label::textColourId, juce::Colour (0xfff2c14e));
-    addAndMakeVisible (presetLabel);
-
-    // The component ID is how the look-and-feel knows to draw this
-    // box as the popping preset box (drawComboBox / getComboBoxFont).
-    presetBox.setComponentID ("presetBox");
-    if (auto* presetParam = state.getParameter ("preset"))
-        presetBox.addItemList (presetParam->getAllValueStrings(), 1);
-    presetBox.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff0a0a0c));
-    // The name is painted by drawComboBox (fitted bold gold serif),
-    // so the combo's own text label is made transparent - otherwise
-    // JUCE's internal label prints the name a second time on top.
-    presetBox.setColour (juce::ComboBox::textColourId, juce::Colours::transparentBlack);
-    presetBox.setColour (juce::ComboBox::outlineColourId, juce::Colour (0xfff2c14e));
-    presetBox.setColour (juce::ComboBox::arrowColourId, C::red);
-    presetBox.setColour (juce::ComboBox::buttonColourId, juce::Colour (0xff141418));
+    // centre: the fully custom-painted MagicMicPresetBox (v5 - the
+    // stock ComboBox it replaces rendered blank in a restored LUNA
+    // session; see the class). It is driven manually, like the A-B
+    // buttons below: a menu pick drives the SAME "preset" APVTS
+    // parameter through the gesture route a host uses, then runs the
+    // guarded applyPreset exactly once. The guard (lastAppliedPreset)
+    // keeps a reopen restore from re-applying the saved preset over
+    // tweaked knobs, and the timer below keeps the box in step with
+    // host-driven preset changes.
     addAndMakeVisible (presetBox);
-
-    presetAttachment = std::make_unique<ComboBoxAttachment> (state, "preset", presetBox);
-    lastAppliedPreset = juce::jlimit (0, 4, presetBox.getSelectedItemIndex());
-    presetBox.onChange = [this]
+    if (auto* presetRaw = state.getRawParameterValue ("preset"))
+        lastAppliedPreset = juce::jlimit (0, 4, (int) std::round (
+            presetRaw->load (std::memory_order_relaxed)));
+    presetBox.setCurrentIndex (lastAppliedPreset);
+    presetBox.onSelect = [this] (int idx)
     {
-        const int idx = presetBox.getSelectedItemIndex();
         if (idx >= 0 && idx != lastAppliedPreset)
         {
             lastAppliedPreset = idx;
+            presetBox.setCurrentIndex (idx);
+            if (auto* presetParam = processor.getValueTreeState().getParameter ("preset"))
+            {
+                presetParam->beginChangeGesture();
+                presetParam->setValueNotifyingHost (presetParam->convertTo0to1 ((float) idx));
+                presetParam->endChangeGesture();
+            }
             processor.applyPreset (idx);
             applyPresetVisuals (idx);
         }
@@ -1001,7 +1010,6 @@ MagicMicContent::MagicMicContent (MagicMicProcessor& p)
     // Same for the 12 knob name / down-up labels: the artwork prints
     // every one of them under its knobs, and printing ours on top
     // produced a garbled double-print in the first face render.
-    presetLabel.setVisible (false);
     abLabel.setVisible (false);
     modelLabel.setVisible (false);
     for (auto* l : { &driveLabel, &bodyLabel, &airLabel, &deessLabel,
@@ -1087,6 +1095,7 @@ void MagicMicContent::timerCallback()
         if (idx != lastAppliedPreset)
         {
             lastAppliedPreset = idx;
+            presetBox.setCurrentIndex (idx);
             processor.applyPreset (idx);
             applyPresetVisuals (idx);
         }
@@ -1345,15 +1354,14 @@ void MagicMicContent::resized()
     // ...the preset picker inside the printed popping preset box
     // (centre), A-B on the printed A/B buttons (centre-right), the
     // bypass under them on plain panel...
-    presetLabel.setBounds (490, 596, 216, 16); // hidden; artwork prints it
     // The picker covers the artwork's WHOLE printed preset box -
     // measured on face_0.jpg: printed gold frame x 478-712,
     // y 583-718, with the printed "PRESET:" caption and script name
     // inside it. The old 216x54 strip covered only the middle, which
     // left the printed caption above and the printed name below
     // showing through (double text, "ugly" - Gutta, 2026-12-01). At
-    // 473,578 244x145 the drawn popping box (drawComboBox) replaces
-    // the printed one exactly, frame and all (bounds sit a few px
+    // 473,578 244x145 the custom-painted preset box replaces the
+    // printed one exactly, frame and all (bounds sit a few px
     // outside the printed frame so no rim of it peeks out).
     presetBox.setBounds (473, 578, 244, 145);
     abLabel.setBounds (734, 606, 112, 16);     // hidden; artwork prints it

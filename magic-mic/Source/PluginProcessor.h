@@ -283,6 +283,31 @@ private:
     LearnedValues learnedValues;
     bool hasLearnedValues = false;
 
+    // LEARN baseline (BLUEPRINT section 3, clarified 2026-12-03 after
+    // Gutta's v4 LUNA test): the LEARN caps are ABSOLUTE from the
+    // values in place when LEARN was first pressed - never per-press
+    // relative. finalizeLearn used to cap each pass at +/-20 from the
+    // CURRENT knob, so repeated presses stacked: the band-error terms
+    // barely move within one pass, so every press re-applied nearly
+    // the full correction (measured in the MMCaps harness on v4 code:
+    // BODY 60 -> 44.5 -> 30.7 -> 17.1, AIR 55 -> 87, DE-ESS 35 -> 0.2,
+    // OUTPUT +14.7 points past the +/-5 dB loudness cap - and on
+    // Gutta's own material the same walk ran BODY up to 91.3 and
+    // OUTPUT to 93.2, slamming the limiter so every other knob felt
+    // dead). The baseline is captured on the LEARN rising edge; it
+    // re-anchors only when the knobs no longer hold the last LEARN
+    // result (the user, a preset or an A-B flip made a new sound).
+    // Persisted in the session state so a restored session keeps the
+    // same anchor.
+    struct LearnBaseline
+    {
+        float drive = 35.0f, body = 50.0f, air = 50.0f, deess = 30.0f,
+              output = 50.0f, reverb = 20.0f, delay = 15.0f, mix = 25.0f;
+        bool valid = false;
+    };
+    LearnBaseline learnBaseline;
+    void captureLearnBaselineIfNeeded();
+
     // Boxiness the de-box stage is currently cutting (learned; starts
     // mild so a boxy input mic gets some help before the first pass).
     float currentBoxiness = 0.25f;

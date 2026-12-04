@@ -523,6 +523,7 @@ void MagicMicProcessor::updateLearn (double overallBlockMs,
     // measures the input, so it never contaminates what is being learned.
     if (armedParam && ! learnPrevParam)
     {
+        captureLearnBaselineIfNeeded();
         resetLearnAccumulators();
         learnSilenceSeconds = 0.0;
         learnArmed = true;
@@ -593,6 +594,50 @@ void MagicMicProcessor::updateLearn (double overallBlockMs,
 
     learnPrevParam = armedParam;
     learnWasPlaying = playing;
+}
+
+//==============================================================================
+// LEARN baseline capture (BLUEPRINT section 3, clarified 2026-12-03):
+// the caps in finalizeLearn are ABSOLUTE from the values in place
+// when LEARN was first pressed. The baseline is captured on the
+// rising edge of a press; it re-anchors only when the knobs no
+// longer hold the last LEARN result - i.e. the user, a preset or an
+// A-B flip has made a new sound since, and that new sound is the
+// user's sound the next pass must be capped from. Repeat presses on
+// an untouched learned state keep the ORIGINAL baseline, so they
+// refine inside the same window and can never stack past it.
+void MagicMicProcessor::captureLearnBaselineIfNeeded()
+{
+    auto cur = [this] (const char* id)
+    {
+        return apvts.getRawParameterValue (id)->load (std::memory_order_relaxed);
+    };
+
+    bool reanchor = ! learnBaseline.valid;
+    if (! reanchor && hasLearnedValues)
+    {
+        reanchor = std::abs (cur ("drive")  - learnedValues.drive)  > 1.0f
+                || std::abs (cur ("body")   - learnedValues.body)   > 1.0f
+                || std::abs (cur ("air")    - learnedValues.air)    > 1.0f
+                || std::abs (cur ("deess")  - learnedValues.deess)  > 1.0f
+                || std::abs (cur ("output") - learnedValues.output) > 1.0f
+                || std::abs (cur ("reverb") - learnedValues.reverb) > 1.0f
+                || std::abs (cur ("delay")  - learnedValues.delay)  > 1.0f
+                || std::abs (cur ("mix")    - learnedValues.mix)    > 1.0f;
+    }
+
+    if (reanchor)
+    {
+        learnBaseline.drive  = cur ("drive");
+        learnBaseline.body   = cur ("body");
+        learnBaseline.air    = cur ("air");
+        learnBaseline.deess  = cur ("deess");
+        learnBaseline.output = cur ("output");
+        learnBaseline.reverb = cur ("reverb");
+        learnBaseline.delay  = cur ("delay");
+        learnBaseline.mix    = cur ("mix");
+        learnBaseline.valid  = true;
+    }
 }
 
 void MagicMicProcessor::turnLearnToggleOff()
@@ -722,8 +767,12 @@ void MagicMicProcessor::finalizeLearn (bool applyResults)
     {
         return apvts.getRawParameterValue (id)->load (std::memory_order_relaxed);
     };
-    // Every LEARN move is capped at +/-20 points from the current knob
-    // (BLUEPRINT section 3) before the voice-memory blend.
+    // Per-pass steering cap: one pass never ASKS for more than +/-20
+    // points from the current knob. The binding cap is the ABSOLUTE
+    // one applied after the voice-memory blend below: +/-20 points
+    // (OUTPUT: +/-5 dB) from the pre-LEARN baseline, so repeat
+    // presses cannot stack (BLUEPRINT section 3, clarified
+    // 2026-12-03 - see captureLearnBaselineIfNeeded).
     auto cap20 = [] (float current, float target)
     {
         return juce::jlimit (0.0f, 100.0f,
@@ -782,6 +831,38 @@ void MagicMicProcessor::finalizeLearn (bool applyResults)
         newDelay = w * freshDelay + (1.0f - w) * learnedValues.delay;
         newMix = w * freshMix + (1.0f - w) * learnedValues.mix;
         newBoxiness = w * measuredBoxiness + (1.0f - w) * learnedValues.boxiness;
+    }
+
+    // ABSOLUTE CAPS (BLUEPRINT section 3, clarified 2026-12-03):
+    // whatever the steering and the memory blend produced, the
+    // landed values - and the stored signature - stay within +/-20
+    // points of the pre-LEARN baseline on every knob, and OUTPUT
+    // stays within +/-5 dB of its baseline (5 / 0.36 points). This
+    // is the fix for the v4 "mashing it" walk: the per-press cap20
+    // above let every press re-apply a near-full correction because
+    // the band errors barely respond inside one pass (MMCaps harness
+    // on v4 code: BODY -42.9, AIR +32.0, DE-ESS -34.8, OUTPUT +14.7
+    // points after 3 presses; on Gutta's material BODY hit 91.3 and
+    // OUTPUT 93.2, slamming the limiter so the other knobs felt
+    // dead). Repeat presses now converge inside one fixed window.
+    if (learnBaseline.valid)
+    {
+        auto capAbs = [] (float base, float v)
+        {
+            return juce::jlimit (0.0f, 100.0f,
+                                 juce::jlimit (base - 20.0f, base + 20.0f, v));
+        };
+        newDrive  = capAbs (learnBaseline.drive,  newDrive);
+        newBody   = capAbs (learnBaseline.body,   newBody);
+        newAir    = capAbs (learnBaseline.air,    newAir);
+        newDeess  = capAbs (learnBaseline.deess,  newDeess);
+        newReverb = capAbs (learnBaseline.reverb, newReverb);
+        newDelay  = capAbs (learnBaseline.delay,  newDelay);
+        newMix    = capAbs (learnBaseline.mix,    newMix);
+        const float outDbCapPoints = 5.0f / 0.36f;   // +/-5 dB in OUTPUT points
+        newOutput = juce::jlimit (0.0f, 100.0f,
+            juce::jlimit (learnBaseline.output - outDbCapPoints,
+                          learnBaseline.output + outDbCapPoints, newOutput));
     }
 
     // Store the signature (persisted by getStateInformation), so the
@@ -1555,6 +1636,25 @@ void MagicMicProcessor::getStateInformation (juce::MemoryBlock& destData)
             memory->setAttribute ("passes", learnedValues.passes);
             xml->addChildElement (memory);
         }
+        // Persist the LEARN baseline (BLUEPRINT section 3 clarified):
+        // the absolute cap window is anchored to the values in place
+        // when LEARN was first pressed, and a restored session must
+        // keep that same anchor - otherwise the first press after a
+        // reload would re-anchor on already-learned values and the
+        // caps could stack across sessions.
+        if (learnBaseline.valid)
+        {
+            auto* baseline = new juce::XmlElement ("LearnBaseline");
+            baseline->setAttribute ("drive", (double) learnBaseline.drive);
+            baseline->setAttribute ("body", (double) learnBaseline.body);
+            baseline->setAttribute ("air", (double) learnBaseline.air);
+            baseline->setAttribute ("deess", (double) learnBaseline.deess);
+            baseline->setAttribute ("output", (double) learnBaseline.output);
+            baseline->setAttribute ("reverb", (double) learnBaseline.reverb);
+            baseline->setAttribute ("delay", (double) learnBaseline.delay);
+            baseline->setAttribute ("mix", (double) learnBaseline.mix);
+            xml->addChildElement (baseline);
+        }
         copyXmlToBinary (*xml, destData);
     }
 }
@@ -1591,6 +1691,22 @@ void MagicMicProcessor::setStateInformation (const void* data, int sizeInBytes)
                 hasLearnedValues = true;
                 currentBoxiness = learnedValues.boxiness;
                 lastDeboxBody = -999.0f; // re-cut the de-box on next block
+            }
+            // Restore the LEARN baseline anchor (see getStateInformation).
+            // An older session has no LearnBaseline child: the baseline
+            // then stays invalid and the next press anchors on the
+            // values in place at that moment, exactly as a first press.
+            if (auto* baseline = xml->getChildByName ("LearnBaseline"))
+            {
+                learnBaseline.drive = (float) baseline->getDoubleAttribute ("drive", 35.0);
+                learnBaseline.body = (float) baseline->getDoubleAttribute ("body", 50.0);
+                learnBaseline.air = (float) baseline->getDoubleAttribute ("air", 50.0);
+                learnBaseline.deess = (float) baseline->getDoubleAttribute ("deess", 30.0);
+                learnBaseline.output = (float) baseline->getDoubleAttribute ("output", 50.0);
+                learnBaseline.reverb = (float) baseline->getDoubleAttribute ("reverb", 20.0);
+                learnBaseline.delay = (float) baseline->getDoubleAttribute ("delay", 15.0);
+                learnBaseline.mix = (float) baseline->getDoubleAttribute ("mix", 25.0);
+                learnBaseline.valid = true;
             }
         }
     }
