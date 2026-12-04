@@ -606,12 +606,75 @@ void MagicMicProcessor::updateLearn (double overallBlockMs,
 // user's sound the next pass must be capped from. Repeat presses on
 // an untouched learned state keep the ORIGINAL baseline, so they
 // refine inside the same window and can never stack past it.
+MagicMicProcessor::LearnBaseline
+MagicMicProcessor::learnBaselineForPreset (int presetIndex)
+{
+    // The 8 LEARN knobs of each factory preset, mirroring applyPreset
+    // exactly (input/character/ride/memory are not LEARN knobs).
+    LearnBaseline b;
+    switch (juce::jlimit (0, 4, presetIndex))
+    {
+        case 1:  // GUTTA Trap King
+            b.drive = 55.0f; b.body = 60.0f; b.air = 55.0f; b.deess = 35.0f;
+            b.output = 55.0f; b.reverb = 25.0f; b.delay = 20.0f; b.mix = 30.0f;
+            break;
+        case 2:  // GUTTA Pimp Talk
+            b.drive = 25.0f; b.body = 55.0f; b.air = 40.0f; b.deess = 45.0f;
+            b.output = 50.0f; b.reverb = 35.0f; b.delay = 25.0f; b.mix = 35.0f;
+            break;
+        case 3:  // The King Is Back
+            b.drive = 50.0f; b.body = 55.0f; b.air = 60.0f; b.deess = 30.0f;
+            b.output = 58.0f; b.reverb = 22.0f; b.delay = 18.0f; b.mix = 28.0f;
+            break;
+        case 4:  // GUTTA I'm Still Here
+            b.drive = 40.0f; b.body = 48.0f; b.air = 52.0f; b.deess = 38.0f;
+            b.output = 52.0f; b.reverb = 28.0f; b.delay = 22.0f; b.mix = 30.0f;
+            break;
+        default: // GUTTA Sweet Spot
+            b.drive = 35.0f; b.body = 50.0f; b.air = 50.0f; b.deess = 30.0f;
+            b.output = 50.0f; b.reverb = 20.0f; b.delay = 15.0f; b.mix = 25.0f;
+            break;
+    }
+    b.valid = true;
+    return b;
+}
+
 void MagicMicProcessor::captureLearnBaselineIfNeeded()
 {
     auto cur = [this] (const char* id)
     {
         return apvts.getRawParameterValue (id)->load (std::memory_order_relaxed);
     };
+
+    // Legacy state (learned values restored, no baseline - see
+    // setStateInformation): anchor on the preset's factory defaults,
+    // never on the restored values themselves, which may be a v4-era
+    // stacked mash the caps exist to repair.
+    if (! learnBaseline.valid && hasLearnedValues)
+    {
+        learnBaseline = learnBaselineForPreset (
+            (int) std::round (cur ("preset")));
+        learnBaselineLegacy = true;
+        learnBaselineLegacyPreset = (int) std::round (cur ("preset"));
+        return;
+    }
+
+    // A synthesised legacy anchor is IMMUNE to the re-anchor rule
+    // below until a pass has landed under it: the restored knobs
+    // legitimately differ from the stored learned values (a knob
+    // touched after learning, in the old build), and re-anchoring
+    // here would anchor on the very mash the anchor exists to
+    // repair. A preset change re-synthesises for the new preset.
+    if (learnBaselineLegacy)
+    {
+        const int presetNow = (int) std::round (cur ("preset"));
+        if (presetNow != learnBaselineLegacyPreset)
+        {
+            learnBaseline = learnBaselineForPreset (presetNow);
+            learnBaselineLegacyPreset = presetNow;
+        }
+        return;
+    }
 
     bool reanchor = ! learnBaseline.valid;
     if (! reanchor && hasLearnedValues)
@@ -878,6 +941,10 @@ void MagicMicProcessor::finalizeLearn (bool applyResults)
     learnedValues.boxiness = newBoxiness;
     learnedValues.passes += 1;
     hasLearnedValues = true;
+    // A pass has now landed under the (possibly synthesised legacy)
+    // anchor, and the landed values are inside its window: normal
+    // re-anchor rules resume from here.
+    learnBaselineLegacy = false;
     currentBoxiness = newBoxiness;
     lastDeboxBody = -999.0f; // force the de-box coefficients to re-cut
 
@@ -1049,6 +1116,8 @@ void MagicMicProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     learnWasPlaying = true;
     if (learnStatus.load (std::memory_order_relaxed) == 1)
         learnStatus.store (0, std::memory_order_relaxed);
+
+    prepared = true;
 }
 
 void MagicMicProcessor::releaseResources() {}
@@ -1070,6 +1139,12 @@ void MagicMicProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const auto numChannels = juce::jmin (2, buffer.getNumChannels());
     const auto numSamples = buffer.getNumSamples();
     if (numChannels <= 0 || numSamples <= 0)
+        return;
+
+    // Never process before prepareToPlay: the scratch/FX buffers are
+    // sized there (the Element chassis segfaulted on this route -
+    // a host flush/scan call before prepare must be a safe no-op).
+    if (! prepared)
         return;
 
     stepLearnGlide();
@@ -1693,9 +1768,6 @@ void MagicMicProcessor::setStateInformation (const void* data, int sizeInBytes)
                 lastDeboxBody = -999.0f; // re-cut the de-box on next block
             }
             // Restore the LEARN baseline anchor (see getStateInformation).
-            // An older session has no LearnBaseline child: the baseline
-            // then stays invalid and the next press anchors on the
-            // values in place at that moment, exactly as a first press.
             if (auto* baseline = xml->getChildByName ("LearnBaseline"))
             {
                 learnBaseline.drive = (float) baseline->getDoubleAttribute ("drive", 35.0);
@@ -1707,6 +1779,27 @@ void MagicMicProcessor::setStateInformation (const void* data, int sizeInBytes)
                 learnBaseline.delay = (float) baseline->getDoubleAttribute ("delay", 15.0);
                 learnBaseline.mix = (float) baseline->getDoubleAttribute ("mix", 25.0);
                 learnBaseline.valid = true;
+            }
+            else if (hasLearnedValues)
+            {
+                // LEGACY STATE (2026-12-03 v5 LUNA diagnosis): a session
+                // saved by v4 or earlier has learned values but NO
+                // baseline - v4's per-press caps let repeat LEARN
+                // presses stack the knobs to extremes (his "D and D"
+                // session: DRIVE 99.7, BODY 99.9, AIR 0.0, DE-ESS
+                // 100.0, OUTPUT 82.8 on Trap King). Anchoring the
+                // first v5 press on those restored values would
+                // PROTECT the mash inside a +/-20 window around it.
+                // Instead the anchor is synthesised from the stored
+                // preset's factory defaults - the user's sound before
+                // any LEARN - so the first press in the new build
+                // pulls every knob back inside the blueprint window
+                // around the preset and un-mashes the state.
+                learnBaseline = learnBaselineForPreset (
+                    (int) std::round (apvts.getRawParameterValue ("preset")->load()));
+                learnBaselineLegacy = true;
+                learnBaselineLegacyPreset =
+                    (int) std::round (apvts.getRawParameterValue ("preset")->load());
             }
         }
     }

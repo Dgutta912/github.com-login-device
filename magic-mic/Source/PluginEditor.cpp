@@ -1,7 +1,7 @@
 #include "PluginEditor.h"
 #include "FaceData.h"
 #include "AssetData.h"
-#include "ScriptFont.h"
+#include "PresetTextData.h"
 
 #include <cmath>
 
@@ -27,6 +27,15 @@ namespace
     // numerals centred on the same x at y 405-443.
     inline const int knobCentreXs[12] = { 155, 234, 314, 393, 472, 551,
                                           631, 709, 790, 870, 952, 1039 };
+
+    // The A3 guard's restore signature: every parameter applyPreset
+    // writes (see MagicMicContent::snapshotKnobState). A session
+    // restore rewrites all of them at once; a host preset change
+    // touches none of them.
+    inline const char* const presetGuardParamIds[13] = {
+        "input", "drive", "body", "air", "deess", "character", "ride",
+        "mix", "reverb", "delay", "output", "reverbPreset", "delayPreset"
+    };
 }
 
 namespace
@@ -111,22 +120,11 @@ namespace
         return juce::Font (juce::FontOptions (height, juce::Font::bold));
     }
 
-    // Elegant flowing script for the preset name inside the preset
-    // box (2026-12-03, from Gutta's design reference: "GUTTA" in gold
-    // serif caps over the preset name in big gold script, like the
-    // reference's "Trap King"). Great Vibes, embedded in ScriptFont.h
-    // (OFL 1.1) so it renders identically everywhere - no host machine
-    // needs a script font installed.
-    inline juce::Font scriptFont (float height)
-    {
-        static const juce::Typeface::Ptr typeface =
-            juce::Typeface::createSystemTypefaceFor (ScriptFontData::greatVibesTtf,
-                                                     (size_t) ScriptFontData::greatVibesTtfSize);
-        if (typeface != nullptr)
-            return juce::Font (juce::FontOptions ().withTypeface (typeface)
-                                                   .withHeight (height));
-        return numeralFont (height);
-    }
+    // NOTE (2026-12-03 v5 LUNA diagnosis): there is deliberately no
+    // runtime script-font helper any more. The preset name's script
+    // lettering is pre-rendered into embedded PNGs (PresetTextData.h)
+    // because the live embedded-typeface drawText is what painted
+    // the pale-gold mass over the box in LUNA (v4 + v5 failures).
 
     // Ornate gold frame helper shared by the bottom-row boxes
     // (preset box, A-B box, crown box - 2026-12-03 styling pass):
@@ -237,61 +235,62 @@ void MagicMicPresetBox::paint (juce::Graphics& g)
     auto face = bounds.reduced (5.0f);
 
     // Accent glow warmed by the preset, under the frame.
+    // ISOLATED in save/restore (2026-12-04, the actual Defect-1 root
+    // cause): this thick translucent stroke leaves the software
+    // renderer in a state where content drawn AFTER it in the same
+    // paint is misrendered - locally a following drawImage comes
+    // out almost invisible, and in LUNA (v4 + v5) the following
+    // script text painted as a pale-gold mass filling the face.
+    // The frame (drawn BEFORE the stroke) always survived, which
+    // is exactly the failure signature in his photos. Reproduced
+    // and bisected in the bench probes (glow-only + image = 0 gold
+    // px; wrapped in save/restore = full brightness). Do not remove
+    // the save/restore.
+    g.saveState();
     g.setColour (presetAccent.withAlpha (hovered ? 0.30f : 0.14f));
     g.drawRoundedRectangle (bounds.reduced (1.5f), corner, 9.0f);
+    g.restoreState();
 
-    // Split the preset's full name: line 1 is always "GUTTA" (the
-    // brand, in gold serif caps); line 2 is the preset's own name in
-    // script, without the GUTTA prefix ("Trap King", "Sweet Spot",
-    // "Pimp Talk", "King Is Back", "I'm Still Here").
-    const auto fullName = juce::String (magicMicPresetNames[
-        juce::jlimit (0, numMagicMicPresets - 1, currentIndex)]);
-    juce::String scriptName = fullName;
-    if (scriptName.startsWith ("GUTTA "))
-        scriptName = scriptName.substring (6).trim();
-    if (scriptName.startsWith ("The "))
-        scriptName = scriptName.substring (4).trim();
-
-    // "GUTTA" - gold serif caps with the reference's flanking rules.
+    // The words: "GUTTA" in gold serif caps over the preset name in
+    // big gold script, PRE-RENDERED into an embedded PNG per preset
+    // (PresetTextData.h, baked at 4x). This box failed in LUNA three
+    // times (v4, v5) because the script line was drawn live with an
+    // embedded custom typeface: on macOS that text path renders and
+    // measures differently than on the bench, and the line painted
+    // as a pale-gold mass covering the whole face. An image cannot
+    // do that - images (faces, crowns, knobs) are exactly what
+    // already renders correctly in his LUNA. Fallback, if an image
+    // ever failed to decode: the name in the system serif - still
+    // no custom typeface anywhere in this paint.
     {
-        auto guttaArea = juce::Rectangle<float> (face.getX() + 12.0f, face.getY() + 26.0f,
-                                                 face.getWidth() - 24.0f, 26.0f);
-        g.setFont (numeralFont (21.0f));
-        const int textW = g.getCurrentFont().getStringWidth ("GUTTA");
-        g.setColour (juce::Colour (0xff6e4d0c));
-        g.drawText ("GUTTA", guttaArea.translated (0.0f, 1.4f), juce::Justification::centred);
-        g.setColour (juce::Colour (0xfff2c14e));
-        g.drawText ("GUTTA", guttaArea, juce::Justification::centred);
-        const float midY = guttaArea.getCentreY();
-        const float cx = guttaArea.getCentreX();
-        g.setColour (juce::Colour (0xfff2c14e).withAlpha (0.8f));
-        g.drawLine (cx - textW * 0.5f - 26.0f, midY, cx - textW * 0.5f - 8.0f, midY, 1.4f);
-        g.drawLine (cx + textW * 0.5f + 8.0f, midY, cx + textW * 0.5f + 26.0f, midY, 1.4f);
-    }
-
-    // The preset name - big elegant gold script, auto-fitted so the
-    // longest name ("I'm Still Here") stays inside the box and reads
-    // at a glance. Dark-gold offset first, then a gold gradient face.
-    {
-        auto scriptArea = juce::Rectangle<float> (face.getX() + 8.0f, face.getY() + 50.0f,
-                                                  face.getWidth() - 16.0f,
-                                                  face.getHeight() - 58.0f);
-        float fontSize = 62.0f;
-        auto font = scriptFont (fontSize);
-        while (fontSize > 24.0f && font.getStringWidth (scriptName) > (int) scriptArea.getWidth())
+        static const juce::Image textBlocks[numMagicMicPresets] = {
+            juce::ImageFileFormat::loadFrom (PresetTextData::presetText0,
+                                             PresetTextData::presetText0Size),
+            juce::ImageFileFormat::loadFrom (PresetTextData::presetText1,
+                                             PresetTextData::presetText1Size),
+            juce::ImageFileFormat::loadFrom (PresetTextData::presetText2,
+                                             PresetTextData::presetText2Size),
+            juce::ImageFileFormat::loadFrom (PresetTextData::presetText3,
+                                             PresetTextData::presetText3Size),
+            juce::ImageFileFormat::loadFrom (PresetTextData::presetText4,
+                                             PresetTextData::presetText4Size)
+        };
+        const auto& block = textBlocks[juce::jlimit (0, numMagicMicPresets - 1,
+                                                     currentIndex)];
+        if (block.isValid())
         {
-            fontSize -= 2.0f;
-            font = scriptFont (fontSize);
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.drawImage (block, 5.0f, 23.0f, 234.0f, 114.0f,
+                         0, 0, block.getWidth(), block.getHeight());
         }
-        g.setFont (font);
-        g.setColour (juce::Colour (0xff5e3d05));
-        g.drawText (scriptName, scriptArea.translated (0.0f, 2.0f), juce::Justification::centred);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffffe9a8),
-                                                 scriptArea.getCentreX(), scriptArea.getY(),
-                                                 juce::Colour (0xffd98a1e),
-                                                 scriptArea.getCentreX(), scriptArea.getBottom(),
-                                                 false));
-        g.drawText (scriptName, scriptArea, juce::Justification::centred);
+        else
+        {
+            const auto fullName = juce::String (magicMicPresetNames[
+                juce::jlimit (0, numMagicMicPresets - 1, currentIndex)]);
+            g.setFont (numeralFont (30.0f));
+            g.setColour (juce::Colour (0xfff2c14e));
+            g.drawText (fullName, face, juce::Justification::centred);
+        }
     }
 
     // Small gold crown sitting on top centre of the box (the
@@ -1025,6 +1024,10 @@ MagicMicContent::MagicMicContent (MagicMicProcessor& p)
     for (auto* l : { &modelStripLabel, &reverbStripLabel, &delayStripLabel })
         l->setColour (juce::Label::backgroundColourId, juce::Colour (0xb3000000));
 
+    // A3 guard: seed the restore signature with the values live at
+    // construction, so the first timer tick compares against them.
+    snapshotKnobState();
+
     setSize (designWidth, designHeight);
     startTimerHz (30);
 }
@@ -1070,6 +1073,28 @@ void MagicMicContent::selectAB (int index)
     updateABButtons (idx);
 }
 
+void MagicMicContent::snapshotKnobState()
+{
+    auto& state = processor.getValueTreeState();
+    for (int i = 0; i < numGuardedParams; ++i)
+        if (auto* v = state.getRawParameterValue (presetGuardParamIds[i]))
+            guardedParamSnapshot[i] = v->load (std::memory_order_relaxed);
+    guardedSnapshotValid = true;
+}
+
+bool MagicMicContent::knobStateChangedSinceSnapshot() const
+{
+    if (! guardedSnapshotValid)
+        return false;
+
+    auto& state = processor.getValueTreeState();
+    for (int i = 0; i < numGuardedParams; ++i)
+        if (auto* v = state.getRawParameterValue (presetGuardParamIds[i]))
+            if (std::abs (v->load (std::memory_order_relaxed) - guardedParamSnapshot[i]) > 1.0e-6f)
+                return true;
+    return false;
+}
+
 void MagicMicContent::applyPresetVisuals (int presetIndex)
 {
     const int idx = juce::jlimit (0, 4, presetIndex);
@@ -1085,10 +1110,15 @@ void MagicMicContent::timerCallback()
 {
     spectrumPanel.repaint();
 
-    // Host-driven preset changes (automation, session load) recolour
-    // the face and re-apply, exactly like a picker pick (house
-    // pattern). A reopen restore matches lastAppliedPreset, so it
-    // never re-applies over tweaked knobs.
+    // Host-driven preset changes (automation) recolour the face and
+    // re-apply, exactly like a picker pick (house pattern). A reopen
+    // restore matches lastAppliedPreset, so it never re-applies over
+    // tweaked knobs. A3 guard: a restore landing AFTER this editor was
+    // created (editor first, state second) changes the preset
+    // parameter AND every guarded parameter in the same instant - in
+    // that case the restored knobs ARE the session's sound, so only
+    // the display follows and applyPreset is skipped. A preset-only
+    // change is a genuine host pick and applies as before.
     if (auto* presetParam = processor.getValueTreeState().getRawParameterValue ("preset"))
     {
         const int idx = juce::jlimit (0, 4, (int) std::round (presetParam->load (std::memory_order_relaxed)));
@@ -1096,7 +1126,8 @@ void MagicMicContent::timerCallback()
         {
             lastAppliedPreset = idx;
             presetBox.setCurrentIndex (idx);
-            processor.applyPreset (idx);
+            if (! knobStateChangedSinceSnapshot())
+                processor.applyPreset (idx);
             applyPresetVisuals (idx);
         }
     }
@@ -1191,6 +1222,9 @@ void MagicMicContent::timerCallback()
     }
     if (learnPopActive)
         repaint();
+
+    // A3 guard: refresh the restore signature for the next tick.
+    snapshotKnobState();
 }
 
 //==============================================================================

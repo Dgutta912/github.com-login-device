@@ -238,6 +238,10 @@ private:
     juce::SmoothedValue<float> inputGainSmooth;
     juce::SmoothedValue<float> outputGainSmooth;
 
+    // Set at the end of prepareToPlay; processBlock is a safe no-op
+    // until then (scratch/FX buffers are empty until sized there).
+    bool prepared = false;
+
     // Limiter state (stereo-linked, per-sample - house pattern)
     float limiterEnvelope = 0.0f;
     float limiterGain = 1.0f;
@@ -306,7 +310,22 @@ private:
         bool valid = false;
     };
     LearnBaseline learnBaseline;
+    // Legacy anchor bookkeeping: when the baseline was SYNTHESISED
+    // for a pre-v5 state (see setStateInformation), the re-anchor
+    // rule must not fire - the restored knobs can differ from the
+    // stored learned values (he may have touched a knob after
+    // learning, in the old build) and re-anchoring would anchor on
+    // the mash again. The flag clears once a pass lands under the
+    // synthesised anchor; legacyPreset tracks which preset the
+    // anchor was synthesised from, so a preset change re-synthesises.
+    bool learnBaselineLegacy = false;
+    int learnBaselineLegacyPreset = -1;
     void captureLearnBaselineIfNeeded();
+    // The LEARN cap anchor synthesised from a preset's factory
+    // defaults (the 8 LEARN knobs exactly as applyPreset sets them) -
+    // used for legacy states that carry learned values but no
+    // baseline (see setStateInformation).
+    static LearnBaseline learnBaselineForPreset (int presetIndex);
 
     // Boxiness the de-box stage is currently cutting (learned; starts
     // mild so a boxy input mic gets some help before the first pass).

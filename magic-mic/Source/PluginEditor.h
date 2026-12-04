@@ -180,6 +180,18 @@ private:
     // it can never drift from the picker.
     void applyPresetVisuals (int presetIndex);
 
+    // A3 guard (diagnosis follow-up): snapshotKnobState records every
+    // parameter applyPreset writes; knobStateChangedSinceSnapshot
+    // reports whether any of them moved since the last timer tick. A
+    // state restore landing AFTER this editor was created changes the
+    // preset parameter AND those parameters in the same instant, while
+    // a genuine host preset change moves the preset parameter alone -
+    // timerCallback uses the difference so a late restore updates the
+    // preset box display without factory values being re-applied over
+    // the restored knobs.
+    void snapshotKnobState();
+    bool knobStateChangedSinceSnapshot() const;
+
     // A-B compare buttons: updateABButtons keeps the two toggles'
     // pressed state in step with the given index (0 = A, 1 = B); the
     // gold/dark colouring follows from the toggle state via the
@@ -226,6 +238,13 @@ private:
     // tweaked since (house pattern).
     MagicMicPresetBox presetBox;
     int lastAppliedPreset = 0;
+
+    // A3 guard state: the snapshot described at snapshotKnobState().
+    // 13 = the 11 parameters applyPreset sets plus its reverb/delay
+    // preset picks (VOICE MEMORY is never written by presets).
+    static constexpr int numGuardedParams = 13;
+    float guardedParamSnapshot[numGuardedParams] = {};
+    bool guardedSnapshotValid = false;
 
     juce::TextButton abButtonA { "A" }, abButtonB { "B" };
     juce::Label abLabel;
