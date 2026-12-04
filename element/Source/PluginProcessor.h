@@ -122,9 +122,9 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    // GUTTA family presets ("GUTTA Sweet Spot" 0, "GUTTA Trap King" 1,
-    // "GUTTA Pimp Talk" 2, "The King Is Back" 3, "GUTTA I'm Still
-    // Here" 4) - each a full ELEMENT / LOW / MID / HIGH snapshot,
+    // Element's own presets ("GUTTA Big Bang" 0, "GUTTA Supernova" 1,
+    // "GUTTA Zero Gravity" 2, "GUTTA Meteor" 3, "GUTTA Orbit" 4) -
+    // each a full ELEMENT / LOW / MID / HIGH snapshot,
     // written straight into the APVTS with setValueNotifyingHost so
     // the knobs visibly move and the values save with the session.
     void applyPreset (int index);
@@ -270,6 +270,10 @@ private:
     FilterChain spectrumFilters[8];
     std::atomic<float> spectrumBandDb[8] {};
     float spectrumSmooth[8] {};
+    // Set at the end of prepareToPlay; processBlock is a safe no-op
+    // until then (a host may call process before prepare on scan /
+    // flush paths, and the scratch buffers are empty until sized).
+    bool prepared = false;
 
     double learnSilenceSeconds = 0.0;
     bool wasBypassed = false;

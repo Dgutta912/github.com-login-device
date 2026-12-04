@@ -64,8 +64,16 @@ void ElementProcessor::feedSpectrum (const juce::AudioBuffer<float>& buffer,
                 sum += (double) data[i] * (double) data[i];
         }
         const double ms = sum / (double) (numSamples * numChannels);
-        const float db = juce::jlimit (-70.0f, 0.0f,
-            (float) (10.0 * std::log10 (ms + 1.0e-12)) + 10.0f);
+        // Sanitise BEFORE the jlimit: jlimit passes NaN straight
+        // through (every comparison is false), and one NaN would
+        // poison spectrumSmooth forever - the editor would then
+        // stroke NaN trace points, which renderers draw as wild
+        // lines that never decay (the "lines everywhere, even at
+        // pause" failure). A non-finite band reads as silence.
+        float db = (float) (10.0 * std::log10 (ms + 1.0e-12)) + 10.0f;
+        if (! std::isfinite (db))
+            db = -70.0f;
+        db = juce::jlimit (-70.0f, 0.0f, db);
 
         const float prev = spectrumSmooth[b];
         const float coeff = db > prev ? 0.65f : 0.08f;
@@ -118,13 +126,15 @@ ElementProcessor::createParameterLayout()
     knob ("mid", "Mid", 50.0f);
     knob ("high", "High", 50.0f);
 
-    // GUTTA family presets (exact names, exact order - Element's own
-    // preset set, in the GOLDEN ELEMENT box at the bottom).
+    // Element's OWN preset set (his order 2026-12-03: outer-space
+    // names, GUTTA in front, NOT the Magic Mic family names -
+    // ELEMENT-BLUEPRINT S6). Exact names, exact order, in the
+    // GOLDEN ELEMENT box at the bottom.
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID ("preset", 1), "Preset",
-        juce::StringArray { "GUTTA Sweet Spot", "GUTTA Trap King",
-                            "GUTTA Pimp Talk", "The King Is Back",
-                            "GUTTA I'm Still Here" }, 0));
+        juce::StringArray { "GUTTA Big Bang", "GUTTA Supernova",
+                            "GUTTA Zero Gravity", "GUTTA Meteor",
+                            "GUTTA Orbit" }, 0));
 
     // A-B compare: A = mine (the user's current sound), B = pro (the
     // learned / preset sound). Default A.
@@ -159,27 +169,27 @@ void ElementProcessor::applyPreset (int index)
     };
 
     // Order: element, low, mid, high.
-    if (index == 1)       // GUTTA Trap King - heavy low, hard push
+    if (index == 1)       // GUTTA Supernova - heavy low, hard push
     {
         setParam ("element", 70.0f); setParam ("low", 65.0f);
         setParam ("mid", 45.0f);     setParam ("high", 60.0f);
     }
-    else if (index == 2)  // GUTTA Pimp Talk - smooth, gentle, slick
+    else if (index == 2)  // GUTTA Zero Gravity - smooth, gentle, slick
     {
         setParam ("element", 40.0f); setParam ("low", 50.0f);
         setParam ("mid", 55.0f);     setParam ("high", 45.0f);
     }
-    else if (index == 3)  // The King Is Back - bold, loud, front-and-centre
+    else if (index == 3)  // GUTTA Meteor - bold, loud, front-and-centre
     {
         setParam ("element", 75.0f); setParam ("low", 60.0f);
         setParam ("mid", 55.0f);     setParam ("high", 65.0f);
     }
-    else if (index == 4)  // GUTTA I'm Still Here - present, confident
+    else if (index == 4)  // GUTTA Orbit - present, confident
     {
         setParam ("element", 55.0f); setParam ("low", 52.0f);
         setParam ("mid", 52.0f);     setParam ("high", 58.0f);
     }
-    else                  // GUTTA Sweet Spot (default factory sweet spot)
+    else                  // GUTTA Big Bang (default, all-round)
     {
         setParam ("element", 50.0f); setParam ("low", 55.0f);
         setParam ("mid", 50.0f);     setParam ("high", 55.0f);
@@ -212,11 +222,27 @@ void ElementProcessor::applyAB (int index)
 
     if (index == 1)   // B (Pro): the learned / preset pro sound
     {
-        abSnapshot.element = getParam ("element");
-        abSnapshot.low = getParam ("low");
-        abSnapshot.mid = getParam ("mid");
-        abSnapshot.high = getParam ("high");
-        abSnapshot.valid = true;
+        // Snapshot the user's sound as the A side - UNLESS the knobs
+        // are already sitting exactly on the learned values (the
+        // flow from Gutta's LUNA test, 2026-12-03: LEARN lands, he
+        // touches nothing, he presses B). Snapshotting then would
+        // make A identical to B and COMPARE would switch between
+        // two copies of the same sound - "A-B doesn't work". In
+        // that case the A side stays the snapshot updateLearn took
+        // at the LEARN rising edge: his sound BEFORE the pass.
+        const bool onLearned = hasLearnedValues
+            && std::abs (getParam ("element") - learnedValues.element) < 0.11f
+            && std::abs (getParam ("low")     - learnedValues.low)     < 0.11f
+            && std::abs (getParam ("mid")     - learnedValues.mid)     < 0.11f
+            && std::abs (getParam ("high")    - learnedValues.high)    < 0.11f;
+        if (! onLearned || ! abSnapshot.valid)
+        {
+            abSnapshot.element = getParam ("element");
+            abSnapshot.low = getParam ("low");
+            abSnapshot.mid = getParam ("mid");
+            abSnapshot.high = getParam ("high");
+            abSnapshot.valid = true;
+        }
 
         if (learnStatus.load (std::memory_order_relaxed) == 2 && hasLearnedValues)
         {
@@ -312,6 +338,15 @@ void ElementProcessor::updateLearn (double overallBlockMs,
     // measures the input, so it never contaminates what is being learned.
     if (armedParam && ! learnPrevParam)
     {
+        // The user's sound BEFORE this pass becomes the A side of
+        // COMPARE (see applyAB): after the pass lands, A must recall
+        // what he had, B what LEARN set - even if he never touches
+        // a knob in between.
+        abSnapshot.element = elementParam->load (std::memory_order_relaxed);
+        abSnapshot.low = lowParam->load (std::memory_order_relaxed);
+        abSnapshot.mid = midParam->load (std::memory_order_relaxed);
+        abSnapshot.high = highParam->load (std::memory_order_relaxed);
+        abSnapshot.valid = true;
         resetLearnAccumulators();
         learnSilenceSeconds = 0.0;
         learnArmed = true;
@@ -585,8 +620,12 @@ void ElementProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
                                                1050.0f, 2100.0f, 4200.0f, 12000.0f };
     for (int b = 0; b < 8; ++b)
     {
+        // Clamp the centre under Nyquist: at a 22.05 kHz session the
+        // 12 kHz band is above Nyquist and makeBandPass returns
+        // coefficients that blow the band to NaN (proven in the
+        // harness nanprobe, route 3).
         *spectrumFilters[b].state = *juce::dsp::IIR::Coefficients<float>::makeBandPass (
-            sampleRate, bandCentreHz[b], 1.0);
+            sampleRate, juce::jmin (bandCentreHz[b], (float) (sampleRate * 0.45)), 1.0);
         spectrumFilters[b].prepare (spec);
         spectrumFilters[b].reset();
         spectrumSmooth[b] = -70.0f;
@@ -644,6 +683,8 @@ void ElementProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     learnWasPlaying = true;
     if (learnStatus.load (std::memory_order_relaxed) == 1)
         learnStatus.store (0, std::memory_order_relaxed);
+
+    prepared = true;
 }
 
 void ElementProcessor::releaseResources() {}
@@ -664,6 +705,13 @@ void ElementProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const auto numChannels = juce::jmin (2, buffer.getNumChannels());
     const auto numSamples = buffer.getNumSamples();
     if (numChannels <= 0 || numSamples <= 0)
+        return;
+
+    // Never process before prepareToPlay: the scratch/band buffers
+    // are sized there, and processing on empty buffers segfaults
+    // (proven in the harness nanprobe, route 1 - a host flush or
+    // scan call before prepare must be a safe no-op).
+    if (! prepared)
         return;
 
     stepLearnGlide();

@@ -25,7 +25,7 @@ namespace ElementColours
 }
 
 //==============================================================================
-/** Look and feel for the artwork face (pass 2). The approved design
+/** Look and feel for the artwork face. The approved design
     picture is the face; this L&F draws only the LIVE parts that sit on
     top of it:
       - the ELEMENT knob's rotating pointer + value arc + value pill
@@ -58,24 +58,18 @@ public:
 };
 
 //==============================================================================
-/** Live spectrum panel (bottom-LEFT of the face): FINE multi-colour
-    traces - the processor's real 8-band IIR analysis bank, smoothed
-    and interpolated - drawn inside the spectrum window printed in
-    the artwork, rotated to match its tilt. No opaque fill, no bars:
-    the printed window is the panel, exactly as the design has it. */
-class ElementSpectrumPanel final : public juce::Component
-{
-public:
-    explicit ElementSpectrumPanel (ElementProcessor& p) : processor (p) {}
-    void paint (juce::Graphics&) override;
-
-private:
-    ElementProcessor& processor;
-    float spectrumDisplay[8] {};
-    float spectrumPeak[8] {};
-    float spectrumSlow[8] {};
-    bool spectrumInit = false;
-};
+// NOTE (2026-12-03 v5 LUNA diagnosis): the live spectrum used to be a
+// separate child component (ElementSpectrumPanel) carrying its own
+// rotation transform, with its traces held in by a path clip inside
+// that transformed child. In Gutta's LUNA the traces drew OUTSIDE
+// their window - smooth lines sweeping across the lower face, at
+// rest and at pause - while the same code rendered clean on the
+// bench: a renderer-fragile construction, the same class that broke
+// the Magic Mic preset box twice. The traces are now painted by
+// ElementContent itself, in parent coordinates, with the tilt
+// applied to the trace POINTS (clamped inside the window area
+// before the transform, so no stroke can start outside it) and the
+// glass clip kept as a second line of defence. See drawSpectrum.
 
 //==============================================================================
 /** The GOLDEN ELEMENT preset box: a custom component, NOT a stock
@@ -112,7 +106,7 @@ private:
     under an AffineTransform scale (house chassis pattern), so mouse
     handling works through the transform.
 
-    PASS 2 FACE: the approved design artwork is baked in (FaceData.h).
+    FACE: the approved design artwork is baked in (FaceData.h).
     Three full-face variants of the SAME approved picture:
       rest    - gold UFO, calm nebula (the approved design),
       warp    - the rest face under a radial zoom-blur: the
@@ -127,9 +121,11 @@ private:
     saucer. Everything else live is a control (see ElementLookAndFeel).
 
     The LEARN state machine is the processor's: status 1 (learning)
-    shows the warp face + gold saucer + pulsing glow; status 2
-    (learned) shows the learned face - red and black saucer - and it
-    stays that way (persisted state). */
+    draws the nebula-only streak layer (faceStreaks) breathing over
+    the STATIC rest face - gold saucer crisp, frame/knob/controls
+    pixel-still, per the approved animation; status 2 (learned)
+    shows the learned face - red and black saucer - and it stays
+    that way (persisted state). */
 class ElementContent final : public juce::Component,
                              private juce::Timer
 {
@@ -159,6 +155,15 @@ private:
     ElementLookAndFeel lookAndFeel;
 
     juce::Image faceRest, faceWarp, faceLearned;
+    // The LEARN warp, reduced to ONLY the nebula layer: faceWarp with
+    // the frame, knob disc, jewels, title and the whole bottom
+    // control band masked transparent (built once in the
+    // constructor). During LEARN this layer is drawn over the static
+    // rest face with a gentle breathing scale, so the background
+    // warps like the approved animation while everything else -
+    // frame, molten knob, jewels, sliders, preset box, saucer -
+    // stays pixel-still, exactly as the design law requires.
+    juce::Image faceStreaks;
 
     juce::Slider elementSlider, lowSlider, midSlider, highSlider;
 
@@ -176,7 +181,12 @@ private:
     juce::String learnStatusText;
     int lastLearnStatus = 0;
 
-    ElementSpectrumPanel spectrumPanel;
+    // Live spectrum smoothing (painted by drawSpectrum in paint()).
+    float spectrumDisplay[8] {};
+    float spectrumPeak[8] {};
+    float spectrumSlow[8] {};
+    bool spectrumInit = false;
+    void drawSpectrum (juce::Graphics&);
 
     // Meter smoothing for paint.
     float grDisplayDb = 0.0f;

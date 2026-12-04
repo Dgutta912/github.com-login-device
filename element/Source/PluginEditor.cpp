@@ -175,11 +175,12 @@ void ElementLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton
 }
 
 //==============================================================================
-// The five GOLDEN ELEMENT presets (ELEMENT-BLUEPRINT S6 - the family
-// five). One list, used by the preset box paint and its popup menu.
+// The five GOLDEN ELEMENT presets (ELEMENT-BLUEPRINT S6 - Element's
+// own space names, his order 2026-12-03). One list, used by the
+// preset box paint and its popup menu.
 static const char* const elementPresetNames[] = {
-    "GUTTA Sweet Spot", "GUTTA Trap King", "GUTTA Pimp Talk",
-    "The King Is Back", "GUTTA I'm Still Here"
+    "GUTTA Big Bang", "GUTTA Supernova", "GUTTA Zero Gravity",
+    "GUTTA Meteor", "GUTTA Orbit"
 };
 static constexpr int numElementPresets = 5;
 
@@ -244,13 +245,31 @@ void ElementPresetBox::mouseDown (const juce::MouseEvent&)
 }
 
 //==============================================================================
-void ElementSpectrumPanel::paint (juce::Graphics& g)
+// The live spectrum, painted by the content itself in PARENT
+// (design) coordinates - see the note in PluginEditor.h for why the
+// transformed child panel is gone. The window printed in the
+// artwork sits at (176, 602, 324, 96) tilted +5 degrees about its
+// centre (338, 650). Trace points are built in the window's local
+// frame with every point clamped inside the trace area, then the
+// tilt transform is applied to the POINTS; the glass clip (same
+// transform) is the second line of defence. A stroke whose every
+// point starts inside the window cannot wander across the face on
+// any renderer.
+void ElementContent::drawSpectrum (juce::Graphics& g)
 {
+    juce::Graphics::ScopedSaveState saveState (g);
     // FINE multi-colour traces inside the window printed in the
     // artwork - the design's look. NO opaque fill and NO bars: the
-    // printed window (its border, its grid) stays the panel; only a
+    // printed window (its border, its grid) stays the window; only a
     // whisper of dark tint deepens it so the live traces read.
     const int numBands = 8;
+
+    auto cleanDb = [] (float v)
+    {
+        // A non-finite band value must read as silence, never as a
+        // wild trace point (see feedSpectrum's sanitising).
+        return std::isfinite (v) ? juce::jlimit (-70.0f, 0.0f, v) : -70.0f;
+    };
 
     // First paint: snap every trace to the processor's CURRENT band
     // values. Without this the arrays start at 0 dBFS and the peak
@@ -261,12 +280,12 @@ void ElementSpectrumPanel::paint (juce::Graphics& g)
         spectrumInit = true;
         for (int b = 0; b < numBands; ++b)
             spectrumDisplay[b] = spectrumPeak[b] = spectrumSlow[b]
-                = processor.getSpectrumBandDb (b);
+                = cleanDb (processor.getSpectrumBandDb (b));
     }
 
     for (int b = 0; b < numBands; ++b)
     {
-        const float db = processor.getSpectrumBandDb (b);
+        const float db = cleanDb (processor.getSpectrumBandDb (b));
 
         float& fast = spectrumDisplay[b];
         fast += (db - fast) * (db > fast ? 0.7f : 0.12f);
@@ -278,15 +297,20 @@ void ElementSpectrumPanel::paint (juce::Graphics& g)
         slow += (db - slow) * (db > slow ? 0.25f : 0.05f);
     }
 
-    // Clip EVERYTHING this panel paints to the printed glass. The
-    // glass is not the panel's rectangle: its right edge curves in
-    // with the oval rim, ending near parent x 410 at the window's
-    // foot (measured off the artwork), while the panel's rectangle
-    // reaches parent x ~500 there - so an unclipped floor-level
-    // trace tail drew straight across the gold moulding and onto
-    // the preset box (found in the 2026-12-03 final verification,
-    // fixed same pass). Polygon in panel-local coords, traced from
-    // the artwork's glass edge with a small safety margin.
+    // Window-local -> parent transform: translate to the window's
+    // printed position, then the +5 degree tilt about its centre.
+    const auto toParent = juce::AffineTransform::translation (176.0f, 602.0f)
+        .followedBy (juce::AffineTransform::rotation (
+            juce::degreesToRadians (5.0f), 338.0f, 650.0f));
+
+    // Clip EVERYTHING painted here to the printed glass. The glass
+    // is not the window's rectangle: its right edge curves in with
+    // the oval rim, ending near parent x 410 at the window's foot
+    // (measured off the artwork), while the rectangle reaches
+    // parent x ~500 there - so an unclipped floor-level trace tail
+    // could draw straight across the gold moulding and onto the
+    // preset box. Polygon in window-local coords, traced from the
+    // artwork's glass edge with a small safety margin.
     {
         juce::Path glass;
         glass.startNewSubPath (0.0f, 0.0f);
@@ -296,13 +320,15 @@ void ElementSpectrumPanel::paint (juce::Graphics& g)
         glass.lineTo (236.0f, 96.0f);
         glass.lineTo (0.0f, 96.0f);
         glass.closeSubPath();
+        glass.applyTransform (toParent);
         g.reduceClipRegion (glass);
+        g.setColour (juce::Colour (0xff04050d).withAlpha (0.22f));
+        g.fillPath (glass);
     }
 
-    g.setColour (juce::Colour (0xff04050d).withAlpha (0.22f));
-    g.fillRect (getLocalBounds());
-
-    const auto area = getLocalBounds().toFloat().reduced (9.0f, 8.0f);
+    // The trace area in window-local coords (was the panel's local
+    // bounds reduced by 9/8 when this was a child component).
+    const auto area = juce::Rectangle<float> (9.0f, 8.0f, 306.0f, 80.0f);
 
     // Catmull-Rom interpolation of the 8 measured bands into a fine
     // trace (72 segments), mapped -62..-8 dBFS onto the window.
@@ -347,10 +373,16 @@ void ElementSpectrumPanel::paint (juce::Graphics& g)
     };
 
     // The design's three trace colours: blue echo underneath, green
-    // peak line, orange live trace on top.
+    // peak line, orange live trace on top. The paths are built in
+    // window-local coords (every point clamped inside the trace
+    // area by the norm clamp in makeTrace), then tilted into parent
+    // coords as whole paths.
     auto bluePath  = makeTrace (spectrumSlow);
     auto greenPath = makeTrace (spectrumPeak);
     auto mainPath  = makeTrace (spectrumDisplay);
+    bluePath.applyTransform (toParent);
+    greenPath.applyTransform (toParent);
+    mainPath.applyTransform (toParent);
     drawTrace (bluePath,  juce::Colour (0xff2fb9ff), 1.2f);
     drawTrace (greenPath, juce::Colour (0xff37e08b), 1.2f);
     drawTrace (mainPath,  juce::Colour (0xffff8a2a), 1.5f);
@@ -358,7 +390,7 @@ void ElementSpectrumPanel::paint (juce::Graphics& g)
 
 //==============================================================================
 ElementContent::ElementContent (ElementProcessor& p)
-    : processor (p), spectrumPanel (p)
+    : processor (p)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -368,6 +400,60 @@ ElementContent::ElementContent (ElementProcessor& p)
                                                    ElementFaceData::elementFaceWarpSize);
     faceLearned = juce::ImageFileFormat::loadFrom (ElementFaceData::elementFaceLearned,
                                                    ElementFaceData::elementFaceLearnedSize);
+
+    // Build the nebula-only streak layer from the warp face: every
+    // pixel that belongs to the frame, the molten knob, a jewel, the
+    // title or the bottom control band is made transparent, so when
+    // this layer is drawn (breathing) over the static rest face,
+    // ONLY the background nebula moves - the approved animation's
+    // behaviour and the design law. Face images are 1920 x 1280,
+    // design is 1200 x 800 (factor 1.6).
+    if (faceWarp.isValid())
+    {
+        // Force an alpha channel: the decoded warp face is RGB, and
+        // on an RGB image the mask writes below would land as opaque
+        // BLACK (premultiplied colour at alpha 0) instead of
+        // transparency - the first post-fix render showed exactly
+        // that (black discs over the knob and jewels).
+        faceStreaks = juce::Image (juce::Image::ARGB, faceWarp.getWidth(),
+                                   faceWarp.getHeight(), true);
+        {
+            juce::Graphics fg (faceStreaks);
+            fg.drawImageAt (faceWarp, 0, 0);
+        }
+        juce::Image::BitmapData data (faceStreaks, juce::Image::BitmapData::readWrite);
+        auto protect = [] (float dx, float dy)
+        {
+            // Bottom control band: sliders, labels, spectrum,
+            // preset box, COMPARE, saucer all live below y 500.
+            if (dy >= 500.0f) return true;
+            // Title band.
+            if (dy <= 112.0f) return true;
+            // Outside the inner oval (the gold frame and beyond).
+            const float ox = (dx - 600.0f) / 472.0f, oy = (dy - 400.0f) / 298.0f;
+            if (ox * ox + oy * oy > 1.0f) return true;
+            // Molten knob disc.
+            const float kx = dx - 597.0f, ky = dy - 368.0f;
+            if (kx * kx + ky * ky < 178.0f * 178.0f) return true;
+            // Jewels: WATER / FIRE / AIR / EARTH / high sparkle.
+            static constexpr float jewels[5][3] = {
+                { 600.0f, 118.0f, 44.0f }, { 757.0f, 192.0f, 42.0f },
+                { 460.0f, 290.0f, 42.0f }, { 757.0f, 417.0f, 42.0f },
+                { 757.0f, 318.0f, 40.0f }
+            };
+            for (auto& j : jewels)
+            {
+                const float jx = dx - j[0], jy = dy - j[1];
+                if (jx * jx + jy * jy < j[2] * j[2]) return true;
+            }
+            return false;
+        };
+        for (int y = 0; y < data.height; ++y)
+            for (int x = 0; x < data.width; ++x)
+                if (protect ((float) x / 1.6f, (float) y / 1.6f))
+                    data.setPixelColour (x, y,
+                        data.getPixelColour (x, y).withAlpha ((juce::uint8) 0));
+    }
 
     // Big ELEMENT knob (rotary): the molten core is the artwork; the
     // L&F draws pointer, value arc and value pill over it.
@@ -416,9 +502,6 @@ ElementContent::ElementContent (ElementProcessor& p)
     // artwork's saucer; the status plate is painted under it.
     learnButton.setComponentID ("saucerLearn");
     addAndMakeVisible (learnButton);
-
-    spectrumPanel.setInterceptsMouseClicks (false, false);
-    addAndMakeVisible (spectrumPanel);
 
     auto& vts = processor.getValueTreeState();
     elementAttachment = std::make_unique<SliderAttachment> (vts, "element", elementSlider);
@@ -619,34 +702,73 @@ void ElementContent::paint (juce::Graphics& g)
     const bool learned = status == 2;
 
     // --- The approved face ------------------------------------------------
-    if (learning && faceWarp.isValid())
-    {
-        // Time-travel warp: the zoom-blurred face, breathing scale.
-        const float pulse = 1.0f + 0.03f * (0.5f + 0.5f * std::sin (warpPhase * 0.9f));
-        const float s = (1200.0f / 1920.0f) * pulse;
-        auto t = juce::AffineTransform::scale (s, s)
-                     .translated (600.0f - 600.0f * pulse, 400.0f - 400.0f * pulse);
-        g.drawImageTransformed (faceWarp, t, false);
-    }
-    else
+    // The face itself is ALWAYS the static artwork (rest, or the
+    // learned variant once a pass has landed). It is never swapped
+    // for a warped whole-face image: that was the v5 LUNA failure -
+    // the whole editor radially streaked and shook during LEARN,
+    // frame, title, preset box and meters included, where the
+    // approved animation warps ONLY the background.
     {
         const auto& face = learned && faceLearned.isValid() ? faceLearned : faceRest;
         if (face.isValid())
+        {
+            // RIM RULE (Gutta, 2026-12-03): "some of the outer space
+            // behind the gold, we don't want to see all that. The
+            // only thing should be showing is the gold rim of the
+            // plugin." The artwork's corners are starfield; outside
+            // the rim the window must be plain dark. So: black fill,
+            // then the face drawn clipped to the rim's outer ellipse
+            // (measured off the artwork: centre (598, 400), semi-axes
+            // 574 x 387 design px; clip shrunk 2 px so no space
+            // sliver survives at the gold edge). Everything else in
+            // this paint (meters sit ON the rim, controls inside it)
+            // is drawn after, unclipped. The clip is in design
+            // coords, so it holds at every window size.
+            g.fillAll (juce::Colours::black);
+            juce::Graphics::ScopedSaveState rimClip (g);
+            juce::Path rim;
+            rim.addEllipse (598.0f - 572.0f, 400.0f - 385.0f,
+                            572.0f * 2.0f, 385.0f * 2.0f);
+            g.reduceClipRegion (rim);
             g.drawImage (face, bounds, juce::RectanglePlacement::stretchToFit, false);
+        }
         else
             g.fillAll (ElementColours::background);
     }
 
-    // Gold aura around the saucer while LEARNing (the saucer itself
-    // stays GOLD - it is the rest/warp artwork in this state). The
-    // ellipse is centred on the saucer as printed in the artwork
-    // (centre 903, 628, measured from the approved face).
+    // Time-travel warp: ONLY the nebula streak layer (faceStreaks -
+    // the warp face with the frame, knob, jewels, title and bottom
+    // band masked transparent) breathes over the static face. The
+    // saucer stays the crisp gold artwork underneath, the frame and
+    // controls never move, and when LEARN ends the layer simply
+    // stops being drawn - the background settles back to normal
+    // with no jump cut, matching the approved animation.
+    if (learning && faceStreaks.isValid())
+    {
+        const float pulse = 1.0f + 0.02f * (0.5f + 0.5f * std::sin (warpPhase * 0.9f));
+        const float s = (1200.0f / 1920.0f) * pulse;
+        auto t = juce::AffineTransform::scale (s, s)
+                     .translated (600.0f - 600.0f * pulse, 400.0f - 400.0f * pulse);
+        g.setOpacity (0.92f);
+        g.drawImageTransformed (faceStreaks, t, false);
+        g.setOpacity (1.0f);
+    }
+
+    // Gold aura around the saucer while LEARNing - kept TIGHT to the
+    // saucer as printed in the artwork (centre 903, 628; the saucer
+    // spans 831..975 x 590..666). The previous ellipse was 230 x 130
+    // at up to 0.20 alpha and, laid over the smeared warp face, read
+    // in LUNA as a big pale smear covering the saucer and part of
+    // the COMPARE plates.
     if (learning)
     {
         const float pulse = 0.5f + 0.5f * std::sin (warpPhase * 2.0f);
-        g.setColour (ElementColours::gold.withAlpha (0.10f + 0.10f * pulse));
-        g.fillEllipse (903.0f - 115.0f, 628.0f - 65.0f, 230.0f, 130.0f);
+        g.setColour (ElementColours::gold.withAlpha (0.05f + 0.05f * pulse));
+        g.fillEllipse (903.0f - 88.0f, 628.0f - 48.0f, 176.0f, 96.0f);
     }
+
+    // --- Live spectrum traces inside their window -------------------------
+    drawSpectrum (g);
 
     // --- Curved meters over the printed bands -----------------------------
     drawArcMeter (g, grArcAnchors, (int) (sizeof (grArcAnchors) / sizeof (grArcAnchors[0])),
@@ -697,20 +819,22 @@ void ElementContent::resized()
     //   spectrum window: corners (175,591) (494,619) (500,709)
     //     (184,681) - centre (338, 650), 320 x 90, tilted +5.0 deg
     //     clockwise (right side lower, following the rim curve).
-    //     JUCE applies a component transform in PARENT space, so
-    //     the rotation pivot is the panel's centre in parent
-    //     coordinates (338, 650).
+    //     No component lives there any more: drawSpectrum paints
+    //     the traces in this paint, in parent coordinates, with
+    //     the tilt applied to the trace points themselves.
     //   preset box: (434, 664) to (756, 738).
     //   COMPARE plates: A (810, 654) 60 x 41; B (875, 650) 58 x 45
     //     (B sits 4 px higher - the plates follow the rim curve).
     //   saucer: centre (903, 628), 144 x 76.
-    spectrumPanel.setBounds (176, 602, 324, 96);
-    spectrumPanel.setTransform (juce::AffineTransform::rotation (
-        juce::degreesToRadians (5.0f), 338.0f, 650.0f));
     presetBox.setBounds (436, 666, 318, 70);
     abButtonA.setBounds (808, 652, 62, 44);
     abButtonB.setBounds (873, 648, 62, 46);
-    learnButton.setBounds (831, 590, 144, 76);
+    // The saucer button stops at y 646: at its old height (to y 666)
+    // this transparent toggle sat ON TOP of the COMPARE plates
+    // (A top 652, B top 648) and swallowed clicks aimed at their
+    // upper halves - one of the ways "COMPARE doesn't switch" in
+    // his LUNA. The dome and centre of the saucer stay clickable.
+    learnButton.setBounds (831, 590, 144, 56);
 
     // BYPASS: a functional extra the approved artwork does not print;
     // a small quiet plate in the free nebula left of the ELEMENT
