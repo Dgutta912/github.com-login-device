@@ -55,18 +55,14 @@ public:
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&,
                            bool shouldDrawButtonAsHighlighted,
                            bool shouldDrawButtonAsDown) override;
-    juce::Font getComboBoxFont (juce::ComboBox&) override;
-    void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown,
-                       int buttonX, int buttonY, int buttonW, int buttonH,
-                       juce::ComboBox&) override;
 };
 
 //==============================================================================
-/** Live spectrum panel (bottom-LEFT of the face): 8 glowing bars from
-    the processor's real IIR analysis bank, gold-to-red gradient with
-    peak-hold caps - the "expensive EQ" look from the blueprint. The
-    panel sits over the spectrum window printed in the artwork,
-    rotated to match its tilt. */
+/** Live spectrum panel (bottom-LEFT of the face): FINE multi-colour
+    traces - the processor's real 8-band IIR analysis bank, smoothed
+    and interpolated - drawn inside the spectrum window printed in
+    the artwork, rotated to match its tilt. No opaque fill, no bars:
+    the printed window is the panel, exactly as the design has it. */
 class ElementSpectrumPanel final : public juce::Component
 {
 public:
@@ -77,6 +73,37 @@ private:
     ElementProcessor& processor;
     float spectrumDisplay[8] {};
     float spectrumPeak[8] {};
+    float spectrumSlow[8] {};
+    bool spectrumInit = false;
+};
+
+//==============================================================================
+/** The GOLDEN ELEMENT preset box: a custom component, NOT a stock
+    combo box. It sits exactly over the box printed in the artwork
+    and paints the same piece: raised black box, ornate gold border,
+    the current preset name centred in gold letters. Clicking opens
+    a styled popup menu with the five GOLDEN ELEMENT presets (the
+    family five, ELEMENT-BLUEPRINT S6). No dropdown arrow, no stock
+    combo-box look anywhere. */
+class ElementPresetBox final : public juce::Component
+{
+public:
+    void setCurrentIndex (int idx)
+    {
+        if (idx != currentIndex) { currentIndex = idx; repaint(); }
+    }
+    int getCurrentIndex() const noexcept { return currentIndex; }
+
+    std::function<void (int)> onSelect;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent&) override { hovered = true;  repaint(); }
+    void mouseExit  (const juce::MouseEvent&) override { hovered = false; repaint(); }
+
+private:
+    int currentIndex = 0;
+    bool hovered = false;
 };
 
 //==============================================================================
@@ -135,7 +162,7 @@ private:
 
     juce::Slider elementSlider, lowSlider, midSlider, highSlider;
 
-    juce::ComboBox presetBox;
+    ElementPresetBox presetBox;
     int lastAppliedPreset = 0;
 
     juce::ToggleButton abButtonA { "A" }, abButtonB { "B" };
@@ -158,13 +185,11 @@ private:
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
-    using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
 
     std::unique_ptr<SliderAttachment> elementAttachment, lowAttachment,
         midAttachment, highAttachment;
     std::unique_ptr<ButtonAttachment> bypassAttachment;
     std::unique_ptr<ButtonAttachment> learnAttachment;
-    std::unique_ptr<ComboBoxAttachment> presetAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ElementContent)
 };
