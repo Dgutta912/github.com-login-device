@@ -12,25 +12,47 @@
 // printed feature - the offsets grew across the row, the tell-tale
 // of a scale error; these are the corrected values).
 //
-// FIX ROUND 3 - the values below are measured off the NEW approved
-// face (whole-crown design, blessed 2026-12-04), each by TWO
-// methods (labelled grid overlays read visually + cluster /
-// cross-correlation analysis; the five knob cells are one repeated
-// element in the art - cross-correlation of the KNOCK cell locks
-// all five at identical y offsets):
-//   LEARN crown:      COMPLETE inside the frame this time: points
-//                     top y ~55, LEARN band y 100..132, pearl
+// FIX ROUND 3 - the face below is the NEW approved face
+// (whole-crown design, blessed 2026-12-04).
+//
+// FIX ROUND 4 - the round-3 overlay numbers were re-measured and
+// several were WRONG (his annotated render: discs off their seats
+// covering the labels' first letters, rings peeking, pills
+// off-centre, A plate hanging below its frame, status plaque
+// clipped at the window bottom, POCKET out of its frame). The
+// round-3 pillcheck proved alignment by centre-of-brightness,
+// which the printed discs' gem clusters bias - the wrong metric.
+// Round 4 re-measured the PRINT by bounding box (labelled 5 px
+// grid overlays read twice + Hough/radial edge profiles + printed
+// digit and label glyph bboxes) and the LIVE paint by bbox in the
+// new harness mode "aligncheck" (see fix-round4/REPORT.md):
+//   LEARN crown:      COMPLETE inside the frame: points top
+//                     y ~55, LEARN band y 100..132, pearl
 //                     extremes x 478..712, centre (600, ~94)
-//   POCKET knob:      centre (600, 285) in the throne back (gold
-//                     face ~64 across, jeweled ring ~87); the
-//                     printed readout display frame spans
-//                     (672, 247)..(826, 320), its dark interior
-//                     (682, 256)..(816, 311)
-//   bottom knobs:     KNOCK x 336, GLUE x 471, SPACE x 604,
-//                     AIR x 738, RIDE x 872; printed disc centre
-//                     y 436 (disc body rows 410..462), printed
-//                     number boxes (40 x 32) centred on the knob
-//                     x at y 382..414
+//   POCKET knob:      printed FACE (the smooth disc the live
+//                     knob replaces) centre (598, 287), bbox
+//                     ~(562, 254)..(634, 320); the jeweled ring
+//                     around it spans ~(548, 243)..(648, 327)
+//                     and STAYS VISIBLE - the live disc (r 30)
+//                     covers the face only. The printed POCKET
+//                     nameplate below spans (548, 313)..
+//                     (650, 333): the live disc bottom (316)
+//                     clears its letters (top ~317). The
+//                     printed readout frame spans (673, 250)..
+//                     (822, 312), its dark interior (683, 258)..
+//                     (812, 303) - the live panel sits inside it
+//   bottom knobs:     axes (printed digit + label centres agree
+//                     within ~1 px): KNOCK 331, GLUE 467,
+//                     SPACE 599, AIR 734, RIDE 869. Printed FACE
+//                     per knob: centre (axis, 433), radius ~16
+//                     (bbox (axis-16, 417)..(axis+16, 449));
+//                     the jeweled ring spans ~(axis-25, 414)..
+//                     (axis+25, 453) and STAYS VISIBLE. Printed
+//                     number boxes: (axis-26, 388)..(axis+26,
+//                     412) - 52 x 24, centre (axis, 400).
+//                     Printed labels: main glyphs y 458.6..
+//                     466.6, sub-labels y 469.8..476.2 - the
+//                     live disc bottom (449) clears them by ~10
 //   EQ analyzer:      outer window (102, 472)..(398, 578); the
 //                     grid glass inside it is (111, 482)..
 //                     (387, 569); the printed curve dances in
@@ -38,11 +60,19 @@
 //                     playground is (116, 498, 268 x 52)
 //   preset box:       (404, 476)..(808, 578), inner gold border
 //                     (415, 490)..(793, 570)
-//   COMPARE plates:   A (848, 494)..(968, 536), B (982, 494)..
-//                     (1100, 536); printed COMPARE caption strips
-//                     below them end at y ~556, the pair's panel
-//                     bottom border runs at y 563..569 - the
-//                     status line plaque sits across it at y 558
+//   COMPARE plates:   printed frames A (848, 497)..(967, 527),
+//                     B (982, 497)..(1100, 527); inner openings
+//                     A (855, 502)..(960, 522), B (989, 502)..
+//                     (1093, 522). The buttons sit on the frames;
+//                     the L&F draws the live plate INSIDE the
+//                     opening (inset 7 x 5). Printed COMPARE
+//                     caption strips below end at y ~548, the
+//                     panel bottom border runs at y ~560..568 -
+//                     no room under the plates, so the status
+//                     plaque moved to the empty black band ABOVE
+//                     the panel, centred (990, 467), clear of
+//                     RIDE's labels (end x 889) and of the panel
+//                     screw (x ~1085)
 //   throne seat:      the red cushion front spans roughly
 //                     (495, 348)..(705, 390) - the LEARN status
 //                     plate sits centred (600, 358) on it
@@ -72,41 +102,40 @@ void ThroneLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
 {
     // Live jeweled knob over the printed one: a gold disc with a
     // rotating pointer and value arc. The POCKET knob (the hero,
-    // centre (600, 252) in the throne back) is bigger and shows no
-    // pill - its value lives in the digital readout the content
-    // paints over the printed display. The five bottom knobs carry
-    // their value in a dark pill covering the printed number box
-    // (numbers ALWAYS visible - blueprint).
+    // in the throne back) is bigger and shows no pill - its value
+    // lives in the digital readout the content paints over the
+    // printed display. The five bottom knobs carry their value
+    // in a dark pill covering the printed number box (numbers
+    // ALWAYS visible - blueprint).
     //
-    // Fix round 2 geometry (measured on the baked face, see the
-    // header block): the mini knobs' local layout is FIXED, not
-    // derived from the bounds centre - disc centre local (38, 54)
-    // lands on the printed disc centre (design y 434); the pill
-    // local (11, 3, 54 x 29) lands exactly on the printed number
-    // box (design y 383..412). The build-time layout centred the
-    // disc at design y 430 with the arc at radius+5, so the disc
-    // rode 4 px high, the arc swept across the pill's middle and
-    // the pill read as sitting INSIDE the knob in his LUNA.
-    //
-    // Fix round 3 (NEW face): the printed mini discs are smaller -
-    // disc centre local (38, 56) lands on the printed disc centre
-    // (design y 436), radius 24 over the printed body (rows
-    // 410..462); the pill local (18, 2, 40 x 32) lands exactly on
-    // the new printed number box (design (kx-20, 382, 40 x 32)).
-    // The POCKET medallion is smaller too: printed face ~64,
-    // jeweled ring ~87 across - live radius 40, arc at 45.
+    // Fix round 4 geometry (bbox-measured on the baked face, see
+    // the header block): the live disc covers the printed FACE
+    // only - the jeweled ring printed around each face stays
+    // fully visible as the knob's bezel. Mini knobs: disc centre
+    // local (38, 53) lands on the printed face centre (design
+    // (axis, 433)), radius 16 = the printed face radius; the pill
+    // local (12, 8, 52 x 24) lands exactly on the printed number
+    // box (design (axis-26, 388, 52 x 24)), centred on the axis,
+    // 5 px clear of the disc top. POCKET: the slider bounds are
+    // centred on the printed face centre (598, 286) and the disc
+    // radius is a fixed 30 (the face is ~36 x 33 - a round disc
+    // of 30 sits inside it on every side and its bottom (316)
+    // clears the printed POCKET nameplate's letters). The value
+    // arc now runs INSIDE the disc rim (radius - 3 / - 4): at
+    // the old radius + 2 / + 5 it painted over the printed ring
+    // and, on the minis, down toward the labels.
     const bool isPocket = slider.getComponentID() == "pocketKnob";
     const auto centre = isPocket
         ? juce::Point<float> ((float) x + (float) width * 0.5f,
                               (float) y + (float) height * 0.5f)
-        : juce::Point<float> ((float) x + 38.0f, (float) y + 56.0f);
-    const float radius = isPocket ? 40.0f * ((float) width / 130.0f) : 24.0f;
+        : juce::Point<float> ((float) x + 38.0f, (float) y + 53.0f);
+    const float radius = isPocket ? 30.0f : 16.0f;
     const float angle = rotaryStartAngle
                         + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
 
-    // Value arc over the disc's rim.
+    // Value arc just inside the disc's rim.
     juce::Path arc;
-    const float arcRadius = radius + (isPocket ? 5.0f : 2.0f);
+    const float arcRadius = radius - (isPocket ? 4.0f : 3.0f);
     arc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
                        rotaryStartAngle, angle, true);
     g.setColour (ThroneColours::gold.withAlpha (0.9f));
@@ -137,13 +166,14 @@ void ThroneLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
     g.fillEllipse (centre.x - 2.5f, centre.y - 2.5f, 5.0f, 5.0f);
 
     // Value pill for the bottom knobs, exactly over the printed
-    // number box (fix round 3: local (18, 2, 40 x 32) = design
-    // (kx-20, 382, 40 x 32), the NEW face's printed box).
+    // number box (fix round 4: local (12, 8, 52 x 24) = design
+    // (axis-26, 388, 52 x 24), the printed box bbox-measured on
+    // the baked face, centred on the knob axis).
     // Painted LAST in this call, so the disc, arc and pointer can
     // never crowd into it from below.
     if (! isPocket)
     {
-        auto pill = juce::Rectangle<float> ((float) x + 18.0f, (float) y + 2.0f, 40.0f, 32.0f);
+        auto pill = juce::Rectangle<float> ((float) x + 12.0f, (float) y + 8.0f, 52.0f, 24.0f);
         // Fully opaque (fix round 3): the NEW art prints its own
         // numbers in these boxes, and at 0.92 alpha the printed
         // digits ghosted through behind the live digits.
@@ -181,28 +211,37 @@ void ThroneLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton&
 
     // COMPARE A / B plates: the letters are the artwork. The active
     // side is unmissable (Element round-2 lesson): a near-half gold
-    // fill, a 3 px bright-gold border, and a solid gold bar along
-    // the plate's bottom edge - plus the status line under the
-    // plates names the side in words (see ThroneContent::paint).
+    // fill, a bright-gold border, and a solid gold bar along the
+    // plate's bottom edge - plus the status line names the side
+    // in words (see ThroneContent::paint).
+    // Fix round 4: the buttons sit on the printed FRAMES (A (848,
+    // 497, 119 x 30), B (982, 497, 118 x 30)) but the live plate
+    // is drawn INSIDE the printed inner opening - inset (7, 5)
+    // lands it on A (855, 502)..(960, 522) / B (989, 502)..
+    // (1093, 522), inside the frame on all four sides. Round 3
+    // drew to the button edge, so the plate hung ~8 px below the
+    // printed frame and covered the COMPARE caption. The opening
+    // is only 20 px tall, so the border is 2 px and the bar 4 px
+    // (were 3 / 6 at the old 42 px plate height).
     if (button.getComponentID() == "abA" || button.getComponentID() == "abB")
     {
-        auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
+        auto bounds = button.getLocalBounds().toFloat().reduced (7.0f, 5.0f);
         if (button.getToggleState())
         {
             g.setColour (ThroneColours::gold.withAlpha (0.48f));
-            g.fillRoundedRectangle (bounds, 6.0f);
+            g.fillRoundedRectangle (bounds, 4.0f);
             g.setColour (ThroneColours::goldBright);
-            g.drawRoundedRectangle (bounds, 6.0f, 3.0f);
-            auto bar = bounds.withTop (bounds.getBottom() - 6.0f).reduced (7.0f, 0.0f);
+            g.drawRoundedRectangle (bounds, 4.0f, 2.0f);
+            auto bar = bounds.withTop (bounds.getBottom() - 4.0f).reduced (6.0f, 0.0f);
             g.setColour (ThroneColours::goldBright);
-            g.fillRoundedRectangle (bar, 2.5f);
+            g.fillRoundedRectangle (bar, 2.0f);
         }
         else
         {
             g.setColour (juce::Colour (0xff000000).withAlpha (0.42f));
-            g.fillRoundedRectangle (bounds, 6.0f);
+            g.fillRoundedRectangle (bounds, 4.0f);
             g.setColour (juce::Colour (0xff664422).withAlpha (0.8f));
-            g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
+            g.drawRoundedRectangle (bounds, 4.0f, 1.0f);
         }
         return;
     }
@@ -288,15 +327,20 @@ void ThronePresetBox::mouseDown (const juce::MouseEvent&)
 
 //==============================================================================
 // The POCKET digital readout, painted over the display printed in
-// the artwork: the panel fills the display's dark interior
-// (fix round 3, NEW face: design (682, 256)..(816, 311) inside
-// the printed frame (672, 247)..(826, 320)) and the printed gold
-// frame stays visible around it as the border. Big gold digits,
-// the POCKET % caption, and the live carve depth on the caption
-// line when the pocket is working.
+// the artwork: the panel sits inside the display's dark interior
+// and the printed gold frame stays visible around it as the
+// border. Big gold digits, the POCKET % caption, and the live
+// carve depth on the caption line when the pocket is working.
+// Fix round 4: the interior was bbox-measured at (683, 258)..
+// (812, 303) inside the printed frame (673, 250)..(822, 312) -
+// round 3's panel (683, 257, 132 x 53) overflowed the interior
+// ~3 px right and ~7 px low, painting over the printed frame.
+// The panel is now (684, 259, 127 x 43), inside on all sides,
+// and the text layout shrank to fit (digits 21 in the top 25,
+// caption at +28, height 14).
 void ThroneContent::drawPocketReadout (juce::Graphics& g)
 {
-    auto box = juce::Rectangle<float> (683.0f, 257.0f, 132.0f, 53.0f);
+    auto box = juce::Rectangle<float> (684.0f, 259.0f, 127.0f, 43.0f);
 
     // Fully opaque (fix round 3): covers the art's printed
     // "73.5" outright - at 0.96 alpha bright print could ghost.
@@ -311,25 +355,25 @@ void ThroneContent::drawPocketReadout (juce::Graphics& g)
     const float pocket = processor.getValueTreeState()
                              .getRawParameterValue ("pocket")->load();
     g.setColour (ThroneColours::goldBright);
-    g.setFont (juce::Font (juce::FontOptions (27.0f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions (21.0f, juce::Font::bold)));
     g.drawText (juce::String (pocket, 1),
-                box.withHeight (32.0f).translated (0.0f, 1.0f),
+                box.withHeight (25.0f).translated (0.0f, 1.0f),
                 juce::Justification::centred, false);
 
     const float carve = processor.getCarveReductionDb();
     if (carve > 0.1f)
     {
         g.setColour (ThroneColours::red.interpolatedWith (ThroneColours::gold, 0.35f));
-        g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+        g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
         g.drawText ("POCKET %  -  CARVE -" + juce::String (carve, 1) + " dB",
-                    box.withHeight (16.0f).translated (0.0f, 35.0f),
+                    box.withHeight (14.0f).translated (0.0f, 28.0f),
                     juce::Justification::centred, false);
     }
     else
     {
         g.setColour (ThroneColours::gold);
-        g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
-        g.drawText ("POCKET %", box.withHeight (16.0f).translated (0.0f, 35.0f),
+        g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+        g.drawText ("POCKET %", box.withHeight (14.0f).translated (0.0f, 28.0f),
                     juce::Justification::centred, false);
     }
 }
@@ -750,20 +794,23 @@ void ThroneContent::paint (juce::Graphics& g)
         g.drawText (learnStatusText, plate, juce::Justification::centred, false);
     }
 
-    // --- COMPARE status line under the A / B plates ----------------------
-    // Centred on the pair (x 974 - the printed plates span
-    // 848..1100 after the fix-round-3 re-measure). The NEW face
-    // leaves no empty strip under the plates: the printed
-    // COMPARE caption strips end at y ~556 and the pair's panel
-    // bottom border runs at y 563..569, so the line is a slim
-    // plaque (18 high, y 558) laid across that border, centred
-    // under the pair - it names the active side in words, so
-    // which sound he is hearing is never in doubt.
+    // --- COMPARE status line, above the A / B plates ---------------------
+    // Fix round 4: round 3 laid this plaque across the panel's
+    // bottom border at y 558 - in his LUNA it rendered clipped by
+    // the window's bottom edge (his annotated picture). The new
+    // face leaves no room under the plates (printed COMPARE
+    // captions end ~548, panel border ~560), so the plaque moved
+    // to the empty black band ABOVE the plates panel: centred
+    // (990, 467), y 458..476 - right of RIDE's labels (which end
+    // at x 889), left of the panel screw (x ~1085), 6 px clear
+    // of the panel's top border (~482). Fully inside the window
+    // with margin on every side. It still names the active side
+    // in words, so which sound he is hearing is never in doubt.
     {
         juce::Font font (juce::FontOptions (10.5f, juce::Font::bold));
         const float textW = juce::GlyphArrangement::getStringWidth (font, abStatusText);
         const float plateW = textW + 24.0f;
-        auto plate = juce::Rectangle<float> (974.0f - plateW * 0.5f, 558.0f, plateW, 18.0f);
+        auto plate = juce::Rectangle<float> (990.0f - plateW * 0.5f, 458.0f, plateW, 18.0f);
         g.setColour (juce::Colour (0xff0a0806).withAlpha (0.88f));
         g.fillRoundedRectangle (plate, 6.0f);
         g.setColour (ThroneColours::goldDeep);
@@ -776,24 +823,27 @@ void ThroneContent::paint (juce::Graphics& g)
 
 void ThroneContent::resized()
 {
-    // POCKET hero knob, dead centre of the knob printed in the
-    // throne back (fix round 3: centre (600, 285) on the NEW face).
-    pocketSlider.setBounds (535, 220, 130, 130);
+    // POCKET hero knob: the bounds are centred on the printed
+    // face centre (598, 286) [fix round 4, bbox-measured]; the
+    // L&F centres the disc on the bounds centre and draws it at
+    // a fixed radius 30, inside the printed face on every side.
+    pocketSlider.setBounds (549, 237, 98, 98);
 
-    // Bottom knobs over the printed knobs. Fix round 3 geometry
-    // (measured on the NEW baked face, cross-correlation locked):
-    // the bounds (kx-38, 380, 76x86) put the L&F's fixed local
-    // layout on the print - pill local (18, 2, 40 x 32) lands on
-    // the printed number box (design (kx-20, 382, 40 x 32)), disc
-    // centre local (38, 56) lands on the printed disc centre
-    // (design y 436). Knob x on the NEW face: 336 / 471 / 604 /
-    // 738 / 872 (the art's knob row moved right and tightened
-    // vs the old face's 310 / 456 / 602 / 747 / 893).
-    knockSlider.setBounds (336 - 38, 380, 76, 86);
-    glueSlider.setBounds (471 - 38, 380, 76, 86);
-    spaceSlider.setBounds (604 - 38, 380, 76, 86);
-    airSlider.setBounds (738 - 38, 380, 76, 86);
-    rideSlider.setBounds (872 - 38, 380, 76, 86);
+    // Bottom knobs over the printed knobs. Fix round 4 geometry
+    // (bbox-measured on the baked face - see the header block):
+    // the bounds (axis-38, 380, 76x86) put the L&F's fixed local
+    // layout on the print - pill local (12, 8, 52 x 24) lands on
+    // the printed number box (design (axis-26, 388, 52 x 24)),
+    // disc centre local (38, 53) lands on the printed face
+    // centre (design (axis, 433)). The axes are the printed
+    // digit/label centres: 331 / 467 / 599 / 734 / 869 (round 3
+    // had them 3-6 px too far right, which is why the discs and
+    // pills rode right over the labels' first letters).
+    knockSlider.setBounds (331 - 38, 380, 76, 86);
+    glueSlider.setBounds (467 - 38, 380, 76, 86);
+    spaceSlider.setBounds (599 - 38, 380, 76, 86);
+    airSlider.setBounds (734 - 38, 380, 76, 86);
+    rideSlider.setBounds (869 - 38, 380, 76, 86);
 
     // Preset box over the printed box: (404, 476)..(808, 578)
     // [fix round 3 re-measure on the NEW face - the box is taller
@@ -802,15 +852,16 @@ void ThroneContent::resized()
     // y 465..482 on the left/right panels either side of it].
     presetBox.setBounds (404, 476, 404, 102);
 
-    // COMPARE plates over the printed A / B boxes.
-    // The PRINTED plates, re-measured on the NEW baked face in
-    // fix round 3 (grid overlay fine_plates.png + gold column
-    // profiles): A (848,494)..(968,536), B (982,494)..(1100,536).
-    // The buttons sit exactly on the printed plates, so the
-    // active glow is pinned to the selected plate by construction
-    // (the fix-round-1 lesson, carried over).
-    abButtonA.setBounds (848, 494, 120, 42);
-    abButtonB.setBounds (982, 494, 118, 42);
+    // COMPARE plates over the printed A / B frames.
+    // The PRINTED frames, bbox-measured on the baked face in
+    // fix round 4: A (848, 497)..(967, 527), B (982, 497)..
+    // (1100, 527). The buttons sit exactly on the printed
+    // frames; the L&F insets the drawn plate to the printed
+    // inner opening, so the live plate sits inside the frame on
+    // all four sides (round 3's buttons were 12 px too tall and
+    // the drawn plate hung below the frame).
+    abButtonA.setBounds (848, 497, 119, 30);
+    abButtonB.setBounds (982, 497, 118, 30);
 
     // Crown LEARN over the artwork's crown (fix round 3: centre
     // (600, 94), printed extent x 478..712, y 55..132 - the
