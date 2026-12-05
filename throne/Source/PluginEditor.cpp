@@ -10,29 +10,45 @@
 // overlays + gold-cluster analysis (the first measurement pass was
 // taken at a wrong x scale and put every overlay right of its
 // printed feature - the offsets grew across the row, the tell-tale
-// of a scale error; these are the corrected values):
-//   LEARN crown:      centre (600, 52), the crown spans x 477..728
-//   POCKET knob:      centre (600, 252) in the throne back (gold
-//                     face ~76 across, jeweled ring ~105); the
+// of a scale error; these are the corrected values).
+//
+// FIX ROUND 3 - the values below are measured off the NEW approved
+// face (whole-crown design, blessed 2026-12-04), each by TWO
+// methods (labelled grid overlays read visually + cluster /
+// cross-correlation analysis; the five knob cells are one repeated
+// element in the art - cross-correlation of the KNOCK cell locks
+// all five at identical y offsets):
+//   LEARN crown:      COMPLETE inside the frame this time: points
+//                     top y ~55, LEARN band y 100..132, pearl
+//                     extremes x 478..712, centre (600, ~94)
+//   POCKET knob:      centre (600, 285) in the throne back (gold
+//                     face ~64 across, jeweled ring ~87); the
 //                     printed readout display frame spans
-//                     (672, 218)..(838, 305), its dark interior
-//                     (685, 231)..(826, 293)
-//   bottom knobs:     centres y 430; KNOCK x 310, GLUE x 456,
-//                     SPACE x 602, AIR x 747, RIDE x 893; printed
-//                     knob diameter ~54; printed number boxes
-//                     ~50 x 30 centred on the knob x at y 382..412
-//   EQ analyzer:      outer window (95, 491)..(423, 588); the grid
-//                     glass inside it is (100, 503)..(405, 568)
-//                     [fix round 1 re-measure - the build-time
-//                     (110, 509)..(413, 569) overshot the printed
-//                     right border by 8 px]
-//   preset box:       (408, 478)..(800, 578)
-//   COMPARE plates:   A (854, 504)..(963, 538), B (977, 504)..
-//                     (1093, 538) [fix round 1 re-measure - the
-//                     build-time (872, 497)..(1005, 548) / (1022,
-//                     497)..(1155, 548) straddled both plates]
-//   throne seat:      the red cushion spans roughly (504, 337)..
-//                     (782, 385) - the LEARN status plate sits on it
+//                     (672, 247)..(826, 320), its dark interior
+//                     (682, 256)..(816, 311)
+//   bottom knobs:     KNOCK x 336, GLUE x 471, SPACE x 604,
+//                     AIR x 738, RIDE x 872; printed disc centre
+//                     y 436 (disc body rows 410..462), printed
+//                     number boxes (40 x 32) centred on the knob
+//                     x at y 382..414
+//   EQ analyzer:      outer window (102, 472)..(398, 578); the
+//                     grid glass inside it is (111, 482)..
+//                     (387, 569); the printed curve dances in
+//                     x 118..379, y 506..552 - the live trace
+//                     playground is (116, 498, 268 x 52)
+//   preset box:       (404, 476)..(808, 578), inner gold border
+//                     (415, 490)..(793, 570)
+//   COMPARE plates:   A (848, 494)..(968, 536), B (982, 494)..
+//                     (1100, 536); printed COMPARE caption strips
+//                     below them end at y ~556, the pair's panel
+//                     bottom border runs at y 563..569 - the
+//                     status line plaque sits across it at y 558
+//   throne seat:      the red cushion front spans roughly
+//                     (495, 348)..(705, 390) - the LEARN status
+//                     plate sits centred (600, 358) on it
+//   BYPASS pill:      the empty black band left of KNOCK at
+//                     (148, 437) - clear of the panel screw at
+//                     (120..140, 443..462) and of KNOCK's disc
 
 //==============================================================================
 ThroneLookAndFeel::ThroneLookAndFeel()
@@ -59,19 +75,39 @@ void ThroneLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
     // centre (600, 252) in the throne back) is bigger and shows no
     // pill - its value lives in the digital readout the content
     // paints over the printed display. The five bottom knobs carry
-    // their value in a dark pill at the top of their bounds,
-    // covering the printed number box (numbers ALWAYS visible -
-    // blueprint).
+    // their value in a dark pill covering the printed number box
+    // (numbers ALWAYS visible - blueprint).
+    //
+    // Fix round 2 geometry (measured on the baked face, see the
+    // header block): the mini knobs' local layout is FIXED, not
+    // derived from the bounds centre - disc centre local (38, 54)
+    // lands on the printed disc centre (design y 434); the pill
+    // local (11, 3, 54 x 29) lands exactly on the printed number
+    // box (design y 383..412). The build-time layout centred the
+    // disc at design y 430 with the arc at radius+5, so the disc
+    // rode 4 px high, the arc swept across the pill's middle and
+    // the pill read as sitting INSIDE the knob in his LUNA.
+    //
+    // Fix round 3 (NEW face): the printed mini discs are smaller -
+    // disc centre local (38, 56) lands on the printed disc centre
+    // (design y 436), radius 24 over the printed body (rows
+    // 410..462); the pill local (18, 2, 40 x 32) lands exactly on
+    // the new printed number box (design (kx-20, 382, 40 x 32)).
+    // The POCKET medallion is smaller too: printed face ~64,
+    // jeweled ring ~87 across - live radius 40, arc at 45.
     const bool isPocket = slider.getComponentID() == "pocketKnob";
-    const auto centre = juce::Point<float> ((float) x + (float) width * 0.5f,
-                                            (float) y + (float) height * 0.5f);
-    const float radius = (isPocket ? 46.0f : 27.0f) * ((float) width / (isPocket ? 130.0f : 76.0f));
+    const auto centre = isPocket
+        ? juce::Point<float> ((float) x + (float) width * 0.5f,
+                              (float) y + (float) height * 0.5f)
+        : juce::Point<float> ((float) x + 38.0f, (float) y + 56.0f);
+    const float radius = isPocket ? 40.0f * ((float) width / 130.0f) : 24.0f;
     const float angle = rotaryStartAngle
                         + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
 
     // Value arc over the disc's rim.
     juce::Path arc;
-    arc.addCentredArc (centre.x, centre.y, radius + 5.0f, radius + 5.0f, 0.0f,
+    const float arcRadius = radius + (isPocket ? 5.0f : 2.0f);
+    arc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
                        rotaryStartAngle, angle, true);
     g.setColour (ThroneColours::gold.withAlpha (0.9f));
     g.strokePath (arc, juce::PathStrokeType (isPocket ? 3.0f : 2.2f,
@@ -100,11 +136,18 @@ void ThroneLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
     g.setColour (ThroneColours::goldBright);
     g.fillEllipse (centre.x - 2.5f, centre.y - 2.5f, 5.0f, 5.0f);
 
-    // Value pill for the bottom knobs, over the printed number box.
+    // Value pill for the bottom knobs, exactly over the printed
+    // number box (fix round 3: local (18, 2, 40 x 32) = design
+    // (kx-20, 382, 40 x 32), the NEW face's printed box).
+    // Painted LAST in this call, so the disc, arc and pointer can
+    // never crowd into it from below.
     if (! isPocket)
     {
-        auto pill = juce::Rectangle<float> (centre.x - 26.0f, (float) y + 2.0f, 52.0f, 24.0f);
-        g.setColour (juce::Colour (0xff0a0806).withAlpha (0.92f));
+        auto pill = juce::Rectangle<float> ((float) x + 18.0f, (float) y + 2.0f, 40.0f, 32.0f);
+        // Fully opaque (fix round 3): the NEW art prints its own
+        // numbers in these boxes, and at 0.92 alpha the printed
+        // digits ghosted through behind the live digits.
+        g.setColour (juce::Colour (0xff0a0806));
         g.fillRoundedRectangle (pill, 5.0f);
         g.setColour (ThroneColours::goldDeep);
         g.drawRoundedRectangle (pill, 5.0f, 1.0f);
@@ -246,15 +289,18 @@ void ThronePresetBox::mouseDown (const juce::MouseEvent&)
 //==============================================================================
 // The POCKET digital readout, painted over the display printed in
 // the artwork: the panel fills the display's dark interior
-// (design (685, 231)..(826, 293)) and the printed gold frame stays
-// visible around it as the border. Big gold digits, the POCKET %
-// caption, and the live carve depth on the caption line when the
-// pocket is working.
+// (fix round 3, NEW face: design (682, 256)..(816, 311) inside
+// the printed frame (672, 247)..(826, 320)) and the printed gold
+// frame stays visible around it as the border. Big gold digits,
+// the POCKET % caption, and the live carve depth on the caption
+// line when the pocket is working.
 void ThroneContent::drawPocketReadout (juce::Graphics& g)
 {
-    auto box = juce::Rectangle<float> (685.0f, 231.0f, 140.0f, 61.0f);
+    auto box = juce::Rectangle<float> (683.0f, 257.0f, 132.0f, 53.0f);
 
-    g.setColour (juce::Colour (0xff050403).withAlpha (0.96f));
+    // Fully opaque (fix round 3): covers the art's printed
+    // "73.5" outright - at 0.96 alpha bright print could ghost.
+    g.setColour (juce::Colour (0xff050403));
     g.fillRoundedRectangle (box, 4.0f);
     {
         juce::Graphics::ScopedSaveState saveState (g);
@@ -265,41 +311,60 @@ void ThroneContent::drawPocketReadout (juce::Graphics& g)
     const float pocket = processor.getValueTreeState()
                              .getRawParameterValue ("pocket")->load();
     g.setColour (ThroneColours::goldBright);
-    g.setFont (juce::Font (juce::FontOptions (30.0f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions (27.0f, juce::Font::bold)));
     g.drawText (juce::String (pocket, 1),
-                box.withHeight (36.0f).translated (0.0f, 1.0f),
+                box.withHeight (32.0f).translated (0.0f, 1.0f),
                 juce::Justification::centred, false);
 
     const float carve = processor.getCarveReductionDb();
     if (carve > 0.1f)
     {
         g.setColour (ThroneColours::red.interpolatedWith (ThroneColours::gold, 0.35f));
-        g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+        g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
         g.drawText ("POCKET %  -  CARVE -" + juce::String (carve, 1) + " dB",
-                    box.withHeight (20.0f).translated (0.0f, 39.0f),
+                    box.withHeight (16.0f).translated (0.0f, 35.0f),
                     juce::Justification::centred, false);
     }
     else
     {
         g.setColour (ThroneColours::gold);
-        g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-        g.drawText ("POCKET %", box.withHeight (20.0f).translated (0.0f, 39.0f),
+        g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+        g.drawText ("POCKET %", box.withHeight (16.0f).translated (0.0f, 35.0f),
                     juce::Justification::centred, false);
     }
 }
 
 //==============================================================================
-// The live EQ analyzer traces, painted by the content itself in
-// PARENT (design) coordinates inside the window printed in the
-// artwork (the grid glass: design (110, 509)..(413, 569)). Every
-// trace point is built inset inside the glass and the glass
-// outline is the clip - the second line of defence - so a stroke
-// whose every point starts inside the window cannot wander across
-// the face on any renderer (the family spectrum lesson).
-void ThroneContent::drawSpectrum (juce::Graphics& g)
+// The live EQ analyzer traces, inside the window printed in the
+// artwork (fix round 3, NEW face: the grid glass is design
+// (111, 482)..(387, 569); the printed curve dances in
+// x 118..379, y 506..552, between the printed EQ ANALYZER
+// caption above and the 20Hz-20kHz label below - the live
+// trace playground is (116, 498, 268 x 52), strictly inside
+// the glass on every side).
+//
+// FIX ROUND 2 - why this no longer paints paths into the host
+// context: in his LUNA the round-1 build's slow ECHO trace - a
+// smooth gold curve, every point of it inside the glass by
+// construction, with the glass outline as a path clip - was
+// photographed crossing the printed glass's right border and
+// running straight to the preset box (photo 20261204_203524,
+// fix-round2/photo_line_end.png). The identical code measures
+// 0 px outside on the bench's software renderer at EVERY size,
+// his included: the Mac host renderer's path clipping of the
+// stroked trace does not hold the way the software renderer's
+// does, and a clip that depends on the renderer is not a fence.
+// So the traces are now rasterised into an offscreen image with
+// the software renderer (the bench-proven path) and the image is
+// BLITTED into the glass rectangle. A blit cannot paint outside
+// its destination rectangle on any renderer - containment is a
+// property of the blit, not of the clip. The trace points are
+// still built inset inside the glass (first line of defence).
+void ThroneContent::renderSpectrumImage()
 {
-    juce::Graphics::ScopedSaveState saveState (g);
     const int numBands = 8;
+    const auto glass = juce::Rectangle<float> (116.0f, 498.0f, 268.0f, 52.0f);
+    constexpr int ss = 2;   // supersample: image is 2x design px
 
     auto cleanDb = [] (float v)
     {
@@ -319,13 +384,9 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
                 = cleanDb (processor.getSpectrumBandDb (b));
     }
 
-    // Tamed ballistics (fix round 1): the pre-fix fast trace
-    // (attack 0.7 / release 0.12 per 30 ms repaint) plus a peak-hold
-    // trace falling a fixed 0.8 dB/frame made three crossing lines
-    // slamming between mid-window and the floor - his "all over the
-    // place". Now ONE gold trace with musical ballistics and a
-    // faint slow gold echo behind it, like the single contained
-    // curve printed in the design.
+    // Tamed ballistics (fix round 1): ONE gold trace with musical
+    // ballistics and a faint slow gold echo behind it, like the
+    // single contained curve printed in the design.
     for (int b = 0; b < numBands; ++b)
     {
         const float db = cleanDb (processor.getSpectrumBandDb (b));
@@ -337,27 +398,31 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
         slow += (db - slow) * (db > slow ? 0.12f : 0.02f);
     }
 
-    // The PRINTED glass, re-measured on the baked face in fix
-    // round 1 (grid overlay fix-round1/fine_eq.png): the glass
-    // interior runs x 100..405, y 503..568. The pre-fix rect
-    // (112,511,299x56) floated inside it and its right edge poked
-    // 6 px PAST the printed right border, so the trace visibly
-    // spilled over the panel frame (53 escaping px in the max-size
-    // hot/silent diff). The trace now fills the printed glass,
-    // inset 2 px from its measured edges on every side.
-    const auto glass = juce::Rectangle<float> (102.0f, 505.0f, 301.0f, 61.0f);
+    if (! spectrumImage.isValid())
+        spectrumImage = juce::Image (juce::Image::ARGB,
+                                     (int) (glass.getWidth() * ss),
+                                     (int) (glass.getHeight() * ss), true);
+    spectrumImage.clear (spectrumImage.getBounds(), juce::Colours::transparentBlack);
+
+    juce::Graphics ig (spectrumImage);
+    // Design coords -> image px: translate the glass origin to
+    // (0, 0), then supersample. One pre-combined transform.
+    ig.addTransform (juce::AffineTransform::translation (-glass.getX(), -glass.getY())
+                         .followedBy (juce::AffineTransform::scale ((float) ss)));
+
+    // The subtle dark tint over the glass, rounded corners - the
+    // image is transparent outside this, so the artwork's frame
+    // shows at the corners exactly as printed.
     {
-        juce::Path clipPath;
-        clipPath.addRoundedRectangle (glass, 4.0f);
-        g.reduceClipRegion (clipPath);
-        g.setColour (juce::Colour (0xff04050d).withAlpha (0.22f));
-        g.fillRoundedRectangle (glass, 4.0f);
+        juce::Path tintPath;
+        tintPath.addRoundedRectangle (glass, 4.0f);
+        ig.setColour (juce::Colour (0xff04050d).withAlpha (0.22f));
+        ig.fillPath (tintPath);
     }
 
     // Catmull-Rom interpolation of the 8 measured bands into a fine
-    // trace (64 segments), mapped onto the glass height (see the
-    // soft-knee mapping below), inset from every edge - so every
-    // point starts inside the glass before the clip is consulted.
+    // trace (64 segments), mapped onto the glass height (soft-knee
+    // mapping, fix round 1), inset 3 px from every edge.
     auto makeTrace = [&glass, numBands] (const float* vals)
     {
         juce::Path path;
@@ -377,13 +442,6 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
                                        + 4.0f * P (idx + 1) - P (idx + 2)) * f * f
                                     + (-P (idx - 1) + 3.0f * P (idx)
                                        - 3.0f * P (idx + 1) + P (idx + 2)) * f * f * f);
-            // Vertical mapping (fix round 1): -58 dB at the glass
-            // floor, with a soft knee above -18 so hot bands peak
-            // around 88% height - where the printed curve peaks -
-            // instead of slamming the top edge, and quiet bands
-            // float just above the bottom instead of gluing a line
-            // along it (the pre-fix -62..-8 map pinned the trace's
-            // bottom edge to the floor in every bench frame).
             float vv = v;
             if (vv > -18.0f) vv = -18.0f + (vv + 18.0f) * 0.45f;
             const float norm = juce::jlimit (0.0f, 1.0f, (vv + 58.0f) / 50.0f);
@@ -397,27 +455,30 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
         return path;
     };
 
-    auto drawTrace = [&g] (juce::Path& path, juce::Colour col, float width)
+    auto drawTrace = [&ig] (juce::Path& path, juce::Colour col, float width)
     {
-        g.setColour (col.withAlpha (0.15f));
-        g.strokePath (path, juce::PathStrokeType (width * 3.2f,
-                                                  juce::PathStrokeType::curved,
-                                                  juce::PathStrokeType::rounded));
-        g.setColour (col);
-        g.strokePath (path, juce::PathStrokeType (width,
-                                                  juce::PathStrokeType::curved,
-                                                  juce::PathStrokeType::rounded));
+        ig.setColour (col.withAlpha (0.15f));
+        ig.strokePath (path, juce::PathStrokeType (width * 3.2f,
+                                                   juce::PathStrokeType::curved,
+                                                   juce::PathStrokeType::rounded));
+        ig.setColour (col);
+        ig.strokePath (path, juce::PathStrokeType (width,
+                                                   juce::PathStrokeType::curved,
+                                                   juce::PathStrokeType::rounded));
     };
 
-    // ONE gold trace family, like the design's printed curve: a
-    // faint slow gold echo underneath, the live gold trace on top.
-    // (Fix round 1: the blue echo + green peak-hold lines were
-    // foreign to the design - in his LUNA frame they merged into a
-    // blue-green line sprawled across the window.)
     auto echoPath = makeTrace (spectrumSlow);
     auto mainPath = makeTrace (spectrumDisplay);
     drawTrace (echoPath, ThroneColours::gold.withAlpha (0.30f), 1.2f);
     drawTrace (mainPath, ThroneColours::gold, 1.5f);
+}
+
+void ThroneContent::drawSpectrum (juce::Graphics& g)
+{
+    renderSpectrumImage();
+    if (spectrumImage.isValid())
+        g.drawImage (spectrumImage,
+                     juce::Rectangle<float> (116.0f, 498.0f, 268.0f, 52.0f));
 }
 
 //==============================================================================
@@ -626,20 +687,60 @@ void ThroneContent::paint (juce::Graphics& g)
     drawPocketReadout (g);
 
     // --- LEARN aura on the crown while learning ------------------------
+    // Fix round 3: centred on the NEW crown (600, 94).
     const int status = processor.getLearnStatus();
     if (status == 1)
     {
         const float pulse = 0.5f + 0.5f * std::sin (learnPulse * 2.0f);
         g.setColour (ThroneColours::gold.withAlpha (0.05f + 0.06f * pulse));
-        g.fillEllipse (487.0f, 2.0f, 226.0f, 100.0f);
+        g.fillEllipse (492.0f, 48.0f, 216.0f, 92.0f);
+    }
+
+    // --- Crown state ring (fix round 2) --------------------------------
+    // He "can't really tell if the crown is working": the round-1
+    // aura above is alpha 0.05-0.16 - invisible in a real room.
+    // The state is now drawn as a bold ring AROUND the crown,
+    // code-drawn over the artwork (the artwork itself is never
+    // touched): LEARNING = a thick gold ring breathing with the
+    // pulse; LEARNED = a steady bright ring, thinner, with an
+    // inner echo ring; TOO SHORT = a steady red ring. Idle = no
+    // ring. Fix round 3: the ring hugs the NEW crown's printed
+    // extent (pearls x 478..712, points top y ~55, LEARN band
+    // bottom y ~132; centre (600, 94)) with margin, so it reads
+    // at his window size across the room.
+    {
+        const auto ring = juce::Rectangle<float> (480.0f, 42.0f, 240.0f, 104.0f);
+        if (status == 1)
+        {
+            const float pulse = 0.5f + 0.5f * std::sin (learnPulse * 2.0f);
+            g.setColour (ThroneColours::gold.withAlpha (0.10f + 0.10f * pulse));
+            g.drawEllipse (ring, 11.0f);
+            g.setColour (ThroneColours::goldBright.withAlpha (0.60f + 0.40f * pulse));
+            g.drawEllipse (ring.reduced (5.0f, 5.0f), 4.5f);
+        }
+        else if (status == 2)
+        {
+            g.setColour (ThroneColours::goldBright.withAlpha (0.95f));
+            g.drawEllipse (ring.reduced (5.0f, 5.0f), 3.5f);
+            g.setColour (ThroneColours::gold.withAlpha (0.55f));
+            g.drawEllipse (ring.reduced (11.0f, 10.0f), 1.5f);
+        }
+        else if (status == 3)
+        {
+            g.setColour (ThroneColours::red.withAlpha (0.90f));
+            g.drawEllipse (ring.reduced (5.0f, 5.0f), 3.5f);
+        }
     }
 
     // --- LEARN status plate on the throne seat --------------------------
+    // Fix round 3: the NEW cushion front spans (495, 348)..
+    // (705, 390) - the plate is centred (600, 358) on it and
+    // capped at 208 wide so it stays on the cushion.
     {
         juce::Font font (juce::FontOptions (12.0f, juce::Font::bold));
         const float textW = juce::GlyphArrangement::getStringWidth (font, learnStatusText);
-        const float plateW = juce::jmin (textW + 26.0f, 300.0f);
-        auto plate = juce::Rectangle<float> (643.0f - plateW * 0.5f, 338.0f, plateW, 24.0f);
+        const float plateW = juce::jmin (textW + 26.0f, 208.0f);
+        auto plate = juce::Rectangle<float> (600.0f - plateW * 0.5f, 358.0f, plateW, 24.0f);
         g.setColour (juce::Colour (0xff0a0806).withAlpha (0.88f));
         g.fillRoundedRectangle (plate, 6.0f);
         g.setColour (status == 2 ? ThroneColours::red : ThroneColours::goldDeep);
@@ -651,15 +752,18 @@ void ThroneContent::paint (juce::Graphics& g)
 
     // --- COMPARE status line under the A / B plates ----------------------
     // Centred on the pair (x 974 - the printed plates span
-    // 854..1093 after the fix-round-1 re-measure), clear of the
-    // preset box (ends x 800) and the bottom frame: names the
-    // active side in words, so which sound he is hearing is never
-    // in doubt.
+    // 848..1100 after the fix-round-3 re-measure). The NEW face
+    // leaves no empty strip under the plates: the printed
+    // COMPARE caption strips end at y ~556 and the pair's panel
+    // bottom border runs at y 563..569, so the line is a slim
+    // plaque (18 high, y 558) laid across that border, centred
+    // under the pair - it names the active side in words, so
+    // which sound he is hearing is never in doubt.
     {
-        juce::Font font (juce::FontOptions (11.0f, juce::Font::bold));
+        juce::Font font (juce::FontOptions (10.5f, juce::Font::bold));
         const float textW = juce::GlyphArrangement::getStringWidth (font, abStatusText);
         const float plateW = textW + 24.0f;
-        auto plate = juce::Rectangle<float> (974.0f - plateW * 0.5f, 566.0f, plateW, 20.0f);
+        auto plate = juce::Rectangle<float> (974.0f - plateW * 0.5f, 558.0f, plateW, 18.0f);
         g.setColour (juce::Colour (0xff0a0806).withAlpha (0.88f));
         g.fillRoundedRectangle (plate, 6.0f);
         g.setColour (ThroneColours::goldDeep);
@@ -673,42 +777,52 @@ void ThroneContent::paint (juce::Graphics& g)
 void ThroneContent::resized()
 {
     // POCKET hero knob, dead centre of the knob printed in the
-    // throne back (centre (600, 252)).
-    pocketSlider.setBounds (535, 187, 130, 130);
+    // throne back (fix round 3: centre (600, 285) on the NEW face).
+    pocketSlider.setBounds (535, 220, 130, 130);
 
-    // Bottom knobs over the printed knobs (centres y 430; the
-    // bounds reach up to cover the printed number boxes at
-    // y 382..412 with the live value pill: pill lands at
-    // y 386..410, the disc (radius 27) lands on the printed disc).
-    knockSlider.setBounds (310 - 38, 384, 76, 92);
-    glueSlider.setBounds (456 - 38, 384, 76, 92);
-    spaceSlider.setBounds (602 - 38, 384, 76, 92);
-    airSlider.setBounds (747 - 38, 384, 76, 92);
-    rideSlider.setBounds (893 - 38, 384, 76, 92);
+    // Bottom knobs over the printed knobs. Fix round 3 geometry
+    // (measured on the NEW baked face, cross-correlation locked):
+    // the bounds (kx-38, 380, 76x86) put the L&F's fixed local
+    // layout on the print - pill local (18, 2, 40 x 32) lands on
+    // the printed number box (design (kx-20, 382, 40 x 32)), disc
+    // centre local (38, 56) lands on the printed disc centre
+    // (design y 436). Knob x on the NEW face: 336 / 471 / 604 /
+    // 738 / 872 (the art's knob row moved right and tightened
+    // vs the old face's 310 / 456 / 602 / 747 / 893).
+    knockSlider.setBounds (336 - 38, 380, 76, 86);
+    glueSlider.setBounds (471 - 38, 380, 76, 86);
+    spaceSlider.setBounds (604 - 38, 380, 76, 86);
+    airSlider.setBounds (738 - 38, 380, 76, 86);
+    rideSlider.setBounds (872 - 38, 380, 76, 86);
 
-    // Preset box over the printed box: (408, 478)..(800, 578).
-    presetBox.setBounds (408, 478, 392, 100);
+    // Preset box over the printed box: (404, 476)..(808, 578)
+    // [fix round 3 re-measure on the NEW face - the box is taller
+    // than the old face's (88 -> 102) and starts higher; its top
+    // edge stays clear of the knob sub-labels printed at
+    // y 465..482 on the left/right panels either side of it].
+    presetBox.setBounds (404, 476, 404, 102);
 
     // COMPARE plates over the printed A / B boxes.
-    // The PRINTED plates, re-measured on the baked face in fix
-    // round 1 (grid overlays fix-round1/fine_plateA/B.png):
-    // A (854,504)..(963,538), B (977,504)..(1093,538). The pre-fix
-    // bounds (872,497,133x51 / 1022,497,133x51) sat 18 px right of
-    // plate A and straddled BOTH plates, so the active glow painted
-    // a bright rectangle floating between the plates, overlapping
-    // the neighbour - his "the glow moves with it". The buttons now
-    // sit exactly on the printed plates, so the glow is pinned to
-    // the selected plate by construction.
-    abButtonA.setBounds (854, 504, 109, 34);
-    abButtonB.setBounds (977, 504, 116, 34);
+    // The PRINTED plates, re-measured on the NEW baked face in
+    // fix round 3 (grid overlay fine_plates.png + gold column
+    // profiles): A (848,494)..(968,536), B (982,494)..(1100,536).
+    // The buttons sit exactly on the printed plates, so the
+    // active glow is pinned to the selected plate by construction
+    // (the fix-round-1 lesson, carried over).
+    abButtonA.setBounds (848, 494, 120, 42);
+    abButtonB.setBounds (982, 494, 118, 42);
 
-    // Crown LEARN over the artwork's crown (centre (600, 52)).
-    learnButton.setBounds (487, 4, 226, 96);
+    // Crown LEARN over the artwork's crown (fix round 3: centre
+    // (600, 94), printed extent x 478..712, y 55..132 - the
+    // button covers all of it so a click anywhere on the crown
+    // lands; the crown sits lower on the NEW face, below the
+    // frame's top ornament).
+    learnButton.setBounds (482, 40, 236, 108);
 
     // BYPASS: a functional extra the approved artwork does not
-    // print; a small quiet plate on the empty black panel above
-    // the EQ analyzer.
-    bypassButton.setBounds (108, 452, 86, 26);
+    // print; a small quiet plate on the empty black band left of
+    // KNOCK, clear of the panel screw at (120..140, 443..462).
+    bypassButton.setBounds (148, 437, 86, 24);
 }
 
 //==============================================================================
@@ -730,9 +844,30 @@ ThroneEditor::ThroneEditor (ThroneProcessor& p)
     setSize (1200, 600);
 }
 
+void ThroneEditor::paint (juce::Graphics& g)
+{
+    // The picture-frame mat (fix round 2): near-black warm grey
+    // behind the shrunken content, so the margin reads as the
+    // inside of a frame, not as missing picture.
+    g.fillAll (juce::Colour (0xff0b0906));
+}
+
 void ThroneEditor::resized()
 {
+    // Fix round 2 framing (his picture-frame call): the whole
+    // design is drawn a little smaller (frameShrink) and centred,
+    // so the crown at the top of the design and the status line
+    // at the bottom sit INSIDE the window with breathing room at
+    // every size - the round-1 editor stretched the face to the
+    // window edges, where the host's own window chrome could
+    // crowd the crown out of the picture and cut the bottom off.
+    // Pure draw-time scaling of the content component: the face
+    // image, every overlay and every control shrink together, so
+    // all printed/overlay registration is preserved exactly.
     const float scale = juce::jmin ((float) getWidth() / (float) ThroneContent::designWidth,
-                                    (float) getHeight() / (float) ThroneContent::designHeight);
-    content.setTransform (juce::AffineTransform::scale (scale));
+                                    (float) getHeight() / (float) ThroneContent::designHeight)
+                        * frameShrink;
+    const float tx = ((float) getWidth()  - (float) ThroneContent::designWidth  * scale) * 0.5f;
+    const float ty = ((float) getHeight() - (float) ThroneContent::designHeight * scale) * 0.5f;
+    content.setTransform (juce::AffineTransform::scale (scale).translated (tx, ty));
 }

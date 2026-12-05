@@ -95,10 +95,12 @@ private:
     drawn untouched - never repainted, never re-saved. Live overlays
     drawn on the artwork: the POCKET digital readout over the
     printed display (value + POCKET % + live carve depth), the EQ
-    analyzer traces inside the printed glass (bottom-left, inset by
-    construction and clipped to the glass - they cannot leave it),
-    the LEARN status plate on the throne seat, and the COMPARE
-    status line under the A / B plates naming the active side. */
+    analyzer traces inside the printed glass (bottom-left -
+    rasterised offscreen and blitted into the glass rectangle, so
+    they cannot leave it on any renderer; fix round 2), the LEARN
+    status plate on the throne seat, the crown state ring around
+    the LEARN crown (fix round 2), and the COMPARE status line
+    under the A / B plates naming the active side. */
 class ThroneContent final : public juce::Component,
                             private juce::Timer
 {
@@ -117,6 +119,7 @@ private:
     void selectAB (int index);
     void refreshABStatusText();
     void drawSpectrum (juce::Graphics&);
+    void renderSpectrumImage();
     void drawPocketReadout (juce::Graphics&);
 
     ThroneProcessor& processor;
@@ -147,9 +150,16 @@ private:
     // Live spectrum smoothing (painted by drawSpectrum in paint()).
     // Fix round 1: the peak-hold trace is gone - one gold trace
     // plus its slow echo, like the design's printed curve.
+    // Fix round 2: the traces are rasterised into this offscreen
+    // image (software renderer) and BLITTED into the printed glass
+    // by drawSpectrum - a blit cannot paint outside its destination
+    // rectangle on any host renderer, so containment no longer
+    // depends on path clipping (which the Mac host renderer did
+    // not honour for the stroked echo trace - see fix-round2).
     float spectrumDisplay[8] {};
     float spectrumSlow[8] {};
     bool spectrumInit = false;
+    juce::Image spectrumImage;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -165,12 +175,23 @@ private:
 //==============================================================================
 /** Resizable editor shell (house chassis): hosts the design-size
     content scaled with an AffineTransform. Resize limits are
-    50%-150% of design size, with the aspect ratio locked. */
+    50%-150% of design size, with the aspect ratio locked.
+
+    Fix round 2 (his picture-frame call): the content is drawn
+    shrunk by frameShrink and centred on a near-black mat, so the
+    whole design - crown at the top, status line at the bottom -
+    sits INSIDE the window with breathing room at every host size,
+    like a picture in its frame. Pure draw-time scaling: the
+    artwork file and every design coordinate are untouched, and
+    all overlays shrink together with the face they sit on. */
 class ThroneEditor final : public juce::AudioProcessorEditor
 {
 public:
+    static constexpr float frameShrink = 0.94f;
+
     explicit ThroneEditor (ThroneProcessor&);
 
+    void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
