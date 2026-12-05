@@ -50,15 +50,20 @@ public:
 };
 
 //==============================================================================
-/** The preset box: a custom component, NOT a stock combo box. It
-    sits exactly over the box printed in the artwork and paints the
-    same piece: raised black box, ornate gold border, and the preset
-    name from the BAKED TEXT IMAGES (PresetTextData.h) - the Magic
-    Mic v5/v6 lesson: preset words are drawn with drawImage, never
-    with live text after a gold stroke (the stroke poisons the
-    graphics state and the words vanish in a real DAW), and the
-    gold border stroke itself is isolated in a save/restore state.
-    Clicking opens a styled popup menu with the five presets. */
+/** The preset box: a custom component, NOT a stock combo box.
+    Fix round 5: it sits INSIDE the opening of the panel printed
+    in the artwork - a plain chamfered dark patch with NO border
+    and NO shadow of its own, so the artwork's printed gold
+    pinstripe is the one and only border (round 4's raised slab
+    with its own double border, laid over the panel perimeter,
+    read as pasted on top - his annotated round-4 render). The
+    preset name comes from the BAKED TEXT IMAGES
+    (PresetTextData.h), drawn from each image's glyph bounding
+    box - the Magic Mic v5/v6 lesson: preset words are drawn with
+    drawImage, never with live text after a gold stroke (the
+    stroke poisons the graphics state and the words vanish in a
+    real DAW). Clicking opens a styled popup menu with the five
+    presets. */
 class ThronePresetBox final : public juce::Component
 {
 public:
@@ -80,8 +85,15 @@ public:
     void mouseExit  (const juce::MouseEvent&) override { hovered = false; repaint(); }
 
 private:
+    // Glyph bounding box (alpha > 40) of each baked text image,
+    // computed once - paint draws glyphs-only, scaled to the
+    // patch, the print's own layout (fix round 5).
+    juce::Rectangle<int> glyphSrc (const juce::Image&, int idx);
+
     int currentIndex = 0;
     bool hovered = false;
+    juce::Rectangle<int> glyphCache[5];
+    bool glyphCached[5] = {};
 };
 
 //==============================================================================
