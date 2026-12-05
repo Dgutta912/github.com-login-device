@@ -79,6 +79,68 @@
 //   BYPASS pill:      the empty black band left of KNOCK at
 //                     (148, 437) - clear of the panel screw at
 //                     (120..140, 443..462) and of KNOCK's disc
+//
+// FIX ROUND 5 - ZERO SLIVERS (his annotated round-4 render: the
+// printed "POCKET %" caption ghosting under the readout panel,
+// the preset box and A/B plates looking PASTED ON TOP of their
+// printed frames). Round 4's print numbers for the bottom band
+// were wrong again - it measured the plates' outer PANEL and
+// guessed the readout interior - and its standard ("inside the
+// frame on all sides") still left printed lines half-covered.
+// Round 5 re-measured the baked face a third way (native-res
+// 2240 x 1120 line/glyph scans + labelled grids, fix-round5/work)
+// and the standard is now: every live overlay either sits fully
+// INSIDE its printed frame's inner opening with an even margin,
+// or EXACTLY COVERS its printed frame (same bbox +/-1 px) - the
+// eye sees ONE box, never a sliver, doubled edge or ghost line.
+//   readout:    printed frame outer (674, 250)..(820, 314); the
+//               dark WINDOW inside it is (687, 258)..(806, 307),
+//               holding the printed digits (692..770, 265..294),
+//               a divider line at y ~297 and the printed caption
+//               "POCKET %" at y 300..305. Round 4's panel bottom
+//               (302) SLICED the caption - the ghost he circled.
+//               The live panel now EXACTLY COVERS the window:
+//               (687, 257)..(807, 308), square corners, opaque,
+//               no border stroke (the window's edge is the frame)
+//   preset box: printed PANEL (401, 477)..(808, 574); its gold
+//               PINSTRIPE (top y 491..494, bottom y 567..569,
+//               left x 418, right x 789..790, chamfer ~9) frames
+//               the inner opening (420, 494)..(788, 566). Round
+//               4's live box sat on the PANEL perimeter with its
+//               own double border + drop shadow while the printed
+//               pinstripe sat 13 px inside it - the pasted slab.
+//               The live box now sits INSIDE the opening: patch
+//               (423, 497)..(785, 563), chamfer 5, gradient fill,
+//               NO border, NO shadow - the printed pinstripe is
+//               the one and only border. The baked words are
+//               drawn from their glyph bbox (alpha scan of the
+//               PNGs) scaled to the patch, centred - the print's
+//               own layout. Patch top (497) clears the knob
+//               sub-labels (print y 470..477) by ~20 px
+//   plates:     the printed plates are chamfered plaques whose
+//               gold PINSTRIPE is the plate: A outer (846, 497)..
+//               (951, 532), B outer (970, 497)..(1075, 532) -
+//               both 105 x 35, chamfer ~8, letters centred
+//               (898, 514) / (1022, 514). (Round 4's "frames"
+//               (848, 497)..(967, 527) were the surrounding panel
+//               + glow halo, and its "openings" were just the
+//               plates' mid-band - the live plate covered the
+//               middle and left the pinstripe's top and bottom
+//               lines sticking out: the doubling he circled.)
+//               The live plates now EXACTLY COVER the pinstripe
+//               bboxes: buttons (846, 497, 105 x 35) and (970,
+//               497, 105 x 35), the L&F draws a chamfered path
+//               over the FULL bounds - active: translucent gold
+//               fill + a 3 px bright border ON the pinstripe
+//               path; inactive: dark veil + 1.5 px dim border on
+//               the same path. The printed letters show through
+//               the fills, as before. The printed caption strips
+//               below the plates (y 533..544) stay untouched
+//   Proof: harness mode "slivercheck" (tests/main.cpp) - for
+//   each overlay, residual printed content still visible inside
+//   its zone + live paint outside its zone + a ring sample of
+//   the pixels just outside the live bbox (see fix-round5/
+//   REPORT.md for the exact method and thresholds).
 
 //==============================================================================
 ThroneLookAndFeel::ThroneLookAndFeel()
@@ -214,34 +276,53 @@ void ThroneLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton&
     // fill, a bright-gold border, and a solid gold bar along the
     // plate's bottom edge - plus the status line names the side
     // in words (see ThroneContent::paint).
-    // Fix round 4: the buttons sit on the printed FRAMES (A (848,
-    // 497, 119 x 30), B (982, 497, 118 x 30)) but the live plate
-    // is drawn INSIDE the printed inner opening - inset (7, 5)
-    // lands it on A (855, 502)..(960, 522) / B (989, 502)..
-    // (1093, 522), inside the frame on all four sides. Round 3
-    // drew to the button edge, so the plate hung ~8 px below the
-    // printed frame and covered the COMPARE caption. The opening
-    // is only 20 px tall, so the border is 2 px and the bar 4 px
-    // (were 3 / 6 at the old 42 px plate height).
+    // Fix round 5 - EXACT COVER: the buttons now sit exactly on
+    // the printed pinstripe bboxes (A (846, 497, 105 x 35),
+    // B (970, 497, 105 x 35) - see the header block) and the live
+    // plate is a CHAMFERED path over the FULL local bounds, so
+    // the live border lands ON the printed pinstripe and the eye
+    // sees one plate. Round 4 inset the plate into the middle
+    // band of the printed plaque, leaving the pinstripe's top and
+    // bottom lines sticking out above and below - the doubled
+    // edges he circled. The active border is 3 px centred on the
+    // pinstripe path (path inset 1.5); the bottom bar sits inside
+    // the plate's lower glow band, below the printed letter.
     if (button.getComponentID() == "abA" || button.getComponentID() == "abB")
     {
-        auto bounds = button.getLocalBounds().toFloat().reduced (7.0f, 5.0f);
+        const auto bounds = button.getLocalBounds().toFloat();
+        auto chamfered = [] (juce::Rectangle<float> r, float ch)
+        {
+            juce::Path p;
+            p.startNewSubPath (r.getX() + ch, r.getY());
+            p.lineTo (r.getRight() - ch, r.getY());
+            p.lineTo (r.getRight(), r.getY() + ch);
+            p.lineTo (r.getRight(), r.getBottom() - ch);
+            p.lineTo (r.getRight() - ch, r.getBottom());
+            p.lineTo (r.getX() + ch, r.getBottom());
+            p.lineTo (r.getX(), r.getBottom() - ch);
+            p.lineTo (r.getX(), r.getY() + ch);
+            p.closeSubPath();
+            return p;
+        };
         if (button.getToggleState())
         {
             g.setColour (ThroneColours::gold.withAlpha (0.48f));
-            g.fillRoundedRectangle (bounds, 4.0f);
+            g.fillPath (chamfered (bounds, 8.0f));
             g.setColour (ThroneColours::goldBright);
-            g.drawRoundedRectangle (bounds, 4.0f, 2.0f);
-            auto bar = bounds.withTop (bounds.getBottom() - 4.0f).reduced (6.0f, 0.0f);
-            g.setColour (ThroneColours::goldBright);
+            g.strokePath (chamfered (bounds.reduced (1.5f), 6.5f),
+                          juce::PathStrokeType (3.0f));
+            auto bar = juce::Rectangle<float> (bounds.getX() + 13.0f,
+                                               bounds.getBottom() - 7.0f,
+                                               bounds.getWidth() - 26.0f, 4.0f);
             g.fillRoundedRectangle (bar, 2.0f);
         }
         else
         {
             g.setColour (juce::Colour (0xff000000).withAlpha (0.42f));
-            g.fillRoundedRectangle (bounds, 4.0f);
+            g.fillPath (chamfered (bounds, 8.0f));
             g.setColour (juce::Colour (0xff664422).withAlpha (0.8f));
-            g.drawRoundedRectangle (bounds, 4.0f, 1.0f);
+            g.strokePath (chamfered (bounds.reduced (0.75f), 7.25f),
+                          juce::PathStrokeType (1.5f));
         }
         return;
     }
@@ -270,42 +351,94 @@ static const char* const thronePresetNames[] = {
 };
 static constexpr int numThronePresets = 5;
 
+juce::Rectangle<int> ThronePresetBox::glyphSrc (const juce::Image& img, int idx)
+{
+    if (idx >= 0 && idx < 5 && glyphCached[idx])
+        return glyphCache[idx];
+
+    juce::Rectangle<int> box;
+    if (img.isValid())
+    {
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+        int x0 = bd.width, y0 = bd.height, x1 = -1, y1 = -1;
+        for (int y = 0; y < bd.height; ++y)
+            for (int x = 0; x < bd.width; ++x)
+                if (bd.getPixelColour (x, y).getAlpha() > 40)
+                {
+                    x0 = juce::jmin (x0, x); x1 = juce::jmax (x1, x);
+                    y0 = juce::jmin (y0, y); y1 = juce::jmax (y1, y);
+                }
+        if (x1 >= x0 && y1 >= y0)
+            box = juce::Rectangle<int> (x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    }
+    if (idx >= 0 && idx < 5)
+    {
+        glyphCache[idx] = box;
+        glyphCached[idx] = true;
+    }
+    return box;
+}
+
 void ThronePresetBox::paint (juce::Graphics& g)
 {
-    // The box, drawn as the artwork prints it: a raised black box
-    // with an ornate gold border and the name in gold letters,
-    // centred. No dropdown arrow, no stock combo look.
+    // Fix round 5 - the patch INSIDE the printed opening. The
+    // component's bounds are the patch (design (423, 497)..
+    // (785, 563)): the printed pinstripe opening (420, 494)..
+    // (788, 566) inset by 3 on every side. A chamfered dark
+    // gradient fill and NOTHING else of its own - no border
+    // strokes, no drop shadow - so the printed pinstripe stays
+    // the only border and the eye sees one box fitted into the
+    // panel, not a slab pasted over it (round 4). Hover only
+    // lifts the fill a touch; there is no border to recolour.
     auto bounds = getLocalBounds().toFloat();
 
-    g.setColour (juce::Colour (0xff000000).withAlpha (0.55f));
-    g.fillRoundedRectangle (bounds.translated (0.0f, 3.0f), 10.0f);
-
-    juce::ColourGradient face (juce::Colour (0xff1c150a), 0.0f, 0.0f,
+    juce::Path facePath;
+    {
+        const float ch = 5.0f;
+        facePath.startNewSubPath (bounds.getX() + ch, bounds.getY());
+        facePath.lineTo (bounds.getRight() - ch, bounds.getY());
+        facePath.lineTo (bounds.getRight(), bounds.getY() + ch);
+        facePath.lineTo (bounds.getRight(), bounds.getBottom() - ch);
+        facePath.lineTo (bounds.getRight() - ch, bounds.getBottom());
+        facePath.lineTo (bounds.getX() + ch, bounds.getBottom());
+        facePath.lineTo (bounds.getX(), bounds.getBottom() - ch);
+        facePath.lineTo (bounds.getX(), bounds.getY() + ch);
+        facePath.closeSubPath();
+    }
+    juce::ColourGradient face (hovered ? juce::Colour (0xff2a1e0e) : juce::Colour (0xff1c150a),
+                               0.0f, 0.0f,
                                juce::Colour (0xff0a0803), 0.0f, bounds.getHeight(), false);
     g.setGradientFill (face);
-    g.fillRoundedRectangle (bounds, 10.0f);
+    g.fillPath (facePath);
 
-    // The gold border strokes are ISOLATED in a save/restore state,
-    // and the preset words are drawn from the BAKED TEXT IMAGE
-    // below - never live text after a stroke (the Magic Mic v5/v6
+    // Baked words: "GUTTA" caps over the preset name in gold
+    // script, with the PRESET tag at the right - one baked piece,
+    // drawn from its GLYPH bounding box (alpha scan, see
+    // glyphSrc) scaled to the patch height minus 8 and centred
+    // on the patch: the print's own layout (in the artwork the
+    // words span y 497..558 inside the 494..566 opening; here
+    // 58 tall centred in the 497..563 patch). Drawn with
+    // drawImage only - never live text (the Magic Mic v5/v6
     // blank-box lesson).
-    {
-        juce::Graphics::ScopedSaveState saveState (g);
-        g.setColour (hovered ? ThroneColours::goldBright : ThroneColours::gold);
-        g.drawRoundedRectangle (bounds.reduced (1.5f), 9.0f, 3.0f);
-        g.setColour (ThroneColours::goldDeep);
-        g.drawRoundedRectangle (bounds.reduced (5.5f), 7.0f, 1.2f);
-    }
-
-    // Baked words: "GUTTA" caps over the preset name in gold script.
-    // The image is the full box-face text at 3x; it is drawn into
-    // the box interior, inset from the borders.
     if (ownerImages != nullptr)
     {
-        const auto& img = ownerImages[juce::jlimit (0, numThronePresets - 1, currentIndex)];
+        const int idx = juce::jlimit (0, numThronePresets - 1, currentIndex);
+        const auto& img = ownerImages[idx];
         if (img.isValid())
-            g.drawImage (img, bounds.reduced (14.0f, 10.0f),
-                         juce::RectanglePlacement::centred, false);
+        {
+            const auto src = glyphSrc (img, idx);
+            if (! src.isEmpty())
+            {
+                const int destH = (int) bounds.getHeight() - 8;
+                const int destW = (int) std::round ((double) destH * src.getWidth()
+                                                    / (double) src.getHeight());
+                const int destX = (int) std::round (bounds.getCentreX() - destW * 0.5);
+                const int destY = (int) std::round (bounds.getCentreY() - destH * 0.5);
+                g.drawImage (img, destX, destY, destW, destH,
+                             src.getX(), src.getY(), src.getWidth(), src.getHeight(),
+                             false);
+            }
+        }
     }
 }
 
@@ -327,53 +460,52 @@ void ThronePresetBox::mouseDown (const juce::MouseEvent&)
 
 //==============================================================================
 // The POCKET digital readout, painted over the display printed in
-// the artwork: the panel sits inside the display's dark interior
-// and the printed gold frame stays visible around it as the
-// border. Big gold digits, the POCKET % caption, and the live
+// the artwork. Big gold digits, the POCKET % caption, and the live
 // carve depth on the caption line when the pocket is working.
-// Fix round 4: the interior was bbox-measured at (683, 258)..
-// (812, 303) inside the printed frame (673, 250)..(822, 312) -
-// round 3's panel (683, 257, 132 x 53) overflowed the interior
-// ~3 px right and ~7 px low, painting over the printed frame.
-// The panel is now (684, 259, 127 x 43), inside on all sides,
-// and the text layout shrank to fit (digits 21 in the top 25,
-// caption at +28, height 14).
+// Fix round 5 - EXACT COVER of the printed WINDOW: the display's
+// dark window (digits, divider line and the printed "POCKET %"
+// caption all live inside it) is (687, 258)..(806, 307) inside
+// the printed frame (674, 250)..(820, 314). Round 4's panel
+// (684, 259, 127 x 43) ended at y 302 and SLICED the printed
+// caption (y 300..305), leaving its lower half showing as a
+// ghost sliver under the panel - the defect he circled. The
+// panel now covers the whole window: (687, 257)..(807, 308),
+// square corners (the window is square), fully opaque, and NO
+// border stroke - the window's own edge is the border, a second
+// stroke would double it. Layout inside the 120 x 51: digits at
+// 22 in the top 30, caption line at +34, height 13; the carve
+// variant runs at 8.0 so the full line fits the 120 width.
 void ThroneContent::drawPocketReadout (juce::Graphics& g)
 {
-    auto box = juce::Rectangle<float> (684.0f, 259.0f, 127.0f, 43.0f);
+    auto box = juce::Rectangle<float> (687.0f, 257.0f, 120.0f, 51.0f);
 
     // Fully opaque (fix round 3): covers the art's printed
     // "73.5" outright - at 0.96 alpha bright print could ghost.
     g.setColour (juce::Colour (0xff050403));
-    g.fillRoundedRectangle (box, 4.0f);
-    {
-        juce::Graphics::ScopedSaveState saveState (g);
-        g.setColour (ThroneColours::goldDeep);
-        g.drawRoundedRectangle (box.reduced (1.0f), 4.0f, 1.2f);
-    }
+    g.fillRoundedRectangle (box, 2.0f);
 
     const float pocket = processor.getValueTreeState()
                              .getRawParameterValue ("pocket")->load();
     g.setColour (ThroneColours::goldBright);
-    g.setFont (juce::Font (juce::FontOptions (21.0f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
     g.drawText (juce::String (pocket, 1),
-                box.withHeight (25.0f).translated (0.0f, 1.0f),
+                box.withHeight (30.0f).translated (0.0f, 1.0f),
                 juce::Justification::centred, false);
 
     const float carve = processor.getCarveReductionDb();
     if (carve > 0.1f)
     {
         g.setColour (ThroneColours::red.interpolatedWith (ThroneColours::gold, 0.35f));
-        g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
-        g.drawText ("POCKET %  -  CARVE -" + juce::String (carve, 1) + " dB",
-                    box.withHeight (14.0f).translated (0.0f, 28.0f),
+        g.setFont (juce::Font (juce::FontOptions (8.0f, juce::Font::bold)));
+        g.drawText ("POCKET % - CARVE -" + juce::String (carve, 1) + " dB",
+                    box.withHeight (13.0f).translated (0.0f, 34.0f),
                     juce::Justification::centred, false);
     }
     else
     {
         g.setColour (ThroneColours::gold);
         g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
-        g.drawText ("POCKET %", box.withHeight (14.0f).translated (0.0f, 28.0f),
+        g.drawText ("POCKET %", box.withHeight (13.0f).translated (0.0f, 34.0f),
                     juce::Justification::centred, false);
     }
 }
@@ -845,23 +977,25 @@ void ThroneContent::resized()
     airSlider.setBounds (734 - 38, 380, 76, 86);
     rideSlider.setBounds (869 - 38, 380, 76, 86);
 
-    // Preset box over the printed box: (404, 476)..(808, 578)
-    // [fix round 3 re-measure on the NEW face - the box is taller
-    // than the old face's (88 -> 102) and starts higher; its top
-    // edge stays clear of the knob sub-labels printed at
-    // y 465..482 on the left/right panels either side of it].
-    presetBox.setBounds (404, 476, 404, 102);
+    // Preset box: fix round 5 - the component IS the patch that
+    // sits INSIDE the printed panel's pinstripe opening. Printed
+    // panel (401, 477)..(808, 574), pinstripe opening (420, 494)..
+    // (788, 566); the patch (423, 497)..(785, 563) insets the
+    // opening by 3 on every side, and its top (497) clears the
+    // knob sub-labels (printed y 470..477) by ~20 px - round 4's
+    // slab started at y 476 with a shadow and two border strokes
+    // ON the panel perimeter, crowding the sub-labels and doubling
+    // every edge.
+    presetBox.setBounds (423, 497, 362, 66);
 
-    // COMPARE plates over the printed A / B frames.
-    // The PRINTED frames, bbox-measured on the baked face in
-    // fix round 4: A (848, 497)..(967, 527), B (982, 497)..
-    // (1100, 527). The buttons sit exactly on the printed
-    // frames; the L&F insets the drawn plate to the printed
-    // inner opening, so the live plate sits inside the frame on
-    // all four sides (round 3's buttons were 12 px too tall and
-    // the drawn plate hung below the frame).
-    abButtonA.setBounds (848, 497, 119, 30);
-    abButtonB.setBounds (982, 497, 118, 30);
+    // COMPARE plates: fix round 5 - EXACT COVER. The buttons sit
+    // exactly on the printed pinstripe bboxes (A (846, 497)..
+    // (951, 532), B (970, 497)..(1075, 532), both 105 x 35,
+    // re-measured on the baked face at native res in fix round 5)
+    // and the L&F draws the chamfered plate over the FULL bounds,
+    // so the live border lands on the printed pinstripe.
+    abButtonA.setBounds (846, 497, 105, 35);
+    abButtonB.setBounds (970, 497, 105, 35);
 
     // Crown LEARN over the artwork's crown (fix round 3: centre
     // (600, 94), printed extent x 478..712, y 55..132 - the

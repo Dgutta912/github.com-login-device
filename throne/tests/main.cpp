@@ -547,7 +547,7 @@ static int modeAbfix()
                      learnedDb, userDb);
         ok = ok && status == 2;
 
-        auto hitB = clickAt (ed, 1041.0f, 512.0f);
+        auto hitB = clickAt (ed, 1022.0f, 514.0f);
         float afterB[6];
         getKnobs (*p, afterB);
         bool bOk = hitB == "abB" && std::abs (getParam (*p, "ab") - 1.0f) < 0.01f;
@@ -558,7 +558,7 @@ static int modeAbfix()
                      (double) afterB[0], (double) learned[0], bOk ? "OK" : "** FAIL **");
         ok = ok && bOk;
 
-        auto hitA = clickAt (ed, 907.5f, 512.0f);
+        auto hitA = clickAt (ed, 898.0f, 514.0f);
         float afterA[6];
         getKnobs (*p, afterA);
         const double aDb = measureRms (*p);
@@ -597,7 +597,7 @@ static int modeAbfix()
         feedAudio (*p, 1.0);
         const double bDb = measureRms (*p);
 
-        auto hitA = clickAt (ed, 907.5f, 512.0f);
+        auto hitA = clickAt (ed, 898.0f, 514.0f);
         float afterA[6];
         getKnobs (*p, afterA);
         const double aDb = measureRms (*p);
@@ -610,7 +610,7 @@ static int modeAbfix()
                      aDb, bDb, std::abs (aDb - bDb), firstOk ? "OK" : "** FAIL **");
         ok = ok && firstOk;
 
-        auto hitB = clickAt (ed, 1041.0f, 512.0f);
+        auto hitB = clickAt (ed, 1022.0f, 514.0f);
         float afterB[6];
         getKnobs (*p, afterB);
         bool bOk = hitB == "abB";
@@ -892,7 +892,7 @@ static int modeAbglow()
     // capture, the live paint is isolated by diffing against the
     // pure face at the same scale; the bright-gold glow must sit
     // exactly on the ACTIVE printed plate and nowhere else.
-    const juce::Rectangle<int> plateA (848, 497, 119, 30), plateB (982, 497, 118, 30);
+    const juce::Rectangle<int> plateA (846, 497, 105, 35), plateB (970, 497, 105, 35);
     auto p = makeProc (SR, 128);
     auto* ed = p->createEditor();
     std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
@@ -1014,17 +1014,17 @@ static int modeAbglow()
     };
 
     report ("initial", snap ("initial"), 0);
-    moveTo (907.5f, 512.0f);
+    moveTo (898.0f, 514.0f);
     report ("hoverA", snap ("hoverA"), 0);
-    moveTo (1041.0f, 512.0f);
+    moveTo (1022.0f, 514.0f);
     report ("hoverB", snap ("hoverB"), 0);
-    auto hit = clickAt (1041.0f, 512.0f);
+    auto hit = clickAt (1022.0f, 514.0f);
     std::printf ("[abglow] click B hit '%s', ab param %.0f\n", hit.toRawUTF8(),
                  (double) getParam (*p, "ab"));
     report ("clickB", snap ("clickB"), 1);
-    moveTo (907.5f, 512.0f);
+    moveTo (898.0f, 514.0f);
     report ("hoverA2", snap ("hoverA2"), 1);
-    hit = clickAt (907.5f, 512.0f);
+    hit = clickAt (898.0f, 514.0f);
     std::printf ("[abglow] click A hit '%s', ab param %.0f\n", hit.toRawUTF8(),
                  (double) getParam (*p, "ab"));
     report ("clickA", snap ("clickA"), 0);
@@ -1273,10 +1273,16 @@ static int modeSpecdiff3()
 //   mini labels main/sub glyph boxes (below): ZERO diff pixels
 //   POCKET face (562, 254)..(634, 320); live disc (568, 256)..(628, 316)
 //   POCKET nameplate letters (555, 317)..(645, 332): ZERO diff
-//   readout     printed interior (683, 258)..(812, 303);
-//               live panel (684, 259)..(811, 302); frame ring: ZERO diff
-//   plates      frames A (848, 497)..(967, 527), B (982, 497)..(1100, 527);
-//               live A (855, 502)..(960, 522), B (989, 502)..(1093, 522)
+//   readout     [round 5] printed window (687, 258)..(806, 307)
+//               inside frame (674, 250)..(820, 314); the live
+//               panel EXACTLY COVERS the window: (687, 257)..
+//               (807, 308); frame ring: ZERO diff
+//   plates      [round 5] printed pinstripe A (846, 497)..
+//               (951, 532), B (970, 497)..(1075, 532); the live
+//               plates EXACTLY COVER them (chamfered, full bounds)
+//   preset      [round 5] pinstripe opening (420, 494)..
+//               (788, 566); live patch inside it at (423, 497)..
+//               (785, 563); pinstripe + margin ring: ZERO diff
 //   plaque      lives at y 458..476 above the plates now; the old
 //               under-plate strip (840, 545)..(1110, 592): ZERO diff
 namespace
@@ -1352,19 +1358,16 @@ static bool alignmentBattery (const juce::Image& img, const juce::Image& ref,
     const double labMain[5][4] = { { 311, 459, 349, 466 }, { 452, 459, 480, 466 },
                                    { 583, 459, 616, 466 }, { 725, 459, 742, 466 },
                                    { 857, 459, 881, 466 } };
-    // Sub-label zones end at y 474.5 (the glyph cores): the
-    // preset box's top border sits at y 476 across the middle
-    // three sub-labels' x-range, and at his size its anti-aliased
-    // edge row lands at design y ~475 - one row of box-edge
-    // pixels, NOT knob paint (the nearest knob element, the disc
-    // bottom, is at y 449). Verified: the his-size sub-zone diff
-    // clusters are single-row lines at y 475 spanning the zone
-    // width. The box is unchanged round-3 geometry.
+    // Sub-label zones end at y 474.5 (the glyph cores). Fix
+    // round 5: the preset patch's top edge moved from y 476 to
+    // y 497 (~20 px clear of the sub-labels), so the round-4
+    // allowance for the box's anti-aliased edge row at y ~475 is
+    // gone - ZERO occlusion is required at both sizes now.
     const double labSub[5][4]  = { { 310, 470, 351, 474.5 }, { 448, 470, 484, 474.5 },
                                    { 579, 470, 620, 474.5 }, { 711, 470, 757, 474.5 },
                                    { 849, 470, 889, 474.5 } };
     const int occThresh = (W == 1200) ? 24 : 40;
-    const long occAllow = (W == 1200) ? 0 : 4;
+    const long occAllow = 0;
     for (int k = 0; k < 5; ++k)
     {
         const int ax = axis[k];
@@ -1411,33 +1414,83 @@ static bool alignmentBattery (const juce::Image& img, const juce::Image& ref,
     const long pkOcc = diffCount (img, ref, W, H, 555, 317, 645, 332, occThresh);
     std::printf ("[align %s] POCKET nameplate letters occlusion: %ld px (allow %ld) %s\n",
                  tag, pkOcc, occAllow, verdict (pkOcc <= occAllow));
-    // Readout panel: bbox inside the printed interior, and ZERO
-    // live paint on the printed frame ring around it.
-    auto ro = diffBox (img, ref, W, H, 665, 240, 830, 320);
-    const bool roOk = ! ro.empty() && ro.x0 >= 681 && ro.y0 >= 256 && ro.x1 <= 814 && ro.y1 <= 305
-                      && (ro.x1 - ro.x0) >= 110;
-    std::printf ("[align %s] readout live (%.0f, %.0f)..(%.0f, %.0f) must sit inside print interior (683, 258)..(812, 303) %s\n",
+    // Readout panel: fix round 5 - the live panel EXACTLY COVERS
+    // the printed window (687, 257)..(807, 308). Low diff thresh
+    // (10): the opaque panel (5, 4, 3) sits over the dark window
+    // interior, a subtle step the default thresh would miss at
+    // the panel's plain edges. ZERO live paint on the printed
+    // frame ring around the window (zones keep 2 px clearance
+    // from the panel edges for anti-aliasing).
+    auto ro = diffBox (img, ref, W, H, 665, 240, 830, 320, 10);
+    const bool roOk = ! ro.empty()
+        && std::abs (ro.x0 - 687) <= 3.0 * tol && std::abs (ro.x1 - 807) <= 3.0 * tol
+        && std::abs (ro.y0 - 257) <= 3.0 * tol && std::abs (ro.y1 - 308) <= 3.0 * tol;
+    std::printf ("[align %s] readout live (%.0f, %.0f)..(%.0f, %.0f) vs print window (687, 257)..(807, 308) EXACT COVER %s\n",
                  tag, ro.x0, ro.y0, ro.x1, ro.y1, verdict (roOk));
     long ring = 0;
-    ring += diffCount (img, ref, W, H, 665, 240, 830, 255);
-    ring += diffCount (img, ref, W, H, 665, 306, 830, 320);
-    ring += diffCount (img, ref, W, H, 665, 255, 680, 306);
-    ring += diffCount (img, ref, W, H, 815, 255, 830, 306);
+    ring += diffCount (img, ref, W, H, 665, 240, 830, 254);
+    ring += diffCount (img, ref, W, H, 665, 311, 830, 320);
+    ring += diffCount (img, ref, W, H, 665, 255, 684, 310);
+    ring += diffCount (img, ref, W, H, 810, 255, 830, 310);
     std::printf ("[align %s] readout frame-ring paint: %ld px (allow 0) %s\n",
                  tag, ring, verdict (ring == 0));
-    // Plates: live bbox inside the printed frame on all sides.
-    auto pA = diffBox (img, ref, W, H, 840, 490, 975, 540);
-    auto pB = diffBox (img, ref, W, H, 975, 490, 1110, 540);
-    const bool pAOk = ! pA.empty() && pA.x0 >= 851 && pA.y0 >= 500 && pA.x1 <= 964 && pA.y1 <= 524
-                      && std::abs (pA.x0 - 855) <= 3.0 * tol && std::abs (pA.x1 - 960) <= 3.0 * tol
-                      && std::abs (pA.y0 - 502) <= 3.0 * tol && std::abs (pA.y1 - 522) <= 3.0 * tol;
-    const bool pBOk = ! pB.empty() && pB.x0 >= 985 && pB.y0 >= 500 && pB.x1 <= 1097 && pB.y1 <= 524
-                      && std::abs (pB.x0 - 989) <= 3.0 * tol && std::abs (pB.x1 - 1093) <= 3.0 * tol
-                      && std::abs (pB.y0 - 502) <= 3.0 * tol && std::abs (pB.y1 - 522) <= 3.0 * tol;
-    std::printf ("[align %s] plate A live (%.0f, %.0f)..(%.0f, %.0f) vs drawn (855, 502)..(960, 522), print frame (848, 497)..(967, 527) %s\n",
-                 tag, pA.x0, pA.y0, pA.x1, pA.y1, verdict (pAOk));
-    std::printf ("[align %s] plate B live (%.0f, %.0f)..(%.0f, %.0f) vs drawn (989, 502)..(1093, 522), print frame (982, 497)..(1100, 527) %s\n",
-                 tag, pB.x0, pB.y0, pB.x1, pB.y1, verdict (pBOk));
+    // Plates: fix round 5 - the live plates EXACTLY COVER the
+    // printed pinstripe bboxes A (846, 497)..(951, 532),
+    // B (970, 497)..(1075, 532). Each live edge must land on the
+    // pinstripe edge (reach within 4 tol, overshoot at most 2
+    // tol); ZERO live paint in the moat zones around the plates
+    // (left of A, between the plates, right of B, and the strip
+    // below down to the printed caption strips). Low thresh (10)
+    // for the bboxes: the inactive plate's dark veil over the dim
+    // bronze face is a subtle step.
+    auto pA = diffBox (img, ref, W, H, 838, 490, 958, 540, 10);
+    auto pB = diffBox (img, ref, W, H, 962, 490, 1082, 540, 10);
+    auto coverOk = [tol] (const DBox& b, double x0, double y0, double x1, double y1)
+    {
+        return ! b.empty()
+            && b.x0 >= x0 - 2.0 * tol && b.x0 <= x0 + 4.0 * tol
+            && b.x1 >= x1 - 4.0 * tol && b.x1 <= x1 + 2.0 * tol
+            && b.y0 >= y0 - 2.0 * tol && b.y0 <= y0 + 4.0 * tol
+            && b.y1 >= y1 - 4.0 * tol && b.y1 <= y1 + 2.0 * tol;
+    };
+    std::printf ("[align %s] plate A live (%.0f, %.0f)..(%.0f, %.0f) vs print pinstripe (846, 497)..(951, 532) EXACT COVER %s\n",
+                 tag, pA.x0, pA.y0, pA.x1, pA.y1, verdict (coverOk (pA, 846, 497, 951, 532)));
+    std::printf ("[align %s] plate B live (%.0f, %.0f)..(%.0f, %.0f) vs print pinstripe (970, 497)..(1075, 532) EXACT COVER %s\n",
+                 tag, pB.x0, pB.y0, pB.x1, pB.y1, verdict (coverOk (pB, 970, 497, 1075, 532)));
+    long moat = 0;
+    moat += diffCount (img, ref, W, H, 830, 490, 843, 540, 10);
+    moat += diffCount (img, ref, W, H, 954, 490, 967, 540, 10);
+    moat += diffCount (img, ref, W, H, 1078, 490, 1110, 540, 10);
+    moat += diffCount (img, ref, W, H, 838, 535, 1082, 548, 10);
+    std::printf ("[align %s] plate moat paint: %ld px (allow 0) %s\n",
+                 tag, moat, verdict (moat == 0));
+    // Preset patch: fix round 5 - the patch sits INSIDE the
+    // printed pinstripe opening (420, 494)..(788, 566) at
+    // (423, 497)..(785, 563). Proofs: (1) the patch is really
+    // there - thousands of changed pixels in its interior (the
+    // fill + the re-drawn baked words over the printed words);
+    // (2) the pinstripe lines themselves carry ZERO live paint;
+    // (3) the 3 px margin ring between patch and opening carries
+    // ZERO live paint (the patch neither spills nor shrinks into
+    // a doubled edge - its exact size is code-fixed, and the
+    // residual word check lives in slivercheck).
+    const long patchIn = diffCount (img, ref, W, H, 430, 502, 780, 558, 10);
+    std::printf ("[align %s] preset patch interior paint: %ld px (need > 4000) %s\n",
+                 tag, patchIn, verdict (patchIn > 4000));
+    long pinstripe = 0;
+    pinstripe += diffCount (img, ref, W, H, 414, 488, 794, 496, 10);
+    pinstripe += diffCount (img, ref, W, H, 414, 564, 794, 572, 10);
+    pinstripe += diffCount (img, ref, W, H, 412, 492, 421, 568, 10);
+    pinstripe += diffCount (img, ref, W, H, 786, 492, 795, 568, 10);
+    std::printf ("[align %s] preset pinstripe paint: %ld px (allow 0) %s\n",
+                 tag, pinstripe, verdict (pinstripe == 0));
+    long margin = 0;
+    margin += diffCount (img, ref, W, H, 420, 494, 788, 496, 10);
+    margin += diffCount (img, ref, W, H, 420, 564, 788, 566, 10);
+    margin += diffCount (img, ref, W, H, 420, 497, 422, 563, 10);
+    margin += diffCount (img, ref, W, H, 786, 497, 788, 563, 10);
+    std::printf ("[align %s] preset margin-ring paint: %ld px (allow 0) %s\n",
+                 tag, margin, verdict (margin == 0));
     // COMPARE plaque: new home above the plates; old strip empty.
     auto pl = diffBox (img, ref, W, H, 895, 448, 1110, 486);
     const bool plOk = ! pl.empty() && pl.y0 >= 455 && pl.y1 <= 479 && pl.x0 >= 895 && pl.x1 <= 1100;
@@ -1463,7 +1516,7 @@ static int modePillcheck()
     ed->setSize (1200, 600);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round4/pill_design.png");
+    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/pill_design.png");
     auto ref = faceRefAt (1200, 600);
     const bool ok = alignmentBattery (img, ref, 1200, 600, "design", 1.0);
 
@@ -1471,7 +1524,7 @@ static int modePillcheck()
     setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     auto photo = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (photo, "/home/hatch/workspace/throne-plugin/fix-round4/pill_design_settings.png");
+    savePng (photo, "/home/hatch/workspace/throne-plugin/fix-round5/pill_design_settings.png");
     {
         auto a = designToEditorPt (*ed, 290.0f, 365.0f);
         auto b = designToEditorPt (*ed, 920.0f, 495.0f);
@@ -1482,14 +1535,14 @@ static int modePillcheck()
         juce::Graphics g (big);
         g.drawImage (row, big.getBounds().toFloat(),
                      juce::RectanglePlacement::stretchToFit, false);
-        savePng (big, "/home/hatch/workspace/throne-plugin/fix-round4/pills_row.png");
+        savePng (big, "/home/hatch/workspace/throne-plugin/fix-round5/pills_row.png");
     }
 
     // Full render at HIS size for the report / chat photo.
     ed->setSize (1100, 550);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     auto hisImg = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (hisImg, "/home/hatch/workspace/throne-plugin/fix-round4/render_his_size.png");
+    savePng (hisImg, "/home/hatch/workspace/throne-plugin/fix-round5/render_his_size.png");
     std::printf ("pillcheck: %s\n", ok ? "ALIGNMENT IN PRINTED BOXES" : "** CHECK **");
     return ok ? 0 : 1;
 }
@@ -1509,7 +1562,7 @@ static int modeAligncheck()
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     {
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round4/align_design.png");
+        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/align_design.png");
         auto ref = faceRefAt (1200, 600);
         ok = alignmentBattery (img, ref, 1200, 600, "design", 1.0) && ok;
     }
@@ -1517,11 +1570,409 @@ static int modeAligncheck()
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     {
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round4/align_his.png");
+        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/align_his.png");
         auto ref = faceRefAt (1100, 550);
         ok = alignmentBattery (img, ref, 1100, 550, "his", 1.6) && ok;
     }
     std::printf ("aligncheck: %s\n", ok ? "ALL BOXES ALIGNED" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+// FIX ROUND 5 - SLIVER CHECK. The zero-sliver standard, proven
+// pixel by pixel at design size (1200x600, knobs at 0, A active -
+// the same state aligncheck renders). Method, exactly:
+//
+//   STRUCTURE pixel (of the FACE): gold-ish (R>100, G>60,
+//   R-B>28) or bright (R+G+B>420, R>130, G>100) - the printed
+//   digits, captions, pinstripes, letters, words and rings are
+//   structure; dark panel, velvet and shadow are not.
+//   CHANGED pixel: max per-channel |render - face| > thresh
+//   (thresh per element below; unchanged artwork is bit-identical
+//   because ref and render draw the same decoded face through
+//   the same transform).
+//
+//   RESIDUAL (per cover/patch element): structure pixels inside
+//   the element's printed zone that are NOT changed = printed
+//   content still showing through or beside the live paint - a
+//   sliver, by definition. PASS: count within the allowance AND
+//   the longest horizontal run of residual pixels in any row
+//   within its limit (a leftover printed LINE is a long run; a
+//   translucent fill over a near-identical gold can leave only
+//   scattered single pixels, which are invisible because the
+//   fill colour is what shows there anyway).
+//   OVERFLOW: changed pixels in the moat/ring zones around the
+//   element = live paint where only print should be. PASS: 0.
+//   RING SAMPLE (the brief's formulation, reported for every
+//   overlay): in the band 1..5 px outside the live bbox, count
+//   face structure pixels and how many remain unchanged. For
+//   elements whose ring holds a NEIGHBOURING printed structure
+//   that stays fully visible by design (the readout's frame,
+//   the preset pinstripe, the knob bezels), unchanged ring
+//   structure is expected and is identified per element in
+//   fix-round5/REPORT.md; the pass/fail for those elements is
+//   the residual + overflow pair, which is the stricter test.
+//   For the two live-only plaques (COMPARE, BYPASS - no printed
+//   counterpart), the ring itself is the test: PASS requires
+//   ZERO unchanged structure pixels in the ring (nothing printed
+//   is crowded or clipped by them).
+//   DISCS (mini knobs + POCKET): fit-inside by design - the
+//   printed jeweled ring is the bezel and stays visible. PASS:
+//   >= 99% of structure pixels in the annulus rFace+2..rFace+9
+//   around the printed face are unchanged (the disc does not
+//   eat the bezel) AND >= 92% of the printed face CIRCLE's
+//   pixels are changed (the live disc really covers the face).
+//
+// Also saves sliver_design.png (the render), sliver_face.png
+// (the pure face) and sliver_debug.png (render with residual
+// pixels marked red and overflow pixels marked cyan).
+static int modeSlivercheck()
+{
+    auto p = makeProc (SR, 128);
+    setKnobs (*p, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (1200, 600);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/sliver_design.png");
+    auto ref = faceRefAt (1200, 600);
+    savePng (ref, "/home/hatch/workspace/throne-plugin/fix-round5/sliver_face.png");
+
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData fd (ref, juce::Image::BitmapData::readOnly);
+    const auto inv = designToSnap (1200, 600).inverted();
+    auto isStruct = [] (juce::Colour c)
+    {
+        const int r = c.getRed(), g = c.getGreen(), b = c.getBlue();
+        return (r > 100 && g > 60 && (r - b) > 28)
+            || ((r + g + b) > 420 && r > 130 && g > 100);
+    };
+    auto chanDiff = [] (juce::Colour a, juce::Colour b)
+    {
+        return juce::jmax (std::abs ((int) a.getRed() - (int) b.getRed()),
+                           std::abs ((int) a.getGreen() - (int) b.getGreen()),
+                           std::abs ((int) a.getBlue() - (int) b.getBlue()));
+    };
+    std::vector<juce::Point<int>> markRed, markCyan;
+    // Scan a design-space rect; pred gets (design pt, face, render).
+    auto scan = [&] (double x0, double y0, double x1, double y1,
+                     const std::function<bool (juce::Point<float>, juce::Colour, juce::Colour)>& pred)
+    {
+        long n = 0;
+        const auto tf = designToSnap (1200, 600);
+        auto c1 = juce::Point<float> ((float) x0, (float) y0).transformedBy (tf);
+        auto c2 = juce::Point<float> ((float) x1, (float) y1).transformedBy (tf);
+        for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
+            for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
+            {
+                auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
+                if (dp.x < x0 || dp.x > x1 || dp.y < y0 || dp.y > y1) continue;
+                if (pred (dp, fd.getPixelColour (x, y), bd.getPixelColour (x, y)))
+                    ++n;
+            }
+        return n;
+    };
+    // Residual scan with run detection + debug marks.
+    struct Resid { long total = 0, left = 0; int maxRun = 0; };
+    auto residual = [&] (double x0, double y0, double x1, double y1, int thresh)
+    {
+        Resid res;
+        const auto tf = designToSnap (1200, 600);
+        auto c1 = juce::Point<float> ((float) x0, (float) y0).transformedBy (tf);
+        auto c2 = juce::Point<float> ((float) x1, (float) y1).transformedBy (tf);
+        for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
+        {
+            int run = 0;
+            for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
+            {
+                auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
+                if (dp.x < x0 || dp.x > x1 || dp.y < y0 || dp.y > y1) { run = 0; continue; }
+                const auto f = fd.getPixelColour (x, y);
+                if (! isStruct (f)) { run = 0; continue; }
+                ++res.total;
+                if (chanDiff (f, bd.getPixelColour (x, y)) <= thresh)
+                {
+                    ++res.left;
+                    ++run;
+                    res.maxRun = juce::jmax (res.maxRun, run);
+                    markRed.push_back ({ x, y });
+                }
+                else run = 0;
+            }
+        }
+        return res;
+    };
+    auto overflow = [&] (double x0, double y0, double x1, double y1, int thresh)
+    {
+        long n = 0;
+        const auto tf = designToSnap (1200, 600);
+        auto c1 = juce::Point<float> ((float) x0, (float) y0).transformedBy (tf);
+        auto c2 = juce::Point<float> ((float) x1, (float) y1).transformedBy (tf);
+        for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
+            for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
+            {
+                auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
+                if (dp.x < x0 || dp.x > x1 || dp.y < y0 || dp.y > y1) continue;
+                if (chanDiff (fd.getPixelColour (x, y), bd.getPixelColour (x, y)) > thresh)
+                {
+                    ++n;
+                    markCyan.push_back ({ x, y });
+                }
+            }
+        return n;
+    };
+    // Ring sample: band 1..5 px outside the live bbox.
+    auto ringSample = [&] (double x0, double y0, double x1, double y1, long& ringS, long& ringLeft)
+    {
+        ringS = 0; ringLeft = 0;
+        scan (x0 - 5, y0 - 5, x1 + 5, y1 + 5,
+              [&] (juce::Point<float> dp, juce::Colour f, juce::Colour r)
+              {
+                  const bool inBand = ! (dp.x >= x0 - 1 && dp.x <= x1 + 1
+                                         && dp.y >= y0 - 1 && dp.y <= y1 + 1);
+                  if (! inBand || ! isStruct (f)) return false;
+                  ++ringS;
+                  if (chanDiff (f, r) <= 12) ++ringLeft;
+                  return false;
+              });
+    };
+
+    bool ok = true;
+    auto verdict = [&ok] (bool good) { ok = ok && good; return good ? "OK" : "** SLIVER **"; };
+
+    // --- readout: exact cover of the printed window ------------
+    {
+        auto r = residual (687, 257, 807, 308, 12);
+        long ov = 0;
+        ov += overflow (665, 240, 830, 254, 12);
+        ov += overflow (665, 311, 830, 320, 12);
+        ov += overflow (665, 255, 684, 310, 12);
+        ov += overflow (810, 255, 830, 310, 12);
+        long rs = 0, rl = 0;
+        ringSample (687, 257, 807, 308, rs, rl);
+        std::printf ("[sliver] readout  residual %ld/%ld px (allow 4), maxRun %d (allow 4), overflow %ld (allow 0), ring structure %ld unchanged %ld (frame by design) %s\n",
+                     r.left, r.total, r.maxRun, ov, rs, rl,
+                     verdict (r.left <= 4 && r.maxRun <= 4 && ov == 0));
+    }
+    // --- plates: exact cover of the printed pinstripes ---------
+    {
+        long moat = 0;
+        moat += overflow (830, 490, 843, 540, 10);
+        moat += overflow (954, 490, 967, 540, 10);
+        moat += overflow (1078, 490, 1110, 540, 10);
+        moat += overflow (838, 535, 1082, 548, 10);
+        auto rA = residual (846, 497, 951, 532, 6);
+        auto rB = residual (970, 497, 1075, 532, 6);
+        // Allowance: the fills are translucent, so face pixels
+        // whose colour sits within 6/255 of the fill colour are
+        // covered yet measure unchanged - scattered singles only
+        // (the maxRun limit is the line guard). B's structure
+        // total is small (dim bronze), so the allowance has a
+        // floor of 24 px; round-5 first run measured A 47 (2.3%),
+        // B 21, both with maxRun <= 4.
+        const long allowA = juce::jmax (24L, (long) (0.03 * (double) rA.total));
+        const long allowB = juce::jmax (24L, (long) (0.03 * (double) rB.total));
+        long rsA = 0, rlA = 0, rsB = 0, rlB = 0;
+        ringSample (846, 497, 951, 532, rsA, rlA);
+        ringSample (970, 497, 1075, 532, rsB, rlB);
+        std::printf ("[sliver] plate A  residual %ld/%ld px (allow %ld = 3%%), maxRun %d (allow 12), ring structure %ld unchanged %ld (halo/panel by design) %s\n",
+                     rA.left, rA.total, allowA, rA.maxRun, rsA, rlA,
+                     verdict (rA.left <= allowA && rA.maxRun <= 12));
+        std::printf ("[sliver] plate B  residual %ld/%ld px (allow %ld = 3%%), maxRun %d (allow 12), ring structure %ld unchanged %ld %s\n",
+                     rB.left, rB.total, allowB, rB.maxRun, rsB, rlB,
+                     verdict (rB.left <= allowB && rB.maxRun <= 12));
+        std::printf ("[sliver] plates   moat overflow %ld px (allow 0) %s\n",
+                     moat, verdict (moat == 0));
+    }
+    // --- preset patch: inside the pinstripe opening ------------
+    {
+        auto r = residual (423, 497, 785, 563, 10);
+        const long allow = juce::jmax (6L, (long) (0.02 * (double) r.total));
+        long ov = 0;
+        ov += overflow (414, 488, 794, 496, 10);
+        ov += overflow (414, 564, 794, 572, 10);
+        ov += overflow (412, 492, 421, 568, 10);
+        ov += overflow (786, 492, 795, 568, 10);
+        ov += overflow (420, 494, 788, 496, 10);
+        ov += overflow (420, 564, 788, 566, 10);
+        ov += overflow (420, 497, 422, 563, 10);
+        ov += overflow (786, 497, 788, 563, 10);
+        long rs = 0, rl = 0;
+        ringSample (423, 497, 785, 563, rs, rl);
+        std::printf ("[sliver] preset   residual %ld/%ld px (allow %ld = 2%%), maxRun %d (allow 16), overflow (pinstripe+margin) %ld (allow 0), ring structure %ld unchanged %ld (pinstripe by design) %s\n",
+                     r.left, r.total, allow, r.maxRun, ov, rs, rl,
+                     verdict (r.left <= allow && r.maxRun <= 16 && ov == 0));
+    }
+    // --- pills: exact cover of the printed number boxes --------
+    {
+        const int axis[5] = { 331, 467, 599, 734, 869 };
+        const char* names[5] = { "KNOCK", "GLUE", "SPACE", "AIR", "RIDE" };
+        for (int k = 0; k < 5; ++k)
+        {
+            const int ax = axis[k];
+            auto r = residual (ax - 26, 388, ax + 26, 412, 12);
+            long ov = 0;
+            ov += overflow (ax - 30, 384, ax + 30, 387, 12);
+            ov += overflow (ax - 30, 413, ax + 30, 416, 12);
+            ov += overflow (ax - 30, 388, ax - 28, 412, 12);
+            ov += overflow (ax + 28, 388, ax + 30, 412, 12);
+            long rs = 0, rl = 0;
+            ringSample (ax - 26, 388, ax + 26, 412, rs, rl);
+            std::printf ("[sliver] pill %-5s residual %ld/%ld px (allow 4), maxRun %d (allow 4), overflow %ld (allow 0), ring structure %ld unchanged %ld %s\n",
+                         names[k], r.left, r.total, r.maxRun, ov, rs, rl,
+                         verdict (r.left <= 4 && r.maxRun <= 4 && ov == 0));
+        }
+    }
+    // --- discs: bezel untouched, face covered ------------------
+    // Measured on the printed geometry: an ANNULUS around the
+    // printed face (radii rFace+2 .. rFace+9 - inside the printed
+    // jeweled ring, clear of the disc rim stroke's ~0.6 px spill)
+    // and the face CIRCLE itself. (A square-bbox version of this
+    // test in the first round-5 run measured the bbox corners -
+    // ring/panel pixels that are neither face nor bezel - and
+    // the pill's bottom edge in the top band; the annulus is the
+    // bezel, the circle is the face.) For the minis, pixels
+    // inside the pill's own bbox are excluded from the annulus
+    // (the pill is a separate element with its own check; its
+    // bottom rows pass over the annulus's top). Bezel pixels the
+    // live paint DID touch are marked cyan in the debug image.
+    {
+        const int axis[5] = { 331, 467, 599, 734, 869 };
+        const char* names[5] = { "KNOCK", "GLUE", "SPACE", "AIR", "RIDE" };
+        auto bezel = [&] (const char* name, double cx, double cy, double rFace, bool hasPill)
+        {
+            long bandS = 0, bandLeft = 0, inTot = 0, inCh = 0;
+            const double R = rFace + 9;
+            const auto tf = designToSnap (1200, 600);
+            auto c1 = juce::Point<float> ((float) (cx - R), (float) (cy - R)).transformedBy (tf);
+            auto c2 = juce::Point<float> ((float) (cx + R), (float) (cy + R)).transformedBy (tf);
+            for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
+                for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
+                {
+                    auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
+                    const double d = std::hypot (dp.x - cx, dp.y - cy);
+                    const auto f = fd.getPixelColour (x, y);
+                    const auto r = bd.getPixelColour (x, y);
+                    if (d <= rFace)
+                    {
+                        ++inTot;
+                        if (chanDiff (f, r) > 12) ++inCh;
+                    }
+                    else if (d >= rFace + 2 && d <= rFace + 9)
+                    {
+                        if (hasPill && dp.x >= cx - 26 && dp.x <= cx + 26
+                                     && dp.y >= 388 && dp.y <= 412)
+                            continue;
+                        if (isStruct (f))
+                        {
+                            ++bandS;
+                            if (chanDiff (f, r) <= 12) ++bandLeft;
+                            else markCyan.push_back ({ x, y });
+                        }
+                    }
+                }
+            const double bandFrac = bandS ? (double) bandLeft / (double) bandS : 1.0;
+            const double inFrac = inTot ? (double) inCh / (double) inTot : 0.0;
+            std::printf ("[sliver] disc %-6s bezel structure %ld px, unchanged %.2f%% (need >= 99%%), face changed %.2f%% (need >= 92%%) %s\n",
+                         name, bandS, bandFrac * 100.0, inFrac * 100.0,
+                         verdict (bandFrac >= 0.99 && inFrac >= 0.92));
+        };
+        for (int k = 0; k < 5; ++k)
+            bezel (names[k], axis[k], 433, 16, true);
+        bezel ("POCKET", 598, 286, 30, false);
+    }
+    // --- live-only plaques: the ring is the test ---------------
+    {
+        auto pl = diffBox (img, ref, 1200, 600, 895, 448, 1110, 486);
+        long rs = 0, rl = 0;
+        if (! pl.empty())
+            ringSample (pl.x0, pl.y0, pl.x1, pl.y1, rs, rl);
+        std::printf ("[sliver] plaque   COMPARE live (%.0f, %.0f)..(%.0f, %.0f), ring structure %ld unchanged %ld (allow 0) %s\n",
+                     pl.x0, pl.y0, pl.x1, pl.y1, rs, rl,
+                     verdict (! pl.empty() && rl == 0));
+        long rs2 = 0, rl2 = 0;
+        ringSample (148, 437, 234, 461, rs2, rl2);
+        std::printf ("[sliver] plaque   BYPASS ring structure %ld unchanged %ld (allow 0) %s\n",
+                     rs2, rl2, verdict (rl2 == 0));
+    }
+
+    // Debug overlay: residual red, overflow cyan.
+    {
+        juce::Image dbg = img.createCopy();
+        juce::Image::BitmapData db2 (dbg, juce::Image::BitmapData::readWrite);
+        for (auto& pt : markRed)
+            db2.setPixelColour (pt.x, pt.y, juce::Colour (0xffff2020));
+        for (auto& pt : markCyan)
+            db2.setPixelColour (pt.x, pt.y, juce::Colour (0xff20d0ff));
+        savePng (dbg, "/home/hatch/workspace/throne-plugin/fix-round5/sliver_debug.png");
+    }
+    std::printf ("slivercheck: %s\n", ok ? "ZERO SLIVERS" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+// FIX ROUND 5 - CARVE CAPTION FIT. The readout panel shrank to
+// the printed window (120 wide), so the carve variant of the
+// caption line ("POCKET % - CARVE -x.x dB", 8.0 pt) must prove
+// it fits: drive real audio with a loud sidechain until the
+// carve meter is hot, snapshot the editor, and measure the ink
+// extent of the caption strip (design y 291..308) - every ink
+// pixel must sit inside the panel (687..807) with margin, and
+// the line must actually be showing (carve > 1 dB, ink found).
+static int modeCarvecheck()
+{
+    auto p = makeProc (SR, 512);
+    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (1200, 600);
+    // Programme beat + loud vocal sidechain: the pocket works
+    // hard and the carve meter climbs (gate audio suite measured
+    // 10.40 dB on this pairing).
+    render (*p, { 3, 2, 0.5f, 0.9f, 512 }, 3.0);
+    const float carve = p->getCarveReductionDb();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/carve_readout.png");
+
+    // Caption ink: reddish-gold bright pixels in the strip,
+    // scanned strictly INSIDE the panel (687..807) - outside it,
+    // the display's own gold trim and bevel match the ink
+    // colours (the first two versions of this check scanned
+    // wider and flagged the artwork, not the text). Inside the
+    // opaque panel the strip holds only panel black and caption
+    // ink. Fit proof: the ink span sits inside 689..805 with
+    // clear margins, and the panel's own edge columns
+    // (687..689 and 805..807) carry at most 2 stray pixels -
+    // clipped text would paint a solid glyph-height run right
+    // up to the edge (the round-5 run measured span 701..794
+    // and exactly 1 edge pixel, an anti-aliasing stray at the
+    // panel's rounded corner).
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+    const auto inv = designToSnap (1200, 600).inverted();
+    double x0 = 1e9, x1 = -1e9;
+    long n = 0, edge = 0;
+    for (int y = 0; y < bd.height; ++y)
+        for (int x = 0; x < bd.width; ++x)
+        {
+            auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
+            if (dp.y < 290 || dp.y > 309 || dp.x < 687 || dp.x > 807) continue;
+            const auto c = bd.getPixelColour (x, y);
+            if (c.getRed() > 100 && c.getGreen() > 50 && c.getGreen() < 200
+                && (int) c.getRed() - (int) c.getBlue() > 45)
+            {
+                if (dp.x < 689 || dp.x > 805) { ++edge; continue; }
+                x0 = juce::jmin (x0, (double) dp.x);
+                x1 = juce::jmax (x1, (double) dp.x);
+                ++n;
+            }
+        }
+    const bool ok = carve > 1.0f && n > 100 && edge <= 2 && x0 >= 689 && x1 <= 805;
+    std::printf ("[carvecheck] carve %.2f dB | caption ink %ld px spanning design x %.0f..%.0f, edge ink %ld (allow 2) (panel 687..807) %s\n",
+                 (double) carve, n, x0, x1, edge, ok ? "FITS" : "** CHECK **");
     return ok ? 0 : 1;
 }
 
@@ -2031,6 +2482,8 @@ int main (int argc, char* argv[])
     if (argc > 1 && std::string (argv[1]) == "specdiff3")  return modeSpecdiff3();
     if (argc > 1 && std::string (argv[1]) == "pillcheck")  return modePillcheck();
     if (argc > 1 && std::string (argv[1]) == "aligncheck") return modeAligncheck();
+    if (argc > 1 && std::string (argv[1]) == "slivercheck") return modeSlivercheck();
+    if (argc > 1 && std::string (argv[1]) == "carvecheck") return modeCarvecheck();
     if (argc > 1 && std::string (argv[1]) == "crowncheck") return modeCrowncheck();
     if (argc > 1 && std::string (argv[1]) == "vocalfx")    return modeVocalfx();
     if (argc > 1 && std::string (argv[1]) == "pockettest") return modePockettest();
