@@ -336,8 +336,11 @@ static juce::AffineTransform designToSnap (int w, int h)
 {
     const float base = juce::jmin ((float) w / 1200.0f, (float) h / 600.0f);
     const float s = base * (float) ThroneEditor::frameShrink;
+    // Fix round 7: mirrors ThroneEditor::resized exactly,
+    // including the topBias split of the vertical slack.
     return juce::AffineTransform::scale (s)
-        .translated ((w - 1200.0f * s) * 0.5f, (h - 600.0f * s) * 0.5f);
+        .translated ((w - 1200.0f * s) * 0.5f,
+                     (h - 600.0f * s) * (float) ThroneEditor::topBias);
 }
 static juce::Point<float> snapToDesign (int w, int h, float px, float py)
 {
@@ -1285,7 +1288,8 @@ static int modeSpecdiff3()
 //   preset      [round 5] pinstripe opening (420, 494)..
 //               (788, 566); live patch inside it at (423, 497)..
 //               (785, 563); pinstripe + margin ring: ZERO diff
-//   plaque      lives at y 458..476 above the plates now; the old
+//   plaque      lives at y 470..488 above the plates now (fix
+//               round 7; was 458..476 in rounds 4-6); the old
 //               under-plate strip (840, 545)..(1110, 592): ZERO diff
 namespace
 {
@@ -1542,10 +1546,13 @@ static bool alignmentBattery (const juce::Image& img, const juce::Image& ref,
     margin += diffCount (img, ref, W, H, 786, 497, 788, 563, 10);
     std::printf ("[align %s] preset margin-ring paint: %ld px (allow 0) %s\n",
                  tag, margin, verdict (margin == 0));
-    // COMPARE plaque: new home above the plates; old strip empty.
-    auto pl = diffBox (img, ref, W, H, 895, 448, 1110, 486);
-    const bool plOk = ! pl.empty() && pl.y0 >= 455 && pl.y1 <= 479 && pl.x0 >= 895 && pl.x1 <= 1100;
-    std::printf ("[align %s] COMPARE plaque live (%.0f, %.0f)..(%.0f, %.0f), home y 458..476 above the plates %s\n",
+    // COMPARE plaque: home above the plates (fix round 7:
+    // y 470..488 - dropped 12 px so its ring zone clears the
+    // printed highlight fleck at (1049..1055, 448..461)); old
+    // strip empty.
+    auto pl = diffBox (img, ref, W, H, 895, 448, 1110, 495);
+    const bool plOk = ! pl.empty() && pl.y0 >= 467 && pl.y1 <= 491 && pl.x0 >= 895 && pl.x1 <= 1100;
+    std::printf ("[align %s] COMPARE plaque live (%.0f, %.0f)..(%.0f, %.0f), home y 470..488 above the plates %s\n",
                  tag, pl.x0, pl.y0, pl.x1, pl.y1, verdict (plOk));
     const long oldStrip = diffCount (img, ref, W, H, 840, 545, 1110, 592);
     std::printf ("[align %s] old under-plate strip paint: %ld px (allow 0) %s\n",
@@ -1936,7 +1943,7 @@ static int modeSlivercheck()
     }
     // --- live-only plaques: the ring is the test ---------------
     {
-        auto pl = diffBox (img, ref, 1200, 600, 895, 448, 1110, 486);
+        auto pl = diffBox (img, ref, 1200, 600, 895, 448, 1110, 495);
         long rs = 0, rl = 0;
         if (! pl.empty())
             ringSample (pl.x0, pl.y0, pl.x1, pl.y1, rs, rl);
@@ -2020,6 +2027,106 @@ static int modeCarvecheck()
     const bool ok = carve > 1.0f && n > 80 && spill == 0 && x0 >= 701 && x1 <= 793;
     std::printf ("[carvecheck] carve %.2f dB | caption ink %ld px spanning design x %.0f..%.0f, spill onto matte %ld (allow 0) (plate 698..796) %s\n",
                  (double) carve, n, x0, x1, spill, ok ? "FITS" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+// FIX ROUND 7 - POINTER == VALUE, measured from the render.
+// His knob-row zoom of the round-6 render read the pointers of
+// 39/60/58/60/60 as "all parked at 11-12 o'clock". This mode
+// settles it with a ruler instead of an eyeball: for three value
+// sets (his settings + two wide spreads) at design size AND his
+// size, it snapshots the editor, finds the dark pointer wedge's
+// pixels inside each disc's annulus (0.22r..0.99r - inside the
+// live disc, clear of the rim stroke), and compares the wedge
+// centroid's angle against the sweep math. This JUCE version's
+// rotary sweep is 288 degrees (start 1.2pi, end 2.8pi), so the
+// expected angle clockwise from top is -144 + value * 2.88.
+// Tolerance 10 degrees (the wedge is ~15 snapshot px long on a
+// mini at design size; centroid quantisation is a few degrees).
+// Also saves the round's hero render (his size, his settings,
+// hot carve) for the report.
+static int modePointercheck()
+{
+    struct KDef { const char* name; double cx, cy, r; };
+    const KDef defs[6] = { { "POCKET", 598, 286, 30 }, { "KNOCK", 331, 433, 16 },
+                           { "GLUE", 467, 433, 16 },   { "SPACE", 599, 433, 16 },
+                           { "AIR", 734, 433, 16 },    { "RIDE", 869, 433, 16 } };
+    struct VSet { float v[6]; const char* tag; };
+    const VSet sets[3] = {
+        { { 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f }, "his" },
+        { { 100.0f, 0.0f, 25.0f, 50.0f, 75.0f, 100.0f }, "spreadA" },
+        { { 0.0f, 100.0f, 75.0f, 25.0f, 0.0f, 50.0f }, "spreadB" },
+    };
+    bool ok = true;
+    for (int W : { 1200, 1100 })
+    {
+        const int H = W / 2;
+        auto p = makeProc (SR, 128);
+        auto* ed = p->createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+        ed->setVisible (true);
+        ed->setSize (W, H);
+        const float s = juce::jmin ((float) W / 1200.0f, (float) H / 600.0f)
+                        * (float) ThroneEditor::frameShrink;
+        for (auto& vs : sets)
+        {
+            setKnobs (*p, vs.v[0], vs.v[1], vs.v[2], vs.v[3], vs.v[4], vs.v[5]);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+            juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+            for (int k = 0; k < 6; ++k)
+            {
+                auto c = juce::Point<float> ((float) defs[k].cx, (float) defs[k].cy)
+                             .transformedBy (designToSnap (W, H));
+                const double rS = defs[k].r * s;
+                double sx = 0, sy = 0; long n = 0;
+                const int R = (int) std::ceil (rS) + 1;
+                for (int y = (int) c.y - R; y <= (int) c.y + R; ++y)
+                    for (int x = (int) c.x - R; x <= (int) c.x + R; ++x)
+                    {
+                        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                        const double dx = x + 0.5 - c.x, dy = y + 0.5 - c.y;
+                        const double d = std::hypot (dx, dy);
+                        if (d < rS * 0.22 || d > rS * 0.99) continue;
+                        const auto col = bd.getPixelColour (x, y);
+                        if (col.getRed() < 90 && col.getGreen() < 70 && col.getBlue() < 50)
+                        { sx += dx; sy += dy; ++n; }
+                    }
+                const double expected = -144.0 + (double) vs.v[k] * 2.88;
+                double measured = -999.0, diff = 999.0;
+                if (n >= 8)
+                {
+                    measured = std::atan2 (sx / (double) n, -sy / (double) n)
+                               * 180.0 / juce::MathConstants<double>::pi;
+                    diff = measured - expected;
+                    while (diff > 180.0) diff -= 360.0;
+                    while (diff < -180.0) diff += 360.0;
+                }
+                const bool good = n >= 8 && std::abs (diff) <= 10.0;
+                ok = ok && good;
+                std::printf ("[pointer %s %s] %-6s value %5.1f expected %+7.1f deg, measured %+7.1f (dark px %ld, diff %+5.1f, allow 10) %s\n",
+                             W == 1200 ? "design" : "his   ", vs.tag, defs[k].name,
+                             (double) vs.v[k], expected, measured, n, diff,
+                             good ? "OK" : "** OFF **");
+            }
+        }
+    }
+    // Hero render at his size: his settings, hot carve (the
+    // carvecheck feed), readout caption + live spectrum working.
+    {
+        auto p = makeProc (SR, 512);
+        setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+        auto* ed = p->createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+        ed->setVisible (true);
+        ed->setSize (1100, 550);
+        render (*p, { 3, 2, 0.5f, 0.9f, 512 }, 3.0);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round7/render_his_size.png");
+    }
+    std::printf ("pointercheck: %s\n", ok ? "POINTER == VALUE (ALL KNOBS)" : "** CHECK **");
     return ok ? 0 : 1;
 }
 
@@ -3393,6 +3500,7 @@ int main (int argc, char* argv[])
     if (argc > 1 && std::string (argv[1]) == "aligncheck") return modeAligncheck();
     if (argc > 1 && std::string (argv[1]) == "slivercheck") return modeSlivercheck();
     if (argc > 1 && std::string (argv[1]) == "carvecheck") return modeCarvecheck();
+    if (argc > 1 && std::string (argv[1]) == "pointercheck") return modePointercheck();
     if (argc > 1 && std::string (argv[1]) == "crowncheck") return modeCrowncheck();
     if (argc > 1 && std::string (argv[1]) == "vocalfx")    return modeVocalfx();
     if (argc > 1 && std::string (argv[1]) == "pockettest") return modePockettest();

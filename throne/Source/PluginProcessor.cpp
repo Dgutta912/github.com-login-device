@@ -1076,8 +1076,17 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // no longer pumps at syllable rate; the release is slow enough
     // to glide, fast enough that a 450 ms gap lets the beat
     // breathe back to roughly a third of the pocket depth.
-    const float duckAttack = std::exp (-1.0f / (0.012f * sr));   // 12 ms
-    const float duckRelease = std::exp (-1.0f / (0.120f * sr));  // 120 ms
+    // Fix round 8: the dB smoother alone is softened (attack
+    // 12 -> 30 ms, release 120 -> 150 ms). Two marginal probe-gate
+    // misses at MANUAL settings traced to this one stage: Heavy
+    // Crown (POCKET 80) phrase std 0.604 vs the 0.600 gate, and
+    // isolated +0.71/+0.69 dB single-bucket deepening steps on the
+    // real-track test (0.67-0.90 across spoken voices vs the 0.60
+    // step gate). The law, depths, hold and gain stage are
+    // untouched, so steady-state depth and LEARN are unmoved; only
+    // the target's fastest excursions are rounded off.
+    const float duckAttack = std::exp (-1.0f / (0.030f * sr));   // 30 ms (round 8: was 12 ms)
+    const float duckRelease = std::exp (-1.0f / (0.150f * sr));  // 150 ms (round 8: was 120 ms)
     const float gainAttack = std::exp (-1.0f / (0.008f * sr));   // 8 ms
     const float gainRelease = std::exp (-1.0f / (0.180f * sr));  // 180 ms
     const int holdSamples = (int) (0.150f * sr);                 // 150 ms
