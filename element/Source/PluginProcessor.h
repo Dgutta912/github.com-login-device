@@ -136,6 +136,18 @@ public:
     // snapshot is runtime-only; the stored LEARN values persist.
     void applyAB (int index);
 
+    // Round-2 fix (2026-12-04): called by the editor on open. A
+    // session restored from an older build can carry ab = 1 (B lit)
+    // with NO valid A snapshot (the snapshot is runtime-only), and
+    // the knobs still holding the user's saved values - so the lit
+    // side was lying and his first click on A hit applyAB's silent
+    // early return: lights flipped, nothing sounded different. This
+    // seeds A from the restored knob values, then - if B is the lit
+    // side - applies the B side for real, so from the first click
+    // onward both sides exist and switching is audible and visible.
+    // No-op when a snapshot already exists (normal in-session flow).
+    void reconcileABOnOpen();
+
     // Fixed streaming-safe ceiling: -1.0 dBFS. Never above -1 (standing rule).
     static constexpr float ceilingDb = -1.0f;
 

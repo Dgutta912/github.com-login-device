@@ -2,6 +2,7 @@
 #include "FaceData.h"
 
 #include <cmath>
+#include <vector>
 
 //==============================================================================
 // Meter band paths, measured from the approved artwork (segment-band
@@ -137,15 +138,25 @@ void ElementLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton
 
     // COMPARE A / B plates: the letters are the artwork. The active
     // side gets a gold highlight; the idle side a dark veil.
+    // ROUND-2 (2026-12-04): the active wash was 30% alpha with a
+    // 2 px border - too easy to miss at arm's length, one of the
+    // honest contributors to "A-B doesn't switch" (DIAGNOSIS.md).
+    // The active side is now unmissable: a near-half gold fill, a
+    // 3 px bright-gold border, and a solid gold bar along the
+    // plate's bottom edge - plus the status line under the plates
+    // names the side in words (see ElementContent::paint).
     if (button.getComponentID() == "abA" || button.getComponentID() == "abB")
     {
         auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
         if (button.getToggleState())
         {
-            g.setColour (ElementColours::gold.withAlpha (0.30f));
+            g.setColour (ElementColours::gold.withAlpha (0.48f));
             g.fillRoundedRectangle (bounds, 6.0f);
-            g.setColour (ElementColours::gold);
-            g.drawRoundedRectangle (bounds, 6.0f, 2.0f);
+            g.setColour (juce::Colour (0xffffd977));
+            g.drawRoundedRectangle (bounds, 6.0f, 3.0f);
+            auto bar = bounds.withTop (bounds.getBottom() - 6.0f).reduced (7.0f, 0.0f);
+            g.setColour (juce::Colour (0xffffd977));
+            g.fillRoundedRectangle (bar, 2.5f);
         }
         else
         {
@@ -248,11 +259,11 @@ void ElementPresetBox::mouseDown (const juce::MouseEvent&)
 // The live spectrum, painted by the content itself in PARENT
 // (design) coordinates - see the note in PluginEditor.h for why the
 // transformed child panel is gone. The window printed in the
-// artwork sits at (176, 602, 324, 96) tilted +5 degrees about its
-// centre (338, 650). Trace points are built in the window's local
-// frame with every point clamped inside the trace area, then the
-// tilt transform is applied to the POINTS; the glass clip (same
-// transform) is the second line of defence. A stroke whose every
+// artwork is an arc strip following the rim (measured off the
+// artwork, round-2 re-fit - see the strip model inside): trace
+// points are interpolated between the strip's two edge curves
+// with every point inset inside the glass, and the strip outline
+// is the clip - the second line of defence. A stroke whose every
 // point starts inside the window cannot wander across the face on
 // any renderer.
 void ElementContent::drawSpectrum (juce::Graphics& g)
@@ -297,42 +308,63 @@ void ElementContent::drawSpectrum (juce::Graphics& g)
         slow += (db - slow) * (db > slow ? 0.25f : 0.05f);
     }
 
-    // Window-local -> parent transform: translate to the window's
-    // printed position, then the +5 degree tilt about its centre.
-    const auto toParent = juce::AffineTransform::translation (176.0f, 602.0f)
-        .followedBy (juce::AffineTransform::rotation (
-            juce::degreesToRadians (5.0f), 338.0f, 650.0f));
+    // ROUND-2 RE-FIT (2026-12-04): the trace frame is fitted to the
+    // printed glass AS MEASURED off the approved artwork (grid
+    // overlays in round2/glass_*.png). The printed window is an arc
+    // strip following the rim - NOT the rectangle the old code
+    // assumed: top edge (238,598) -> (340,634) -> (443,665), bottom
+    // edge (240,652) -> (340,690) -> (441,716), left edge x ~239,
+    // right edge x ~442 (design coords). The old frame (origin
+    // (176,602), 324 x 96, +5 deg tilt) started ~60 px left of the
+    // glass, overshot its right edge by ~50 px, and its clip slashed
+    // diagonally across the glass's lower right - so live traces
+    // stopped short of the glass's real right end and were cut
+    // diagonally mid-glass (round2/DIAGNOSIS.md, defect 3). The
+    // strip is now modelled as two quadratic edge curves; every
+    // trace point is interpolated between them (u along the strip,
+    // v across it, both inset), and the clip is the strip outline
+    // itself - traces fill the printed window, end at its real
+    // edges, and cannot leave it on any frame.
+    auto stripPoint = [] (float u, float v)
+    {
+        auto bez = [] (juce::Point<float> p0, juce::Point<float> c,
+                       juce::Point<float> p2, float t)
+        {
+            const float s = 1.0f - t;
+            return juce::Point<float> (s * s * p0.x + 2.0f * s * t * c.x + t * t * p2.x,
+                                       s * s * p0.y + 2.0f * s * t * c.y + t * t * p2.y);
+        };
+        const auto top = bez ({ 238.0f, 598.0f }, { 339.5f, 636.5f }, { 443.0f, 665.0f }, u);
+        const auto bot = bez ({ 240.0f, 652.0f }, { 339.5f, 696.0f }, { 441.0f, 716.0f }, u);
+        return top + (bot - top) * v;
+    };
 
-    // Clip EVERYTHING painted here to the printed glass. The glass
-    // is not the window's rectangle: its right edge curves in with
-    // the oval rim, ending near parent x 410 at the window's foot
-    // (measured off the artwork), while the rectangle reaches
-    // parent x ~500 there - so an unclipped floor-level trace tail
-    // could draw straight across the gold moulding and onto the
-    // preset box. Polygon in window-local coords, traced from the
-    // artwork's glass edge with a small safety margin.
+    // Clip EVERYTHING painted here to the printed glass (the strip
+    // outline), and lay the whisper of dark tint inside it - the
+    // printed window (its border, its grid) stays the window.
     {
         juce::Path glass;
-        glass.startNewSubPath (0.0f, 0.0f);
-        glass.lineTo (316.0f, 0.0f);
-        glass.lineTo (298.0f, 26.0f);
-        glass.lineTo (228.0f, 55.0f);
-        glass.lineTo (236.0f, 96.0f);
-        glass.lineTo (0.0f, 96.0f);
+        for (int i = 0; i <= 24; ++i)
+        {
+            const auto p = stripPoint ((float) i / 24.0f, 0.0f);
+            if (i == 0) glass.startNewSubPath (p);
+            else        glass.lineTo (p);
+        }
+        for (int i = 24; i >= 0; --i)
+            glass.lineTo (stripPoint ((float) i / 24.0f, 1.0f));
         glass.closeSubPath();
-        glass.applyTransform (toParent);
         g.reduceClipRegion (glass);
         g.setColour (juce::Colour (0xff04050d).withAlpha (0.22f));
         g.fillPath (glass);
     }
 
-    // The trace area in window-local coords (was the panel's local
-    // bounds reduced by 9/8 when this was a child component).
-    const auto area = juce::Rectangle<float> (9.0f, 8.0f, 306.0f, 80.0f);
-
     // Catmull-Rom interpolation of the 8 measured bands into a fine
-    // trace (72 segments), mapped -62..-8 dBFS onto the window.
-    auto makeTrace = [&area, numBands] (const float* vals)
+    // trace (72 segments), mapped -62..-8 dBFS onto the strip's
+    // height. Points are built directly in parent coords via
+    // stripPoint, inset from the strip's edges (u 0.015..0.985,
+    // v 0.05..0.95), so every point starts inside the glass before
+    // the clip is even consulted.
+    auto makeTrace = [&stripPoint, numBands] (const float* vals)
     {
         juce::Path path;
         const int steps = 72;
@@ -352,10 +384,10 @@ void ElementContent::drawSpectrum (juce::Graphics& g)
                                     + (-P (idx - 1) + 3.0f * P (idx)
                                        - 3.0f * P (idx + 1) + P (idx + 2)) * f * f * f);
             const float norm = juce::jlimit (0.0f, 1.0f, (v + 62.0f) / 54.0f);
-            const float x = area.getX() + (float) i / (float) steps * area.getWidth();
-            const float y = area.getBottom() - norm * area.getHeight();
-            if (i == 0) path.startNewSubPath (x, y);
-            else        path.lineTo (x, y);
+            const float u = 0.015f + 0.97f * (float) i / (float) steps;
+            const auto pt = stripPoint (u, 0.05f + (1.0f - norm) * 0.90f);
+            if (i == 0) path.startNewSubPath (pt);
+            else        path.lineTo (pt);
         }
         return path;
     };
@@ -373,16 +405,11 @@ void ElementContent::drawSpectrum (juce::Graphics& g)
     };
 
     // The design's three trace colours: blue echo underneath, green
-    // peak line, orange live trace on top. The paths are built in
-    // window-local coords (every point clamped inside the trace
-    // area by the norm clamp in makeTrace), then tilted into parent
-    // coords as whole paths.
+    // peak line, orange live trace on top - all in parent coords,
+    // all inside the strip by construction and by clip.
     auto bluePath  = makeTrace (spectrumSlow);
     auto greenPath = makeTrace (spectrumPeak);
     auto mainPath  = makeTrace (spectrumDisplay);
-    bluePath.applyTransform (toParent);
-    greenPath.applyTransform (toParent);
-    mainPath.applyTransform (toParent);
     drawTrace (bluePath,  juce::Colour (0xff2fb9ff), 1.2f);
     drawTrace (greenPath, juce::Colour (0xff37e08b), 1.2f);
     drawTrace (mainPath,  juce::Colour (0xffff8a2a), 1.5f);
@@ -404,10 +431,18 @@ ElementContent::ElementContent (ElementProcessor& p)
     // Build the nebula-only streak layer from the warp face: every
     // pixel that belongs to the frame, the molten knob, a jewel, the
     // title or the bottom control band is made transparent, so when
-    // this layer is drawn (breathing) over the static rest face,
-    // ONLY the background nebula moves - the approved animation's
-    // behaviour and the design law. Face images are 1920 x 1280,
-    // design is 1200 x 800 (factor 1.6).
+    // this layer is drawn (fixed geometry, clipped - see paint())
+    // over the static rest face, ONLY the background nebula moves -
+    // the approved animation's behaviour and the design law. Face
+    // images are 1920 x 1280, design is 1200 x 800 (factor 1.6).
+    //
+    // ROUND-2 (2026-12-04): the mask edge used to be a HARD 1-px
+    // alpha cut. Combined with the old breathing scale, that sharp
+    // contour swept across the inner gold moulding and read in LUNA
+    // as "the warp jumps into the gold". The mask is now ERODED a
+    // few px and FEATHERED (alpha ramp over ~5 design px), so no
+    // hard contour exists anywhere and the gold-toned blur baked
+    // near the rim is excluded from the layer entirely.
     if (faceWarp.isValid())
     {
         // Force an alpha channel: the decoded warp face is RGB, and
@@ -448,11 +483,62 @@ ElementContent::ElementContent (ElementProcessor& p)
             }
             return false;
         };
-        for (int y = 0; y < data.height; ++y)
-            for (int x = 0; x < data.width; ++x)
-                if (protect ((float) x / 1.6f, (float) y / 1.6f))
+
+        // Binary allowed-field (1 = streak may show, 0 = protected),
+        // blurred into a soft field, then remapped: alpha reaches 1
+        // only ~2.5 design px INSIDE the allowed region (erosion)
+        // and ramps smoothly across the boundary (feather).
+        const int W = data.width, H = data.height;
+        std::vector<float> field ((size_t) W * (size_t) H);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                field[(size_t) y * (size_t) W + (size_t) x] =
+                    protect ((float) x / 1.6f, (float) y / 1.6f) ? 0.0f : 1.0f;
+
+        // Separable box blur, radius 10 image px (~6 design px),
+        // two full passes for a smooth falloff.
+        std::vector<float> tmp ((size_t) W * (size_t) H);
+        constexpr int kBlurR = 10;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            for (int y = 0; y < H; ++y)          // horizontal
+            {
+                auto* row = &field[(size_t) y * (size_t) W];
+                auto* out = &tmp[(size_t) y * (size_t) W];
+                float acc = 0.0f;
+                for (int x = -kBlurR; x <= kBlurR; ++x)
+                    acc += row[juce::jlimit (0, W - 1, x)];
+                for (int x = 0; x < W; ++x)
+                {
+                    out[x] = acc / (float) (2 * kBlurR + 1);
+                    acc += row[juce::jlimit (0, W - 1, x + kBlurR + 1)]
+                         - row[juce::jlimit (0, W - 1, x - kBlurR)];
+                }
+            }
+            for (int x = 0; x < W; ++x)          // vertical
+            {
+                float acc = 0.0f;
+                for (int y = -kBlurR; y <= kBlurR; ++y)
+                    acc += tmp[(size_t) juce::jlimit (0, H - 1, y) * (size_t) W + (size_t) x];
+                for (int y = 0; y < H; ++y)
+                {
+                    field[(size_t) y * (size_t) W + (size_t) x] = acc / (float) (2 * kBlurR + 1);
+                    acc += tmp[(size_t) juce::jlimit (0, H - 1, y + kBlurR + 1) * (size_t) W + (size_t) x]
+                         - tmp[(size_t) juce::jlimit (0, H - 1, y - kBlurR) * (size_t) W + (size_t) x];
+                }
+            }
+        }
+
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+            {
+                const float f = field[(size_t) y * (size_t) W + (size_t) x];
+                const float a = juce::jlimit (0.0f, 1.0f, (f - 0.30f) / 0.40f);
+                if (a < 0.999f)
                     data.setPixelColour (x, y,
-                        data.getPixelColour (x, y).withAlpha ((juce::uint8) 0));
+                        data.getPixelColour (x, y).withAlpha (
+                            (juce::uint8) juce::roundToInt (a * 255.0f)));
+            }
     }
 
     // Big ELEMENT knob (rotary): the molten core is the artwork; the
@@ -520,6 +606,12 @@ ElementContent::ElementContent (ElementProcessor& p)
     lastAppliedAB = (int) std::round (vts.getRawParameterValue ("ab")->load());
     abButtonA.setToggleState (lastAppliedAB == 0, juce::dontSendNotification);
     abButtonB.setToggleState (lastAppliedAB == 1, juce::dontSendNotification);
+    // Round-2: seed / reconcile the A-B snapshot before the first
+    // timer tick, so a session restored from an older build opens
+    // with both COMPARE sides real - the first click can no longer
+    // be a silent lights-only flip (see reconcileABOnOpen).
+    processor.reconcileABOnOpen();
+    refreshABStatusText();
     lastLearnStatus = processor.getLearnStatus();
 
     setSize (designWidth, designHeight);
@@ -542,6 +634,18 @@ void ElementContent::selectAB (int index)
     }
     abButtonA.setToggleState (index == 0, juce::dontSendNotification);
     abButtonB.setToggleState (index == 1, juce::dontSendNotification);
+    refreshABStatusText();
+}
+
+void ElementContent::refreshABStatusText()
+{
+    // The B side's name is honest about what B recalls: the LEARNED
+    // sound once a pass has landed, the current PRESET before that.
+    if (lastAppliedAB == 0)
+        abStatusText = "COMPARE: A - YOUR SOUND";
+    else
+        abStatusText = processor.getLearnStatus() == 2 ? "COMPARE: B - LEARNED"
+                                                        : "COMPARE: B - PRESET";
 }
 
 void ElementContent::timerCallback()
@@ -570,6 +674,7 @@ void ElementContent::timerCallback()
         abButtonA.setToggleState (abIdx == 0, juce::dontSendNotification);
         abButtonB.setToggleState (abIdx == 1, juce::dontSendNotification);
         processor.applyAB (abIdx);
+        refreshABStatusText();
     }
 
     // LEARN finishing on its own (auto-finish / transport stop) flips
@@ -596,6 +701,8 @@ void ElementContent::timerCallback()
     {
         learnStatusText = "PRESS THE SAUCER";
     }
+    if (status != lastLearnStatus)
+        refreshABStatusText();   // a landed pass renames the B side
     lastLearnStatus = status;
 
     // Meter smoothing.
@@ -738,19 +845,35 @@ void ElementContent::paint (juce::Graphics& g)
 
     // Time-travel warp: ONLY the nebula streak layer (faceStreaks -
     // the warp face with the frame, knob, jewels, title and bottom
-    // band masked transparent) breathes over the static face. The
+    // band masked transparent) is drawn over the static face. The
     // saucer stays the crisp gold artwork underneath, the frame and
     // controls never move, and when LEARN ends the layer simply
     // stops being drawn - the background settles back to normal
     // with no jump cut, matching the approved animation.
+    //
+    // ROUND-2 (2026-12-04): the layer used to be drawn with a
+    // BREATHING SCALE (pulse 1.00 -> 1.02) and NO clip - the only
+    // thing keeping it off the gold was its own baked mask, so the
+    // mask edge swept +-9 design px across the inner edge of the
+    // gold moulding ~1.5x/second for the whole pass: the "warp
+    // jumps into the gold" Gutta saw in LUNA, root-caused in
+    // round2/DIAGNOSIS.md (ring at normalised radius 0.98-1.03 of
+    // the protect oval oscillating 6.5-21.3%/frame; freezing the
+    // pulse measured 0.00%). Now the layer's geometry is FIXED
+    // (scale exactly 1200/1920, no translation, no pulse) and the
+    // draw is CLIPPED to an ellipse at 0.97x the protect oval, so
+    // no streak pixel can ever land on the moulding - moving or
+    // not. Rim motion is now structurally impossible, not tuned.
     if (learning && faceStreaks.isValid())
     {
-        const float pulse = 1.0f + 0.02f * (0.5f + 0.5f * std::sin (warpPhase * 0.9f));
-        const float s = (1200.0f / 1920.0f) * pulse;
-        auto t = juce::AffineTransform::scale (s, s)
-                     .translated (600.0f - 600.0f * pulse, 400.0f - 400.0f * pulse);
+        juce::Graphics::ScopedSaveState saveState (g);
+        juce::Path nebulaClip;
+        nebulaClip.addEllipse (600.0f - 472.0f * 0.97f, 400.0f - 298.0f * 0.97f,
+                               472.0f * 2.0f * 0.97f, 298.0f * 2.0f * 0.97f);
+        g.reduceClipRegion (nebulaClip);
+        const float s = 1200.0f / 1920.0f;
         g.setOpacity (0.92f);
-        g.drawImageTransformed (faceStreaks, t, false);
+        g.drawImageTransformed (faceStreaks, juce::AffineTransform::scale (s, s), false);
         g.setOpacity (1.0f);
     }
 
@@ -799,6 +922,27 @@ void ElementContent::paint (juce::Graphics& g)
         g.setFont (font);
         g.drawText (learnStatusText, plate, juce::Justification::centred, false);
     }
+
+    // --- COMPARE status line ------------------------------------------------
+    // Round-2: a plate directly under the A / B plates (they span
+    // x 808..935, bottoms at y 694/696) naming the active side in
+    // words - "COMPARE: A - YOUR SOUND" / "COMPARE: B - LEARNED" -
+    // so which sound he is hearing is never in doubt. Centred on
+    // the pair (x 871), clear of the preset box (ends x 754), the
+    // saucer (bottom y 646) and the footer line (y ~755).
+    {
+        juce::Font font (juce::FontOptions (11.0f, juce::Font::bold));
+        const float textW = juce::GlyphArrangement::getStringWidth (font, abStatusText);
+        const float plateW = textW + 24.0f;
+        auto plate = juce::Rectangle<float> (871.0f - plateW * 0.5f, 703.0f, plateW, 21.0f);
+        g.setColour (juce::Colour (0xff07060e).withAlpha (0.88f));
+        g.fillRoundedRectangle (plate, 6.0f);
+        g.setColour (ElementColours::goldDeep);
+        g.drawRoundedRectangle (plate, 6.0f, 1.2f);
+        g.setColour (ElementColours::gold);
+        g.setFont (font);
+        g.drawText (abStatusText, plate, juce::Justification::centred, false);
+    }
 }
 
 void ElementContent::resized()
@@ -816,12 +960,15 @@ void ElementContent::resized()
 
     // Bottom row - every rectangle measured from the approved
     // artwork (1920 x 1280 face, x0.625 into design coordinates):
-    //   spectrum window: corners (175,591) (494,619) (500,709)
-    //     (184,681) - centre (338, 650), 320 x 90, tilted +5.0 deg
-    //     clockwise (right side lower, following the rim curve).
-    //     No component lives there any more: drawSpectrum paints
-    //     the traces in this paint, in parent coordinates, with
-    //     the tilt applied to the trace points themselves.
+    //   spectrum window: an arc strip following the rim, measured
+    //     off the artwork (round-2 re-fit): top edge (238,598) ->
+    //     (340,634) -> (443,665), bottom edge (240,652) ->
+    //     (340,690) -> (441,716). (The corners recorded here before
+    //     - (175,591) (494,619) (500,709) (184,681) - were measured
+    //     loosely and overshot the glass on both sides; see
+    //     round2/DIAGNOSIS.md defect 3.) No component lives there:
+    //     drawSpectrum paints the traces in parent coordinates,
+    //     interpolated between the strip's edge curves.
     //   preset box: (434, 664) to (756, 738).
     //   COMPARE plates: A (810, 654) 60 x 41; B (875, 650) 58 x 45
     //     (B sits 4 px higher - the plates follow the rim curve).

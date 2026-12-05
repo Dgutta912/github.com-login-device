@@ -261,11 +261,45 @@ void ElementProcessor::applyAB (int index)
     {
         if (! abSnapshot.valid)
             return; // No snapshot taken this session: leave knobs as-is.
+                    // (reconcileABOnOpen seeds one at editor open, so a
+                    // restored session can no longer reach this branch
+                    // with an invalid snapshot through the editor.)
         setParam ("element", abSnapshot.element);
         setParam ("low", abSnapshot.low);
         setParam ("mid", abSnapshot.mid);
         setParam ("high", abSnapshot.high);
     }
+}
+
+//==============================================================================
+// Round-2 fix: seed-and-reconcile on editor open (see the header
+// note). Seeding copies the CURRENT knob values into the A snapshot;
+// if B is the selected side, applyAB (1) then makes B true - it
+// keeps the seeded snapshot (its own snapshot logic writes the same
+// current values, or preserves the seed when the knobs already sit
+// on the learned values) and moves the knobs onto the learned /
+// preset sound. From then on A and B are two real, different sounds
+// and the first click on either side switches audibly.
+void ElementProcessor::reconcileABOnOpen()
+{
+    if (abSnapshot.valid)
+        return;
+
+    auto getParam = [this] (const char* id)
+    {
+        if (auto* p = apvts.getRawParameterValue (id))
+            return p->load (std::memory_order_relaxed);
+        return 0.0f;
+    };
+
+    abSnapshot.element = getParam ("element");
+    abSnapshot.low = getParam ("low");
+    abSnapshot.mid = getParam ("mid");
+    abSnapshot.high = getParam ("high");
+    abSnapshot.valid = true;
+
+    if ((int) std::round (getParam ("ab")) == 1)
+        applyAB (1);
 }
 
 //==============================================================================

@@ -66,10 +66,10 @@ public:
 // rest and at pause - while the same code rendered clean on the
 // bench: a renderer-fragile construction, the same class that broke
 // the Magic Mic preset box twice. The traces are now painted by
-// ElementContent itself, in parent coordinates, with the tilt
-// applied to the trace POINTS (clamped inside the window area
-// before the transform, so no stroke can start outside it) and the
-// glass clip kept as a second line of defence. See drawSpectrum.
+// ElementContent itself, in parent coordinates, interpolated
+// between the printed glass's measured edge curves (inset, so no
+// stroke can start outside it) with the glass outline as clip -
+// the second line of defence. See drawSpectrum.
 
 //==============================================================================
 /** The GOLDEN ELEMENT preset box: a custom component, NOT a stock
@@ -121,9 +121,10 @@ private:
     saucer. Everything else live is a control (see ElementLookAndFeel).
 
     The LEARN state machine is the processor's: status 1 (learning)
-    draws the nebula-only streak layer (faceStreaks) breathing over
-    the STATIC rest face - gold saucer crisp, frame/knob/controls
-    pixel-still, per the approved animation; status 2 (learned)
+    draws the nebula-only streak layer (faceStreaks) at fixed
+    geometry, clipped inside the nebula oval, over the STATIC rest
+    face - gold saucer crisp, frame/knob/controls pixel-still, per
+    the approved animation; status 2 (learned)
     shows the learned face - red and black saucer - and it stays
     that way (persisted state). */
 class ElementContent final : public juce::Component,
@@ -158,11 +159,15 @@ private:
     // The LEARN warp, reduced to ONLY the nebula layer: faceWarp with
     // the frame, knob disc, jewels, title and the whole bottom
     // control band masked transparent (built once in the
-    // constructor). During LEARN this layer is drawn over the static
-    // rest face with a gentle breathing scale, so the background
-    // warps like the approved animation while everything else -
-    // frame, molten knob, jewels, sliders, preset box, saucer -
-    // stays pixel-still, exactly as the design law requires.
+    // constructor; the mask edge is eroded + feathered, round-2).
+    // During LEARN this layer is drawn over the static rest face
+    // with FIXED geometry, clipped to 0.97x the nebula oval - the
+    // old breathing scale swept the mask edge across the gold
+    // moulding ("warp jumps into the gold", round2/DIAGNOSIS.md) -
+    // so the background warps like the approved animation while
+    // everything else - frame, molten knob, jewels, sliders,
+    // preset box, saucer - stays pixel-still, exactly as the
+    // design law requires.
     juce::Image faceStreaks;
 
     juce::Slider elementSlider, lowSlider, midSlider, highSlider;
@@ -172,6 +177,12 @@ private:
 
     juce::ToggleButton abButtonA { "A" }, abButtonB { "B" };
     int lastAppliedAB = 0;
+    // Round-2: a status line under the COMPARE plates naming the
+    // active side in words ("COMPARE: A - YOUR SOUND" / "B -
+    // LEARNED" / "B - PRESET"), so the active side is unmissable
+    // (the old 30%-alpha wash was too easy to miss - DIAGNOSIS.md).
+    juce::String abStatusText;
+    void refreshABStatusText();
 
     juce::ToggleButton bypassButton { "BYPASS" };
 
