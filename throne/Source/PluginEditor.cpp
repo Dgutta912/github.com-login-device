@@ -505,11 +505,40 @@ void ThroneContent::drawPocketReadout (juce::Graphics& g)
     // gold: at zoom the eye reads scene -> gold frame -> bronze
     // margin -> black plate, four distinct bands. The plate's own
     // gold edge is stronger too (0.55 -> 0.85 alpha).
+    // Fix round 9 (his screenshot of the round-7 render AT HIS
+    // SIZE, 1100x550): the round-7 proof was verified at DESIGN
+    // size, but at his size the whole face is scaled by ~0.862, so
+    // the bronze margins (11/6/11/7 design px) collapsed to
+    // ~9.5/5.2/9.5/6.0 px of a (42,28,14) bronze only 5x the
+    // plate's brightness - the top margin went first, and the
+    // black again read as filling the frame (margin visible only
+    // as a sliver on the left in his screenshot). His steer on
+    // the fix, verbatim: "Make the gold frame bigger or black
+    // box smaller I don't know" - dealer's choice, both levers
+    // used, everything sized for HIS size, not design:
+    // (1) the bronze steps UP to 0xff4a3018 (74,48,24), ~5x the
+    // plate's channel sum - a band the eye cannot merge with the
+    // plate at any size;
+    // (2) the plate shrinks again - 80x27 at (707, 269), centred
+    // on the window - so the margins are 20/12/20/12 design px =
+    // ~17/10/17/10 px at his size, every side comfortably above
+    // the 6 px floor (sizecheck measures them in snapshot px);
+    // (3) a drawn GOLD TRIM RING just inside the window's edge
+    // (2 px, flush with the printed frame's inner lip) visually
+    // thickens the frame itself - the "bigger gold frame" lever.
+    // Text reflows to the smaller plate: digits 15 in the top
+    // 17, caption at +18 (carve line at 5.5 so the full string
+    // fits the 80 width with >= 3 px clear of the plate edges -
+    // carvecheck proves the ink at both sizes; its first round-9
+    // runs at 6.0/5.5 on the 84 plate spanned 706..787 before the
+    // border-row artefact was separated, ~1 px clear).
     auto window = juce::Rectangle<float> (687.0f, 257.0f, 120.0f, 51.0f);
-    g.setColour (juce::Colour (0xff2a1c0e));
+    g.setColour (juce::Colour (0xff4a3018));
     g.fillRoundedRectangle (window, 2.0f);
+    g.setColour (ThroneColours::gold.withAlpha (0.9f));
+    g.drawRoundedRectangle (window.reduced (1.0f), 2.0f, 2.0f);
 
-    auto box = juce::Rectangle<float> (698.0f, 263.0f, 98.0f, 38.0f);
+    auto box = juce::Rectangle<float> (707.0f, 269.0f, 80.0f, 27.0f);
     g.setColour (juce::Colour (0xff0d0906));
     g.fillRoundedRectangle (box, 2.0f);
     g.setColour (ThroneColours::gold.withAlpha (0.85f));
@@ -518,25 +547,25 @@ void ThroneContent::drawPocketReadout (juce::Graphics& g)
     const float pocket = processor.getValueTreeState()
                              .getRawParameterValue ("pocket")->load();
     g.setColour (ThroneColours::goldBright);
-    g.setFont (juce::Font (juce::FontOptions (19.0f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
     g.drawText (juce::String (pocket, 1),
-                box.withHeight (24.0f).translated (0.0f, 1.0f),
+                box.withHeight (17.0f).translated (0.0f, 1.0f),
                 juce::Justification::centred, false);
 
     const float carve = processor.getCarveReductionDb();
     if (carve > 0.1f)
     {
         g.setColour (ThroneColours::red.interpolatedWith (ThroneColours::gold, 0.35f));
-        g.setFont (juce::Font (juce::FontOptions (7.0f, juce::Font::bold)));
+        g.setFont (juce::Font (juce::FontOptions (5.5f, juce::Font::bold)));
         g.drawText ("POCKET % - CARVE -" + juce::String (carve, 1) + " dB",
-                    box.withHeight (11.0f).translated (0.0f, 26.0f),
+                    box.withHeight (8.0f).translated (0.0f, 18.0f),
                     juce::Justification::centred, false);
     }
     else
     {
         g.setColour (ThroneColours::gold);
-        g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
-        g.drawText ("POCKET %", box.withHeight (11.0f).translated (0.0f, 26.0f),
+        g.setFont (juce::Font (juce::FontOptions (7.0f, juce::Font::bold)));
+        g.drawText ("POCKET %", box.withHeight (8.0f).translated (0.0f, 18.0f),
                     juce::Justification::centred, false);
     }
 }
@@ -672,9 +701,30 @@ void ThroneContent::renderSpectrumImage()
                                        + 4.0f * P (idx + 1) - P (idx + 2)) * f * f
                                     + (-P (idx - 1) + 3.0f * P (idx)
                                        - 3.0f * P (idx + 1) + P (idx + 2)) * f * f * f);
-            float vv = v;
-            if (vv > -18.0f) vv = -18.0f + (vv + 18.0f) * 0.45f;
-            const float norm = juce::jlimit (0.0f, 1.0f, (vv + 58.0f) / 50.0f);
+            // Fix round 9 (his screenshot of the round-7 render
+            // AT HIS SIZE): the trace rode FLAT ACROSS THE TOP of
+            // the box with the whole box empty beneath it - his
+            // oldest complaint ("one long straight line floating
+            // through the box"). The old map put -8 dB at the
+            // playground's ceiling (norm 1.0) and 0 dB at 0.96, so
+            // any hot programme pinned every band to the top edge
+            // and the trace became the ceiling line. The display
+            // range is re-mapped so real programme lives in the
+            // MIDDLE band of the box: a plain linear window of
+            // -52..0 dB (the analyser's working range; the band
+            // values are clamped to -70..0 upstream, and -52 is
+            // the floor line). Measured against his own track
+            // (bands 0 / -1.9 / -5 / -6.5 / -9.9 / -12 / -12 /
+            // -19.3 dB through the realtrack harness): 0 dB ->
+            // 0.73 (a clear headroom band above), the band mean
+            // -8.3 -> 0.57, the quietest band -19.3 -> 0.36 - the
+            // curve spans the middle of the box and slopes like
+            // the printed curve come alive, instead of lying along
+            // the ceiling. The proof is the realtrack mode: his
+            // track as programme, trace centre-of-mass measured
+            // inside the middle third at his size, peak <= 0.90,
+            // spread >= 0.20.
+            const float norm = juce::jlimit (0.0f, 1.0f, (v + 38.0f) / 52.0f);
             const float px = glass.getX() + 3.0f
                              + (glass.getWidth() - 6.0f) * (float) i / (float) steps;
             const float py = glass.getY() + 3.0f
