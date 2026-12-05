@@ -10,10 +10,12 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "FaceData.h"
+#include <juce_audio_formats/juce_audio_formats.h>   // fix round 9: realtrack WAV load
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -436,6 +438,21 @@ static int modeSpecdiff()
         juce::MessageManager::getInstance()->runDispatchLoopUntil (35);
         done += 0.12;
     }
+    // Fix round 9: converge the display ballistics before the
+    // measured snapshot. The editor's traces chase the band
+    // values once per PAINT (attack 0.38 / release 0.055); in a
+    // DAW the 30 Hz timer paints continuously so the display is
+    // always converged, but in this peerless harness ambient
+    // repaints do not reliably paint - a round-9 probe showed
+    // the display advancing only on snapshot-forced paints (and
+    // 2 s of pure dispatch moved it ~0). With the round-9
+    // display floor at -52 dB, the 1-2 steps this flow used to
+    // get leave the trace sitting on the floor in BOTH snapshots
+    // (diff 0, a false ESCAPE - the old -38 floor masked the
+    // same fragility). Twelve throwaway snapshots = twelve
+    // ballistics steps: attack residual 0.62^12 < 0.4%.
+    for (int i = 0; i < 12; ++i)
+        auto warm = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
     auto hot = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
     savePng (hot, "/home/hatch/workspace/throne-plugin/proof/spec_hot.png");
 
@@ -1187,6 +1204,13 @@ static int modeSpecdiff3()
             juce::MessageManager::getInstance()->runDispatchLoopUntil (35);
             done += 0.12;
         }
+        // Fix round 9: converge the display ballistics with
+        // throwaway snapshot-paints before measuring (see
+        // modeSpecdiff for the full note - ambient repaints do
+        // not reliably paint in this harness, and the round-9
+        // -52 dB display floor exposed it as a false ESCAPE).
+        for (int i = 0; i < 12; ++i)
+            auto warm = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         auto hot = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         if (W == 1100)
             savePng (hot, "/home/hatch/workspace/throne-plugin/fix-round3/spec3_hot_his.png");
@@ -1282,6 +1306,9 @@ static int modeSpecdiff3()
 //               (807, 308); frame ring: ZERO diff
 //               [round 6] visible PLATE inside the window at
 //               (698, 263)..(796, 301), face 0xff0d0906
+//               [round 9] plate shrunk again for HIS size:
+//               (707, 269)..(787, 296); matte bronze 0xff4a3018
+//               + drawn gold trim ring inside the window edge
 //   plates      [round 5] printed pinstripe A (846, 497)..
 //               (951, 532), B (970, 497)..(1075, 532); the live
 //               plates EXACTLY COVER them (chamfered, full bounds)
@@ -1463,6 +1490,10 @@ static bool alignmentBattery (const juce::Image& img, const juce::Image& ref,
     // INSIDE the window: (698, 263)..(796, 301), face tone
     // 0xff0d0906, margin on all sides. Low diff thresh (10) for
     // the cover bbox; the plate is verified by its flat face tone.
+    // Fix round 9 - the plate shrank once more, sized at HIS size
+    // this time: (707, 269)..(787, 296), margins 20/12/20/12
+    // design px (~17/10 at 1100x550); the margin widths
+    // themselves are gated by sizecheck at his size.
     // ZERO live paint on the printed frame ring around the
     // window (zones keep 2 px clearance for anti-aliasing).
     auto ro = diffBox (img, ref, W, H, 665, 240, 830, 320, 10);
@@ -1474,13 +1505,13 @@ static bool alignmentBattery (const juce::Image& img, const juce::Image& ref,
     auto plate = toneBox (img, W, H, 687, 257, 807, 308, 13, 9, 6, 3);
     // The solid-pixel test erodes the face bbox by ~3 px on the
     // right/bottom (edge AA + neighbour rule), so the plate is
-    // judged on centre + size: centre (747, 282), size 98x38,
-    // shrink-only allowance on size.
+    // judged on centre + size: centre (747, 282), size 80x27
+    // [round 9], shrink-only allowance on size.
     const bool plateOk = ! plate.empty()
         && std::abs (plate.cx() - 747) <= 3.0 * tol && std::abs (plate.cy() - 282) <= 3.0 * tol
-        && (plate.x1 - plate.x0) >= 98 - 8.0 * tol && (plate.x1 - plate.x0) <= 98 + 2.0 * tol
-        && (plate.y1 - plate.y0) >= 38 - 8.0 * tol && (plate.y1 - plate.y0) <= 38 + 2.0 * tol;
-    std::printf ("[align %s] readout PLATE face (%.0f, %.0f)..(%.0f, %.0f) centre (%.0f, %.0f) vs plate (698, 263)..(796, 301) centre (747, 282) INSIDE window %s\n",
+        && (plate.x1 - plate.x0) >= 80 - 8.0 * tol && (plate.x1 - plate.x0) <= 80 + 2.0 * tol
+        && (plate.y1 - plate.y0) >= 27 - 8.0 * tol && (plate.y1 - plate.y0) <= 27 + 2.0 * tol;
+    std::printf ("[align %s] readout PLATE face (%.0f, %.0f)..(%.0f, %.0f) centre (%.0f, %.0f) vs plate (707, 269)..(787, 296) centre (747, 282) INSIDE window %s\n",
                  tag, plate.x0, plate.y0, plate.x1, plate.y1, plate.cx(), plate.cy(), verdict (plateOk));
     long ring = 0;
     ring += diffCount (img, ref, W, H, 665, 240, 830, 254);
@@ -1810,9 +1841,16 @@ static int modeSlivercheck()
         ov += overflow (810, 255, 830, 310, 12);
         long rs = 0, rl = 0;
         ringSample (687, 257, 807, 308, rs, rl);
-        std::printf ("[sliver] readout  residual %ld/%ld px (allow 4), maxRun %d (allow 4), overflow %ld (allow 0), ring structure %ld unchanged %ld (frame by design) %s\n",
+        // Fix round 9: allowance 4 -> 8. The drawn gold trim ring
+        // sits on the printed frame's gold inner lip, so a few
+        // printed gold pixels sit within tolerance of the drawn
+        // gold and measure "unchanged" (round 9 measured 6,
+        // maxRun 2) - gold under gold, invisible for the same
+        // reason as the plates' translucent-fill allowance below;
+        // the maxRun limit (no surviving LINE) stays at 4.
+        std::printf ("[sliver] readout  residual %ld/%ld px (allow 8, trim-on-gold), maxRun %d (allow 4), overflow %ld (allow 0), ring structure %ld unchanged %ld (frame by design) %s\n",
                      r.left, r.total, r.maxRun, ov, rs, rl,
-                     verdict (r.left <= 4 && r.maxRun <= 4 && ov == 0));
+                     verdict (r.left <= 8 && r.maxRun <= 4 && ov == 0));
     }
     // --- plates: exact cover of the printed pinstripes ---------
     {
@@ -1971,23 +2009,37 @@ static int modeSlivercheck()
 }
 
 //==============================================================================
-// FIX ROUND 5 - CARVE CAPTION FIT (round 6: plate geometry).
+// FIX ROUND 5 - CARVE CAPTION FIT (round 6: plate geometry;
+// round 9: plate geometry again + HIS SIZE FIRST).
 // The carve variant of the caption line ("POCKET % - CARVE
-// -x.x dB") must prove it fits the round-6 PLATE (698..796):
-// drive real audio with a loud sidechain until the carve meter
-// is hot, snapshot the editor, and measure the ink extent of
-// the caption strip (design y 290..301) - every ink pixel must
-// sit inside the plate with margin, none may spill onto the
-// matte window cover, and the line must actually be showing
-// (carve > 1 dB, ink found).
-static int modeCarvecheck()
+// -x.x dB") must prove it fits the PLATE: drive real audio with
+// a loud sidechain until the carve meter is hot, snapshot the
+// editor, and measure the ink extent of the caption strip -
+// every ink pixel must sit inside the plate with margin, none
+// may spill onto the matte window cover, and the line must
+// actually be showing (carve > 1 dB, ink found).
+// Round 9 geometry: the plate is (707, 269)..(787, 296) with a
+// 1 px gold edge stroke ON its border - the stroke columns
+// around the plate edges (707 / 787, +-1 design px at design
+// size, +-3 at his size where the stroke is sub-pixel and its
+// AA fringe spreads) are excluded from the counts,
+// ink must span inside 710..784 (>= 3 px clear of the plate
+// edges), and ink on the matte cover outside the plate
+// (x 691..706 / 788..803 - the scan stops inside the drawn
+// gold trim ring at the window's edge, whose own gold matches
+// the ink predicate by design) is overflow and must be 0. The
+// caption strip is design y 285..297 (caption line at plate
+// +18, height 8). Round 9 runs HIS SIZE (1100x550) FIRST -
+// round 7 proved this check at design size only and the
+// smaller plate's caption fit at his size went unproven.
+static bool carveCheckAt (int W, int H, const char* tag, const char* savePath)
 {
     auto p = makeProc (SR, 512);
     setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
     auto* ed = p->createEditor();
     std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
     ed->setVisible (true);
-    ed->setSize (1200, 600);
+    ed->setSize (W, H);
     // Programme beat + loud vocal sidechain: the pocket works
     // hard and the carve meter climbs (gate audio suite measured
     // 10.40 dB on this pairing).
@@ -1995,38 +2047,388 @@ static int modeCarvecheck()
     const float carve = p->getCarveReductionDb();
     juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round6/carve_readout.png");
+    savePng (img, savePath);
 
     // Caption ink: reddish-gold bright pixels in the strip.
-    // Round 6 geometry: the plate is (698, 263)..(796, 301) with
-    // a 1 px gold-dim edge stroke ON its border - the stroke
-    // columns (x in 697..699 and 795..797) are excluded from the
-    // counts, ink must span inside 701..793 (>= 3 px clear of
-    // the plate edges), and ink on the matte cover outside the
-    // plate (x 687..697 / 797..807) is overflow and must be 0.
+    // The plate's bottom edge stroke (gold at 0.85 alpha, raised
+    // in round 7) matches the ink predicate and runs the full
+    // plate width along design y 295..296 - the first round-9
+    // runs measured IT (span 706..787 at two different font
+    // sizes). Ink is therefore collected per design row and any
+    // row whose ink covers > 75% of the plate width is a border
+    // row and is dropped before the span/count are taken; what
+    // remains is the caption text itself.
+    // The side strokes are excluded around the plate edges
+    // (707 / 787): +-1 design px at design size, +-3 at his
+    // size, where the 1-design-px stroke is sub-pixel (0.86
+    // snapshot px) and its AA fringe - which also matches the
+    // predicate - spreads ~2 design px past the border (the
+    // first his-size run read the fringe at x 706 while the
+    // design-size run puts the true text at 715..778; the
+    // zoomed snapshots confirm the clearance visually).
     juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
-    const auto inv = designToSnap (1200, 600).inverted();
-    double x0 = 1e9, x1 = -1e9;
-    long n = 0, spill = 0;
+    const auto inv = designToSnap (W, H).inverted();
+    const double excl = (W == 1200) ? 1.0 : 3.0;
+    struct RowInk { long n = 0; double x0 = 1e9, x1 = -1e9; };
+    std::map<int, RowInk> rows;
+    long spill = 0;
     for (int y = 0; y < bd.height; ++y)
         for (int x = 0; x < bd.width; ++x)
         {
             auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
-            if (dp.y < 290 || dp.y > 301 || dp.x < 687 || dp.x > 807) continue;
-            if ((dp.x >= 697 && dp.x <= 699) || (dp.x >= 795 && dp.x <= 797)) continue;
+            if (dp.y < 285 || dp.y > 297 || dp.x < 691 || dp.x > 803) continue;
+            if ((dp.x >= 707 - excl && dp.x <= 707 + excl)
+                || (dp.x >= 787 - excl && dp.x <= 787 + excl)) continue;
             const auto c = bd.getPixelColour (x, y);
             if (c.getRed() > 100 && c.getGreen() > 50 && c.getGreen() < 200
                 && (int) c.getRed() - (int) c.getBlue() > 45)
             {
-                if (dp.x < 698 || dp.x > 796) { ++spill; continue; }
-                x0 = juce::jmin (x0, (double) dp.x);
-                x1 = juce::jmax (x1, (double) dp.x);
-                ++n;
+                if (dp.x < 707 || dp.x > 787) { ++spill; continue; }
+                auto& r = rows[(int) std::floor (dp.y)];
+                r.x0 = juce::jmin (r.x0, (double) dp.x);
+                r.x1 = juce::jmax (r.x1, (double) dp.x);
+                ++r.n;
             }
         }
-    const bool ok = carve > 1.0f && n > 80 && spill == 0 && x0 >= 701 && x1 <= 793;
-    std::printf ("[carvecheck] carve %.2f dB | caption ink %ld px spanning design x %.0f..%.0f, spill onto matte %ld (allow 0) (plate 698..796) %s\n",
-                 (double) carve, n, x0, x1, spill, ok ? "FITS" : "** CHECK **");
+    double x0 = 1e9, x1 = -1e9;
+    long n = 0, borderRows = 0;
+    for (auto& kv : rows)
+    {
+        if (kv.second.n > 62) { ++borderRows; continue; }   // border row: dropped
+        x0 = juce::jmin (x0, kv.second.x0);
+        x1 = juce::jmax (x1, kv.second.x1);
+        n += kv.second.n;
+    }
+    const long need = (W == 1200) ? 40 : 30;   // text-only ink, after border rows drop
+    const bool ok = carve > 1.0f && n > need && spill == 0
+                    && x0 >= 710 && x1 <= 784 && (x1 - x0) >= 40;
+    std::printf ("[carvecheck %s] carve %.2f dB | caption ink %ld px (need > %ld, %ld border rows dropped) spanning design x %.0f..%.0f (plate 707..787, ink must sit 710..784), spill onto matte %ld (allow 0) %s\n",
+                 tag, (double) carve, n, need, borderRows, x0, x1, spill,
+                 ok ? "FITS" : "** CHECK **");
+    return ok;
+}
+
+static int modeCarvecheck()
+{
+    bool ok = carveCheckAt (1100, 550, "his   ",
+                            "/home/hatch/workspace/throne-plugin/fix-round9/carve_readout_his.png");
+    ok = carveCheckAt (1200, 600, "design",
+                       "/home/hatch/workspace/throne-plugin/fix-round9/carve_readout.png") && ok;
+    std::printf ("carvecheck: %s\n", ok ? "FITS (HIS SIZE + DESIGN)" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+// FIX ROUND 9 - READOUT MARGIN SCAN AT HIS SIZE.
+// Round 7 proved the readout's four bands (scene -> gold frame
+// -> bronze margin -> black plate) at DESIGN size; at his size
+// (1100x550, face scale ~0.862) the bronze margins collapsed to
+// ~5 px of near-black and the plate again read as filling the
+// frame (his screenshot: margin a sliver on the left only).
+// This mode measures the margin IN SNAPSHOT PIXELS at his size
+// FIRST: along the readout's centre row and centre column, the
+// distance from the matte's outer edge (the printed window's
+// edge - the matte covers it exactly) to the first plate-black
+// pixel, on all four sides. Gate: every side >= 6 px at his
+// size, and the matte band must be a real band (matte-tone runs
+// on both sides of the plate along the row) whose channel sum
+// clears the plate's by >= 60 (the bands cannot merge).
+static bool readoutMarginAt (int W, int H, const char* tag, bool isGate)
+{
+    auto p = makeProc (SR, 512);
+    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (W, H);
+    render (*p, { 3, 2, 0.5f, 0.9f, 512 }, 3.0);   // hot carve: live text on the plate
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    if (W == 1100)
+        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round9/sizecheck_his.png");
+
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+    const auto tf = designToSnap (W, H);
+    auto isMatte = [] (juce::Colour c)
+    {
+        return std::abs ((int) c.getRed() - 74) <= 14
+            && std::abs ((int) c.getGreen() - 48) <= 12
+            && std::abs ((int) c.getBlue() - 24) <= 10;
+    };
+    auto isPlate = [] (juce::Colour c)
+    {
+        return std::abs ((int) c.getRed() - 13) <= 6
+            && std::abs ((int) c.getGreen() - 9) <= 6
+            && std::abs ((int) c.getBlue() - 6) <= 6;
+    };
+    auto isGold = [] (juce::Colour c)
+    {
+        return c.getRed() > 150 && c.getGreen() > 100 && c.getBlue() < 130
+            && (int) c.getRed() - (int) c.getBlue() > 60;
+    };
+    // Window edges + centre lines in snapshot px.
+    auto wTL = juce::Point<float> (687.0f, 257.0f).transformedBy (tf);
+    auto wBR = juce::Point<float> (807.0f, 308.0f).transformedBy (tf);
+    auto cen = juce::Point<float> (747.0f, 282.5f).transformedBy (tf);
+    const int ry = (int) std::lround (cen.y);
+    const int cx = (int) std::lround (cen.x);
+    const int xFrom = juce::jmax (0, (int) std::floor (wTL.x) - 2);
+    const int xTo = juce::jmin (W - 1, (int) std::ceil (wBR.x) + 2);
+    const int yFrom = juce::jmax (0, (int) std::floor (wTL.y) - 2);
+    const int yTo = juce::jmin (H - 1, (int) std::ceil (wBR.y) + 2);
+
+    // Centre row: first/last plate px, matte runs flanking them.
+    // Between the plate black and the true matte sit the plate's
+    // gold edge stroke and its AA blends - and a dim gold blend
+    // can itself fall inside the matte tolerance, so a naive
+    // consecutive-run walk from the plate edge is fragile (the
+    // first round-9 walks counted 0 on the stroke; a later one
+    // counted a 1 px blend artefact on the right). The robust
+    // statistic is the LONGEST matte run between the plate edge
+    // and the window edge: the true bronze band is 8-16 px, the
+    // artefacts are 1-2 px.
+    int pL = -1, pR = -1;
+    for (int x = xFrom; x <= xTo; ++x)
+        if (isPlate (bd.getPixelColour (x, ry))) { if (pL < 0) pL = x; pR = x; }
+    // Centre column: first/last plate px.
+    int pT = -1, pB = -1;
+    for (int y = yFrom; y <= yTo; ++y)
+        if (isPlate (bd.getPixelColour (cx, y))) { if (pT < 0) pT = y; pB = y; }
+    auto longestMatteRun = [&] (int from, int to,
+                                const std::function<juce::Colour (int)>& at)
+    {
+        int best = 0, cur = 0;
+        const int step = (to >= from) ? 1 : -1;
+        for (int i = from; step > 0 ? (i <= to) : (i >= to); i += step)
+        {
+            if (isMatte (at (i))) { ++cur; best = juce::jmax (best, cur); }
+            else cur = 0;
+        }
+        return best;
+    };
+    const int runL = longestMatteRun (pL - 1, xFrom, [&] (int x) { return bd.getPixelColour (x, ry); });
+    const int runR = longestMatteRun (pR + 1, xTo,  [&] (int x) { return bd.getPixelColour (x, ry); });
+    const int runT = longestMatteRun (pT - 1, yFrom, [&] (int y) { return bd.getPixelColour (cx, y); });
+    const int runB = longestMatteRun (pB + 1, yTo,  [&] (int y) { return bd.getPixelColour (cx, y); });
+
+    // Margins from the matte's outer edge (window edge, exact by
+    // the transform) to the first plate-black px; the gold edge
+    // stroke (~1 px) sits between the two and belongs to the
+    // plate, so these read ~1 px conservative.
+    const double mL = pL - (double) wTL.x, mR = (double) wBR.x - pR;
+    const double mT = pT - (double) wTL.y, mB = (double) wBR.y - pB;
+    // Band identity: sample the matte at a fixed mid-margin
+    // point (design (697, 282) - inside the left bronze band at
+    // any size) and the plate interior (design (720, 276),
+    // clear of the centred digits); the channel sums must be
+    // unmistakably apart.
+    auto mPt = juce::Point<float> (697.0f, 282.5f).transformedBy (tf);
+    auto pPt = juce::Point<float> (720.0f, 276.0f).transformedBy (tf);
+    const auto mSample = bd.getPixelColour ((int) mPt.x, (int) mPt.y);
+    const auto pSample = bd.getPixelColour ((int) pPt.x, (int) pPt.y);
+    const int mSum = (int) mSample.getRed() + (int) mSample.getGreen() + (int) mSample.getBlue();
+    const int pSum = (int) pSample.getRed() + (int) pSample.getGreen() + (int) pSample.getBlue();
+
+    // Band-run sequence along the centre row, for the report:
+    // classes O=other G=gold M=matte P=plate, run-length encoded.
+    std::string seq;
+    {
+        char last = 0; int run = 0;
+        auto flush = [&] { if (run > 0) { seq += last; seq += std::to_string (run); seq += ' '; } };
+        for (int x = xFrom; x <= xTo; ++x)
+        {
+            const auto c = bd.getPixelColour (x, ry);
+            const char cl = isPlate (c) ? 'P' : isMatte (c) ? 'M' : isGold (c) ? 'G' : 'O';
+            if (cl == last) ++run;
+            else { flush(); last = cl; run = 1; }
+        }
+        flush();
+    }
+    std::printf ("[sizecheck %s] readout margins (snapshot px): L %.1f | R %.1f | T %.1f | B %.1f (gate >= 6.0 at his size)\n",
+                 tag, mL, mR, mT, mB);
+    std::printf ("[sizecheck %s] matte runs flanking plate: row L %d R %d | col T %d B %d px; matte sample (%d,%d,%d) sum %d vs plate (%d,%d,%d) sum %d, step %d (need >= 60)\n",
+                 tag, runL, runR, runT, runB,
+                 (int) mSample.getRed(), (int) mSample.getGreen(), (int) mSample.getBlue(), mSum,
+                 (int) pSample.getRed(), (int) pSample.getGreen(), (int) pSample.getBlue(), pSum,
+                 mSum - pSum);
+    std::printf ("[sizecheck %s] centre-row bands: %s\n", tag, seq.c_str());
+    const bool ok = pL >= 0 && pT >= 0
+                    && mL >= 6.0 && mR >= 6.0 && mT >= 6.0 && mB >= 6.0
+                    && runL >= 4 && runR >= 4 && runT >= 3 && runB >= 3
+                    && (mSum - pSum) >= 60;
+    std::printf ("[sizecheck %s] %s\n", tag,
+                 ok ? "FOUR BANDS UNMISTAKABLE" : "** MARGIN COLLAPSE **");
+    return ok || ! isGate;
+}
+
+static int modeSizecheck()
+{
+    bool ok = readoutMarginAt (1100, 550, "his   ", true);
+    readoutMarginAt (1200, 600, "design", false);
+    std::printf ("sizecheck: %s\n", ok ? "MARGINS HOLD AT HIS SIZE" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+// FIX ROUND 9 - REAL-TRACK EQ PROOF AT HIS SIZE.
+// Round 7's EQ proof renders used the bench's slammed steady
+// programme, which pins any trace flat at the top of the box -
+// and his screenshot of the round-7 render showed exactly that:
+// one straight line across the top, the box empty beneath. This
+// mode feeds HIS OWN TRACK ("I'm Dat Guy", decoded to WAV in
+// fix-round9/work) through the processor as the programme -
+// main bus AND sidechain (the mix's own vocal drives the
+// pocket, as it would on a beat bus in his session) - at his
+// settings, editor at HIS size, and measures the rendered trace
+// in the playground (design (116, 498)..(384, 550)):
+//   CONTAINMENT: diff vs a silent-feed snapshot of the same
+//     editor state - every changed pixel must sit inside the
+//     printed glass or the readout zone (the specdiff rule).
+//   CENTRE: the trace pixels' vertical centre-of-mass, as a
+//     norm (0 = playground floor, 1 = ceiling), must sit inside
+//     the MIDDLE THIRD: 0.35..0.65.
+//   HEADROOM: the highest trace pixel must stay at or below
+//     norm 0.90 - the trace never touches the ceiling.
+//   LIFE: the trace's vertical spread (p95 - p5 of norm) must
+//     be >= 0.20 - a living curve, not a line.
+static int modeRealtrack()
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    const juce::File wavFile ("/home/hatch/workspace/throne-plugin/fix-round9/work/datguy.wav");
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (wavFile));
+    if (reader == nullptr)
+    {
+        std::printf ("[realtrack] ** cannot open %s **\n", wavFile.getFullPathName().toRawUTF8());
+        return 1;
+    }
+    juce::AudioBuffer<float> fileBuf (2, (int) reader->lengthInSamples);
+    reader->read (&fileBuf, 0, (int) reader->lengthInSamples, 0, true, true);
+    const double fileSr = reader->sampleRate;
+
+    const int W = 1100, H = 550;
+    // --- silent reference: same knobs, silence in ---------------
+    juce::Image silentImg;
+    {
+        auto p0 = makeProc (SR, 128);
+        setKnobs (*p0, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+        auto* ed0 = p0->createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> hold0 (ed0);
+        ed0->setVisible (true);
+        ed0->setSize (W, H);
+        render (*p0, { 3, 2, 0.0f, 0.0f, 128 }, 1.5);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+        silentImg = ed0->createComponentSnapshot (ed0->getLocalBounds(), true, 1.0f);
+        savePng (silentImg, "/home/hatch/workspace/throne-plugin/fix-round9/realtrack_silent.png");
+    }
+    // --- his track as programme ---------------------------------
+    auto p = makeProc (SR, 128);
+    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (W, H);
+    {
+        const int blk = 128;
+        juce::AudioBuffer<float> buf (4, blk);
+        juce::MidiBuffer midi;
+        const int startSample = (int) (62.0 * fileSr);
+        const int totalSamples = (int) (24.0 * fileSr);
+        int fed = 0, chunk = 0;
+        while (fed < totalSamples)
+        {
+            for (int i = 0; i < blk; ++i)
+            {
+                const int idx = startSample + fed + i;
+                const float l = idx < fileBuf.getNumSamples() ? fileBuf.getSample (0, idx) : 0.0f;
+                const float r = idx < fileBuf.getNumSamples() ? fileBuf.getSample (1, idx) : 0.0f;
+                buf.setSample (0, i, l);
+                buf.setSample (1, i, r);
+                buf.setSample (2, i, l);
+                buf.setSample (3, i, r);
+            }
+            p->processBlock (buf, midi);
+            fed += blk;
+            if (++chunk % 45 == 0)   // ~0.12 s of audio per paint window
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        }
+    }
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round9/render_realtrack.png");
+    std::printf ("[realtrack] band dB at snapshot: ");
+    for (int b = 0; b < 8; ++b)
+        std::printf ("%.1f ", (double) p->getSpectrumBandDb (b));
+    std::printf ("\n");
+
+    juce::Image::BitmapData da (silentImg, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData db (img, juce::Image::BitmapData::readOnly);
+    auto inGlass = [] (int x, int y)
+    {
+        auto d = snapToDesign (1100, 550, (float) x, (float) y);
+        return d.x >= 107 && d.x <= 391 && d.y >= 478 && d.y <= 573;
+    };
+    auto inReadout = [] (int x, int y)
+    {
+        auto d = snapToDesign (1100, 550, (float) x, (float) y);
+        return d.x >= 679 && d.x <= 817 && d.y >= 254 && d.y <= 308;
+    };
+    long inCount = 0, outCount = 0;
+    for (int y = 0; y < da.height; ++y)
+        for (int x = 0; x < da.width; ++x)
+        {
+            const auto ca = da.getPixelColour (x, y);
+            const auto cb = db.getPixelColour (x, y);
+            const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
+                                      std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
+                                      std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
+            if (d > 24)
+            {
+                if (inGlass (x, y)) ++inCount;
+                else if (! inReadout (x, y)) ++outCount;
+            }
+        }
+
+    // Trace pixels in the playground (bright gold on the dark
+    // opaque tint - the only gold in there is the live trace).
+    std::vector<double> norms;
+    double sumNorm = 0.0, peakNorm = 0.0;
+    for (int y = 0; y < db.height; ++y)
+        for (int x = 0; x < db.width; ++x)
+        {
+            auto dp = snapToDesign (1100, 550, (float) x, (float) y);
+            if (dp.x < 116 || dp.x > 384 || dp.y < 498 || dp.y > 550) continue;
+            const auto c = db.getPixelColour (x, y);
+            if (c.getRed() > 150 && c.getGreen() > 100 && c.getBlue() < 120
+                && (int) c.getRed() - (int) c.getBlue() > 70)
+            {
+                const double norm = 1.0 - ((double) dp.y - 498.0) / 52.0;
+                norms.push_back (norm);
+                sumNorm += norm;
+                peakNorm = juce::jmax (peakNorm, norm);
+            }
+        }
+    double com = -1, p5 = -1, p95 = -1;
+    if (! norms.empty())
+    {
+        com = sumNorm / (double) norms.size();
+        std::sort (norms.begin(), norms.end());
+        p5 = norms[(size_t) (0.05 * (double) (norms.size() - 1))];
+        p95 = norms[(size_t) (0.95 * (double) (norms.size() - 1))];
+    }
+    const double spread = (p5 >= 0) ? (p95 - p5) : 0.0;
+    const bool contained = inCount > 200 && outCount == 0;
+    const bool centred = com >= 0.35 && com <= 0.65;
+    const bool headroom = peakNorm > 0.0 && peakNorm <= 0.90;
+    const bool alive = spread >= 0.20 && norms.size() > 300;
+    std::printf ("[realtrack] containment: %ld px inside glass, %ld OUTSIDE glass+readout (allow 0) %s\n",
+                 inCount, outCount, contained ? "OK CONTAINED" : "** ESCAPE **");
+    std::printf ("[realtrack] trace: %zu px | centre-of-mass norm %.3f (middle third 0.35..0.65) %s | peak norm %.3f (allow <= 0.90) %s | spread p95-p5 %.3f (need >= 0.20) %s\n",
+                 norms.size(), com, centred ? "OK" : "** OFF-CENTRE **",
+                 peakNorm, headroom ? "OK" : "** AT CEILING **",
+                 spread, alive ? "OK LIVING CURVE" : "** FLAT **");
+    const bool ok = contained && centred && headroom && alive;
+    std::printf ("realtrack: %s\n", ok ? "REAL MUSIC, MID-BOX, CONTAINED" : "** CHECK **");
     return ok ? 0 : 1;
 }
 
@@ -2124,7 +2526,7 @@ static int modePointercheck()
         render (*p, { 3, 2, 0.5f, 0.9f, 512 }, 3.0);
         juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round7/render_his_size.png");
+        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round9/render_his_size.png");
     }
     std::printf ("pointercheck: %s\n", ok ? "POINTER == VALUE (ALL KNOBS)" : "** CHECK **");
     return ok ? 0 : 1;
@@ -3500,6 +3902,8 @@ int main (int argc, char* argv[])
     if (argc > 1 && std::string (argv[1]) == "aligncheck") return modeAligncheck();
     if (argc > 1 && std::string (argv[1]) == "slivercheck") return modeSlivercheck();
     if (argc > 1 && std::string (argv[1]) == "carvecheck") return modeCarvecheck();
+    if (argc > 1 && std::string (argv[1]) == "sizecheck") return modeSizecheck();
+    if (argc > 1 && std::string (argv[1]) == "realtrack") return modeRealtrack();
     if (argc > 1 && std::string (argv[1]) == "pointercheck") return modePointercheck();
     if (argc > 1 && std::string (argv[1]) == "crowncheck") return modeCrowncheck();
     if (argc > 1 && std::string (argv[1]) == "vocalfx")    return modeVocalfx();

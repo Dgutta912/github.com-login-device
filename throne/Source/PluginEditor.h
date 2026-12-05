@@ -201,6 +201,14 @@ class ThroneEditor final : public juce::AudioProcessorEditor
 public:
     static constexpr float frameShrink = 0.94f;
 
+    // Fix round 7: the picture hangs with more air above it than
+    // below - the vertical slack is split topBias / (1 - topBias)
+    // instead of evenly - so the top of the picture (the frame's
+    // crest and the LEARN crown below it) sits deep inside the
+    // window, never near its edge. The harness's designToSnap
+    // mirrors this split exactly.
+    static constexpr float topBias = 0.62f;
+
     explicit ThroneEditor (ThroneProcessor&);
 
     void paint (juce::Graphics&) override;
