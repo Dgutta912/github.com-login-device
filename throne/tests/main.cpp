@@ -1299,6 +1299,11 @@ static int modeSpecdiff3()
 //   mini pill   (axis-26, 388)..(axis+26, 412), centre (axis, 400)
 //   mini labels main/sub glyph boxes (below): ZERO diff pixels
 //   POCKET face (562, 254)..(634, 320); live disc (568, 256)..(628, 316)
+//   [round 10] printed ring (548, 243)..(648, 327) RETIRED under
+//   a paint-time matte - it crossed the panel frame (inner edges
+//   L 560 / R 637 / arch underside ~248 / nameplate top 313);
+//   live assembly now: trim ring + disc (573, 257)..(623, 307),
+//   centre (598, 282), proven by mode "pocketfit"
 //   POCKET nameplate letters (555, 317)..(645, 332): ZERO diff
 //   readout     [round 5] printed window (687, 258)..(806, 307)
 //               inside frame (674, 250)..(820, 314); the matte
@@ -1399,6 +1404,35 @@ DBox toneBox (const juce::Image& img, int W, int H,
     return b;
 }
 
+// Design-space bbox of the POCKET assembly's gold (fix round
+// 10): pixels matching the knob-gold predicate inside a radial
+// gate around the assembly centre - the gate keeps the matte's
+// re-drawn frame lines and arch arc (also gold, but further
+// out) out of the measurement.
+DBox goldRadialBox (const juce::Image& img, int W, int H,
+                    double ccx, double ccy, double rMax)
+{
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+    const auto inv = designToSnap (W, H).inverted();
+    DBox b;
+    for (int y = 0; y < bd.height; ++y)
+        for (int x = 0; x < bd.width; ++x)
+        {
+            auto dp = juce::Point<float> ((float) x, (float) y).transformedBy (inv);
+            const double dx = (double) dp.x - ccx, dy = (double) dp.y - ccy;
+            if (dx * dx + dy * dy > rMax * rMax) continue;
+            const auto c = bd.getPixelColour (x, y);
+            if (c.getRed() > 140 && c.getGreen() > 95 && c.getBlue() < 150
+                && (int) c.getRed() - (int) c.getBlue() > 45)
+            {
+                b.x0 = juce::jmin (b.x0, (double) dp.x); b.x1 = juce::jmax (b.x1, (double) dp.x);
+                b.y0 = juce::jmin (b.y0, (double) dp.y); b.y1 = juce::jmax (b.y1, (double) dp.y);
+                ++b.n;
+            }
+        }
+    return b;
+}
+
 juce::Image faceRefAt (int W, int H)
 {
     juce::Image faceImg = juce::ImageFileFormat::loadFrom (ThroneFaceData::throneFaceRest,
@@ -1473,14 +1507,28 @@ static bool alignmentBattery (const juce::Image& img, const juce::Image& ref,
             std::printf ("[align %s] %-5s   sub-zone diff cluster: (%.0f, %.0f)..(%.0f, %.0f)\n",
                          tag, names[k], occSBox.x0, occSBox.y0, occSBox.x1, occSBox.y1);
     }
-    // POCKET disc.
-    auto pk = diffBox (img, ref, W, H, 540, 235, 660, 336);
+    // POCKET (fix round 10): the printed ring is retired under
+    // the paint-time matte - the live diff in the panel zone is
+    // the matte blob (ellipse (542, 236)..(654, 336), clipped
+    // at y 312 above the nameplate) - and the assembly inside
+    // it is the live trim ring + disc (573, 257)..(623, 307),
+    // centre (598, 282), measured by its gold inside a radial
+    // gate (the re-drawn frame lines are gold too, but further
+    // out than r 27 from the assembly centre).
+    auto pk = diffBox (img, ref, W, H, 530, 225, 670, 320);
     const bool pkOk = ! pk.empty()
-        && std::abs (pk.cx() - 598) <= 2.0 * tol && std::abs (pk.cy() - 286) <= 2.0 * tol
-        && std::abs ((pk.x1 - pk.x0) - 60) <= 4.0 * tol
-        && std::abs ((pk.y1 - pk.y0) - 60) <= 4.0 * tol;
-    std::printf ("[align %s] POCKET disc live (%.0f, %.0f)..(%.0f, %.0f) vs code (568, 256)..(628, 316) inside print face (562, 254)..(634, 320), centre (%.1f, %.1f) vs (598, 286) %s\n",
-                 tag, pk.x0, pk.y0, pk.x1, pk.y1, pk.cx(), pk.cy(), verdict (pkOk));
+        && std::abs (pk.x0 - 542) <= 3.0 * tol && std::abs (pk.x1 - 654) <= 3.0 * tol
+        && std::abs (pk.y0 - 236) <= 3.0 * tol && std::abs (pk.y1 - 312) <= 3.0 * tol;
+    std::printf ("[align %s] POCKET matte live (%.0f, %.0f)..(%.0f, %.0f) vs code blob (542, 236)..(654, 312) %s\n",
+                 tag, pk.x0, pk.y0, pk.x1, pk.y1, verdict (pkOk));
+    auto asmB = goldRadialBox (img, W, H, 598, 282, 27);
+    const bool asmOk = ! asmB.empty()
+        && std::abs (asmB.cx() - 598) <= 2.0 * tol && std::abs (asmB.cy() - 282) <= 2.0 * tol
+        && std::abs ((asmB.x1 - asmB.x0) - 50) <= 4.0 * tol
+        && std::abs ((asmB.y1 - asmB.y0) - 50) <= 4.0 * tol;
+    std::printf ("[align %s] POCKET assembly gold (%.0f, %.0f)..(%.0f, %.0f), centre (%.1f, %.1f) vs (598, 282), size %.0f x %.0f vs 50 x 50 %s\n",
+                 tag, asmB.x0, asmB.y0, asmB.x1, asmB.y1, asmB.cx(), asmB.cy(),
+                 asmB.x1 - asmB.x0, asmB.y1 - asmB.y0, verdict (asmOk));
     const long pkOcc = diffCount (img, ref, W, H, 555, 317, 645, 332, occThresh);
     std::printf ("[align %s] POCKET nameplate letters occlusion: %ld px (allow %ld) %s\n",
                  tag, pkOcc, occAllow, verdict (pkOcc <= occAllow));
@@ -1977,7 +2025,63 @@ static int modeSlivercheck()
         };
         for (int k = 0; k < 5; ++k)
             bezel (names[k], axis[k], 433, 16, true);
-        bezel ("POCKET", 598, 286, 30, false);
+        // POCKET (fix round 10): the bezel standard INVERTS -
+        // the printed ring is retired under the paint-time
+        // matte, so the ring zone must be fully COVERED
+        // (residual ~0: the only survivors allowed are
+        // gold-on-gold pixels where the re-drawn frame lines
+        // land on the printed strips, capped by count AND by
+        // horizontal run - no surviving printed LINE), the
+        // nameplate below the matte's clip stays untouched
+        // (aligncheck gates its letters; here the whole plaque
+        // band y 313..340 must carry zero live paint), and no
+        // live paint may escape the matte on any side.
+        {
+            // Radial residual: the printed ring is an annulus
+            // around (598, 285) with outer r 50 - the scan
+            // follows the ring's own footprint (clipped at
+            // y 312 like the matte). The ring bbox's corners
+            // are arch band and filigree that were never ring
+            // and stay printed by design; a first rect scan
+            // counted 197 of them as "residual", which they
+            // are not.
+            long tot = 0, left = 0; int maxRun = 0;
+            {
+                const auto tf2 = designToSnap (1200, 600);
+                auto c1 = juce::Point<float> (548.0f, 235.0f).transformedBy (tf2);
+                auto c2 = juce::Point<float> (648.0f, 312.0f).transformedBy (tf2);
+                for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
+                {
+                    int run = 0;
+                    for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
+                    {
+                        auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
+                        const double ddx = (double) dp.x - 598, ddy = (double) dp.y - 285;
+                        if (dp.x < 548 || dp.x > 648 || dp.y < 235 || dp.y > 312
+                            || ddx * ddx + ddy * ddy > 2500.0) { run = 0; continue; }
+                        const auto f = fd.getPixelColour (x, y);
+                        if (! isStruct (f)) { run = 0; continue; }
+                        ++tot;
+                        if (chanDiff (f, bd.getPixelColour (x, y)) <= 12)
+                        {
+                            ++left; ++run;
+                            maxRun = juce::jmax (maxRun, run);
+                            markRed.push_back ({ x, y });
+                        }
+                        else run = 0;
+                    }
+                }
+            }
+            const long allow = juce::jmax (24L, (long) (0.03 * (double) tot));
+            long ov = 0;
+            ov += overflow (516, 224, 539, 318, 12);
+            ov += overflow (657, 224, 680, 318, 12);
+            ov += overflow (516, 208, 680, 231, 12);
+            ov += overflow (540, 313, 656, 340, 12);
+            std::printf ("[sliver] POCKET   residual %ld/%ld px (allow %ld = 3%%, gold-on-gold redraw), maxRun %d (allow 24), overflow %ld (allow 0) %s\n",
+                         left, tot, allow, maxRun, ov,
+                         verdict (left <= allow && maxRun <= 24 && ov == 0));
+        }
     }
     // --- live-only plaques: the ring is the test ---------------
     {
@@ -2451,7 +2555,7 @@ static int modeRealtrack()
 static int modePointercheck()
 {
     struct KDef { const char* name; double cx, cy, r; };
-    const KDef defs[6] = { { "POCKET", 598, 286, 30 }, { "KNOCK", 331, 433, 16 },
+    const KDef defs[6] = { { "POCKET", 598, 282, 19 }, { "KNOCK", 331, 433, 16 },
                            { "GLUE", 467, 433, 16 },   { "SPACE", 599, 433, 16 },
                            { "AIR", 734, 433, 16 },    { "RIDE", 869, 433, 16 } };
     struct VSet { float v[6]; const char* tag; };
@@ -2529,6 +2633,86 @@ static int modePointercheck()
         savePng (img, "/home/hatch/workspace/throne-plugin/fix-round9/render_his_size.png");
     }
     std::printf ("pointercheck: %s\n", ok ? "POINTER == VALUE (ALL KNOBS)" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+// FIX ROUND 10 - POCKET FIT, HIS SIZE FIRST.
+// His verdict on the round-9 render: the gold trim around the
+// POCKET knob still goes outside the gold frame of the
+// throne-back panel. The overflow was the PRINTED ring
+// (548, 243)..(648, 327) in a frame whose inner edges are
+// L 560 / R 637 / arch underside ~248 / nameplate top 313.
+// Round 10 retires the printed ring under a paint-time matte
+// and shrinks the live assembly to r 25 (trim ring) + r 19
+// (disc) at centre (598, 282). This mode measures the
+// assembly's gold bbox at POCKET 0 / 48.8 / 100 (the ring is
+// static and the arc + pointer stay inside the disc, so the
+// bbox must not move with the value) and states the margin
+// per side against the frame's inner bbox, in design px and
+// in snapshot px at the rendered size. HIS size (1100x550)
+// runs FIRST and gates; design size is reported. Saves the
+// three his-size renders, the design render, and a 200% zoom
+// crop of the POCKET zone at his size into fix-round10/.
+static bool pocketFitAt (int W, int H, const char* tag, bool isGate)
+{
+    auto p = makeProc (SR, 128);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (W, H);
+    const float s = juce::jmin ((float) W / 1200.0f, (float) H / 600.0f)
+                    * (float) ThroneEditor::frameShrink;
+    bool ok = true;
+    const float vals[3] = { 0.0f, 48.8f, 100.0f };
+    for (int vi = 0; vi < 3; ++vi)
+    {
+        setKnobs (*p, vals[vi], 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        if (W == 1100)
+        {
+            if (vi == 0) savePng (img, "/home/hatch/workspace/throne-plugin/fix-round10/render_his_pocket0.png");
+            if (vi == 1) savePng (img, "/home/hatch/workspace/throne-plugin/fix-round10/render_his_size.png");
+            if (vi == 2) savePng (img, "/home/hatch/workspace/throne-plugin/fix-round10/render_his_pocket100.png");
+        }
+        else if (vi == 1)
+            savePng (img, "/home/hatch/workspace/throne-plugin/fix-round10/render_design.png");
+        auto b = goldRadialBox (img, W, H, 598, 282, 27);
+        const double mL = b.x0 - 560, mR = 637 - b.x1;
+        const double mT = b.y0 - 248, mB = 313 - b.y1;
+        const bool good = ! b.empty()
+            && std::abs (b.cx() - 598) <= 2.5 && std::abs (b.cy() - 282) <= 2.5
+            && mL >= 10 && mR >= 10 && mT >= 6 && mB >= 4;
+        ok = ok && good;
+        std::printf ("[pocketfit %s] POCKET %5.1f assembly (%.1f, %.1f)..(%.1f, %.1f) centre (%.1f, %.1f) | margins vs frame inner (560, 248)..(637, 313): L %.1f R %.1f T %.1f B %.1f design px = L %.1f R %.1f T %.1f B %.1f snapshot px %s\n",
+                     tag, (double) vals[vi], b.x0, b.y0, b.x1, b.y1, b.cx(), b.cy(),
+                     mL, mR, mT, mB,
+                     mL * s, mR * s, mT * s, mB * s,
+                     good ? "OK INSIDE" : "** OVERFLOW **");
+        if (W == 1100 && vi == 1)
+        {
+            auto a = juce::Point<float> (515.0f, 210.0f).transformedBy (designToSnap (W, H));
+            auto c = juce::Point<float> (685.0f, 350.0f).transformedBy (designToSnap (W, H));
+            juce::Rectangle<int> crop ((int) a.x, (int) a.y,
+                                       (int) (c.x - a.x), (int) (c.y - a.y));
+            auto zone = img.getClippedImage (crop);
+            juce::Image big (juce::Image::RGB, zone.getWidth() * 2, zone.getHeight() * 2, true);
+            juce::Graphics g (big);
+            g.drawImage (zone, big.getBounds().toFloat(),
+                         juce::RectanglePlacement::stretchToFit, false);
+            savePng (big, "/home/hatch/workspace/throne-plugin/fix-round10/zoom_pocket_his.png");
+        }
+    }
+    std::printf ("[pocketfit %s] %s\n", tag, ok ? "INSIDE AT ALL VALUES" : "** CHECK **");
+    return ok || ! isGate;
+}
+
+static int modePocketfit()
+{
+    bool ok = pocketFitAt (1100, 550, "his   ", true);
+    pocketFitAt (1200, 600, "design", false);
+    std::printf ("pocketfit: %s\n", ok ? "ASSEMBLY INSIDE THE FRAME (HIS SIZE)" : "** CHECK **");
     return ok ? 0 : 1;
 }
 
@@ -3905,6 +4089,7 @@ int main (int argc, char* argv[])
     if (argc > 1 && std::string (argv[1]) == "sizecheck") return modeSizecheck();
     if (argc > 1 && std::string (argv[1]) == "realtrack") return modeRealtrack();
     if (argc > 1 && std::string (argv[1]) == "pointercheck") return modePointercheck();
+    if (argc > 1 && std::string (argv[1]) == "pocketfit") return modePocketfit();
     if (argc > 1 && std::string (argv[1]) == "crowncheck") return modeCrowncheck();
     if (argc > 1 && std::string (argv[1]) == "vocalfx")    return modeVocalfx();
     if (argc > 1 && std::string (argv[1]) == "pockettest") return modePockettest();

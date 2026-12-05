@@ -144,6 +144,46 @@
 //   its zone + live paint outside its zone + a ring sample of
 //   the pixels just outside the live bbox (see fix-round5/
 //   REPORT.md for the exact method and thresholds).
+//
+// FIX ROUND 10 - POCKET KNOB SHRUNK INSIDE ITS FRAME (his words
+// on the round-9 render: "I'm looking at the gold trim around
+// the pocket knob - it's still going outside the gold frame.
+// You need to shrink that down at least two or three sizes so
+// it'll fit inside"). He was right, and the overflow is in the
+// ART: the printed jeweled ring around the POCKET face spans
+// (548, 243)..(648, 327), but the throne-back panel's gold
+// frame is only x 556..641 (border strips measured by density
+// scan: left 556-560, right 637-641, arch top y ~239, bottom
+// border y ~343-348) - the printed ring crosses BOTH side
+// strips and eats the arch band. The live disc (r 30) was never
+// the overflow; the eye reads disc + printed ring as one knob,
+// and that assembly is 100 px wide in a 77 px frame. The baked
+// face is never edited (house rule), so the panel is re-fitted
+// at paint time in ThroneContent::paint, under the slider:
+//   matte:      an ellipse (542, 236)..(654, 336), clipped at
+//               y 312 (the printed nameplate plaque below is
+//               solid brass and stays untouched), filled with
+//               the panel's dark surround; inside it a velvet
+//               window (x 561..637, arched top peaking y ~250)
+//               in the panel's own deep reds, and the frame's
+//               inner lines RE-DRAWN over the matte (double
+//               gold lines at the printed strips' x positions,
+//               y 252..312, plus the arch arc) - so the panel
+//               keeps a complete gold frame and the printed
+//               ring is fully retired underneath
+//   assembly:   the live knob shrinks ~2 sizes: trim ring
+//               outer r 25 (jeweled, drawn in the L&F), disc
+//               r 19, value arc r 16, full-spoke pointer -
+//               the whole assembly is 50 px across, centred
+//               (598, 282), with margins to the frame's inner
+//               edges of L 13 / R 14 / T 9 / B 6 design px
+//               (frame inner: left 560, right 637, arch
+//               underside ~248, nameplate top 313), proven at
+//               HIS size by harness mode "pocketfit" at POCKET
+//               0 / 48.8 / 100 (the assembly is rotationally
+//               contained: ring static, arc + pointer inside
+//               the disc at every value)
+//   The five mini knobs are untouched, paint order included.
 
 //==============================================================================
 ThroneLookAndFeel::ThroneLookAndFeel()
@@ -189,24 +229,67 @@ void ThroneLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
     // arc now runs INSIDE the disc rim (radius - 3 / - 4): at
     // the old radius + 2 / + 5 it painted over the printed ring
     // and, on the minis, down toward the labels.
+    //
+    // Fix round 10 (POCKET only - see the header block): the
+    // printed ring the disc relied on as its bezel CROSSES the
+    // panel's gold frame, so the bezel is now drawn live and
+    // small: trim ring outer r 25 with fixed jewel dots, disc
+    // r 19, and the assembly centres on (598, 282) (the slider
+    // bounds moved up 4 px in ThroneContent::resized). The
+    // pocket value arc is stroked AFTER the disc: in the old
+    // order the opaque disc fill painted over it and the arc
+    // never showed; the minis keep the old order exactly, so
+    // their rendering is unchanged byte for byte.
     const bool isPocket = slider.getComponentID() == "pocketKnob";
     const auto centre = isPocket
         ? juce::Point<float> ((float) x + (float) width * 0.5f,
                               (float) y + (float) height * 0.5f)
         : juce::Point<float> ((float) x + 38.0f, (float) y + 53.0f);
-    const float radius = isPocket ? 30.0f : 16.0f;
+    const float radius = isPocket ? 19.0f : 16.0f;
     const float angle = rotaryStartAngle
                         + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
 
-    // Value arc just inside the disc's rim.
-    juce::Path arc;
-    const float arcRadius = radius - (isPocket ? 4.0f : 3.0f);
-    arc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
-                       rotaryStartAngle, angle, true);
-    g.setColour (ThroneColours::gold.withAlpha (0.9f));
-    g.strokePath (arc, juce::PathStrokeType (isPocket ? 3.0f : 2.2f,
-                                             juce::PathStrokeType::curved,
-                                             juce::PathStrokeType::rounded));
+    // POCKET trim ring (fix round 10): a live jeweled bezel in
+    // place of the retired printed ring - gold annulus r 19.6..
+    // 25 with dark edge strokes and 12 fixed jewel dots at
+    // r 22.3, alternating crimson and dark bronze. Drawn first:
+    // the disc (r 19) nests inside it and nothing rotating ever
+    // crosses it - the whole assembly spans r 25 at every value.
+    if (isPocket)
+    {
+        const float ringR = 25.0f;
+        juce::ColourGradient ringGrad (juce::Colour (0xffffe9a8), centre.x, centre.y - ringR,
+                                       ThroneColours::goldDeep, centre.x, centre.y + ringR, false);
+        g.setGradientFill (ringGrad);
+        g.fillEllipse (centre.x - ringR, centre.y - ringR, ringR * 2.0f, ringR * 2.0f);
+        g.setColour (juce::Colour (0xff6a4a00));
+        g.drawEllipse (centre.x - ringR, centre.y - ringR, ringR * 2.0f, ringR * 2.0f, 1.2f);
+        g.drawEllipse (centre.x - 19.6f, centre.y - 19.6f, 39.2f, 39.2f, 1.0f);
+        for (int i = 0; i < 12; ++i)
+        {
+            const float a = (float) i * juce::MathConstants<float>::twoPi / 12.0f;
+            const float jx = centre.x + 22.3f * std::sin (a);
+            const float jy = centre.y - 22.3f * std::cos (a);
+            g.setColour (i % 2 == 0 ? juce::Colour (0xff9e1420)
+                                    : juce::Colour (0xff3a2408));
+            g.fillEllipse (jx - 1.9f, jy - 1.9f, 3.8f, 3.8f);
+        }
+    }
+
+    // Value arc just inside the disc's rim (minis: the historic
+    // order, stroked before the disc; POCKET: after the disc,
+    // below).
+    if (! isPocket)
+    {
+        juce::Path arc;
+        const float arcRadius = radius - 3.0f;
+        arc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
+                           rotaryStartAngle, angle, true);
+        g.setColour (ThroneColours::gold.withAlpha (0.9f));
+        g.strokePath (arc, juce::PathStrokeType (2.2f,
+                                                 juce::PathStrokeType::curved,
+                                                 juce::PathStrokeType::rounded));
+    }
 
     // The gold disc.
     {
@@ -221,6 +304,19 @@ void ThroneLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
                        radius * 1.44f, radius * 1.44f, 1.0f);
     }
 
+    // POCKET value arc (fix round 10): r 16, inside the disc at
+    // every value, stroked over the disc so it actually reads.
+    if (isPocket)
+    {
+        juce::Path arc;
+        arc.addCentredArc (centre.x, centre.y, 16.0f, 16.0f, 0.0f,
+                           rotaryStartAngle, angle, true);
+        g.setColour (ThroneColours::gold.withAlpha (0.9f));
+        g.strokePath (arc, juce::PathStrokeType (2.4f,
+                                                 juce::PathStrokeType::curved,
+                                                 juce::PathStrokeType::rounded));
+    }
+
     // Pointer: a dark jewel wedge from centre to rim + a gold dot.
     // Fix round 7: the wedge now runs from the rim almost to the
     // centre dot (0.92r back to 0.12r, was 0.30r). The angle math
@@ -230,7 +326,7 @@ void ThroneLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
     // the full-length spoke makes pointer position = value
     // position readable at a glance, which is what he asked for.
     juce::Path pointer;
-    const float pw = isPocket ? 6.0f : 4.0f;
+    const float pw = isPocket ? 5.0f : 4.0f;
     pointer.addRoundedRectangle (-pw * 0.5f, -radius * 0.92f, pw, radius * 0.80f, pw * 0.4f);
     g.setColour (juce::Colour (0xff2a1602));
     g.fillPath (pointer, juce::AffineTransform::rotation (angle).translated (centre.x, centre.y));
@@ -963,6 +1059,65 @@ void ThroneContent::paint (juce::Graphics& g)
     else
         g.fillAll (ThroneColours::background);
 
+    // --- POCKET panel matte (fix round 10) -----------------------------
+    // The printed jeweled ring around the POCKET knob crosses
+    // the throne-back panel's gold frame (see the header block),
+    // so the panel interior is re-fitted here, over the baked
+    // face and under the slider (children paint after this):
+    // a velvet matte in the panel's own reds retires the
+    // printed ring, the frame's inner gold lines are re-drawn
+    // over the matte at the printed strips' positions, and the
+    // shrunken knob (L&F: ring r 25, disc r 19 at (598, 282))
+    // casts a soft shadow on the velvet. The matte is clipped
+    // at y 312: the printed POCKET nameplate plaque below
+    // (548, 313)..(650, 333) is solid brass in the art and
+    // stays exactly as printed.
+    {
+        juce::Graphics::ScopedSaveState matteState (g);
+        juce::Path blob;
+        blob.addEllipse (542.0f, 236.0f, 112.0f, 100.0f);
+        g.reduceClipRegion (juce::Rectangle<int> (0, 0, designWidth, 312));
+        g.reduceClipRegion (blob, juce::AffineTransform());
+
+        // The panel's own velvet over the whole blob: this
+        // alone retires every printed ring pixel, and the panel
+        // reads as one velvet field inside its frame (a first
+        // version filled only an inner window and left the
+        // blob's wings flat black - they read as cutouts beside
+        // the arch). Radial falloff, lit at the knob, dark at
+        // the corners - the panel's own shading.
+        juce::ColourGradient velvet (juce::Colour (0xff7a0e14), 598.0f, 278.0f,
+                                     juce::Colour (0xff1c0205), 598.0f, 373.0f, true);
+        g.setGradientFill (velvet);
+        g.fillRect (540.0f, 234.0f, 116.0f, 80.0f);
+
+        // The knob's soft shadow on the velvet.
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillEllipse (571.0f, 260.0f, 54.0f, 54.0f);
+
+        // The frame's inner lines, re-drawn at the printed
+        // strips' x positions (double lines 556.4-558.0 +
+        // 559.1-559.6 and their mirror about x 598), running
+        // from under the arch down to the nameplate.
+        g.setColour (ThroneColours::goldDeep.withAlpha (0.9f));
+        g.fillRect (556.4f, 252.0f, 1.7f, 60.0f);
+        g.fillRect (637.9f, 252.0f, 1.7f, 60.0f);
+        g.setColour (ThroneColours::gold);
+        g.fillRect (559.1f, 252.0f, 1.4f, 60.0f);
+        g.fillRect (635.5f, 252.0f, 1.4f, 60.0f);
+
+        // The arch arc: a dim echo line above the bright line,
+        // standing in for the printed arch band's thickness.
+        juce::Path arch;
+        arch.startNewSubPath (561.0f, 264.0f);
+        arch.quadraticTo (598.0f, 235.0f, 637.0f, 264.0f);
+        g.setColour (ThroneColours::goldDeep.withAlpha (0.8f));
+        g.strokePath (arch, juce::PathStrokeType (1.2f),
+                      juce::AffineTransform::translation (0.0f, -4.0f));
+        g.setColour (ThroneColours::gold);
+        g.strokePath (arch, juce::PathStrokeType (2.0f));
+    }
+
     // --- Live EQ analyzer traces inside their window ------------------
     drawSpectrum (g);
 
@@ -1071,11 +1226,13 @@ void ThroneContent::paint (juce::Graphics& g)
 
 void ThroneContent::resized()
 {
-    // POCKET hero knob: the bounds are centred on the printed
-    // face centre (598, 286) [fix round 4, bbox-measured]; the
-    // L&F centres the disc on the bounds centre and draws it at
-    // a fixed radius 30, inside the printed face on every side.
-    pocketSlider.setBounds (549, 237, 98, 98);
+    // POCKET hero knob: fix round 10 - the bounds centre
+    // (598, 282) is the shrunken assembly's centre (L&F: trim
+    // ring r 25, disc r 19 - see the header block); the bounds
+    // stay 98 x 98 so the grab area is unchanged, only the
+    // painted assembly shrank. (Rounds 4-9: centre (598, 286),
+    // disc r 30 over the printed face, ring printed around it.)
+    pocketSlider.setBounds (549, 233, 98, 98);
 
     // Bottom knobs over the printed knobs. Fix round 4 geometry
     // (bbox-measured on the baked face - see the header block):
