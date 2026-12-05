@@ -477,35 +477,46 @@ void ThronePresetBox::mouseDown (const juce::MouseEvent&)
 // variant runs at 8.0 so the full line fits the 120 width.
 void ThroneContent::drawPocketReadout (juce::Graphics& g)
 {
-    auto box = juce::Rectangle<float> (687.0f, 257.0f, 120.0f, 51.0f);
-
-    // Fully opaque (fix round 3): covers the art's printed
-    // "73.5" outright - at 0.96 alpha bright print could ghost.
+    // Fix round 6 (his steer, 2026-12-05): "bring it down about two
+    // or three sizes" - the round-5 exact-cover panel read to him
+    // as black bleeding outside the gold frame. Two layers now:
+    // (1) a full matte cover over the printed window, fully opaque
+    // (fix round 3) so the art's printed digits/caption can never
+    // ghost through; (2) the visible readout PLATE at ~80% size
+    // (98x38 inside the 120x51 window), centred with margin on all
+    // sides and a gold-dim edge, carrying the live text.
+    auto window = juce::Rectangle<float> (687.0f, 257.0f, 120.0f, 51.0f);
     g.setColour (juce::Colour (0xff050403));
+    g.fillRoundedRectangle (window, 2.0f);
+
+    auto box = juce::Rectangle<float> (698.0f, 263.0f, 98.0f, 38.0f);
+    g.setColour (juce::Colour (0xff0d0906));
     g.fillRoundedRectangle (box, 2.0f);
+    g.setColour (ThroneColours::gold.withAlpha (0.55f));
+    g.drawRoundedRectangle (box, 2.0f, 1.0f);
 
     const float pocket = processor.getValueTreeState()
                              .getRawParameterValue ("pocket")->load();
     g.setColour (ThroneColours::goldBright);
-    g.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions (19.0f, juce::Font::bold)));
     g.drawText (juce::String (pocket, 1),
-                box.withHeight (30.0f).translated (0.0f, 1.0f),
+                box.withHeight (24.0f).translated (0.0f, 1.0f),
                 juce::Justification::centred, false);
 
     const float carve = processor.getCarveReductionDb();
     if (carve > 0.1f)
     {
         g.setColour (ThroneColours::red.interpolatedWith (ThroneColours::gold, 0.35f));
-        g.setFont (juce::Font (juce::FontOptions (8.0f, juce::Font::bold)));
+        g.setFont (juce::Font (juce::FontOptions (7.0f, juce::Font::bold)));
         g.drawText ("POCKET % - CARVE -" + juce::String (carve, 1) + " dB",
-                    box.withHeight (13.0f).translated (0.0f, 34.0f),
+                    box.withHeight (11.0f).translated (0.0f, 26.0f),
                     juce::Justification::centred, false);
     }
     else
     {
         g.setColour (ThroneColours::gold);
-        g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
-        g.drawText ("POCKET %", box.withHeight (13.0f).translated (0.0f, 34.0f),
+        g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
+        g.drawText ("POCKET %", box.withHeight (11.0f).translated (0.0f, 26.0f),
                     juce::Justification::centred, false);
     }
 }
