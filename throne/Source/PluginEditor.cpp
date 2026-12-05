@@ -72,7 +72,10 @@
 //                     plaque moved to the empty black band ABOVE
 //                     the panel, centred (990, 467), clear of
 //                     RIDE's labels (end x 889) and of the panel
-//                     screw (x ~1085)
+//                     screw (x ~1085). Fix round 7: dropped to
+//                     centre (990, 479) - a printed highlight
+//                     fleck at (1049..1055, 448..461) crowded
+//                     the old home's ring zone
 //   throne seat:      the red cushion front spans roughly
 //                     (495, 348)..(705, 390) - the LEARN status
 //                     plate sits centred (600, 358) on it
@@ -219,9 +222,16 @@ void ThroneLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
     }
 
     // Pointer: a dark jewel wedge from centre to rim + a gold dot.
+    // Fix round 7: the wedge now runs from the rim almost to the
+    // centre dot (0.92r back to 0.12r, was 0.30r). The angle math
+    // was always exact (harness pointercheck measures every knob
+    // against the sweep), but on a 26 px disc at his window size
+    // the short wedge's tip moved only ~4 px between 39 and 60 -
+    // the full-length spoke makes pointer position = value
+    // position readable at a glance, which is what he asked for.
     juce::Path pointer;
     const float pw = isPocket ? 6.0f : 4.0f;
-    pointer.addRoundedRectangle (-pw * 0.5f, -radius * 0.92f, pw, radius * 0.62f, pw * 0.4f);
+    pointer.addRoundedRectangle (-pw * 0.5f, -radius * 0.92f, pw, radius * 0.80f, pw * 0.4f);
     g.setColour (juce::Colour (0xff2a1602));
     g.fillPath (pointer, juce::AffineTransform::rotation (angle).translated (centre.x, centre.y));
     g.setColour (ThroneColours::goldBright);
@@ -485,14 +495,24 @@ void ThroneContent::drawPocketReadout (juce::Graphics& g)
     // ghost through; (2) the visible readout PLATE at ~80% size
     // (98x38 inside the 120x51 window), centred with margin on all
     // sides and a gold-dim edge, carrying the live text.
+    // Fix round 7 (his zoom of the round-6 render): the matte was
+    // 0xff050403 and the plate 0xff0d0906 - eight levels apart, so
+    // at 200% the margin between the gold frame and the plate
+    // vanished into one black mass and the black STILL read as
+    // spilling past the frame (the scene right of the frame is
+    // near-black too). The matte is now a dark BRONZE (0xff2a1c0e),
+    // a clear step lighter than the plate and darker than the
+    // gold: at zoom the eye reads scene -> gold frame -> bronze
+    // margin -> black plate, four distinct bands. The plate's own
+    // gold edge is stronger too (0.55 -> 0.85 alpha).
     auto window = juce::Rectangle<float> (687.0f, 257.0f, 120.0f, 51.0f);
-    g.setColour (juce::Colour (0xff050403));
+    g.setColour (juce::Colour (0xff2a1c0e));
     g.fillRoundedRectangle (window, 2.0f);
 
     auto box = juce::Rectangle<float> (698.0f, 263.0f, 98.0f, 38.0f);
     g.setColour (juce::Colour (0xff0d0906));
     g.fillRoundedRectangle (box, 2.0f);
-    g.setColour (ThroneColours::gold.withAlpha (0.55f));
+    g.setColour (ThroneColours::gold.withAlpha (0.85f));
     g.drawRoundedRectangle (box, 2.0f, 1.0f);
 
     const float pocket = processor.getValueTreeState()
@@ -551,6 +571,24 @@ void ThroneContent::renderSpectrumImage()
 {
     const int numBands = 8;
     const auto glass = juce::Rectangle<float> (116.0f, 498.0f, 268.0f, 52.0f);
+    // Fix round 7: the offscreen canvas is BIGGER than the trace
+    // playground. The artwork prints its own gold curve in the
+    // glass (native-res scan: x 118..379, y 506..553), and the
+    // old 0.22-alpha tint let it show straight through the blit -
+    // so the box held TWO curves: the printed one dancing below
+    // and the live trace riding above it, which at his zoom read
+    // as "a straight line floating across the top over a curve"
+    // (his Fix1 complaint, still present in the round-6 render:
+    // face-vs-render diff puts the printed curve at design
+    // y 508..552 and the live trace band at y 506..514). The
+    // canvas now spans (112, 497)..(386, 556) - the printed
+    // curve's full extent, inside the printed glass (111, 482)..
+    // (387, 569) on every side - and the tint over it is fully
+    // opaque, so the printed curve is covered (the readout-matte
+    // technique) and the ONLY curve in the box is the live trace.
+    // The traces themselves still map onto the playground, inset
+    // as always.
+    const auto canvas = juce::Rectangle<float> (112.0f, 497.0f, 274.0f, 59.0f);
     constexpr int ss = 2;   // supersample: image is 2x design px
 
     auto cleanDb = [] (float v)
@@ -587,23 +625,28 @@ void ThroneContent::renderSpectrumImage()
 
     if (! spectrumImage.isValid())
         spectrumImage = juce::Image (juce::Image::ARGB,
-                                     (int) (glass.getWidth() * ss),
-                                     (int) (glass.getHeight() * ss), true);
+                                     (int) (canvas.getWidth() * ss),
+                                     (int) (canvas.getHeight() * ss), true);
     spectrumImage.clear (spectrumImage.getBounds(), juce::Colours::transparentBlack);
 
     juce::Graphics ig (spectrumImage);
-    // Design coords -> image px: translate the glass origin to
+    // Design coords -> image px: translate the canvas origin to
     // (0, 0), then supersample. One pre-combined transform.
-    ig.addTransform (juce::AffineTransform::translation (-glass.getX(), -glass.getY())
+    ig.addTransform (juce::AffineTransform::translation (-canvas.getX(), -canvas.getY())
                          .followedBy (juce::AffineTransform::scale ((float) ss)));
 
-    // The subtle dark tint over the glass, rounded corners - the
-    // image is transparent outside this, so the artwork's frame
-    // shows at the corners exactly as printed.
+    // The dark tint over the canvas, rounded corners - fix round
+    // 7: FULLY opaque (was 0.22; a 0.92 pass still let the
+    // printed curve ghost through at zoom brightness), so the
+    // artwork's printed curve under it cannot show through at
+    // all - the canvas reads as a dark screen inset in the
+    // printed glass. The image is still transparent outside the
+    // canvas, so the artwork's glass frame shows around it
+    // exactly as printed.
     {
         juce::Path tintPath;
-        tintPath.addRoundedRectangle (glass, 4.0f);
-        ig.setColour (juce::Colour (0xff04050d).withAlpha (0.22f));
+        tintPath.addRoundedRectangle (canvas, 6.0f);
+        ig.setColour (juce::Colour (0xff04050d));
         ig.fillPath (tintPath);
     }
 
@@ -656,7 +699,10 @@ void ThroneContent::renderSpectrumImage()
 
     auto echoPath = makeTrace (spectrumSlow);
     auto mainPath = makeTrace (spectrumDisplay);
-    drawTrace (echoPath, ThroneColours::gold.withAlpha (0.30f), 1.2f);
+    // Fix round 7: the echo rides softer (0.30 -> 0.22 alpha) so
+    // it reads as the main trace's shadow, not a second line -
+    // one curve in the box.
+    drawTrace (echoPath, ThroneColours::gold.withAlpha (0.22f), 1.2f);
     drawTrace (mainPath, ThroneColours::gold, 1.5f);
 }
 
@@ -665,7 +711,7 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
     renderSpectrumImage();
     if (spectrumImage.isValid())
         g.drawImage (spectrumImage,
-                     juce::Rectangle<float> (116.0f, 498.0f, 268.0f, 52.0f));
+                     juce::Rectangle<float> (112.0f, 497.0f, 274.0f, 59.0f));
 }
 
 //==============================================================================
@@ -949,11 +995,20 @@ void ThroneContent::paint (juce::Graphics& g)
     // of the panel's top border (~482). Fully inside the window
     // with margin on every side. It still names the active side
     // in words, so which sound he is hearing is never in doubt.
+    // Fix round 7: the plaque drops 12 px to y 470..488 (centre
+    // (990, 479)). A native-res scan found a small printed
+    // highlight fleck at design (1049..1055, 448..461) whose top
+    // flecks sat inside the plaque's 5 px ring zone at the old
+    // home (slivercheck's zero-crowding rule for live-only
+    // plaques); the new home's ring bands measure ZERO printed
+    // structure on all four sides - the fleck ends at y 461,
+    // the ring starts at y 465, the panel's top gold border
+    // (y ~497) clears the bottom ring (ends y 493).
     {
         juce::Font font (juce::FontOptions (10.5f, juce::Font::bold));
         const float textW = juce::GlyphArrangement::getStringWidth (font, abStatusText);
         const float plateW = textW + 24.0f;
-        auto plate = juce::Rectangle<float> (990.0f - plateW * 0.5f, 458.0f, plateW, 18.0f);
+        auto plate = juce::Rectangle<float> (990.0f - plateW * 0.5f, 470.0f, plateW, 18.0f);
         g.setColour (juce::Colour (0xff0a0806).withAlpha (0.88f));
         g.fillRoundedRectangle (plate, 6.0f);
         g.setColour (ThroneColours::goldDeep);
@@ -1051,7 +1106,8 @@ void ThroneEditor::paint (juce::Graphics& g)
 void ThroneEditor::resized()
 {
     // Fix round 2 framing (his picture-frame call): the whole
-    // design is drawn a little smaller (frameShrink) and centred,
+    // design is drawn a little smaller (frameShrink) and centred
+    // (fix round 7: centred across, hung with extra air above),
     // so the crown at the top of the design and the status line
     // at the bottom sit INSIDE the window with breathing room at
     // every size - the round-1 editor stretched the face to the
@@ -1064,6 +1120,9 @@ void ThroneEditor::resized()
                                     (float) getHeight() / (float) ThroneContent::designHeight)
                         * frameShrink;
     const float tx = ((float) getWidth()  - (float) ThroneContent::designWidth  * scale) * 0.5f;
-    const float ty = ((float) getHeight() - (float) ThroneContent::designHeight * scale) * 0.5f;
+    // Fix round 7: the vertical slack is split by topBias (more
+    // air above the picture than below), so the top of the
+    // picture hangs deep inside the window - see the header.
+    const float ty = ((float) getHeight() - (float) ThroneContent::designHeight * scale) * topBias;
     content.setTransform (juce::AffineTransform::scale (scale).translated (tx, ty));
 }
