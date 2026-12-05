@@ -69,3 +69,28 @@ jobs:
         with:
           name: DGUTTA-Element-Mac
           path: dist-element
+      - name: Configure Throne
+        run: cmake -S throne -B build-throne -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build Throne
+        run: cmake --build build-throne --config Release -j 3
+      - name: Collect the finished Throne plugin
+        run: |
+          mkdir -p dist-throne
+          cp -R "build-throne/DGUTTA_Throne_artefacts/Release/VST3/Gutta Throne.vst3" dist-throne/
+          cp -R "build-throne/DGUTTA_Throne_artefacts/Release/AU/Gutta Throne.component" dist-throne/
+          ls -R dist-throne
+      - name: Sign Throne so the Mac lets it load
+        run: |
+          codesign --force --deep -s - "dist-throne/Gutta Throne.vst3" || true
+          codesign --force --deep -s - "dist-throne/Gutta Throne.component" || true
+      - name: Test the Throne AU actually opens (auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "dist-throne/Gutta Throne.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Dgt1 Dgt9
+      - name: Save the Throne download
+        uses: actions/upload-artifact@v4
+        with:
+          name: DGUTTA-Throne-Mac
+          path: dist-throne
