@@ -838,11 +838,19 @@ void ThroneProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     {
         scBandBuffer[b].setSize (2, scratchSize);
         scBandBuffer[b].clear();
+        carveGainBuffer[b].setSize (1, scratchSize);
+        carveGainBuffer[b].clear();
         scEnv[b] = 0.0f;
         carveGain[b] = 1.0f;
+        duckSmoothDb[b] = 0.0f;
+        carveHold[b] = 0;
     }
+    broadGainBuffer.setSize (1, scratchSize);
+    broadGainBuffer.clear();
     scBroadEnv = 0.0f;
     carveBroadGain = 1.0f;
+    broadDuckSmoothDb = 0.0f;
+    broadHold = 0;
     knockFast = 0.0f;
     knockSlow = 0.0f;
     knockGain = 1.0f;
@@ -962,9 +970,13 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         {
             scEnv[b] = 0.0f;
             carveGain[b] = 1.0f;
+            duckSmoothDb[b] = 0.0f;
+            carveHold[b] = 0;
         }
         scBroadEnv = 0.0f;
         carveBroadGain = 1.0f;
+        broadDuckSmoothDb = 0.0f;
+        broadHold = 0;
         knockFast = 0.0f;
         knockSlow = 0.0f;
         knockGain = 1.0f;
@@ -1040,13 +1052,14 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     }
 
     //--------------------------------------------------------------------------
-    // Sidechain analysis pass (ALWAYS runs, wet or dry): the four
-    // bandpass copies of the vocal, per-sample envelopes, and the
-    // smoothed carve gains. This pass never touches the beat - it
-    // only decides and prepares. Because it always runs, the carve
-    // state stays honest on the dry path too: a silent sidechain
-    // decays every envelope to zero and every gain back to exactly
-    // 1.0, which is what makes "silent sidechain = no carve" exact.
+    // Sidechain analysis (ALWAYS runs, wet or dry), interleaved per
+    // chunk with the wet chain below: the four bandpass copies of
+    // the vocal, per-sample envelopes, and the smoothed carve gains,
+    // written per sample into the trajectory buffers the wet pass
+    // applies. Because it always runs, the carve state stays honest
+    // on the dry path too: a silent sidechain decays every envelope
+    // to zero and every gain back to exactly 1.0, which is what
+    // makes "silent sidechain = no carve" exact.
     //
     // Carve law per band: duck (dB) = POCKET * weight * depth *
     // clamp((envDb + 46) / 26), presence weighted deepest. A small
@@ -1054,12 +1067,53 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     static constexpr float carveWeight[numBands] = { 0.55f, 0.75f, 1.0f, 0.65f };
     static constexpr float carveDepthDb[numBands] = { 7.0f, 9.0f, 12.0f, 8.0f };
     const float envAttack = std::exp (-1.0f / (0.003f * sr));    // 3 ms
-    const float envRelease = std::exp (-1.0f / (0.180f * sr));   // 180 ms
-    const float gainAttack = std::exp (-1.0f / (0.002f * sr));   // 2 ms
-    const float gainRelease = std::exp (-1.0f / (0.160f * sr));  // 160 ms
+    const float envRelease = std::exp (-1.0f / (0.100f * sr));   // 100 ms (round 6: was 180 ms - its slow linear-domain decay was the bottleneck on gap breathing; the dB smoother + hold below still bridge syllable nulls)
+    // Fix round 6 detector ballistics (speech-shaped): the duck
+    // target is smoothed in dB (attack 12 ms / release 120 ms), then
+    // the gain itself attacks at 8 ms and, once the target leaves,
+    // HOLDS for 150 ms before releasing at 180 ms. The hold bridges
+    // syllable nulls and stop closures (35-100 ms), so the pocket
+    // no longer pumps at syllable rate; the release is slow enough
+    // to glide, fast enough that a 450 ms gap lets the beat
+    // breathe back to roughly a third of the pocket depth.
+    const float duckAttack = std::exp (-1.0f / (0.012f * sr));   // 12 ms
+    const float duckRelease = std::exp (-1.0f / (0.120f * sr));  // 120 ms
+    const float gainAttack = std::exp (-1.0f / (0.008f * sr));   // 8 ms
+    const float gainRelease = std::exp (-1.0f / (0.180f * sr));  // 180 ms
+    const int holdSamples = (int) (0.150f * sr);                 // 150 ms
 
     float blockMinCarveGain = 1.0f;
     float blockMaxCarveDb = 0.0f;
+    float blockMaxGrDb = 0.0f;
+
+    // Wet-stage constants (the wet pass runs per chunk, below).
+    const float knockAttackF = std::exp (-1.0f / (0.001f * sr));   // 1 ms
+    const float knockReleaseF = std::exp (-1.0f / (0.060f * sr));  // 60 ms
+    const float knockAttackS = std::exp (-1.0f / (0.020f * sr));   // 20 ms
+    const float knockReleaseS = std::exp (-1.0f / (0.300f * sr));  // 300 ms
+    const float knockGainSmooth = std::exp (-1.0f / (0.030f * sr));
+    const float glueAttack = std::exp (-1.0f / (0.010f * sr));     // 10 ms
+    const float glueRelease = std::exp (-1.0f / (0.240f * sr));    // 240 ms
+    const float glueGainSmooth = std::exp (-1.0f / (0.008f * sr));
+    const float glueGrAtk = std::exp (-1.0f / (0.050f * sr));     // makeup tracking
+    const float glueGrRel = std::exp (-1.0f / (0.300f * sr));
+    const float glueRatio = 1.0f + glue01 * 1.0f;                  // up to 2:1
+    const float glueSlope = glueRatio > 1.0f ? (1.0f - 1.0f / glueRatio) : 0.0f;
+    const float sideGain = 1.0f + space01 * 0.9f;
+
+    // AIR shelf coefficients update only when the knob actually moved.
+    if (air01 > 0.001f && std::abs (airPoints - lastAir) > 0.01f)
+    {
+        updateAirShelf (airPoints);
+        lastAir = airPoints;
+    }
+
+    // Stages other than the carve are parameter-driven: if any of
+    // them is on, every chunk runs the wet chain. The carve alone
+    // decides per chunk (a chunk whose gains never leave unity
+    // stays bit-identical dry - the house dry standard).
+    const bool otherStages = knock01 > 0.001f || glue01 > 0.001f
+        || space01 > 0.001f || air01 > 0.001f || ride01 > 0.001f;
 
     for (int chunkStart = 0; chunkStart < numSamples; chunkStart += scratchSize)
     {
@@ -1093,6 +1147,12 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const float* scRaw0 = haveSc ? scView.getReadPointer (0) : nullptr;
         const float* scRaw1 = haveSc && scCh > 1 ? scView.getReadPointer (1) : scRaw0;
 
+        float* gainTraj[numBands];
+        for (int b = 0; b < numBands; ++b)
+            gainTraj[b] = carveGainBuffer[b].getWritePointer (0);
+        float* broadTraj = broadGainBuffer.getWritePointer (0);
+        float chunkMinCarveGain = 1.0f;
+
         for (int i = 0; i < chunkLen; ++i)
         {
             for (int b = 0; b < numBands; ++b)
@@ -1109,11 +1169,30 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 const float envDb = juce::Decibels::gainToDecibels (env, -100.0f);
                 const float norm = juce::jlimit (0.0f, 1.0f, (envDb + 46.0f) / 26.0f);
                 const float duckDb = pocket01 * carveWeight[b] * carveDepthDb[b] * norm;
-                const float target = juce::Decibels::decibelsToGain (-duckDb);
+
+                // Round 6: smooth the duck in dB, then attack /
+                // hold / release the gain (see the constants above).
+                float& ds = duckSmoothDb[b];
+                ds = duckDb + (duckDb > ds ? duckAttack : duckRelease) * (ds - duckDb);
+                if (ds > blockMaxCarveDb) blockMaxCarveDb = ds;
+                const float target = juce::Decibels::decibelsToGain (-ds);
                 float& g = carveGain[b];
-                g = target + (target < g ? gainAttack : gainRelease) * (g - target);
+                if (target < g - 1.0e-6f)
+                {
+                    g = target + gainAttack * (g - target);
+                    carveHold[b] = holdSamples;
+                }
+                else if (carveHold[b] > 0)
+                {
+                    --carveHold[b];
+                }
+                else
+                {
+                    g = target + gainRelease * (g - target);
+                }
                 if (g < blockMinCarveGain) blockMinCarveGain = g;
-                if (duckDb > blockMaxCarveDb) blockMaxCarveDb = duckDb;
+                if (g < chunkMinCarveGain) chunkMinCarveGain = g;
+                gainTraj[b][i] = g;
             }
 
             float sb = 0.0f;
@@ -1127,62 +1206,42 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             else                 scBroadEnv = sb + envRelease * (scBroadEnv - sb);
             const float broadDb = juce::Decibels::gainToDecibels (scBroadEnv, -100.0f);
             const float broadNorm = juce::jlimit (0.0f, 1.0f, (broadDb + 44.0f) / 24.0f);
-            const float broadTarget = juce::Decibels::decibelsToGain (
-                -pocket01 * 0.35f * broadNorm * 5.0f);
-            carveBroadGain = broadTarget + (broadTarget < carveBroadGain ? gainAttack : gainRelease)
-                                           * (carveBroadGain - broadTarget);
+            const float broadDuckDb = pocket01 * 0.35f * broadNorm * 5.0f;
+            broadDuckSmoothDb = broadDuckDb + (broadDuckDb > broadDuckSmoothDb ? duckAttack : duckRelease)
+                                            * (broadDuckSmoothDb - broadDuckDb);
+            const float broadTarget = juce::Decibels::decibelsToGain (-broadDuckSmoothDb);
+            if (broadTarget < carveBroadGain - 1.0e-6f)
+            {
+                carveBroadGain = broadTarget + gainAttack * (carveBroadGain - broadTarget);
+                broadHold = holdSamples;
+            }
+            else if (broadHold > 0)
+            {
+                --broadHold;
+            }
+            else
+            {
+                carveBroadGain = broadTarget + gainRelease * (carveBroadGain - broadTarget);
+            }
             if (carveBroadGain < blockMinCarveGain) blockMinCarveGain = carveBroadGain;
+            if (carveBroadGain < chunkMinCarveGain) chunkMinCarveGain = carveBroadGain;
+            broadTraj[i] = carveBroadGain;
         }
-    }
-    carveReductionDb.store (blockMaxCarveDb, std::memory_order_relaxed);
 
-    //--------------------------------------------------------------------------
-    // The wet chain only runs when it can change the sound. In every
-    // other state - bypass, all knobs at 0, or POCKET alone against a
-    // silent sidechain - the output is the input BIT FOR BIT (the
-    // house dry standard): no filter arithmetic, no limiter, nothing
-    // that can round a sample.
-    const bool carveActive = pocket01 > 0.001f && blockMinCarveGain < 0.9999f;
-    const bool wetActive = ! bypassed
-        && (carveActive
-            || knock01 > 0.001f || glue01 > 0.001f || space01 > 0.001f
-            || air01 > 0.001f || ride01 > 0.001f);
-
-    if (! wetActive)
-    {
-        for (int ch = 0; ch < numCh; ++ch)
-            outputLevel[ch].store (mainOut.getMagnitude (ch, 0, numSamples),
-                                   std::memory_order_relaxed);
-        return;
-    }
-
-    //--------------------------------------------------------------------------
-    // Wet chain, chunked through the prepared buffers.
-    const float knockAttackF = std::exp (-1.0f / (0.001f * sr));   // 1 ms
-    const float knockReleaseF = std::exp (-1.0f / (0.060f * sr));  // 60 ms
-    const float knockAttackS = std::exp (-1.0f / (0.020f * sr));   // 20 ms
-    const float knockReleaseS = std::exp (-1.0f / (0.300f * sr));  // 300 ms
-    const float knockGainSmooth = std::exp (-1.0f / (0.030f * sr));
-    const float glueAttack = std::exp (-1.0f / (0.010f * sr));     // 10 ms
-    const float glueRelease = std::exp (-1.0f / (0.240f * sr));    // 240 ms
-    const float glueGainSmooth = std::exp (-1.0f / (0.008f * sr));
-    const float glueGrAtk = std::exp (-1.0f / (0.050f * sr));     // makeup tracking
-    const float glueGrRel = std::exp (-1.0f / (0.300f * sr));
-    const float glueRatio = 1.0f + glue01 * 1.0f;                  // up to 2:1
-    const float glueSlope = glueRatio > 1.0f ? (1.0f - 1.0f / glueRatio) : 0.0f;
-    const float sideGain = 1.0f + space01 * 0.9f;
-    float blockMaxGrDb = 0.0f;
-
-    // AIR shelf coefficients update only when the knob actually moved.
-    if (air01 > 0.001f && std::abs (airPoints - lastAir) > 0.01f)
-    {
-        updateAirShelf (airPoints);
-        lastAir = airPoints;
-    }
-
-    for (int chunkStart = 0; chunkStart < numSamples; chunkStart += scratchSize)
-    {
-        const int chunkLen = juce::jmin (scratchSize, numSamples - chunkStart);
+        // --- Wet chain for this chunk ---------------------------------
+        // The wet chain only runs when it can change the sound. In
+        // every other state - bypass, all knobs at 0, or POCKET alone
+        // against a silent sidechain - the chunk is the input BIT FOR
+        // BIT (the house dry standard): no filter arithmetic, no
+        // limiter, nothing that can round a sample. (Round 6: the
+        // decision is per chunk because analysis and wet now run
+        // interleaved per chunk so the carve gains can be applied
+        // per sample; at any real host block size - his is 128 -
+        // chunk == block, exactly as before.)
+        const bool chunkWet = ! bypassed
+            && (otherStages || (pocket01 > 0.001f && chunkMinCarveGain < 0.9999f));
+        if (chunkWet)
+        {
 
         // --- Band split -------------------------------------------------
         // low = LP300(x); rest1 = x - low; lowmid = LP1000(rest1);
@@ -1277,12 +1336,12 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 float s1 = bandData[band][1] != nullptr ? bandData[band][1][i] : s0;
                 if (! std::isfinite (s0)) s0 = 0.0f;
                 if (! std::isfinite (s1)) s1 = 0.0f;
-                const float g = carveGain[band] * (band == 0 ? knockGain : 1.0f);
+                const float g = gainTraj[band][i] * (band == 0 ? knockGain : 1.0f);
                 acc0 += s0 * g;
                 acc1 += s1 * g;
             }
-            acc0 *= carveBroadGain;
-            acc1 *= carveBroadGain;
+            acc0 *= broadTraj[i];
+            acc1 *= broadTraj[i];
 
             // GLUE: gentle feed-forward soft-knee compression on the
             // summed signal (linked envelope, ratio at most 2:1).
@@ -1393,7 +1452,9 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                     out1[chunkStart + i] = wR;
             }
         }
-    }
+        } // if (chunkWet)
+    } // merged analysis + wet chunk loop
+    carveReductionDb.store (blockMaxCarveDb, std::memory_order_relaxed);
     gainReductionDb.store (blockMaxGrDb, std::memory_order_relaxed);
 
     for (int ch = 0; ch < numCh; ++ch)

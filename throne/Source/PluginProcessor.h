@@ -246,12 +246,31 @@ private:
     juce::AudioBuffer<float> scratchBuffer;
     static constexpr int scratchSize = 8192;
 
+    // Per-sample carve gain trajectories for the current chunk
+    // (fix round 6): the analysis pass writes the gain for EVERY
+    // sample here and the wet pass applies them sample by sample.
+    // Before round 6 the wet pass applied the single end-of-block
+    // gain to the whole block, so every detector move landed as one
+    // hard step at a block boundary - the "cutting out" gulp.
+    juce::AudioBuffer<float> carveGainBuffer[numBands];
+    juce::AudioBuffer<float> broadGainBuffer;
+
     // Sidechain envelope state (linear), per band + broadband, and
     // the smoothed carve gains (linear, 1.0 = no carve).
     float scEnv[numBands] {};
     float scBroadEnv = 0.0f;
     float carveGain[numBands] { 1.0f, 1.0f, 1.0f, 1.0f };
     float carveBroadGain = 1.0f;
+
+    // Musical detector state (fix round 6): the duck target is
+    // smoothed in the dB domain and HELD through syllable nulls and
+    // stop closures, so the pocket holds steady while the vocal is
+    // present and breathes out smoothly in the gaps. The raw law is
+    // unchanged, so the steady-state depth (pockettest) is unchanged.
+    float duckSmoothDb[numBands] {};
+    int carveHold[numBands] {};
+    float broadDuckSmoothDb = 0.0f;
+    int broadHold = 0;
 
     // KNOCK state: fast/slow envelopes on the beat's low band and
     // the smoothed boost gain.

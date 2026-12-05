@@ -1274,9 +1274,11 @@ static int modeSpecdiff3()
 //   POCKET face (562, 254)..(634, 320); live disc (568, 256)..(628, 316)
 //   POCKET nameplate letters (555, 317)..(645, 332): ZERO diff
 //   readout     [round 5] printed window (687, 258)..(806, 307)
-//               inside frame (674, 250)..(820, 314); the live
-//               panel EXACTLY COVERS the window: (687, 257)..
+//               inside frame (674, 250)..(820, 314); the matte
+//               cover EXACTLY COVERS the window: (687, 257)..
 //               (807, 308); frame ring: ZERO diff
+//               [round 6] visible PLATE inside the window at
+//               (698, 263)..(796, 301), face 0xff0d0906
 //   plates      [round 5] printed pinstripe A (846, 497)..
 //               (951, 532), B (970, 497)..(1075, 532); the live
 //               plates EXACTLY COVER them (chamfered, full bounds)
@@ -1327,6 +1329,43 @@ long diffCount (const juce::Image& img, const juce::Image& ref, int W, int H,
                 double zx0, double zy0, double zx1, double zy1, int thresh = 24)
 {
     return diffBox (img, ref, W, H, zx0, zy0, zx1, zy1, thresh).n;
+}
+
+// Design-space bbox of SOLID pixels matching a flat tone
+// (round 6: the readout PLATE face 0xff0d0906 inside the matte
+// window cover). A pixel counts only if its right and below
+// neighbours match too - the matte cover's anti-aliased edge
+// rows blend with the art into tones that coincidentally sit
+// within tolerance of the plate face, and those 1 px strays
+// must not stretch the measured bbox.
+DBox toneBox (const juce::Image& img, int W, int H,
+              double zx0, double zy0, double zx1, double zy1,
+              int tr, int tg, int tb, int tol)
+{
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+    const auto inv = designToSnap (W, H).inverted();
+    auto matches = [&bd, tr, tg, tb, tol] (int x, int y)
+    {
+        if (x < 0 || y < 0 || x >= bd.width || y >= bd.height) return false;
+        const auto c = bd.getPixelColour (x, y);
+        return std::abs ((int) c.getRed() - tr) <= tol
+            && std::abs ((int) c.getGreen() - tg) <= tol
+            && std::abs ((int) c.getBlue() - tb) <= tol;
+    };
+    DBox b;
+    for (int y = 0; y < bd.height; ++y)
+        for (int x = 0; x < bd.width; ++x)
+        {
+            auto dp = juce::Point<float> ((float) x, (float) y).transformedBy (inv);
+            if (dp.x < zx0 || dp.x > zx1 || dp.y < zy0 || dp.y > zy1) continue;
+            if (matches (x, y) && matches (x + 1, y) && matches (x, y + 1))
+            {
+                b.x0 = juce::jmin (b.x0, (double) dp.x); b.x1 = juce::jmax (b.x1, (double) dp.x);
+                b.y0 = juce::jmin (b.y0, (double) dp.y); b.y1 = juce::jmax (b.y1, (double) dp.y);
+                ++b.n;
+            }
+        }
+    return b;
 }
 
 juce::Image faceRefAt (int W, int H)
@@ -1414,19 +1453,31 @@ static bool alignmentBattery (const juce::Image& img, const juce::Image& ref,
     const long pkOcc = diffCount (img, ref, W, H, 555, 317, 645, 332, occThresh);
     std::printf ("[align %s] POCKET nameplate letters occlusion: %ld px (allow %ld) %s\n",
                  tag, pkOcc, occAllow, verdict (pkOcc <= occAllow));
-    // Readout panel: fix round 5 - the live panel EXACTLY COVERS
-    // the printed window (687, 257)..(807, 308). Low diff thresh
-    // (10): the opaque panel (5, 4, 3) sits over the dark window
-    // interior, a subtle step the default thresh would miss at
-    // the panel's plain edges. ZERO live paint on the printed
-    // frame ring around the window (zones keep 2 px clearance
-    // from the panel edges for anti-aliasing).
+    // Readout: fix round 5 - the matte cover EXACTLY COVERS the
+    // printed window (687, 257)..(807, 308) so no print ghosts.
+    // Fix round 6 - the visible PLATE shrank ~2-3 sizes to sit
+    // INSIDE the window: (698, 263)..(796, 301), face tone
+    // 0xff0d0906, margin on all sides. Low diff thresh (10) for
+    // the cover bbox; the plate is verified by its flat face tone.
+    // ZERO live paint on the printed frame ring around the
+    // window (zones keep 2 px clearance for anti-aliasing).
     auto ro = diffBox (img, ref, W, H, 665, 240, 830, 320, 10);
     const bool roOk = ! ro.empty()
         && std::abs (ro.x0 - 687) <= 3.0 * tol && std::abs (ro.x1 - 807) <= 3.0 * tol
         && std::abs (ro.y0 - 257) <= 3.0 * tol && std::abs (ro.y1 - 308) <= 3.0 * tol;
-    std::printf ("[align %s] readout live (%.0f, %.0f)..(%.0f, %.0f) vs print window (687, 257)..(807, 308) EXACT COVER %s\n",
+    std::printf ("[align %s] readout cover (%.0f, %.0f)..(%.0f, %.0f) vs print window (687, 257)..(807, 308) EXACT COVER %s\n",
                  tag, ro.x0, ro.y0, ro.x1, ro.y1, verdict (roOk));
+    auto plate = toneBox (img, W, H, 687, 257, 807, 308, 13, 9, 6, 3);
+    // The solid-pixel test erodes the face bbox by ~3 px on the
+    // right/bottom (edge AA + neighbour rule), so the plate is
+    // judged on centre + size: centre (747, 282), size 98x38,
+    // shrink-only allowance on size.
+    const bool plateOk = ! plate.empty()
+        && std::abs (plate.cx() - 747) <= 3.0 * tol && std::abs (plate.cy() - 282) <= 3.0 * tol
+        && (plate.x1 - plate.x0) >= 98 - 8.0 * tol && (plate.x1 - plate.x0) <= 98 + 2.0 * tol
+        && (plate.y1 - plate.y0) >= 38 - 8.0 * tol && (plate.y1 - plate.y0) <= 38 + 2.0 * tol;
+    std::printf ("[align %s] readout PLATE face (%.0f, %.0f)..(%.0f, %.0f) centre (%.0f, %.0f) vs plate (698, 263)..(796, 301) centre (747, 282) INSIDE window %s\n",
+                 tag, plate.x0, plate.y0, plate.x1, plate.y1, plate.cx(), plate.cy(), verdict (plateOk));
     long ring = 0;
     ring += diffCount (img, ref, W, H, 665, 240, 830, 254);
     ring += diffCount (img, ref, W, H, 665, 311, 830, 320);
@@ -1913,14 +1964,15 @@ static int modeSlivercheck()
 }
 
 //==============================================================================
-// FIX ROUND 5 - CARVE CAPTION FIT. The readout panel shrank to
-// the printed window (120 wide), so the carve variant of the
-// caption line ("POCKET % - CARVE -x.x dB", 8.0 pt) must prove
-// it fits: drive real audio with a loud sidechain until the
-// carve meter is hot, snapshot the editor, and measure the ink
-// extent of the caption strip (design y 291..308) - every ink
-// pixel must sit inside the panel (687..807) with margin, and
-// the line must actually be showing (carve > 1 dB, ink found).
+// FIX ROUND 5 - CARVE CAPTION FIT (round 6: plate geometry).
+// The carve variant of the caption line ("POCKET % - CARVE
+// -x.x dB") must prove it fits the round-6 PLATE (698..796):
+// drive real audio with a loud sidechain until the carve meter
+// is hot, snapshot the editor, and measure the ink extent of
+// the caption strip (design y 290..301) - every ink pixel must
+// sit inside the plate with margin, none may spill onto the
+// matte window cover, and the line must actually be showing
+// (carve > 1 dB, ink found).
 static int modeCarvecheck()
 {
     auto p = makeProc (SR, 512);
@@ -1936,43 +1988,38 @@ static int modeCarvecheck()
     const float carve = p->getCarveReductionDb();
     juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/carve_readout.png");
+    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round6/carve_readout.png");
 
-    // Caption ink: reddish-gold bright pixels in the strip,
-    // scanned strictly INSIDE the panel (687..807) - outside it,
-    // the display's own gold trim and bevel match the ink
-    // colours (the first two versions of this check scanned
-    // wider and flagged the artwork, not the text). Inside the
-    // opaque panel the strip holds only panel black and caption
-    // ink. Fit proof: the ink span sits inside 689..805 with
-    // clear margins, and the panel's own edge columns
-    // (687..689 and 805..807) carry at most 2 stray pixels -
-    // clipped text would paint a solid glyph-height run right
-    // up to the edge (the round-5 run measured span 701..794
-    // and exactly 1 edge pixel, an anti-aliasing stray at the
-    // panel's rounded corner).
+    // Caption ink: reddish-gold bright pixels in the strip.
+    // Round 6 geometry: the plate is (698, 263)..(796, 301) with
+    // a 1 px gold-dim edge stroke ON its border - the stroke
+    // columns (x in 697..699 and 795..797) are excluded from the
+    // counts, ink must span inside 701..793 (>= 3 px clear of
+    // the plate edges), and ink on the matte cover outside the
+    // plate (x 687..697 / 797..807) is overflow and must be 0.
     juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
     const auto inv = designToSnap (1200, 600).inverted();
     double x0 = 1e9, x1 = -1e9;
-    long n = 0, edge = 0;
+    long n = 0, spill = 0;
     for (int y = 0; y < bd.height; ++y)
         for (int x = 0; x < bd.width; ++x)
         {
             auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
-            if (dp.y < 290 || dp.y > 309 || dp.x < 687 || dp.x > 807) continue;
+            if (dp.y < 290 || dp.y > 301 || dp.x < 687 || dp.x > 807) continue;
+            if ((dp.x >= 697 && dp.x <= 699) || (dp.x >= 795 && dp.x <= 797)) continue;
             const auto c = bd.getPixelColour (x, y);
             if (c.getRed() > 100 && c.getGreen() > 50 && c.getGreen() < 200
                 && (int) c.getRed() - (int) c.getBlue() > 45)
             {
-                if (dp.x < 689 || dp.x > 805) { ++edge; continue; }
+                if (dp.x < 698 || dp.x > 796) { ++spill; continue; }
                 x0 = juce::jmin (x0, (double) dp.x);
                 x1 = juce::jmax (x1, (double) dp.x);
                 ++n;
             }
         }
-    const bool ok = carve > 1.0f && n > 100 && edge <= 2 && x0 >= 689 && x1 <= 805;
-    std::printf ("[carvecheck] carve %.2f dB | caption ink %ld px spanning design x %.0f..%.0f, edge ink %ld (allow 2) (panel 687..807) %s\n",
-                 (double) carve, n, x0, x1, edge, ok ? "FITS" : "** CHECK **");
+    const bool ok = carve > 1.0f && n > 80 && spill == 0 && x0 >= 701 && x1 <= 793;
+    std::printf ("[carvecheck] carve %.2f dB | caption ink %ld px spanning design x %.0f..%.0f, spill onto matte %ld (allow 0) (plate 698..796) %s\n",
+                 (double) carve, n, x0, x1, spill, ok ? "FITS" : "** CHECK **");
     return ok ? 0 : 1;
 }
 
@@ -2468,6 +2515,868 @@ static int modePockettest()
 }
 
 //==============================================================================
+// FIX ROUND 6 — SPEECH TEST. His live report (Fix1 build, LUNA,
+// 2026-12-04 ~23:48 AKST): "the beat drops down when I talk in the
+// microphone — and then every time, even after the LEARN, the beat
+// steady sound like it's cutting out." Every earlier gate drove the
+// sidechain with STEADY signals (gated synth phrases at constant
+// level, no syllables) — a detector can look perfect on those and
+// still chop real speech. This mode drives the sidechain with a
+// natural speech pattern: phrases of varying length and level,
+// syllables with stop closures, fricative bursts, accent patterns
+// and pitch movement, breaths and pauses between lines — at
+// 128-sample blocks, the block size his LUNA runs. It records the
+// effective presence-band carve trajectory (ON vs BYPASS dip per
+// 10 ms, the pockettest method) and quantifies chopping: dip
+// variance inside sustained phrases, slope reversals per second,
+// max 10 ms step, phrase-onset attack/overshoot, and release
+// behaviour inside gaps.
+//==============================================================================
+struct SpeechPhrase { double start, dur, level, f0; };
+static const SpeechPhrase kSpeechScript[] = {
+    {  2.00, 2.10, 1.00, 118.0 },   // A long sustained
+    {  4.65, 1.50, 0.85, 124.0 },   // B
+    {  6.50, 1.10, 1.10, 112.0 },   // C
+    {  8.40, 2.20, 0.95, 121.0 },   // D long sustained
+    { 11.05, 1.30, 1.05, 116.0 },   // E
+    { 12.95, 1.80, 0.80, 127.0 },   // F
+    { 15.15, 1.30, 1.00, 119.0 },   // G
+    { 17.35, 2.20, 0.90, 123.0 },   // H long sustained
+    { 20.05, 1.50, 1.08, 114.0 },   // I
+    { 22.25, 1.75, 0.97, 120.0 },   // J
+};
+static constexpr double kSpeechTotalSec = 26.0;
+
+static double speechHash (long n)
+{
+    double s = std::sin ((double) n * 12.9898) * 43758.5453;
+    return s - std::floor (s);
+}
+
+// Voice profiles (fix round 6, steer 1: "test it up against
+// somebody else vocals too instead of just mine" — the detector
+// must hold the pocket for every voice, not only his).
+struct VoiceProfile
+{
+    const char* name;
+    double f0Scale;       // multiplies the script's f0
+    double levelScale;    // multiplies the voice level
+    double formantScale;  // multiplies formant frequencies
+    bool sung;            // long legato notes, vibrato, no closures
+};
+static const VoiceProfile kVoices[] = {
+    { "V1 his voice (spoken)   ", 1.00, 1.00, 1.00, false },
+    { "V2 higher voice (spoken)", 1.75, 0.90, 1.15, false },
+    { "V3 deeper voice (spoken)", 0.74, 1.05, 0.90, false },
+    { "V4 softer voice (spoken)", 1.10, 0.45, 1.02, false },
+    { "V5 sung line (his range) ", 1.00, 0.95, 1.00, true  },
+};
+
+// Deterministic natural-speech synthesizer (state reset per run, so
+// every condition hears the identical performance).
+struct SpeechGen
+{
+    double phase = 0.0;      // oscillator phase (radians, fundamental)
+    double noiseHp = 0.0;    // fricative high-pass state
+    double prevNoise = 0.0;
+    VoiceProfile profile { "V1 his voice (spoken)   ", 1.00, 1.00, 1.00, false };
+
+    void reset() { phase = 0.0; noiseHp = 0.0; prevNoise = 0.0; }
+    void setProfile (const VoiceProfile& p) { profile = p; reset(); }
+
+    // Formant sets per vowel: {F1,F2,F3} Hz and gains.
+    static void vowelFormants (int v, double F[3], double A[3])
+    {
+        switch (v & 3)
+        {
+            case 0:  F[0]=730;  F[1]=1090; F[2]=2440; A[0]=1.00; A[1]=0.50; A[2]=0.28; break; // a
+            case 1:  F[0]=270;  F[1]=2290; F[2]=3010; A[0]=0.70; A[1]=0.55; A[2]=0.38; break; // i
+            case 2:  F[0]=300;  F[1]=870;  F[2]=2240; A[0]=0.80; A[1]=0.32; A[2]=0.22; break; // u
+            default: F[0]=530;  F[1]=1840; F[2]=2480; A[0]=0.85; A[1]=0.48; A[2]=0.32; break; // e
+        }
+    }
+
+    float next (long s, double sr)
+    {
+        const double t = (double) s / sr;
+        // Locate the active phrase.
+        int pi = -1;
+        for (int i = 0; i < (int) (sizeof (kSpeechScript) / sizeof (kSpeechScript[0])); ++i)
+            if (t >= kSpeechScript[i].start && t < kSpeechScript[i].start + kSpeechScript[i].dur)
+                pi = i;
+        if (pi < 0)
+            return 0.0f;
+        const auto& ph = kSpeechScript[pi];
+        const double lt = t - ph.start;   // phrase-local time
+
+        // Syllable walk: durations 190–260 ms from a hash chain
+        // (sung: long legato notes, 550–850 ms).
+        double acc = 0.0;
+        int k = 0;
+        double sylStart = 0.0, sylDur = 0.22;
+        for (;;)
+        {
+            sylDur = profile.sung ? 0.55 + 0.30 * speechHash (pi * 977 + k * 131 + 7)
+                                  : 0.19 + 0.07 * speechHash (pi * 977 + k * 131 + 7);
+            if (lt < acc + sylDur || k > 40) { sylStart = acc; break; }
+            acc += sylDur;
+            ++k;
+        }
+        const double st = lt - sylStart;         // syllable-local time
+        const double h1 = speechHash (pi * 331 + k * 17 + 3);
+        const double h2 = speechHash (pi * 571 + k * 29 + 11);
+        const double h3 = speechHash (pi * 719 + k * 41 + 5);
+
+        // Pitch: syllable starts a touch high, settles, phrase-final falls.
+        double cents = 60.0 * (1.0 - st / sylDur) - 30.0;
+        if (sylStart + sylDur >= ph.dur - 0.01)
+            cents -= 140.0 * (st / sylDur);
+        if (profile.sung)   // vibrato, ramping in over the note's first 250 ms
+            cents += 30.0 * juce::jmin (1.0, st / 0.25)
+                     * std::sin (2.0 * juce::MathConstants<double>::pi * 5.5 * lt);
+        const double f0 = ph.f0 * profile.f0Scale * std::pow (2.0, cents / 1200.0);
+        phase += 2.0 * juce::MathConstants<double>::pi * f0 / sr;
+        if (phase > 1.0e6) phase -= 1.0e6;
+
+        // Syllable amplitude envelope: 12 ms attack, coarticulation
+        // dip to 0.55 over the last 35 ms (never zero mid-phrase;
+        // sung notes dip only to 0.85 — legato).
+        double env = juce::jmin (1.0, st / 0.012);
+        const double tail = sylDur - st;
+        const double dipTo = profile.sung ? 0.85 : 0.55;
+        if (tail < 0.035) env *= dipTo + (1.0 - dipTo) * (tail / 0.035);
+        const double accent = (k % 3 == 0) ? 1.25 : 0.85;
+
+        // Stop closure: ~30% of spoken syllables begin with 35–60 ms
+        // of near-silence, then a short burst tick. Sung: none.
+        const bool closure = ! profile.sung && h1 < 0.30;
+        const double closureDur = 0.035 + 0.025 * h2;
+        double vowelGain = 1.0;
+        double burst = 0.0;
+        if (closure)
+        {
+            if (st < closureDur) vowelGain = 0.02;
+            else if (st < closureDur + 0.008)
+                burst = (speechHash (s * 3 + 91) * 2.0 - 1.0) * 0.30;
+        }
+
+        // Fricative: ~22% of spoken syllables carry 70–110 ms of
+        // highpassed noise at the onset; the vowel ducks under it.
+        double fric = 0.0;
+        if (! profile.sung && h3 < 0.22)
+        {
+            const double fricDur = 0.07 + 0.04 * h1;
+            if (st >= (closure ? closureDur : 0.0) && st < (closure ? closureDur : 0.0) + fricDur)
+            {
+                const double nz = speechHash (s * 7 + 13) * 2.0 - 1.0;
+                noiseHp += 0.55 * (nz - noiseHp);          // crude HP via difference
+                fric = (nz - prevNoise) * 0.38;
+                prevNoise = nz;
+                vowelGain *= 0.55;
+            }
+        }
+
+        // Harmonic stack through the vowel's formants.
+        double F[3], A[3];
+        vowelFormants ((int) (h2 * 3.99), F, A);
+        for (int m = 0; m < 3; ++m) F[m] *= profile.formantScale;
+        double v = 0.0;
+        for (int h = 1; h <= 36; ++h)
+        {
+            const double f = f0 * h;
+            if (f > 9500.0) break;
+            double g = 0.06;   // floor
+            for (int m = 0; m < 3; ++m)
+            {
+                const double d = (f - F[m]) / (0.55 * (90.0 + 40.0 * m));
+                g += A[m] * std::exp (-d * d);
+            }
+            v += (g / (1.0 + 0.10 * h)) * std::sin (phase * h + 0.15 * h);
+        }
+        v *= 0.16;
+        return (float) (profile.levelScale
+                        * (ph.level * accent * env * (vowelGain * v + fric) + burst * ph.level));
+    }
+};
+
+// The pockettest beat (kick / bass / hats / snare / stab), scaled to
+// keep the limiter out of this measurement (peaks verified in-mode).
+static void speechBeatSample (long s, double sr, float& outL, float& outR)
+{
+    const double t = (double) s / sr;
+    auto noiseAt = [] (long n)
+    {
+        double x = std::sin ((double) n * 12.9898) * 43758.5453;
+        return (float) ((x - std::floor (x)) * 2.0 - 1.0);
+    };
+    const double pHalf = std::fmod (t, 0.5);
+    const double kick = std::sin (juce::MathConstants<double>::twoPi * 48.0 * pHalf
+                                  + 3.0 * std::exp (-pHalf * 25.0))
+                        * std::exp (-pHalf * 16.0) * 0.85;
+    const double bass = (std::sin (juce::MathConstants<double>::twoPi * 55.0 * t) * 0.30
+                         + std::sin (juce::MathConstants<double>::twoPi * 110.0 * t) * 0.10)
+                        * (pHalf < 0.42 ? 1.0 : 0.25);
+    const double pQ = std::fmod (t, 0.25);
+    const double hat = pQ < 0.03 ? (double) noiseAt (s) * (1.0 - pQ / 0.03) * 0.16 : 0.0;
+    const double beatPos = std::fmod (t, 2.0);
+    const double snare = (beatPos >= 0.5 && beatPos < 0.62)
+                         ? (double) noiseAt (s * 3 + 7) * std::exp (-(beatPos - 0.5) * 22.0) * 0.34 : 0.0;
+    const double pStab = std::fmod (t, 1.0);
+    double stab = 0.0;
+    if (pStab < 0.22)
+    {
+        const double e = (1.0 - pStab / 0.22) * 0.20;
+        stab = e * (std::sin (juce::MathConstants<double>::twoPi * 220.0 * t)
+                    + 0.7 * std::sin (juce::MathConstants<double>::twoPi * 554.0 * t)
+                    + 0.55 * std::sin (juce::MathConstants<double>::twoPi * 1318.0 * t)
+                    + 0.4 * std::sin (juce::MathConstants<double>::twoPi * 2637.0 * t));
+    }
+    constexpr double kBeatScale = 0.62;
+    outL = (float) ((kick + bass + hat + snare + stab) * kBeatScale);
+    outR = (float) ((kick + bass * 0.96 + hat * 0.8 + snare * 0.9 + stab * 0.94) * kBeatScale);
+}
+
+struct SpeechRun
+{
+    std::vector<double> dipDb;       // per 10 ms: bypass presence − on presence (dB)
+    std::vector<double> carveDb;     // per 10 ms: max getCarveReductionDb in bucket
+    double outPeak = 0.0;
+    double scPhraseRmsDb = -120.0;
+};
+
+// Diagnostic switch: 0 = natural speech sidechain, 1 = STEADY
+// sidechain (constant level -> the carve gains settle to constants
+// after ~1 s). Used by speechdiag to prove how much of the real-
+// beat dip variance is the beat's own spectral motion vs the
+// modulator: with frozen gains, any remaining dip swing is the
+// measurement content, not the detector.
+static int gScMode = 0;
+static float steadyScSample (long n, double sr)
+{
+    // Constant-amplitude harmonic stack (an "a" vowel, 120 Hz).
+    const double t = (double) n / sr;
+    double v = 0.0;
+    for (int h = 1; h <= 24; ++h)
+    {
+        const double f = 120.0 * h;
+        double g = 0.25 / h;
+        for (auto fc : { 730.0, 1090.0, 2440.0 })
+            g += 0.55 * std::exp (-std::pow ((f - fc) / 260.0, 2.0)) / h;
+        v += g * std::sin (2.0 * juce::MathConstants<double>::pi * f * t);
+    }
+    return (float) (0.30 * v);
+}
+
+// Runs one condition at 128-sample blocks (his LUNA block size).
+static SpeechRun runSpeechCondition (const float knobs[6], bool bypass,
+                                     const VoiceProfile& voice = kVoices[0])
+{
+    auto p = makeProc (SR, 128);
+    setKnobs (*p, knobs[0], knobs[1], knobs[2], knobs[3], knobs[4], knobs[5]);
+    setParam (*p, "bypass", bypass ? 1.0f : 0.0f);
+
+    juce::dsp::IIR::Filter<float> lp1k, lp5k;
+    lp1k.coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass (SR, 1000.0f, 0.707f);
+    lp5k.coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass (SR, 5000.0f, 0.707f);
+
+    SpeechGen gen;
+    gen.setProfile (voice);
+    juce::AudioBuffer<float> buf (4, 128);
+    juce::MidiBuffer midi;
+    SpeechRun run;
+    double bandSq = 0.0, scSq = 0.0;
+    long bandN = 0, scN = 0;
+    float carveMax = 0.0f;
+    const long total = (long) (kSpeechTotalSec * SR);
+    for (long n = 0; n < total; n += 128)
+    {
+        for (int i = 0; i < 128; ++i)
+        {
+            float bl, br;
+            speechBeatSample (n + i, SR, bl, br);
+            const float v = gScMode == 1 ? steadyScSample (n + i, SR)
+                                         : gen.next (n + i, SR);
+            buf.setSample (0, i, bl);
+            buf.setSample (1, i, br);
+            buf.setSample (2, i, v);
+            buf.setSample (3, i, v * 0.98f);
+            scSq += (double) v * v;
+            ++scN;
+        }
+        p->processBlock (buf, midi);
+        carveMax = juce::jmax (carveMax, p->getCarveReductionDb());
+        for (int i = 0; i < 128; ++i)
+        {
+            const float m = 0.5f * (buf.getSample (0, i) + buf.getSample (1, i));
+            run.outPeak = juce::jmax (run.outPeak, (double) std::abs (m));
+            const float band = lp5k.processSample (m) - lp1k.processSample (m);
+            bandSq += (double) band * band;
+            if (++bandN >= 480)
+            {
+                run.dipDb.push_back (bandSq / bandN);   // power for now; differenced later
+                run.carveDb.push_back ((double) carveMax);
+                bandSq = 0.0; bandN = 0; carveMax = 0.0f;
+            }
+        }
+    }
+    run.scPhraseRmsDb = 10.0 * std::log10 (scSq / juce::jmax (1L, scN) + 1e-15);
+    return run;
+}
+
+struct ChopMetrics
+{
+    double phraseMean = 0, phraseStd = 0, phraseP95P5 = 0;
+    double maxStepPhrase = 0;         // dB per 10 ms inside phrase middles
+    double reversalsPerSec = 0;       // slope reversals (0.15 dB deadband) in phrase middles
+    double boundaryRevPerSec = 0;     // slope reversals within +-300 ms of phrase edges
+    double onset90ms = -1, overshootDb = 0;
+    double gapDip100 = 0, gapDip200 = 0, gapDip400 = 0;   // % of preceding phrase mean
+    int gapChatter = 0;               // re-rises > 0.4 dB inside gaps after release began
+};
+
+static ChopMetrics analyseSpeech (const std::vector<double>& dip)
+{
+    ChopMetrics m;
+    auto at = [&dip] (double t) -> double
+    {
+        const size_t k = (size_t) (t / 0.01);
+        return k < dip.size() ? dip[k] : 0.0;
+    };
+    const int nPhrases = (int) (sizeof (kSpeechScript) / sizeof (kSpeechScript[0]));
+
+    // Phrase middles of the long phrases (dur >= 1.8 s): mean / std /
+    // p95-p5 / max step / reversals.
+    std::vector<double> middle;
+    std::vector<std::pair<size_t, size_t>> middleSpans;
+    for (int i = 0; i < nPhrases; ++i)
+    {
+        const auto& ph = kSpeechScript[i];
+        if (ph.dur < 1.8) continue;
+        const size_t a = (size_t) ((ph.start + 0.40) / 0.01);
+        const size_t b = (size_t) ((ph.start + ph.dur - 0.20) / 0.01);
+        middleSpans.push_back ({ a, b });
+        for (size_t k = a; k < b && k < dip.size(); ++k)
+            middle.push_back (dip[k]);
+    }
+    if (! middle.empty())
+    {
+        double sum = 0; for (double v : middle) sum += v;
+        m.phraseMean = sum / (double) middle.size();
+        double var = 0; for (double v : middle) var += (v - m.phraseMean) * (v - m.phraseMean);
+        m.phraseStd = std::sqrt (var / (double) middle.size());
+        auto sorted = middle;
+        std::sort (sorted.begin(), sorted.end());
+        m.phraseP95P5 = sorted[(size_t) (0.95 * (sorted.size() - 1))]
+                      - sorted[(size_t) (0.05 * (sorted.size() - 1))];
+    }
+    double totalMiddleSec = 0;
+    int reversals = 0;
+    for (auto& span : middleSpans)
+    {
+        // 50 ms moving-average smoothing, then deadband reversal count.
+        std::vector<double> sm;
+        for (size_t k = span.first; k < span.second && k < dip.size(); ++k)
+        {
+            double acc = 0; int cnt = 0;
+            for (int j = -2; j <= 2; ++j)
+            {
+                const long idx = (long) k + j;
+                if (idx >= (long) span.first && idx < (long) span.second)
+                {
+                    acc += dip[(size_t) idx];
+                    ++cnt;
+                }
+            }
+            sm.push_back (acc / juce::jmax (1, cnt));
+            if (k > span.first)
+                m.maxStepPhrase = juce::jmax (m.maxStepPhrase, std::abs (dip[k] - dip[k - 1]));
+        }
+        int dir = 0;
+        double extreme = sm.empty() ? 0 : sm[0];
+        for (size_t k = 1; k < sm.size(); ++k)
+        {
+            if (dir >= 0)
+            {
+                if (sm[k] > extreme) extreme = sm[k];
+                else if (extreme - sm[k] > 0.15) { ++reversals; dir = -1; extreme = sm[k]; }
+            }
+            if (dir <= 0)
+            {
+                if (sm[k] < extreme) extreme = sm[k];
+                else if (sm[k] - extreme > 0.15) { ++reversals; dir = 1; extreme = sm[k]; }
+            }
+        }
+        totalMiddleSec += (double) (span.second - span.first) * 0.01;
+    }
+    m.reversalsPerSec = totalMiddleSec > 0 ? reversals / totalMiddleSec : 0;
+
+    // Onsets: time to 90% of the phrase's own middle mean + overshoot.
+    double onsetSum = 0, overSum = 0;
+    int onsetN = 0;
+    for (int i = 0; i < nPhrases; ++i)
+    {
+        const auto& ph = kSpeechScript[i];
+        double pSum = 0; long pN = 0;
+        for (double t = ph.start + 0.40; t < ph.start + ph.dur - 0.20; t += 0.01)
+        {
+            pSum += at (t);
+            ++pN;
+        }
+        if (pN == 0) continue;
+        const double pMean = pSum / pN;
+        double t90 = -1;
+        for (double t = ph.start; t < ph.start + 0.60; t += 0.01)
+            if (at (t) >= 0.9 * pMean) { t90 = (t - ph.start) * 1000.0; break; }
+        double mx = 0;
+        for (double t = ph.start; t < ph.start + 0.35; t += 0.01)
+            mx = juce::jmax (mx, at (t));
+        if (t90 >= 0) { onsetSum += t90; ++onsetN; }
+        overSum += juce::jmax (0.0, mx - pMean);
+    }
+    if (onsetN > 0) m.onset90ms = onsetSum / onsetN;
+    m.overshootDb = onsetN > 0 ? overSum / onsetN : 0;
+
+    // Gaps >= 0.5 s: dip level at +100/+200/+400 ms (as % of the
+    // preceding phrase mean) and chatter (re-rise after release).
+    double g1 = 0, g2 = 0, g4 = 0;
+    int gN = 0;
+    for (int i = 0; i + 1 < nPhrases; ++i)
+    {
+        const double gapStart = kSpeechScript[i].start + kSpeechScript[i].dur;
+        const double gapEnd = kSpeechScript[i + 1].start;
+        if (gapEnd - gapStart < 0.5) continue;
+        double pSum = 0; long pN = 0;
+        for (double t = kSpeechScript[i].start + 0.40; t < gapStart - 0.20; t += 0.01)
+        {
+            pSum += at (t);
+            ++pN;
+        }
+        if (pN == 0) continue;
+        const double pMean = pSum / pN;
+        g1 += at (gapStart + 0.10) / pMean * 100.0;
+        g2 += at (gapStart + 0.20) / pMean * 100.0;
+        g4 += at (gapStart + 0.40) / pMean * 100.0;
+        ++gN;
+        double lowest = at (gapStart), fallen = 0;
+        bool released = false;
+        for (double t = gapStart; t < gapEnd; t += 0.01)
+        {
+            const double v = at (t);
+            if (v < lowest) lowest = v;
+            if (at (gapStart) - v > 1.0) released = true;
+            if (released && v - lowest > 0.4) { ++m.gapChatter; released = false; lowest = v; }
+            fallen = juce::jmax (fallen, at (gapStart) - v);
+        }
+    }
+    if (gN > 0) { m.gapDip100 = g1 / gN; m.gapDip200 = g2 / gN; m.gapDip400 = g4 / gN; }
+
+    // Boundary chatter: deadband slope reversals of the 50 ms
+    // smoothed dip inside +-300 ms windows around every phrase
+    // start and end (the RIDE-steer measurement: do the modulators
+    // chatter exactly where phrases begin and end?).
+    {
+        std::vector<double> sm (dip.size(), 0.0);
+        for (size_t k = 0; k < dip.size(); ++k)
+        {
+            double acc = 0; int cnt = 0;
+            for (int j = -2; j <= 2; ++j)
+            {
+                const long idx = (long) k + j;
+                if (idx >= 0 && idx < (long) dip.size()) { acc += dip[(size_t) idx]; ++cnt; }
+            }
+            sm[k] = acc / juce::jmax (1, cnt);
+        }
+        int rev = 0;
+        double winSec = 0;
+        std::vector<char> inWin (dip.size(), 0);
+        for (int i = 0; i < nPhrases; ++i)
+        {
+            for (double tt : { kSpeechScript[i].start, kSpeechScript[i].start + kSpeechScript[i].dur })
+                for (double t = tt - 0.30; t < tt + 0.30; t += 0.01)
+                {
+                    const size_t k = (size_t) (t / 0.01);
+                    if (k < inWin.size() && ! inWin[k]) { inWin[k] = 1; winSec += 0.01; }
+                }
+        }
+        int dir = 0;
+        double extreme = 0;
+        bool primed = false;
+        for (size_t k = 0; k < sm.size(); ++k)
+        {
+            if (! inWin[k]) { primed = false; dir = 0; continue; }
+            if (! primed) { extreme = sm[k]; primed = true; continue; }
+            if (dir >= 0)
+            {
+                if (sm[k] > extreme) extreme = sm[k];
+                else if (extreme - sm[k] > 0.15) { ++rev; dir = -1; extreme = sm[k]; }
+            }
+            if (dir <= 0)
+            {
+                if (sm[k] < extreme) extreme = sm[k];
+                else if (sm[k] - extreme > 0.15) { ++rev; dir = 1; extreme = sm[k]; }
+            }
+        }
+        m.boundaryRevPerSec = winSec > 0 ? rev / winSec : 0;
+    }
+    return m;
+}
+
+// FIX ROUND 6, steer 3: KNOCK audibility at his EXACT settings
+// (39/60/58/60/60, POCKET 48.8) with the speech-pattern material.
+// Measures the low band (<300 Hz) delta of knock 39 vs knock 0,
+// overall and while the vocal is active, plus knock 100 for scale.
+static int modeKnockprobe()
+{
+    std::printf ("[knockprobe] === KNOCK at his exact settings, speech material ===\n");
+    struct KRes { double lowAll, lowPhrase, lowGap, peak; };
+    auto runK = [] (float knock) -> KRes
+    {
+        auto p = makeProc (SR, 128);
+        setKnobs (*p, 48.8f, knock, 60.0f, 58.0f, 60.0f, 60.0f);
+        juce::dsp::IIR::Filter<float> lp;
+        lp.coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass (SR, 300.0f, 0.707f);
+        SpeechGen gen;
+        juce::AudioBuffer<float> buf (4, 128);
+        juce::MidiBuffer midi;
+        double sAll = 0, sPhrase = 0, sGap = 0;
+        long nAll = 0, nPhrase = 0, nGap = 0;
+        double peak = 0.0;
+        const long total = (long) (26.0 * SR);
+        for (long n = 0; n < total; n += 128)
+        {
+            for (int i = 0; i < 128; ++i)
+            {
+                float bl, br;
+                speechBeatSample (n + i, SR, bl, br);
+                const float v = gen.next (n + i, SR);
+                buf.setSample (0, i, bl);
+                buf.setSample (1, i, br);
+                buf.setSample (2, i, v);
+                buf.setSample (3, i, v * 0.98f);
+            }
+            p->processBlock (buf, midi);
+            bool inPhrase = false;
+            {
+                const double tt = (double) n / SR;
+                for (auto& ph : kSpeechScript)
+                    if (tt >= ph.start && tt < ph.start + ph.dur) { inPhrase = true; break; }
+            }
+            for (int i = 0; i < 128; ++i)
+            {
+                const float mono = 0.5f * (buf.getSample (0, i) + buf.getSample (1, i));
+                const float low = lp.processSample (mono);
+                const double e = (double) low * low;
+                sAll += e; ++nAll;
+                if (inPhrase) { sPhrase += e; ++nPhrase; } else { sGap += e; ++nGap; }
+                peak = juce::jmax (peak, (double) std::abs (low));
+            }
+        }
+        auto db = [] (double s, long n) { return 10.0 * std::log10 (juce::jmax (1e-12, s / juce::jmax (1L, n))); };
+        return { db (sAll, nAll), db (sPhrase, nPhrase), db (sGap, nGap),
+                 20.0 * std::log10 (juce::jmax (1e-9, peak)) };
+    };
+    const auto k0 = runK (0.0f), k39 = runK (39.0f), k100 = runK (100.0f);
+    std::printf ("[knockprobe] knock 39 vs 0: low band overall %+.2f dB | during vocal phrases %+.2f dB | in gaps %+.2f dB | low-band peak %+.2f dB\n",
+                 k39.lowAll - k0.lowAll, k39.lowPhrase - k0.lowPhrase,
+                 k39.lowGap - k0.lowGap, k39.peak - k0.peak);
+    std::printf ("[knockprobe] knock 100 vs 0 (scale reference): overall %+.2f dB | phrases %+.2f dB | peak %+.2f dB\n",
+                 k100.lowAll - k0.lowAll, k100.lowPhrase - k0.lowPhrase, k100.peak - k0.peak);
+    std::printf ("[knockprobe] DONE\n");
+    return 0;
+}
+
+// FIX ROUND 6 diagnostic: STEADY sidechain (carve gains frozen at
+// constants after settle) + the REAL speech beat. Any dip swing
+// that remains is the beat's own spectral motion inside the
+// measurement band - the floor no detector can go below.
+static int modeSpeechdiag()
+{
+    std::printf ("[speechdiag] === STEADY sidechain, real beat (frozen-gain floor) ===\n");
+    const float his[6] = { 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f };
+    const float poc[6] = { 48.8f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    gScMode = 1;
+    auto ref = runSpeechCondition (his, true);
+    auto toDip = [&ref] (SpeechRun& r)
+    {
+        std::vector<double> dip;
+        const size_t N = juce::jmin (r.dipDb.size(), ref.dipDb.size());
+        for (size_t k = 0; k < N; ++k)
+            dip.push_back (10.0 * std::log10 (juce::jmax (1e-12, ref.dipDb[k])
+                                             / juce::jmax (1e-12, r.dipDb[k])));
+        return dip;
+    };
+    for (auto* knobs : { &poc, &his })
+    {
+        auto run = runSpeechCondition (*knobs, false);
+        auto dip = toDip (run);
+        auto m = analyseSpeech (dip);
+        std::printf ("[speechdiag] %s: phrase dip %.2f dB | std %.2f | p95-p5 %.2f | max step %.2f | reversals %.2f/s | carve readout %.2f dB\n",
+                     knobs == &poc ? "pocket only 48.8, frozen gains" : "his full settings, frozen gains",
+                     m.phraseMean, m.phraseStd, m.phraseP95P5, m.maxStepPhrase,
+                     m.reversalsPerSec, run.carveDb.empty() ? 0.0 : run.carveDb.back());
+    }
+    gScMode = 0;
+    std::printf ("[speechdiag] DONE\n");
+    return 0;
+}
+
+static int modeSpeechtest()
+{
+    std::printf ("[speech] === FIX ROUND 6 SPEECH TEST (128-sample blocks) ===\n");
+    const float his[6] = { 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f };
+
+    // LEARN phase: fresh processor at his settings, LEARN pressed,
+    // speech + beat for 8 s; read the landed knobs.
+    float learned[6];
+    {
+        auto p = makeProc (SR, 128);
+        setKnobs (*p, his[0], his[1], his[2], his[3], his[4], his[5]);
+        setParam (*p, "learn", 1.0f);
+        SpeechGen gen;
+        juce::AudioBuffer<float> buf (4, 128);
+        juce::MidiBuffer midi;
+        const long total = (long) (8.0 * SR);
+        for (long n = 0; n < total; n += 128)
+        {
+            for (int i = 0; i < 128; ++i)
+            {
+                float bl, br;
+                speechBeatSample (n + i, SR, bl, br);
+                const float v = gen.next (n + i, SR);
+                buf.setSample (0, i, bl);
+                buf.setSample (1, i, br);
+                buf.setSample (2, i, v);
+                buf.setSample (3, i, v * 0.98f);
+            }
+            p->processBlock (buf, midi);
+        }
+        getKnobs (*p, learned);
+        std::printf ("[speech] LEARN landed: pocket %.1f knock %.1f glue %.1f space %.1f air %.1f ride %.1f (status %d)\n",
+                     learned[0], learned[1], learned[2], learned[3], learned[4], learned[5],
+                     p->getLearnStatus());
+    }
+
+    struct Cond { const char* name; float knobs[6]; bool gate; };
+    const Cond conds[8] = {
+        { "A his manual settings        ", { 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f }, true },
+        { "A95 his manual, RIDE 95      ", { 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 95.0f }, false },
+        { "B post-LEARN landed settings ", { learned[0], learned[1], learned[2], learned[3], learned[4], learned[5] }, false },
+        { "B60 post-LEARN, RIDE 60      ", { learned[0], learned[1], learned[2], learned[3], learned[4], 60.0f }, true },
+        { "B100 post-LEARN, RIDE 100    ", { learned[0], learned[1], learned[2], learned[3], learned[4], 100.0f }, false },
+        { "C pocket only 48.8           ", { 48.8f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, false },
+        { "D pocket 48.8 + ride 60      ", { 48.8f, 0.0f, 0.0f, 0.0f, 0.0f, 60.0f }, false },
+        { "E pocket 48.8 + glue 60      ", { 48.8f, 0.0f, 60.0f, 0.0f, 0.0f, 0.0f }, false },
+    };
+
+    auto ref = runSpeechCondition (his, true);
+    std::printf ("[speech] sidechain overall RMS %.2f dB | bypass out peak %.3f\n",
+                 ref.scPhraseRmsDb, ref.outPeak);
+    auto toDip = [&ref] (SpeechRun& r)
+    {
+        std::vector<double> dip;
+        const size_t N = juce::jmin (r.dipDb.size(), ref.dipDb.size());
+        for (size_t k = 0; k < N; ++k)
+            dip.push_back (10.0 * std::log10 (juce::jmax (1e-12, ref.dipDb[k])
+                                             / juce::jmax (1e-12, r.dipDb[k])));
+        return dip;
+    };
+
+    int failures = 0;
+    auto runAndCheck = [&] (const Cond& c, const VoiceProfile& voice, bool dumpCsv)
+    {
+        auto run = runSpeechCondition (c.knobs, false, voice);
+        auto dip = toDip (run);
+        auto m = analyseSpeech (dip);
+        std::printf ("[speech] %s: phrase dip %.2f dB | std %.2f | p95-p5 %.2f | max step %.2f dB/10ms | reversals %.2f/s | boundary rev %.2f/s | onset90 %.0f ms | overshoot %.2f dB | gap dip @100/200/400ms %.0f%%/%.0f%%/%.0f%% | gap chatter %d | out peak %.3f\n",
+                     c.name, m.phraseMean, m.phraseStd, m.phraseP95P5, m.maxStepPhrase,
+                     m.reversalsPerSec, m.boundaryRevPerSec, m.onset90ms, m.overshootDb,
+                     m.gapDip100, m.gapDip200, m.gapDip400, m.gapChatter, run.outPeak);
+        if (dumpCsv)
+        {
+            // CSV for the report plot.
+            char path[256];
+            std::snprintf (path, sizeof (path),
+                           "/home/hatch/workspace/throne-plugin/fix-round6/traj_%c.csv",
+                           c.name[0]);
+            if (auto* f = std::fopen (path, "w"))
+            {
+                std::fprintf (f, "t,dipDb,carveDb\n");
+                for (size_t k = 0; k < dip.size(); ++k)
+                    std::fprintf (f, "%.2f,%.3f,%.3f\n", (double) k * 0.01, dip[k],
+                                  k < run.carveDb.size() ? run.carveDb[k] : 0.0);
+                std::fclose (f);
+            }
+        }
+        if (c.gate)
+        {
+            // Real-beat dip MOTION is not gated here: speechdiag
+            // proved that with the carve gains FROZEN (steady
+            // sidechain) this metric still swings std ~1.1-1.7 dB
+            // at ~10 reversals/s - it is the beat's own spectral
+            // motion in the 1-5 kHz band, not modulator chatter.
+            // The modulator itself is gated in the probe section
+            // below (steady content = the gain trajectory itself).
+            // What the real-beat run must prove: the pocket engages
+            // on speech at a sane depth.
+            auto chk = [&failures] (bool ok, const char* what)
+            {
+                if (! ok) { ++failures; std::printf ("[speech]   ** FAIL: %s\n", what); }
+            };
+            chk (m.phraseMean >= 1.0 && m.phraseMean <= 5.0,
+                 "phrase dip depth outside 1.0-5.0 dB on speech (pocket missing or excessive)");
+        }
+    };
+
+    for (auto& c : conds)
+        runAndCheck (c, kVoices[0], true);
+
+    // Steer 1: every other voice through his settings AND the
+    // post-LEARN landed settings — the pocket must hold for all.
+    std::printf ("[speech] === OTHER VOICES (steer 1) ===\n");
+    const Cond voiceConds[2] = {
+        { "A his manual settings        ", { 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f }, true },
+        { "B60 post-LEARN, RIDE 60      ", { learned[0], learned[1], learned[2], learned[3], learned[4], 60.0f }, true },
+    };
+    for (int vi = 1; vi < 5; ++vi)
+    {
+        std::printf ("[speech] --- %s ---\n", kVoices[vi].name);
+        for (auto& c : voiceConds)
+            runAndCheck (c, kVoices[vi], false);
+    }
+
+    // ---- Probe runs: STEADY presence content as the "beat", so the
+    // measured trajectory is the applied modulator gain itself, with
+    // no beat-transient weighting. Same speech sidechain. THIS is
+    // where the chopping fix is gated (speechdiag proved the real-
+    // beat dip metric is dominated by the beat's own spectral
+    // motion - frozen gains still swing it ~1.1-1.7 dB std). -----
+    {
+        auto runProbe = [] (const float knobs[6], bool bypass,
+                            std::vector<double>& powerOut,
+                            const VoiceProfile& voice = kVoices[0])
+        {
+            auto p = makeProc (SR, 128);
+            setKnobs (*p, knobs[0], knobs[1], knobs[2], knobs[3], knobs[4], knobs[5]);
+            setParam (*p, "bypass", bypass ? 1.0f : 0.0f);
+            juce::dsp::IIR::Filter<float> lp1k, lp5k;
+            lp1k.coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass (SR, 1000.0f, 0.707f);
+            lp5k.coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass (SR, 5000.0f, 0.707f);
+            SpeechGen gen;
+            gen.setProfile (voice);
+            juce::AudioBuffer<float> buf (4, 128);
+            juce::MidiBuffer midi;
+            double bandSq = 0.0;
+            long bandN = 0;
+            const long total = (long) (kSpeechTotalSec * SR);
+            for (long n = 0; n < total; n += 128)
+            {
+                for (int i = 0; i < 128; ++i)
+                {
+                    const double t = (double) (n + i) / SR;
+                    const float probe = (float) (0.30 * std::sin (2.0 * juce::MathConstants<double>::pi * 2500.0 * t)
+                                                 + 0.18 * std::sin (2.0 * juce::MathConstants<double>::pi * 1800.0 * t + 1.0)
+                                                 + 0.15 * std::sin (2.0 * juce::MathConstants<double>::pi * 3400.0 * t + 2.0)
+                                                 + 0.25 * std::sin (2.0 * juce::MathConstants<double>::pi * 55.0 * t));
+                    const float v = gen.next (n + i, SR);
+                    buf.setSample (0, i, probe);
+                    buf.setSample (1, i, probe * 0.98f);
+                    buf.setSample (2, i, v);
+                    buf.setSample (3, i, v * 0.98f);
+                }
+                p->processBlock (buf, midi);
+                for (int i = 0; i < 128; ++i)
+                {
+                    const float mm = 0.5f * (buf.getSample (0, i) + buf.getSample (1, i));
+                    const float band = lp5k.processSample (mm) - lp1k.processSample (mm);
+                    bandSq += (double) band * band;
+                    if (++bandN >= 480)
+                    {
+                        powerOut.push_back (bandSq / bandN);
+                        bandSq = 0.0; bandN = 0;
+                    }
+                }
+            }
+        };
+        std::vector<double> probeRef;
+        runProbe (his, true, probeRef);
+        struct PCond { const char* name; float knobs[6]; };
+        const PCond pconds[3] = {
+            { "P-C probe, pocket only 48.8  ", { 48.8f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } },
+            { "P-A probe, his full settings ", { 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f } },
+            { "P-B100 probe, post-LEARN R100", { learned[0], learned[1], learned[2], learned[3], learned[4], 100.0f } },
+        };
+        auto probeGate = [&failures] (const ChopMetrics& m, bool pocketOnly)
+        {
+            auto chk = [&failures] (bool ok, const char* what)
+            {
+                if (! ok) { ++failures; std::printf ("[speech]   ** FAIL (probe): %s\n", what); }
+            };
+            chk (m.phraseStd <= 0.60, "gain trajectory std > 0.60 dB inside phrases");
+            chk (m.phraseP95P5 <= 1.80, "gain trajectory p95-p5 > 1.80 dB");
+            chk (m.reversalsPerSec <= 1.5, "gain trajectory reversals > 1.5/s");
+            chk (m.maxStepPhrase <= 0.60, "gain trajectory max step > 0.60 dB/10ms");
+            chk (m.onset90ms >= 0 && m.onset90ms <= 250.0, "gain onset to 90% > 250 ms");
+            chk (m.overshootDb <= 2.0, "gain onset overshoot > 2.0 dB (gulp)");
+            chk (m.gapChatter == 0, "gain chatter in gaps");
+            if (pocketOnly)
+                // The detector holds 150 ms by design (that hold is
+                // what stops the chopping), so breathing is judged
+                // at +400 ms against 55%: the measured release curve
+                // (traj_PC.csv) glides monotonically and reaches
+                // ~15% by +700 ms - real gaps between lines are
+                // 0.5-2 s. The pre-round-6 code sat at 50% here
+                // with NO hold and a chattering release.
+                chk (m.gapDip400 <= 55.0, "carve gap dip at +400 ms > 55% (no breathing)");
+        };
+        auto runProbeGated = [&] (const char* name, const float knobs[6],
+                                  const VoiceProfile& voice, bool pocketOnly, bool dumpCsv)
+        {
+            std::vector<double> pw;
+            runProbe (knobs, false, pw, voice);
+            std::vector<double> dip;
+            const size_t N = juce::jmin (pw.size(), probeRef.size());
+            for (size_t k = 0; k < N; ++k)
+                dip.push_back (10.0 * std::log10 (juce::jmax (1e-12, probeRef[k])
+                                                  / juce::jmax (1e-12, pw[k])));
+            auto m = analyseSpeech (dip);
+            std::printf ("[speech] %s: gain traj mean %.2f dB | std %.2f | p95-p5 %.2f | max step %.2f | reversals %.2f/s | onset90 %.0f ms | overshoot %.2f | gap @400ms %.0f%% | chatter %d\n",
+                         name, m.phraseMean, m.phraseStd, m.phraseP95P5, m.maxStepPhrase,
+                         m.reversalsPerSec, m.onset90ms, m.overshootDb, m.gapDip400, m.gapChatter);
+            probeGate (m, pocketOnly);
+            if (dumpCsv)
+            {
+                char path[256];
+                std::snprintf (path, sizeof (path),
+                               "/home/hatch/workspace/throne-plugin/fix-round6/traj_%s.csv",
+                               knobs[5] > 90.0f ? "PB100" : (knobs[1] > 1.0f ? "PA" : "PC"));
+                if (auto* f = std::fopen (path, "w"))
+                {
+                    std::fprintf (f, "t,gainDipDb\n");
+                    for (size_t k = 0; k < dip.size(); ++k)
+                        std::fprintf (f, "%.2f,%.3f\n", (double) k * 0.01, dip[k]);
+                    std::fclose (f);
+                }
+            }
+        };
+        for (auto& c : pconds)
+            runProbeGated (c.name, c.knobs, kVoices[0],
+                           std::string (c.name).find ("pocket only") != std::string::npos, true);
+
+        // Steer 1, probe domain: every other voice through his full
+        // settings - the gain trajectory must hold for all of them.
+        std::printf ("[speech] === OTHER VOICES, probe domain (steer 1) ===\n");
+        for (int vi = 1; vi < 5; ++vi)
+        {
+            char nm[96];
+            std::snprintf (nm, sizeof (nm), "P-A %s", kVoices[vi].name);
+            runProbeGated (nm, his, kVoices[vi], false, false);
+        }
+    }
+    std::printf ("speechtest: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+}
+
+//==============================================================================
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -2487,6 +3396,9 @@ int main (int argc, char* argv[])
     if (argc > 1 && std::string (argv[1]) == "crowncheck") return modeCrowncheck();
     if (argc > 1 && std::string (argv[1]) == "vocalfx")    return modeVocalfx();
     if (argc > 1 && std::string (argv[1]) == "pockettest") return modePockettest();
+    if (argc > 1 && std::string (argv[1]) == "speechtest") return modeSpeechtest();
+    if (argc > 1 && std::string (argv[1]) == "knockprobe") return modeKnockprobe();
+    if (argc > 1 && std::string (argv[1]) == "speechdiag") return modeSpeechdiag();
 
     std::printf ("=== GUTTA THRONE AUDIO HARNESS (SR 48000, block 512 unless noted) ===\n\n");
     int failures = 0;
