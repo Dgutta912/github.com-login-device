@@ -306,6 +306,19 @@ private:
     double learnMainSideSum = 0.0, learnMainMidSum = 0.0;
     float learnMainRmsMinDb = 1.0e9f, learnMainRmsMaxDb = -1.0e9f;
     double learnSignalSamples = 0.0;
+
+    // Fix round 1 (his LUNA verdict): the POCKET ratio is measured
+    // ONLY while the vocal is actually present (block sidechain RMS
+    // above -45 dBFS) - the whole-pass average let phrase gaps drag
+    // the vocal's presence down and pin POCKET at its clamp.
+    double learnScBandGateSum[4] {}, learnMainBandGateSum[4] {};
+    double learnGateSamples = 0.0;
+    // RIDE's spread comes from a slow (300 ms) level follower's
+    // min/max, not per-block RMS min/max - at 128-sample blocks the
+    // block min/max measures transient gaps, not level wander, and
+    // slammed RIDE to its cap on every pass.
+    double learnSlowLevelMs = 0.0;
+    bool learnSlowPrimed = false;
     float learnBase[6] {};   // knob values when LEARN was pressed (the cap anchor)
 
     std::atomic<int> learnStatus { 0 };

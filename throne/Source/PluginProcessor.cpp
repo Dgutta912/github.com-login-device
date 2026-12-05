@@ -406,6 +406,14 @@ void ThroneProcessor::resetLearnAccumulators()
     learnMainRmsMinDb = 1.0e9f;
     learnMainRmsMaxDb = -1.0e9f;
     learnSignalSamples = 0.0;
+    for (int b = 0; b < numBands; ++b)
+    {
+        learnScBandGateSum[b] = 0.0;
+        learnMainBandGateSum[b] = 0.0;
+    }
+    learnGateSamples = 0.0;
+    learnSlowLevelMs = 0.0;
+    learnSlowPrimed = false;
     learnElapsedSeconds.store (0.0f, std::memory_order_relaxed);
 }
 
@@ -475,9 +483,54 @@ void ThroneProcessor::updateLearn (const BlockMeas& meas, int numSamples)
             learnMainPeakMax = juce::jmax (learnMainPeakMax, meas.mainPeak);
             learnMainSideSum += meas.mainSide * (double) numSamples;
             learnMainMidSum += meas.mainMid * (double) numSamples;
-            const float blockRmsDb = (float) (10.0 * std::log10 (meas.mainOverall + 1.0e-12));
-            learnMainRmsMinDb = juce::jmin (learnMainRmsMinDb, blockRmsDb);
-            learnMainRmsMaxDb = juce::jmax (learnMainRmsMaxDb, blockRmsDb);
+
+            // Vocal-active gating (fix round 1): while the vocal is
+            // actually present in this block, accumulate the SAME
+            // band energies into the gated sums. finalizeLearn reads
+            // the presence ratio from these, so the silence between
+            // phrases - where the beat plays on alone - can no
+            // longer drag the vocal's measured presence down.
+            if (10.0 * std::log10 (meas.scOverall + 1.0e-12) > -45.0)
+            {
+                for (int b = 0; b < numBands; ++b)
+                {
+                    learnScBandGateSum[b] += meas.scBand[b] * (double) numSamples;
+                    learnMainBandGateSum[b] += meas.mainBand[b] * (double) numSamples;
+                }
+                learnGateSamples += (double) numSamples;
+            }
+
+            // Slow level follower (fix round 1): a 300 ms one-pole
+            // on the beat's mean-square; its min/max AFTER a 0.75 s
+            // warm-up is RIDE's spread - real level wander, not the
+            // transient gaps a per-block min/max sees at 128 samples.
+            {
+                const double blockSeconds = (double) numSamples / currentSampleRate;
+                const double alpha = 1.0 - std::exp (-blockSeconds / 0.30);
+                if (! learnSlowPrimed)
+                {
+                    learnSlowLevelMs = meas.mainOverall;
+                    learnSlowPrimed = true;
+                }
+                else
+                {
+                    learnSlowLevelMs += alpha * (meas.mainOverall - learnSlowLevelMs);
+                }
+                if (elapsed > 0.75)
+                {
+                    const float slowDb = (float) (10.0 * std::log10 (learnSlowLevelMs + 1.0e-12));
+                    if (learnMainRmsMinDb > 1.0e8f)
+                    {
+                        learnMainRmsMinDb = slowDb;
+                        learnMainRmsMaxDb = slowDb;
+                    }
+                    else
+                    {
+                        learnMainRmsMinDb = juce::jmin (learnMainRmsMinDb, slowDb);
+                        learnMainRmsMaxDb = juce::jmax (learnMainRmsMaxDb, slowDb);
+                    }
+                }
+            }
 
             learnElapsedSeconds.store ((float) (learnSignalSamples / currentSampleRate),
                                        std::memory_order_relaxed);
@@ -609,39 +662,65 @@ void ThroneProcessor::finalizeLearn (bool applyResults)
     learnMeasuredLufs.store (scOverall - 0.691f, std::memory_order_relaxed);
 
     // POCKET follows how buried the vocal's presence is under the
-    // beat's: presence ratio (vocal - beat, dB). Even with the beat
-    // -> mid-50s; buried 6 dB -> high 70s; vocal already on top ->
-    // eases into the 30s.
-    const float presRatio = bandDb (learnScBandSum, 2) - bandDb (learnMainBandSum, 2);
-    float targetPocket = juce::jlimit (15.0f, 90.0f, 58.0f - presRatio * 3.5f);
+    // beat's: presence ratio (vocal - beat, dB), measured ONLY
+    // while the vocal is actually present (the gated sums - fix
+    // round 1: the whole-pass average let phrase gaps drag the
+    // vocal down ~2-3 dB and the old 3.5x slope did the rest,
+    // pinning POCKET at its 90 clamp on a typical balance; in his
+    // LUNA test it landed on exactly 90.0). Retuned gentle: even
+    // with the beat -> low 50s; buried 6 dB -> mid 60s; truly
+    // buried (12 dB under, sustained while singing) -> high 70s;
+    // vocal already on top -> eases into the 30s-40s. The clamp
+    // itself is 80 now: LEARN alone can never pin POCKET at 85+.
+    float presRatio;
+    if (learnGateSamples > 0.5 * currentSampleRate)
+    {
+        auto gateDb = [this] (const double* sums, int b)
+        {
+            return (float) (10.0 * std::log10 (juce::jmax (sums[b] / learnGateSamples, 1.0e-12)));
+        };
+        presRatio = gateDb (learnScBandGateSum, 2) - gateDb (learnMainBandGateSum, 2);
+    }
+    else
+    {
+        presRatio = bandDb (learnScBandSum, 2) - bandDb (learnMainBandSum, 2);
+    }
+    float targetPocket = juce::jlimit (20.0f, 80.0f, 52.0f - presRatio * 2.2f);
 
     // KNOCK follows the beat's low end: a low band sitting far under
-    // the overall level needs its punch restored.
+    // the overall level needs its punch restored. (Slope softened
+    // in fix round 1: the old 3.0x drove the target under its floor
+    // on any low-strong beat and the cap did the landing.)
     const float lowRel = bandDb (learnMainBandSum, 0) - mainOverall;
-    float targetKnock = juce::jlimit (15.0f, 90.0f, 50.0f - (lowRel + 12.0f) * 3.0f);
+    float targetKnock = juce::jlimit (20.0f, 75.0f, 46.0f - (lowRel + 10.0f) * 1.8f);
 
     // GLUE follows the beat's crest factor: peaky, unglued
     // programmes get more of the glue.
     const float crestDb = juce::Decibels::gainToDecibels ((float) learnMainPeakMax, -100.0f)
                           - mainOverall;
-    float targetGlue = juce::jlimit (15.0f, 85.0f, 30.0f + (crestDb - 10.0f) * 2.5f);
+    float targetGlue = juce::jlimit (15.0f, 75.0f, 28.0f + (crestDb - 10.0f) * 2.0f);
 
     // SPACE follows the beat's own width: a narrow (near-mono) beat
     // gets opened up; a wide one is left mostly alone.
     const double sideMs = learnMainSideSum / learnSignalSamples;
     const double midMs = juce::jmax (learnMainMidSum / learnSignalSamples, 1.0e-12);
     const float widthDb = (float) (10.0 * std::log10 (juce::jmax (sideMs, 1.0e-12) / midMs));
-    float targetSpace = juce::jlimit (15.0f, 80.0f, 20.0f - widthDb * 1.6f);
+    float targetSpace = juce::jlimit (15.0f, 75.0f, 26.0f - widthDb * 1.4f);
 
     // AIR follows the beat's top end: a dull beat (air band far
     // under the overall level) gets more presence lift.
     const float airRel = bandDb (learnMainBandSum, 3) - mainOverall;
-    float targetAir = juce::jlimit (15.0f, 90.0f, 52.0f - (airRel + 26.0f) * 2.2f);
+    float targetAir = juce::jlimit (15.0f, 80.0f, 48.0f - (airRel + 24.0f) * 1.7f);
 
     // RIDE follows the beat's level spread across the pass: the
-    // more the level wanders, the harder the ride works.
-    const float spreadDb = juce::jmax (0.0f, learnMainRmsMaxDb - learnMainRmsMinDb);
-    float targetRide = juce::jlimit (15.0f, 85.0f, 26.0f + spreadDb * 2.4f);
+    // more the level wanders, the harder the ride works. The
+    // spread is the SLOW (300 ms) level's min/max (fix round 1) -
+    // the old per-block min/max at 128 samples read transient gaps
+    // as 20+ dB of "wander" and capped RIDE on every pass.
+    const float spreadDb = learnMainRmsMaxDb > -1.0e8f
+                               ? juce::jmax (0.0f, learnMainRmsMaxDb - learnMainRmsMinDb)
+                               : 0.0f;
+    float targetRide = juce::jlimit (15.0f, 80.0f, 26.0f + spreadDb * 2.2f);
 
     const float targets[6] = { targetPocket, targetKnock, targetGlue,
                                targetSpace, targetAir, targetRide };

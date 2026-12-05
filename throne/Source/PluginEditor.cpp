@@ -22,10 +22,15 @@
 //                     knob diameter ~54; printed number boxes
 //                     ~50 x 30 centred on the knob x at y 382..412
 //   EQ analyzer:      outer window (95, 491)..(423, 588); the grid
-//                     glass inside it is (110, 509)..(413, 569)
+//                     glass inside it is (100, 503)..(405, 568)
+//                     [fix round 1 re-measure - the build-time
+//                     (110, 509)..(413, 569) overshot the printed
+//                     right border by 8 px]
 //   preset box:       (408, 478)..(800, 578)
-//   COMPARE plates:   A (872, 497)..(1005, 548), B (1022, 497)..
-//                     (1155, 548); COMPARE captions under them
+//   COMPARE plates:   A (854, 504)..(963, 538), B (977, 504)..
+//                     (1093, 538) [fix round 1 re-measure - the
+//                     build-time (872, 497)..(1005, 548) / (1022,
+//                     497)..(1155, 548) straddled both plates]
 //   throne seat:      the red cushion spans roughly (504, 337)..
 //                     (782, 385) - the LEARN status plate sits on it
 
@@ -310,26 +315,37 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
     {
         spectrumInit = true;
         for (int b = 0; b < numBands; ++b)
-            spectrumDisplay[b] = spectrumPeak[b] = spectrumSlow[b]
+            spectrumDisplay[b] = spectrumSlow[b]
                 = cleanDb (processor.getSpectrumBandDb (b));
     }
 
+    // Tamed ballistics (fix round 1): the pre-fix fast trace
+    // (attack 0.7 / release 0.12 per 30 ms repaint) plus a peak-hold
+    // trace falling a fixed 0.8 dB/frame made three crossing lines
+    // slamming between mid-window and the floor - his "all over the
+    // place". Now ONE gold trace with musical ballistics and a
+    // faint slow gold echo behind it, like the single contained
+    // curve printed in the design.
     for (int b = 0; b < numBands; ++b)
     {
         const float db = cleanDb (processor.getSpectrumBandDb (b));
 
         float& fast = spectrumDisplay[b];
-        fast += (db - fast) * (db > fast ? 0.7f : 0.12f);
-
-        float& peak = spectrumPeak[b];
-        peak = juce::jmax (fast, peak - 0.8f);
+        fast += (db - fast) * (db > fast ? 0.38f : 0.055f);
 
         float& slow = spectrumSlow[b];
-        slow += (db - slow) * (db > slow ? 0.25f : 0.05f);
+        slow += (db - slow) * (db > slow ? 0.12f : 0.02f);
     }
 
-    // The glass, inset 2 px from its measured edges on every side.
-    const auto glass = juce::Rectangle<float> (112.0f, 511.0f, 299.0f, 56.0f);
+    // The PRINTED glass, re-measured on the baked face in fix
+    // round 1 (grid overlay fix-round1/fine_eq.png): the glass
+    // interior runs x 100..405, y 503..568. The pre-fix rect
+    // (112,511,299x56) floated inside it and its right edge poked
+    // 6 px PAST the printed right border, so the trace visibly
+    // spilled over the panel frame (53 escaping px in the max-size
+    // hot/silent diff). The trace now fills the printed glass,
+    // inset 2 px from its measured edges on every side.
+    const auto glass = juce::Rectangle<float> (102.0f, 505.0f, 301.0f, 61.0f);
     {
         juce::Path clipPath;
         clipPath.addRoundedRectangle (glass, 4.0f);
@@ -339,9 +355,9 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
     }
 
     // Catmull-Rom interpolation of the 8 measured bands into a fine
-    // trace (64 segments), mapped -62..-8 dBFS onto the glass
-    // height, inset from every edge - so every point starts inside
-    // the glass before the clip is even consulted.
+    // trace (64 segments), mapped onto the glass height (see the
+    // soft-knee mapping below), inset from every edge - so every
+    // point starts inside the glass before the clip is consulted.
     auto makeTrace = [&glass, numBands] (const float* vals)
     {
         juce::Path path;
@@ -361,7 +377,16 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
                                        + 4.0f * P (idx + 1) - P (idx + 2)) * f * f
                                     + (-P (idx - 1) + 3.0f * P (idx)
                                        - 3.0f * P (idx + 1) + P (idx + 2)) * f * f * f);
-            const float norm = juce::jlimit (0.0f, 1.0f, (v + 62.0f) / 54.0f);
+            // Vertical mapping (fix round 1): -58 dB at the glass
+            // floor, with a soft knee above -18 so hot bands peak
+            // around 88% height - where the printed curve peaks -
+            // instead of slamming the top edge, and quiet bands
+            // float just above the bottom instead of gluing a line
+            // along it (the pre-fix -62..-8 map pinned the trace's
+            // bottom edge to the floor in every bench frame).
+            float vv = v;
+            if (vv > -18.0f) vv = -18.0f + (vv + 18.0f) * 0.45f;
+            const float norm = juce::jlimit (0.0f, 1.0f, (vv + 58.0f) / 50.0f);
             const float px = glass.getX() + 3.0f
                              + (glass.getWidth() - 6.0f) * (float) i / (float) steps;
             const float py = glass.getY() + 3.0f
@@ -384,14 +409,15 @@ void ThroneContent::drawSpectrum (juce::Graphics& g)
                                                   juce::PathStrokeType::rounded));
     };
 
-    // The design's trace colours: blue echo underneath, green peak
-    // line, gold live trace on top (the printed trace is gold).
-    auto bluePath  = makeTrace (spectrumSlow);
-    auto greenPath = makeTrace (spectrumPeak);
-    auto mainPath  = makeTrace (spectrumDisplay);
-    drawTrace (bluePath,  juce::Colour (0xff2fb9ff), 1.2f);
-    drawTrace (greenPath, juce::Colour (0xff37e08b), 1.2f);
-    drawTrace (mainPath,  ThroneColours::gold, 1.5f);
+    // ONE gold trace family, like the design's printed curve: a
+    // faint slow gold echo underneath, the live gold trace on top.
+    // (Fix round 1: the blue echo + green peak-hold lines were
+    // foreign to the design - in his LUNA frame they merged into a
+    // blue-green line sprawled across the window.)
+    auto echoPath = makeTrace (spectrumSlow);
+    auto mainPath = makeTrace (spectrumDisplay);
+    drawTrace (echoPath, ThroneColours::gold.withAlpha (0.30f), 1.2f);
+    drawTrace (mainPath, ThroneColours::gold, 1.5f);
 }
 
 //==============================================================================
@@ -624,14 +650,16 @@ void ThroneContent::paint (juce::Graphics& g)
     }
 
     // --- COMPARE status line under the A / B plates ----------------------
-    // Centred on the pair (x 1003), clear of the preset box (ends
-    // x 800) and the bottom frame: names the active side in words,
-    // so which sound he is hearing is never in doubt.
+    // Centred on the pair (x 974 - the printed plates span
+    // 854..1093 after the fix-round-1 re-measure), clear of the
+    // preset box (ends x 800) and the bottom frame: names the
+    // active side in words, so which sound he is hearing is never
+    // in doubt.
     {
         juce::Font font (juce::FontOptions (11.0f, juce::Font::bold));
         const float textW = juce::GlyphArrangement::getStringWidth (font, abStatusText);
         const float plateW = textW + 24.0f;
-        auto plate = juce::Rectangle<float> (1003.0f - plateW * 0.5f, 566.0f, plateW, 20.0f);
+        auto plate = juce::Rectangle<float> (974.0f - plateW * 0.5f, 566.0f, plateW, 20.0f);
         g.setColour (juce::Colour (0xff0a0806).withAlpha (0.88f));
         g.fillRoundedRectangle (plate, 6.0f);
         g.setColour (ThroneColours::goldDeep);
@@ -662,8 +690,17 @@ void ThroneContent::resized()
     presetBox.setBounds (408, 478, 392, 100);
 
     // COMPARE plates over the printed A / B boxes.
-    abButtonA.setBounds (872, 497, 133, 51);
-    abButtonB.setBounds (1022, 497, 133, 51);
+    // The PRINTED plates, re-measured on the baked face in fix
+    // round 1 (grid overlays fix-round1/fine_plateA/B.png):
+    // A (854,504)..(963,538), B (977,504)..(1093,538). The pre-fix
+    // bounds (872,497,133x51 / 1022,497,133x51) sat 18 px right of
+    // plate A and straddled BOTH plates, so the active glow painted
+    // a bright rectangle floating between the plates, overlapping
+    // the neighbour - his "the glow moves with it". The buttons now
+    // sit exactly on the printed plates, so the glow is pinned to
+    // the selected plate by construction.
+    abButtonA.setBounds (854, 504, 109, 34);
+    abButtonB.setBounds (977, 504, 116, 34);
 
     // Crown LEARN over the artwork's crown (centre (600, 52)).
     learnButton.setBounds (487, 4, 226, 96);

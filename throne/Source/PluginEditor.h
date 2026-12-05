@@ -145,8 +145,9 @@ private:
     float learnPulse = 0.0f;
 
     // Live spectrum smoothing (painted by drawSpectrum in paint()).
+    // Fix round 1: the peak-hold trace is gone - one gold trace
+    // plus its slow echo, like the design's printed curve.
     float spectrumDisplay[8] {};
-    float spectrumPeak[8] {};
     float spectrumSlow[8] {};
     bool spectrumInit = false;
 

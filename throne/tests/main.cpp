@@ -9,6 +9,7 @@
 // "nanprobe" NaN-poisoning routes.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "FaceData.h"
 
 #include <cmath>
 #include <cstdio>
@@ -413,7 +414,9 @@ static int modeSpecdiff()
 
     juce::Image::BitmapData da (silent, juce::Image::BitmapData::readOnly);
     juce::Image::BitmapData db (hot, juce::Image::BitmapData::readOnly);
-    auto inGlass = [] (int x, int y) { return x >= 108 && x <= 417 && y >= 507 && y <= 573; };
+    // Printed glass (100,503)..(405,568) + 4 px tolerance
+    // (fix round 1 re-measure).
+    auto inGlass = [] (int x, int y) { return x >= 96 && x <= 409 && y >= 499 && y <= 572; };
     auto inReadout = [] (int x, int y) { return x >= 680 && x <= 830 && y >= 226 && y <= 297; };
     long inCount = 0, outCount = 0;
     for (int y = 0; y < da.height; ++y)
@@ -512,7 +515,7 @@ static int modeAbfix()
                      learnedDb, userDb);
         ok = ok && status == 2;
 
-        auto hitB = clickAt (ed, 1081.0f, 528.0f);
+        auto hitB = clickAt (ed, 1035.0f, 521.0f);
         float afterB[6];
         getKnobs (*p, afterB);
         bool bOk = hitB == "abB" && std::abs (getParam (*p, "ab") - 1.0f) < 0.01f;
@@ -523,7 +526,7 @@ static int modeAbfix()
                      (double) afterB[0], (double) learned[0], bOk ? "OK" : "** FAIL **");
         ok = ok && bOk;
 
-        auto hitA = clickAt (ed, 927.0f, 528.0f);
+        auto hitA = clickAt (ed, 908.0f, 521.0f);
         float afterA[6];
         getKnobs (*p, afterA);
         const double aDb = measureRms (*p);
@@ -562,7 +565,7 @@ static int modeAbfix()
         feedAudio (*p, 1.0);
         const double bDb = measureRms (*p);
 
-        auto hitA = clickAt (ed, 927.0f, 528.0f);
+        auto hitA = clickAt (ed, 908.0f, 521.0f);
         float afterA[6];
         getKnobs (*p, afterA);
         const double aDb = measureRms (*p);
@@ -575,7 +578,7 @@ static int modeAbfix()
                      aDb, bDb, std::abs (aDb - bDb), firstOk ? "OK" : "** FAIL **");
         ok = ok && firstOk;
 
-        auto hitB = clickAt (ed, 1081.0f, 528.0f);
+        auto hitB = clickAt (ed, 1035.0f, 521.0f);
         float afterB[6];
         getKnobs (*p, afterB);
         bool bOk = hitB == "abB";
@@ -669,6 +672,439 @@ static int modeNanprobe()
 }
 
 //==============================================================================
+// FIX ROUND 1 modes (his LUNA verdict on v1.0.0, 2026-12-04):
+//  learnprobe - defect 4: LEARN landings with a realistic gated
+//               vocal (phrase gaps) at 128-sample blocks, three
+//               vocal/beat balances, plus the no-LEARN stillness
+//               sequence and the target-math replication.
+//  abglow     - defect 2: A-B glow placement under real mouse
+//               move/click events, measured against the PRINTED
+//               plates A (854,504,109,34) / B (977,504,116,34).
+//  specdiff2  - defect 1: spectrum containment against the PRINTED
+//               glass (100,503)..(405,568) at max size, plus a
+//               trace-travel metric over 2 s of programme.
+
+// Renders beat (kind 3) + GATED vocal (kind 2 x phrase gate:
+// 0.75 s on / 0.45 s off, 25 ms ramps) in 128-sample blocks. When
+// sums != nullptr, also accumulates the LEARN-style band energies
+// (same BP bank as the processor) over the render, ungated and
+// gated on vocal-active blocks (block vocal RMS > -45 dBFS).
+struct LearnProbeSums
+{
+    double scBand[4] {}, mainBand[4] {};
+    double scBandG[4] {}, mainBandG[4] {};
+    double gateSamples = 0, totalSamples = 0;
+};
+static void renderGated (ThroneProcessor& p, float beatAmp, float scAmp,
+                         double seconds, LearnProbeSums* sums = nullptr)
+{
+    constexpr int blk = 128;
+    juce::AudioBuffer<float> buf (4, blk);
+    juce::MidiBuffer midi;
+    double bp = 0, sp = 0;
+    juce::Random rngB (42), rngS (43);
+    long sampleIndex = 0;
+    const int totalBlocks = (int) std::ceil (seconds * SR / blk);
+
+    // Analyser bank identical to the processor's LEARN bank.
+    static constexpr float centres[4] = { 200.0f, 550.0f, 2500.0f, 7000.0f };
+    static constexpr float qs[4] = { 0.6f, 0.6f, 0.5f, 0.5f };
+    juce::dsp::IIR::Filter<float> scF[4][2], mnF[4][2];
+    if (sums != nullptr)
+        for (int b = 0; b < 4; ++b)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                auto c = juce::dsp::IIR::Coefficients<float>::makeBandPass (SR, centres[b], qs[b]);
+                scF[b][ch].coefficients = c;
+                mnF[b][ch].coefficients = c;
+                scF[b][ch].reset();
+                mnF[b][ch].reset();
+            }
+
+    auto gateAt = [] (double t)
+    {
+        const double ph = std::fmod (t, 1.2);
+        const double ramp = 0.025;
+        if (ph < 0.75 - ramp) return 1.0;
+        if (ph < 0.75)        return 0.5 * (1.0 + std::cos (juce::MathConstants<double>::pi * (ph - (0.75 - ramp)) / ramp));
+        if (ph < 1.2 - ramp)  return 0.0;
+        return 0.5 * (1.0 - std::cos (juce::MathConstants<double>::pi * (ph - (1.2 - ramp)) / ramp));
+    };
+
+    for (int b = 0; b < totalBlocks; ++b)
+    {
+        double scBlockMs = 0.0;
+        float beatS[2][128], scS[2][128];
+        for (int i = 0; i < blk; ++i)
+        {
+            const double t = (double) (sampleIndex + i) / SR;
+            const float g = (float) gateAt (t);
+            beatS[0][i] = genSample (3, t, bp, 220.0f, beatAmp, rngB, 0, SR);
+            beatS[1][i] = genSample (3, t, bp, 220.0f, beatAmp * 0.97f, rngB, 1, SR);
+            scS[0][i] = genSample (2, t, sp, 220.0f, scAmp, rngS, 0, SR) * g;
+            scS[1][i] = genSample (2, t, sp, 220.0f, scAmp * 0.97f, rngS, 1, SR) * g;
+            buf.setSample (0, i, beatS[0][i]);
+            buf.setSample (1, i, beatS[1][i]);
+            buf.setSample (2, i, scS[0][i]);
+            buf.setSample (3, i, scS[1][i]);
+            scBlockMs += (double) scS[0][i] * scS[0][i] + (double) scS[1][i] * scS[1][i];
+        }
+        scBlockMs /= (double) (blk * 2);
+        if (sums != nullptr)
+        {
+            const bool active = 10.0 * std::log10 (scBlockMs + 1.0e-12) > -45.0;
+            for (int bb = 0; bb < 4; ++bb)
+            {
+                double sMs = 0.0, mMs = 0.0;
+                for (int i = 0; i < blk; ++i)
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        const float sv = scF[bb][ch].processSample (scS[ch][i]);
+                        const float mv = mnF[bb][ch].processSample (beatS[ch][i]);
+                        sMs += (double) sv * sv;
+                        mMs += (double) mv * mv;
+                    }
+                sMs /= (double) (blk * 2);
+                mMs /= (double) (blk * 2);
+                sums->scBand[bb] += sMs * blk;
+                sums->mainBand[bb] += mMs * blk;
+                if (active)
+                {
+                    sums->scBandG[bb] += sMs * blk;
+                    sums->mainBandG[bb] += mMs * blk;
+                }
+            }
+            if (active) sums->gateSamples += blk;
+            sums->totalSamples += blk;
+        }
+        sampleIndex += blk;
+        p.processBlock (buf, midi);
+    }
+}
+
+static int modeLearnprobe()
+{
+    std::printf ("=== LEARNPROBE (128-sample blocks, gated vocal, Heavy Crown anchor) ===\n");
+    struct Case { const char* name; float beatAmp, scAmp; };
+    const Case cases[3] = { { "BALANCED", 0.50f, 0.50f },
+                            { "BURIED  ", 0.50f, 0.18f },
+                            { "ON-TOP  ", 0.50f, 0.85f } };
+    bool ok = true;
+    // Two anchors: Heavy Crown (his LUNA setup - hot start, the
+    // +/-20 absolute cap visibly at work) and Coronation (the
+    // default - landings there ARE the raw targets).
+    for (int presetIdx = 1; presetIdx >= 0; --presetIdx)
+    {
+    std::printf ("--- anchor preset %s ---\n", presetIdx == 1 ? "GUTTA Heavy Crown" : "GUTTA Coronation (default)");
+    for (const auto& c : cases)
+    {
+        auto p = makeProc (SR, 128);
+        setParam (*p, "preset", (float) presetIdx);
+        p->applyPreset (presetIdx);   // the editor route
+        float before[6];
+        getKnobs (*p, before);
+        LearnProbeSums sums;
+        setParam (*p, "learn", 1.0f);
+        renderGated (*p, c.beatAmp, c.scAmp, 6.0, &sums);
+        const int status = p->getLearnStatus();
+        float after[6];
+        getKnobs (*p, after);
+        auto bandDb = [] (double s, double n) { return 10.0 * std::log10 (juce::jmax (s / n, 1.0e-12)); };
+        const double ratioU = bandDb (sums.scBand[2], sums.totalSamples)
+                            - bandDb (sums.mainBand[2], sums.totalSamples);
+        const double ratioG = sums.gateSamples > 0
+            ? bandDb (sums.scBandG[2], sums.gateSamples) - bandDb (sums.mainBandG[2], sums.gateSamples)
+            : ratioU;
+        const double oldTarget = juce::jlimit (15.0, 90.0, 58.0 - ratioU * 3.5);
+        std::printf ("[%s] anchor POCKET %.0f | presRatio ungated %.1f dB (old target %.0f) | gated %.1f dB (gate %.0f%%)\n",
+                     c.name, (double) before[0], ratioU, oldTarget, ratioG,
+                     100.0 * sums.gateSamples / juce::jmax (1.0, sums.totalSamples));
+        std::printf ("[%s] status %d | landed: pocket %.1f knock %.1f glue %.1f space %.1f air %.1f ride %.1f\n",
+                     c.name, status, (double) after[0], (double) after[1], (double) after[2],
+                     (double) after[3], (double) after[4], (double) after[5]);
+        ok = ok && status == 2;
+    }
+    }
+
+    // No-LEARN stillness: fresh insert, sidechain live, 10 s of
+    // programme - NO knob may move without an explicit action.
+    {
+        auto p = makeProc (SR, 128);
+        setParam (*p, "preset", 1.0f);
+        p->applyPreset (1);
+        float before[6];
+        getKnobs (*p, before);
+        bool still = true;
+        for (int s = 0; s < 10; ++s)
+        {
+            renderGated (*p, 0.5f, 0.5f, 1.0);
+            float now[6];
+            getKnobs (*p, now);
+            for (int i = 0; i < 6; ++i)
+                if (std::abs (now[i] - before[i]) > 0.01f) still = false;
+        }
+        std::printf ("[stillness] 10 s sidechain-live, no LEARN: knobs %s\n",
+                     still ? "UNMOVED OK" : "** MOVED ON THEIR OWN **");
+        ok = ok && still;
+    }
+    std::printf ("learnprobe: %s\n", ok ? "DONE" : "** ISSUES **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+static int modeAbglow()
+{
+    // A-B glow placement: real mouse moves + clicks through the
+    // editor hit-test at max size (1800x900, scale 1.5). For every
+    // capture, the live paint is isolated by diffing against the
+    // pure face at the same scale; the bright-gold glow must sit
+    // exactly on the ACTIVE printed plate and nowhere else.
+    const juce::Rectangle<int> plateA (854, 504, 109, 34), plateB (977, 504, 116, 34);
+    auto p = makeProc (SR, 128);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (1800, 900);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (250);
+
+    juce::Image faceImg = juce::ImageFileFormat::loadFrom (ThroneFaceData::throneFaceRest,
+                                                           ThroneFaceData::throneFaceRestSize);
+    juce::Image faceBig (juce::Image::RGB, 1800, 900, true);
+    {
+        juce::Graphics g (faceBig);
+        g.drawImage (faceImg, juce::Rectangle<float> (0, 0, 1800, 900),
+                     juce::RectanglePlacement::stretchToFit, false);
+    }
+
+    auto snap = [&] (const char* name)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        savePng (img, (juce::String ("/home/hatch/workspace/throne-plugin/fix-round1/abglow_")
+                       + name + ".png").toRawUTF8());
+        return img;
+    };
+    // Bright-gold live pixels: render much brighter than the face
+    // AND gold-dominant (the active fill + border + bar).
+    auto glowStats = [&] (const juce::Image& img, juce::Rectangle<int> plateDesign,
+                          long& count, juce::Rectangle<int>& bbox)
+    {
+        juce::Image::BitmapData da (faceBig, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData db (img, juce::Image::BitmapData::readOnly);
+        auto r = plateDesign.toFloat().transformedBy (juce::AffineTransform::scale (1.5f)).getSmallestIntegerContainer();
+        count = 0;
+        bbox = {};
+        bool first = true;
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+            for (int x = r.getX(); x < r.getRight(); ++x)
+            {
+                const auto cf = da.getPixelColour (x, y);
+                const auto cr = db.getPixelColour (x, y);
+                const int lift = (int) cr.getRed() + (int) cr.getGreen()
+                               - ((int) cf.getRed() + (int) cf.getGreen());
+                const bool goldLive = cr.getRed() > 170 && cr.getGreen() > 120
+                                      && (int) cr.getRed() - (int) cr.getBlue() > 70 && lift > 60;
+                if (goldLive)
+                {
+                    ++count;
+                    auto pt = juce::Rectangle<int> (x, y, 1, 1);
+                    bbox = first ? pt : bbox.getUnion (pt);
+                    first = false;
+                }
+            }
+    };
+    auto plateMean = [&] (const juce::Image& img, juce::Rectangle<int> plateDesign)
+    {
+        juce::Image::BitmapData db (img, juce::Image::BitmapData::readOnly);
+        auto r = plateDesign.toFloat().transformedBy (juce::AffineTransform::scale (1.5f)).getSmallestIntegerContainer();
+        double sum = 0;
+        long n = 0;
+        for (int y = r.getY() + 4; y < r.getBottom() - 4; ++y)
+            for (int x = r.getX() + 4; x < r.getRight() - 4; ++x)
+            {
+                const auto c = db.getPixelColour (x, y);
+                sum += 0.299 * c.getRed() + 0.587 * c.getGreen() + 0.114 * c.getBlue();
+                ++n;
+            }
+        return n ? sum / n : 0.0;
+    };
+    auto moveTo = [&] (float designX, float designY)
+    {
+        const float s = (float) ed->getWidth() / 1200.0f;
+        auto pt = juce::Point<float> (designX * s, designY * s);
+        auto* target = ed->getComponentAt (pt);
+        if (target == nullptr) return;
+        auto local = target->getLocalPoint (ed, pt);
+        auto src = juce::Desktop::getInstance().getMainMouseSource();
+        juce::MouseEvent ev (src, local, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                             target, target, juce::Time::getCurrentTime(), local,
+                             juce::Time::getCurrentTime(), 0, false);
+        target->mouseEnter (ev);
+        target->mouseMove (ev);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (80);
+    };
+    auto clickAt = [&] (float designX, float designY)
+    {
+        const float s = (float) ed->getWidth() / 1200.0f;
+        auto pt = juce::Point<float> (designX * s, designY * s);
+        auto* target = ed->getComponentAt (pt);
+        if (target == nullptr) return juce::String ("<null>");
+        auto local = target->getLocalPoint (ed, pt);
+        auto src = juce::Desktop::getInstance().getMainMouseSource();
+        juce::MouseEvent down (src, local, juce::ModifierKeys::leftButtonModifier,
+                               1.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target,
+                               juce::Time::getCurrentTime(), local,
+                               juce::Time::getCurrentTime(), 1, false);
+        juce::MouseEvent up (src, local, juce::ModifierKeys(),
+                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target,
+                             juce::Time::getCurrentTime(), local,
+                             juce::Time::getCurrentTime(), 1, false);
+        target->mouseDown (down);
+        target->mouseUp (up);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+        return target->getComponentID();
+    };
+    auto report = [&] (const char* tag, const juce::Image& img, int activeSide)
+    {
+        long cA = 0, cB = 0;
+        juce::Rectangle<int> bA, bB;
+        glowStats (img, plateA, cA, bA);
+        glowStats (img, plateB, cB, bB);
+        const double meanA = plateMean (img, plateA), meanB = plateMean (img, plateB);
+        std::printf ("[abglow] %-10s active %c | glow px A %ld B %ld | mean lum A %.0f B %.0f | glowA bbox %d,%d %dx%d | glowB bbox %d,%d %dx%d\n",
+                     tag, activeSide == 0 ? 'A' : 'B', cA, cB, meanA, meanB,
+                     bA.getX(), bA.getY(), bA.getWidth(), bA.getHeight(),
+                     bB.getX(), bB.getY(), bB.getWidth(), bB.getHeight());
+    };
+
+    report ("initial", snap ("initial"), 0);
+    moveTo (908.0f, 521.0f);
+    report ("hoverA", snap ("hoverA"), 0);
+    moveTo (1035.0f, 521.0f);
+    report ("hoverB", snap ("hoverB"), 0);
+    auto hit = clickAt (1035.0f, 521.0f);
+    std::printf ("[abglow] click B hit '%s', ab param %.0f\n", hit.toRawUTF8(),
+                 (double) getParam (*p, "ab"));
+    report ("clickB", snap ("clickB"), 1);
+    moveTo (908.0f, 521.0f);
+    report ("hoverA2", snap ("hoverA2"), 1);
+    hit = clickAt (908.0f, 521.0f);
+    std::printf ("[abglow] click A hit '%s', ab param %.0f\n", hit.toRawUTF8(),
+                 (double) getParam (*p, "ab"));
+    report ("clickA", snap ("clickA"), 0);
+    std::printf ("abglow: DONE\n");
+    return 0;
+}
+
+//==============================================================================
+static int modeSpecdiff2()
+{
+    // Containment against the PRINTED glass (100,503)..(405,568)
+    // at MAX size (1800x900), hot vs silent diff inside the whole
+    // analyzer panel region, + trace travel over 2 s of programme.
+    auto p = makeProc (SR, 128);
+    setKnobs (*p, 80.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (1800, 900);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    render (*p, { 3, 2, 0.0f, 0.0f, 128 }, 1.5);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (900);
+    auto silent = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (silent, "/home/hatch/workspace/throne-plugin/fix-round1/spec2_silent.png");
+
+    // Printed glass at render scale 1.5: (150,754)..(608,852).
+    auto inGlass = [] (int x, int y) { return x >= 150 && x <= 608 && y >= 754 && y <= 852; };
+    std::vector<juce::Image> frames;
+    double done = 0.0;
+    while (done < 2.0)
+    {
+        render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 0.12);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (35);
+        done += 0.12;
+        if (frames.size() < 8 && done > 0.3 * (double) (frames.size() + 1))
+            frames.push_back (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f));
+    }
+    auto hot = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (hot, "/home/hatch/workspace/throne-plugin/fix-round1/spec2_hot.png");
+    frames.push_back (hot);
+
+    juce::Image::BitmapData ds (silent, juce::Image::BitmapData::readOnly);
+    long inCount = 0, outCount = 0;
+    int outMinX = 1 << 30, outMaxX = -1, outMinY = 1 << 30, outMaxY = -1;
+    {
+        juce::Image::BitmapData dh (hot, juce::Image::BitmapData::readOnly);
+        // Analyzer panel region at render scale: design (85,480)..(430,600).
+        for (int y = 720; y < 900; ++y)
+            for (int x = 127; x < 645; ++x)
+            {
+                const auto ca = ds.getPixelColour (x, y);
+                const auto cb = dh.getPixelColour (x, y);
+                const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
+                                          std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
+                                          std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
+                if (d > 24)
+                {
+                    if (inGlass (x, y)) ++inCount;
+                    else
+                    {
+                        ++outCount;
+                        outMinX = juce::jmin (outMinX, x); outMaxX = juce::jmax (outMaxX, x);
+                        outMinY = juce::jmin (outMinY, y); outMaxY = juce::jmax (outMaxY, y);
+                    }
+                }
+            }
+    }
+    std::printf ("[spec2] trace px inside printed glass: %ld | OUTSIDE: %ld", inCount, outCount);
+    if (outCount > 0)
+        std::printf (" (design x %.0f..%.0f, y %.0f..%.0f)", outMinX / 1.5, outMaxX / 1.5, outMinY / 1.5, outMaxY / 1.5);
+    std::printf ("\n");
+
+    // Trace travel: vertical centroid + span of the trace pixels
+    // inside the glass, per snapshot.
+    double prevCentroid = -1;
+    double maxStep = 0, spanLo = 1e9, spanHi = -1e9;
+    for (auto& fr : frames)
+    {
+        juce::Image::BitmapData df (fr, juce::Image::BitmapData::readOnly);
+        double sumY = 0;
+        long n = 0;
+        int top = 1 << 30, bot = -1;
+        for (int y = 754; y <= 852; ++y)
+            for (int x = 150; x <= 608; ++x)
+            {
+                const auto ca = ds.getPixelColour (x, y);
+                const auto cb = df.getPixelColour (x, y);
+                const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
+                                          std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
+                                          std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
+                if (d > 24)
+                {
+                    sumY += y;
+                    ++n;
+                    top = juce::jmin (top, y);
+                    bot = juce::jmax (bot, y);
+                }
+            }
+        if (n > 50)
+        {
+            const double cent = sumY / n / 1.5;   // design px
+            if (prevCentroid > 0) maxStep = juce::jmax (maxStep, std::abs (cent - prevCentroid));
+            prevCentroid = cent;
+            spanLo = juce::jmin (spanLo, top / 1.5);
+            spanHi = juce::jmax (spanHi, bot / 1.5);
+            std::printf ("[spec2] frame: trace centroid y %.1f (design), span %.0f..%.0f\n",
+                         cent, top / 1.5, bot / 1.5);
+        }
+    }
+    std::printf ("[spec2] trace vertical travel: overall span %.0f..%.0f design (glass 503..568), max centroid step %.1f px\n",
+                 spanLo, spanHi, maxStep);
+    std::printf ("specdiff2: %s\n", (inCount > 200 && outCount == 0) ? "CONTAINED" : "** CHECK **");
+    return 0;
+}
+
+//==============================================================================
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -677,6 +1113,9 @@ int main (int argc, char* argv[])
     if (argc > 1 && std::string (argv[1]) == "specdiff") return modeSpecdiff();
     if (argc > 1 && std::string (argv[1]) == "abfix")    return modeAbfix();
     if (argc > 1 && std::string (argv[1]) == "nanprobe") return modeNanprobe();
+    if (argc > 1 && std::string (argv[1]) == "learnprobe") return modeLearnprobe();
+    if (argc > 1 && std::string (argv[1]) == "abglow")     return modeAbglow();
+    if (argc > 1 && std::string (argv[1]) == "specdiff2")  return modeSpecdiff2();
 
     std::printf ("=== GUTTA THRONE AUDIO HARNESS (SR 48000, block 512 unless noted) ===\n\n");
     int failures = 0;
