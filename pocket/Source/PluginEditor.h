@@ -88,17 +88,19 @@ private:
     PocketMeter meter;
     PocketSidechainBox sidechainBox;
     juce::Slider pocketSlider, carveSlider, glueSlider;
-    juce::Slider airSlider, demudSlider, spaceSlider;
+    juce::Slider airSlider, demudSlider, spaceSlider, focusSlider;
     juce::ToggleButton listenButton;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<SliderAttachment> pocketAttachment, carveAttachment, glueAttachment,
-                                      airAttachment, demudAttachment, spaceAttachment;
+                                      airAttachment, demudAttachment, spaceAttachment,
+                                      focusAttachment;
     std::unique_ptr<ButtonAttachment> listenAttachment;
 
     int lastLearnStatus = -1;
     float lastKnobShown[3] { -1.0f, -1.0f, -1.0f };
+    float lastFocusShown = -1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PocketContent)
 };

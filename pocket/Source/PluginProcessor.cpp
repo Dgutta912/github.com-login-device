@@ -189,6 +189,7 @@ PocketProcessor::PocketProcessor()
     airParam = apvts.getRawParameterValue ("air");
     demudParam = apvts.getRawParameterValue ("demud");
     spaceParam = apvts.getRawParameterValue ("space");
+    focusParam = apvts.getRawParameterValue ("focus");
     sidechainParam = apvts.getRawParameterValue ("sidechain");
     learnParam = apvts.getRawParameterValue ("listen");
     bypassParam = apvts.getRawParameterValue ("bypass");
@@ -217,6 +218,12 @@ PocketProcessor::createParameterLayout()
     knob ("air", "Air / Presence", 32.0f);
     knob ("demud", "De-Mud / Body", 50.0f);
     knob ("space", "Space / Mix", 70.0f);
+    // FOCUS (fix round 2): where the carve sits. The default 32.7
+    // points at 620 Hz - the approved design picture's readout -
+    // centring the carve in the low-mids instead of the old fixed
+    // presence-led ~1.5 kHz. LISTEN never moves it: it is the
+    // user's taste control, set by hand only.
+    knob ("focus", "Focus", 32.7f);
 
     // The header's sidechain selector. "Off" mutes the carve feed
     // (the beat passes with no pocket) without touching the routing.
@@ -253,6 +260,37 @@ void PocketProcessor::updateDemud (float demudPoints)
         juce::dsp::IIR::ArrayCoefficients<float>::makePeakFilter (
             currentSampleRate, 350.0, 0.9,
             juce::Decibels::decibelsToGain ((demudPoints - 50.0f) * 0.12f)));
+}
+
+void PocketProcessor::updateFocusWeights (float focusPoints)
+{
+    // FOCUS law (fix round 2): a floored gaussian bump in
+    // log-frequency around the FOCUS centre across the four fixed
+    // band centres - wide skirt below the centre, tight above it,
+    // never under the floor - peak-normalised so the pointed-at
+    // band always gets the full weight, then one depth scale for
+    // the whole carve so the total depth budget (sum of weight x
+    // depth) is the same wherever the bump points. Plain float
+    // math on the audio thread, only when FOCUS moves - no
+    // allocation, no locks.
+    const float logCentre = std::log2 (focusCentreHz (focusPoints));
+    float bump[numBands];
+    float peak = 0.0f;
+    for (int b = 0; b < numBands; ++b)
+    {
+        const float oct = std::log2 (carveBandHz[b]) - logCentre;
+        const float sigma = oct < 0.0f ? focusSigmaLoOct : focusSigmaHiOct;
+        const float t = oct / sigma;
+        bump[b] = focusFloor + (1.0f - focusFloor) * std::exp (-0.5f * t * t);
+        peak = juce::jmax (peak, bump[b]);
+    }
+    float budget = 0.0f;
+    for (int b = 0; b < numBands; ++b)
+    {
+        focusWeight[b] = bump[b] / peak;
+        budget += focusWeight[b] * carveDepthDb[b];
+    }
+    focusDepthScale = juce::jlimit (0.5f, 3.0f, focusBudgetDb / budget);
 }
 
 //==============================================================================
@@ -518,8 +556,11 @@ void PocketProcessor::finalizeLearn (bool applyResults)
     // Fix round 1: base raised 56 -> 60 so that, under the
     // re-voiced (shallower) depth law, a balanced-material landing
     // still sits mid-range and its steady dip lands in the 5-7 dB
-    // musical window instead of falling under it.
-    const float targetCarve = juce::jlimit (25.0f, 85.0f, 60.0f - presRatio * 2.4f);
+    // musical window instead of falling under it. Fix round 2:
+    // 60 -> 62, the same nudge re-based for the FOCUS depth law
+    // (the landing read 4.98 dB against the 5-7 window on the
+    // bench's balanced material).
+    const float targetCarve = juce::jlimit (25.0f, 85.0f, 62.0f - presRatio * 2.4f);
 
     // POCKET follows the beat's level wander (slow-follower spread)
     // and how far under the beat the vocal sits.
@@ -562,6 +603,10 @@ void PocketProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
     cancelLearnGlide();
+
+    // FOCUS law starts from the held slider value (fix round 2).
+    lastFocusPoints = focusParam->load (std::memory_order_relaxed);
+    updateFocusWeights (lastFocusPoints);
 
     // ZERO latency, honestly: every stage is IIR or per-sample.
     setLatencySamples (0);
@@ -608,11 +653,10 @@ void PocketProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     // Analysis bandpass banks (carve + LISTEN). Centres clamped
     // under Nyquist for low sample rates.
-    static constexpr float bandCentreHz[numBands] = { 200.0f, 550.0f, 2500.0f, 7000.0f };
     static constexpr float bandQ[numBands] = { 0.6f, 0.6f, 0.5f, 0.5f };
     for (int b = 0; b < numBands; ++b)
     {
-        const double centre = juce::jmin ((double) bandCentreHz[b], sampleRate * 0.42);
+        const double centre = juce::jmin ((double) carveBandHz[b], sampleRate * 0.42);
         *scFilters[b].state = *juce::dsp::IIR::Coefficients<float>::makeBandPass (
             sampleRate, centre, bandQ[b]);
         *learnScFilters[b].state = *juce::dsp::IIR::Coefficients<float>::makeBandPass (
@@ -758,7 +802,16 @@ void PocketProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const float airPoints = airParam->load (std::memory_order_relaxed);
     const float demudPoints = demudParam->load (std::memory_order_relaxed);
     const float spacePoints = spaceParam->load (std::memory_order_relaxed);
+    const float focusPoints = focusParam->load (std::memory_order_relaxed);
     const bool bypassed = bypassParam->load (std::memory_order_relaxed) > 0.5f;
+
+    // FOCUS weights recompute only when the slider actually moves
+    // (fix round 2): a handful of float ops once per change.
+    if (std::abs (focusPoints - lastFocusPoints) > 0.001f)
+    {
+        updateFocusWeights (focusPoints);
+        lastFocusPoints = focusPoints;
+    }
 
     if (bypassed && ! wasBypassed)
     {
@@ -874,20 +927,26 @@ void PocketProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     //
     // Carve law per band (Throne fix-round12 ballistics, RE-VOICED
     // in Pocket fix round 1): duck (dB) = CARVEcurve * weight *
-    // depth * sqrt(clamp((envDb + 46) / 26)), presence weighted
-    // deepest. The v1 deep voicing (depths {13.7, 17.6, 23.5, 15.6},
-    // linear CARVE) measured 10.7 dB at the defaults and drowned
-    // the beat in LUNA — "every time the vocal speaks the beat
-    // drops too low" — and its sheer depth swamped every other
-    // knob's audible delta. Fix round 1: depths scaled to
-    // {7.1, 9.2, 12.2, 8.1} (~x0.52 of v1) and CARVE given a ^1.3
-    // taper, so the mid-range is the working range (steady dip
-    // 5-7 dB at CARVE 45 + POCKET 72) while the deep end stays
-    // reachable (10-12 dB at CARVE 100). POCKET drives the
-    // broadband duck on the same norm (0.27 * 9.2, sqrt norm on
-    // (broadDb + 44) / 24; trimmed from 0.35 in round 1).
-    static constexpr float carveWeight[numBands] = { 0.55f, 0.85f, 1.0f, 0.80f };
-    static constexpr float carveDepthDb[numBands] = { 7.1f, 9.2f, 12.2f, 8.1f };
+    // depth * sqrt(clamp((envDb + 46) / 26)). The v1 deep voicing
+    // (depths {13.7, 17.6, 23.5, 15.6}, linear CARVE) measured
+    // 10.7 dB at the defaults and drowned the beat in LUNA —
+    // "every time the vocal speaks the beat drops too low" — and
+    // its sheer depth swamped every other knob's audible delta.
+    // Fix round 1: depths scaled to {7.1, 9.2, 12.2, 8.1}
+    // (~x0.52 of v1) and CARVE given a ^1.3 taper, so the mid-range
+    // is the working range (steady dip 5-7 dB at CARVE 45 +
+    // POCKET 72) while the deep end stays reachable (10-12 dB at
+    // CARVE 100). Fix round 2: the fixed weight table {0.55, 0.85,
+    // 1.0, 0.80} (centre of gravity ~1.5 kHz - Gutta heard it as
+    // "carving at like 1000") is replaced by the FOCUS law:
+    // focusWeight / focusDepthScale from updateFocusWeights, a
+    // floored gaussian bump around the user's centre with a
+    // constant total depth budget, sized so the presence-measured
+    // depth stays in the round-1 family while the low bands gain
+    // real depth (default centre 620 Hz). POCKET
+    // drives the broadband duck on the same norm (0.27 * 9.2,
+    // sqrt norm on (broadDb + 44) / 24; trimmed from 0.35 in
+    // round 1).
     const float carveCurve = std::pow (carve01, 1.3f);
     const float envAttack = std::exp (-1.0f / (0.003f * sr));    // 3 ms
     const float envRelease = std::exp (-1.0f / (0.150f * sr));   // 150 ms
@@ -1000,7 +1059,7 @@ void PocketProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 const float envDb = juce::Decibels::gainToDecibels (env, -100.0f);
                 float norm = std::sqrt (juce::jlimit (0.0f, 1.0f, (envDb + 46.0f) / 26.0f));
                 norm = norm * (0.85f + 0.15f * norm);   // softened low-end slope: quiet voices modulate less
-                const float duckDb = carveCurve * carveWeight[b] * carveDepthDb[b] * norm;
+                const float duckDb = carveCurve * focusDepthScale * focusWeight[b] * carveDepthDb[b] * norm;
 
                 // Breathing: the global gap state (driven by the
                 // vocal's OVERALL level in the broadband section

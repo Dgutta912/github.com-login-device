@@ -20,13 +20,24 @@
         sidechain analysis (4 bands + broadband envelopes)
         -> CARVE frequency duck (the beat split into the same 4
            bands, each dipped in proportion to the vocal's energy in
-           that band; presence dips most; a silent sidechain carves
-           exactly nothing) - voiced MUSICAL (fix round 1: ~5-7 dB
-           steady presence dip at the defaults CARVE 45 / POCKET 72,
-           ~10-12 dB at CARVE 100; the v1 deep voicing drowned the
-           beat in LUNA) with round-6/8 smoothness discipline and
-           round-12 breathing (the pocket opens back up between
-           phrases)
+           that band; a silent sidechain carves exactly nothing) -
+           voiced MUSICAL (fix round 1: ~5-7 dB steady presence dip
+           at the defaults CARVE 45 / POCKET 72, ~10-12 dB at
+           CARVE 100; the v1 deep voicing drowned the beat in LUNA)
+           with round-6/8 smoothness discipline and round-12
+           breathing (the pocket opens back up between phrases).
+           Fix round 2: WHERE the carve sits is set by FOCUS - a
+           floored gaussian bump in log-frequency around a centre
+           the user drags from 250 Hz to 4 kHz, peak-normalised,
+           with a constant total depth budget sized so the
+           presence-measured working depth stays in the round-1
+           5-7 dB family wherever the carve points (the low bands
+           gain depth of their own - see the law's note at the
+           constants). The default (32.7) centres the carve at
+           ~620 Hz - Gutta: "it's carving at like 1000... bring it
+           around 500" - instead of the old fixed presence-led
+           weights (centre of gravity ~1.5 kHz). LISTEN never
+           moves FOCUS.
         -> POCKET auto-level & ride (broadband duck keyed by the
            vocal + a slow level ride toward a steady beat level,
            capped +/-3 dB)
@@ -135,6 +146,15 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    // FOCUS (fix round 2): the carve centre frequency a FOCUS
+    // slider value points at - log sweep 250 Hz (0) to 4 kHz (100).
+    // Shared by the DSP law and the editor's Hz readout so the two
+    // can never disagree.
+    static float focusCentreHz (float focusPoints) noexcept
+    {
+        return 250.0f * std::pow (16.0f, juce::jlimit (0.0f, 100.0f, focusPoints) / 100.0f);
+    }
+
     // Fixed streaming-safe ceiling: -1.0 dBFS. Never above -1.
     static constexpr float ceilingDb = -1.0f;
 
@@ -149,9 +169,36 @@ private:
     // Analysis / carve bands: 0 low (~100-300 Hz), 1 low-mid
     // (300 Hz-1 kHz), 2 presence (1-4 kHz), 3 air (4-10 kHz).
     static constexpr int numBands = 4;
+    static constexpr float carveBandHz[numBands] = { 200.0f, 550.0f, 2500.0f, 7000.0f };
+
+    // Per-band carve depths (fix round 1 musical voicing) and the
+    // FOCUS law (fix round 2): a floored gaussian bump around the
+    // FOCUS centre - wide below the centre (focusSigmaLoOct), tight
+    // above it (focusSigmaHiOct), never falling under focusFloor -
+    // peak-normalised to 1.0, then scaled so sum (weight * depth)
+    // equals focusBudgetDb at every FOCUS position.
+    //
+    // The budget is 60, NOT the fix-round-1 sum (30.405), on
+    // purpose: the round-1 depth gates measure the dip in the
+    // PRESENCE band, and a centre of gravity down at ~650 Hz is
+    // only reachable if the low bands carry real depth of their
+    // own. The reconciliation the bench proved: hold the high
+    // bands at ~their round-1 effective depths (so every
+    // presence-measured gate - steady dip 5-7 dB at the defaults,
+    // 10-12 at CARVE 100, LISTEN landing, the sweeps - reads the
+    // same as round 1) and ADD the low-band depth on top of the
+    // budget. The working-point depth, which is what round 1
+    // defined and gated, stays in the 5-7 dB family; the carve
+    // grows downward instead of just moving.
+    static constexpr float carveDepthDb[numBands] = { 7.1f, 9.2f, 12.2f, 8.1f };
+    static constexpr float focusSigmaLoOct = 1.35f;
+    static constexpr float focusSigmaHiOct = 0.85f;
+    static constexpr float focusFloor = 0.35f;
+    static constexpr float focusBudgetDb = 60.0f;
 
     void updateAirShelf (float airPoints);
     void updateDemud (float demudPoints);
+    void updateFocusWeights (float focusPoints);
 
     // Spectrum analysis banks (beat + vocal), analysis only.
     void feedSpectrum (const juce::AudioBuffer<float>& buffer, int numChannels,
@@ -194,6 +241,7 @@ private:
     std::atomic<float>* airParam = nullptr;
     std::atomic<float>* demudParam = nullptr;
     std::atomic<float>* spaceParam = nullptr;
+    std::atomic<float>* focusParam = nullptr;
     std::atomic<float>* sidechainParam = nullptr;
     std::atomic<float>* learnParam = nullptr;
     std::atomic<float>* bypassParam = nullptr;
@@ -224,6 +272,13 @@ private:
 
     float scEnv[numBands] {};
     float scBroadEnv = 0.0f;
+    // FOCUS law state (fix round 2): per-band weights + depth scale,
+    // recomputed on the audio thread only when FOCUS actually moves
+    // (plain floats, no allocation). Initialised to the fix-round-1
+    // weights so the law is sane before the first block runs.
+    float focusWeight[numBands] { 0.55f, 0.85f, 1.0f, 0.80f };
+    float focusDepthScale = 1.0f;
+    float lastFocusPoints = -999.0f;
     float carveGain[numBands] { 1.0f, 1.0f, 1.0f, 1.0f };
     float carveBroadGain = 1.0f;
 

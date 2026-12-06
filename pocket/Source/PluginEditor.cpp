@@ -19,12 +19,21 @@ namespace Design
     const juce::Rectangle<int> knobText[3] = { { 140, 424, 184, 32 },
                                                { 458, 424, 184, 32 },
                                                { 776, 424, 184, 32 } };
-    const juce::Rectangle<int> sliderLabel[3] = { { 60, 472, 280, 14 },
-                                                  { 410, 472, 280, 14 },
-                                                  { 760, 472, 280, 14 } };
-    const juce::Rectangle<int> sliderBox[3] = { { 60, 494, 280, 20 },
-                                                { 410, 494, 280, 20 },
-                                                { 760, 494, 280, 20 } };
+    // Four slider columns (fix round 2 adds FOCUS, bottom-right,
+    // per the approved design picture): even columns across the
+    // strip, 232 wide on 256 centres, inside the baked panel.
+    const juce::Rectangle<int> sliderLabel[4] = { { 48, 472, 232, 14 },
+                                                  { 304, 472, 232, 14 },
+                                                  { 560, 472, 232, 14 },
+                                                  { 816, 472, 232, 14 } };
+    const juce::Rectangle<int> sliderBox[4] = { { 48, 494, 232, 20 },
+                                                { 304, 494, 232, 20 },
+                                                { 560, 494, 232, 20 },
+                                                { 816, 494, 232, 20 } };
+    // The FOCUS column follows the approved picture: the live Hz
+    // readout sits in the label line OVER the slider, the word
+    // FOCUS captions UNDER it.
+    const juce::Rectangle<int> focusCaption { 816, 517, 232, 12 };
     const juce::Rectangle<int> footer      { 24, 534, 1052, 13 };
 
     const juce::Colour cyan   { 0xff39d5e8 };
@@ -282,16 +291,21 @@ void PocketMeter::paint (juce::Graphics& g)
         {
             const float x = xForFreq (bestF);
             const float y = yForDb (-bestDuck);
+            // Keep the whole label box inside the plot - with
+            // FOCUS dragged low the deepest point sits at the left
+            // edge and the centred box would spill out (round 2).
+            const float boxW = 120.0f * s;
+            const float bx = juce::jlimit (plot.getX(), plot.getRight() - boxW, x - boxW * 0.5f);
             juce::String freqText = bestF >= 1000.0f
                 ? juce::String (bestF / 1000.0f, 1) + "kHz"
                 : juce::String ((int) bestF) + "Hz";
             g.setColour (Design::amber);
             g.setFont (juce::Font (juce::FontOptions (11.0f * s).withStyle ("Bold")));
-            g.drawText ("CARVE ZONE", juce::Rectangle<float> (x - 60.0f * s, y + 6.0f * s, 120.0f * s, 13.0f * s),
+            g.drawText ("CARVE ZONE", juce::Rectangle<float> (bx, y + 6.0f * s, boxW, 13.0f * s),
                         juce::Justification::centred, false);
             g.setFont (juce::Font (juce::FontOptions (11.0f * s)));
             g.drawText (freqText + "  -" + juce::String (bestDuck, 1) + "dB",
-                        juce::Rectangle<float> (x - 60.0f * s, y + 19.0f * s, 120.0f * s, 13.0f * s),
+                        juce::Rectangle<float> (bx, y + 19.0f * s, boxW, 13.0f * s),
                         juce::Justification::centred, false);
         }
     }
@@ -398,6 +412,7 @@ PocketContent::PocketContent (PocketProcessor& p)
     setupSlider (airSlider, "air", Design::cyan);
     setupSlider (demudSlider, "demud", Design::amber);
     setupSlider (spaceSlider, "space", Design::cyan);
+    setupSlider (focusSlider, "focus", Design::cyan);
 
     listenButton.setLookAndFeel (&lookAndFeel);
     addAndMakeVisible (listenButton);
@@ -411,6 +426,7 @@ PocketContent::PocketContent (PocketProcessor& p)
     airAttachment = std::make_unique<SliderAttachment> (vts, "air", airSlider);
     demudAttachment = std::make_unique<SliderAttachment> (vts, "demud", demudSlider);
     spaceAttachment = std::make_unique<SliderAttachment> (vts, "space", spaceSlider);
+    focusAttachment = std::make_unique<SliderAttachment> (vts, "focus", focusSlider);
     listenAttachment = std::make_unique<ButtonAttachment> (vts, "listen", listenButton);
 
     startTimerHz (30);
@@ -441,6 +457,7 @@ void PocketContent::resized()
     airSlider.setBounds (scaled (Design::sliderBox[0]));
     demudSlider.setBounds (scaled (Design::sliderBox[1]));
     spaceSlider.setBounds (scaled (Design::sliderBox[2]));
+    focusSlider.setBounds (scaled (Design::sliderBox[3]));
 }
 
 void PocketContent::paint (juce::Graphics& g)
@@ -516,6 +533,27 @@ void PocketContent::paint (juce::Graphics& g)
                     juce::Justification::centred, false);
     }
 
+    // FOCUS column (fix round 2, per the approved picture): the
+    // live centre-frequency readout over the slider, "FOCUS" under
+    // it. The Hz comes from the processor's own mapping, so the
+    // readout and the DSP can never disagree.
+    {
+        const float hz = PocketProcessor::focusCentreHz ((float) focusSlider.getValue());
+        juce::String hzText;
+        if (hz < 1000.0f)
+            hzText = juce::String ((int) (std::lround (hz / 10.0f) * 10)) + " Hz";
+        else
+            hzText = juce::String (hz / 1000.0f, 1) + " kHz";
+        g.setColour (Design::cyan);
+        g.setFont (juce::Font (juce::FontOptions (12.0f * s).withStyle ("Bold")));
+        g.drawText (hzText, scaled (Design::sliderLabel[3]),
+                    juce::Justification::centred, false);
+        g.setColour (Design::textDim);
+        g.setFont (juce::Font (juce::FontOptions (10.5f * s).withStyle ("Bold")));
+        g.drawText ("FOCUS", scaled (Design::focusCaption),
+                    juce::Justification::centred, false);
+    }
+
     // Footer: version left, learn state right.
     const auto footer = scaled (Design::footer);
     g.setColour (Design::textDim);
@@ -584,6 +622,16 @@ void PocketContent::timerCallback()
         {
             lastKnobShown[i] = v;
             repaint (scaled (Design::knobText[i]));
+        }
+    }
+
+    // FOCUS Hz readout follows its slider the same way.
+    {
+        const float v = (float) focusSlider.getValue();
+        if (std::abs (v - lastFocusShown) > 0.05f)
+        {
+            lastFocusShown = v;
+            repaint (scaled (Design::sliderLabel[3]));
         }
     }
 }

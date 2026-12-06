@@ -1804,6 +1804,169 @@ static void suiteControlSweeps()
     }
 }
 
+//==============================================================================
+// FIX ROUND 2 - FOCUS: per-band ducks under the steady voice stack
+// (the steadyDepthSettings stimulus), read from the processor's own
+// band-duck readouts inside the last phrase, where the smoothed
+// duck has settled. CARVE 45 / POCKET 72 (the defaults).
+static void measureBandDucks (float focus, double ducks[4])
+{
+    auto p = makeProc (SR, BLK);
+    setAll (*p, 72.0f, 45.0f, 0.0f, 50.0f, 50.0f, 0.0f);
+    setParam (*p, "focus", focus);
+    juce::AudioBuffer<float> buf (4, BLK);
+    juce::MidiBuffer midi;
+    double acc[4] = { 0, 0, 0, 0 };
+    int nAcc = 0;
+    const int total = (int) (6.5 * SR);
+    int pos = 0;
+    while (pos < total)
+    {
+        const int n = juce::jmin (BLK, total - pos);
+        for (int i = 0; i < n; ++i)
+        {
+            const long s = pos + i;
+            const double t = (double) s / SR;
+            float bl, br;
+            speechBeatSample (s, SR, bl, br);
+            buf.setSample (0, i, bl);
+            buf.setSample (1, i, br);
+            float v = 0.0f;
+            if (phraseOn (t))
+            {
+                const double env = 0.55 + 0.45 * std::sin (2.0 * juce::MathConstants<double>::pi * 3.0 * t);
+                double sum = 0;
+                for (int h = 1; h <= 12; ++h)
+                    sum += (1.0 / h) * std::sin (2.0 * juce::MathConstants<double>::pi * 120.0 * h * t
+                                                 + 0.3 * std::sin (2.0 * juce::MathConstants<double>::pi * 5.0 * t));
+                v = (float) (0.5 * env * sum * 0.45);
+            }
+            buf.setSample (2, i, v);
+            buf.setSample (3, i, v * 0.98f);
+        }
+        juce::AudioBuffer<float> sub (buf.getArrayOfWritePointers(), 4, 0, n);
+        p->processBlock (sub, midi);
+        const double tEnd = (double) (pos + n) / SR;
+        if (tEnd > 5.9)   // inside the 5.4-6.6 s phrase, settled
+        {
+            for (int b = 0; b < 4; ++b) acc[b] += p->getBandDuckDb (b);
+            ++nAcc;
+        }
+        pos += n;
+    }
+    for (int b = 0; b < 4; ++b) ducks[b] = nAcc ? acc[b] / nAcc : 0.0;
+}
+
+// Depth-weighted centre of gravity of the carve across the four
+// band centres, in Hz (log-domain mean weighted by band duck).
+static double carveCentreOfGravity (const double ducks[4])
+{
+    static constexpr double hz[4] = { 200.0, 550.0, 2500.0, 7000.0 };
+    double num = 0, den = 0;
+    for (int b = 0; b < 4; ++b) { num += ducks[b] * std::log (hz[b]); den += ducks[b]; }
+    return den > 0.0 ? std::exp (num / den) : 0.0;
+}
+
+static void suiteFocus()
+{
+    std::printf ("=== FOCUS (fix round 2: the carve centre is draggable) ===\n");
+    const VoiceSpec his { 120.0f, 0.50f, false, "his" };
+
+    // The mapping itself: 0 -> 250 Hz, 100 -> 4 kHz, default -> 620.
+    std::printf ("[focus] centre map: 0 -> %.0f Hz | 32.7 -> %.0f Hz | 100 -> %.0f Hz\n",
+                 (double) PocketProcessor::focusCentreHz (0.0f),
+                 (double) PocketProcessor::focusCentreHz (32.7f),
+                 (double) PocketProcessor::focusCentreHz (100.0f));
+    check (std::abs (PocketProcessor::focusCentreHz (0.0f) - 250.0f) < 1.0f, "focus 0 is not 250 Hz");
+    check (std::abs (PocketProcessor::focusCentreHz (100.0f) - 4000.0f) < 10.0f, "focus 100 is not 4 kHz");
+
+    // Sweep through the host/APVTS route: per-band ducks and the
+    // carve centre of gravity must climb monotonically.
+    const float sweepPts[5] = { 0.0f, 25.0f, 50.0f, 75.0f, 100.0f };
+    double cogs[5];
+    double ducksAt[5][4];
+    for (int i = 0; i < 5; ++i)
+    {
+        measureBandDucks (sweepPts[i], ducksAt[i]);
+        cogs[i] = carveCentreOfGravity (ducksAt[i]);
+        std::printf ("[focus] %5.1f (centre %4.0f Hz): ducks %.2f / %.2f / %.2f / %.2f dB -> CoG %.0f Hz\n",
+                     (double) sweepPts[i], (double) PocketProcessor::focusCentreHz (sweepPts[i]),
+                     ducksAt[i][0], ducksAt[i][1], ducksAt[i][2], ducksAt[i][3], cogs[i]);
+    }
+    for (int i = 1; i < 5; ++i)
+        check (cogs[i] > cogs[i - 1] + 20.0, "focus sweep: carve centre does not climb monotonically");
+    check (ducksAt[0][1] > ducksAt[0][2] + 1.0, "focus low: 550 Hz band does not clearly out-duck 2500 Hz");
+    check (ducksAt[4][2] > ducksAt[4][1] + 1.0, "focus high: 2500 Hz band does not clearly out-duck 550 Hz");
+
+    // The default (a fresh processor, FOCUS never touched) must
+    // centre the carve in Gutta's 500-900 Hz window.
+    {
+        auto p = makeProc();
+        const float def = getParam (*p, "focus");
+        std::printf ("[focus] default value %.1f -> centre %.0f Hz\n",
+                     (double) def, (double) PocketProcessor::focusCentreHz (def));
+        check (std::abs (def - 32.7f) < 0.05f, "focus default is not 32.7 (620 Hz)");
+        double d[4];
+        measureBandDucks (def, d);
+        const double cog = carveCentreOfGravity (d);
+        std::printf ("[focus] default ducks %.2f / %.2f / %.2f / %.2f dB -> CoG %.0f Hz (target 500-900)\n",
+                     d[0], d[1], d[2], d[3], cog);
+        check (cog >= 500.0 && cog <= 900.0, "default carve centre of gravity outside 500-900 Hz");
+    }
+
+    // LISTEN must not move FOCUS (it is the user's taste control).
+    {
+        auto p = makeProc();
+        setAll (*p, 72.0f, 45.0f, 60.0f, 32.0f, 50.0f, 70.0f);
+        setParam (*p, "focus", 80.0f);
+        runListen (*p, his, 0.30f);
+        const float after = getParam (*p, "focus");
+        std::printf ("[focus] LISTEN with FOCUS 80: status %d, FOCUS after %.1f\n",
+                     p->getLearnStatus(), (double) after);
+        check (p->getLearnStatus() == 2, "LISTEN did not land (focus suite)");
+        check (std::abs (after - 80.0f) < 0.05f, "LISTEN moved FOCUS");
+    }
+
+    // State: FOCUS round-trips, and a pre-FOCUS state (saved by the
+    // old build, no focus PARAM) loads at the default.
+    {
+        auto p = makeProc();
+        setParam (*p, "focus", 73.5f);
+        juce::MemoryBlock state;
+        p->getStateInformation (state);
+        auto p2 = makeProc();
+        p2->setStateInformation (state.getData(), (int) state.getSize());
+        const float back = getParam (*p2, "focus");
+        std::printf ("[focus] state round-trip: 73.5 -> %.1f\n", (double) back);
+        check (std::abs (back - 73.5f) < 0.05f, "focus does not round-trip in state");
+
+        auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+        check (xml != nullptr, "focus state XML unreadable");
+        if (xml != nullptr)
+        {
+            bool stripped = false;
+            for (int i = xml->getNumChildElements() - 1; i >= 0; --i)
+            {
+                auto* child = xml->getChildElement (i);
+                if (child->hasTagName ("PARAM") && child->getStringAttribute ("id") == "focus")
+                {
+                    xml->removeChildElement (child, true);
+                    stripped = true;
+                }
+            }
+            std::printf ("[focus] old-state simulation: focus PARAM stripped %d\n", (int) stripped);
+            check (stripped, "could not strip focus PARAM (state format changed?)");
+            juce::MemoryBlock oldState;
+            juce::AudioProcessor::copyXmlToBinary (*xml, oldState);
+            auto p3 = makeProc();
+            p3->setStateInformation (oldState.getData(), (int) oldState.getSize());
+            const float def = getParam (*p3, "focus");
+            std::printf ("[focus] old state (no focus) loads at %.1f (default 32.7)\n", (double) def);
+            check (std::abs (def - 32.7f) < 0.05f, "old state does not load focus at the default");
+        }
+    }
+}
+
 static void suiteState()
 {
     std::printf ("=== STATE SAFETY (F1 NaN-restore) ===\n");
@@ -2161,12 +2324,85 @@ static int runRender()
 }
 
 //==============================================================================
+// FIX ROUND 2 render check: the real editor at Gutta's size with a
+// hot processor at FOCUS low / default / high. The amber carve
+// stroke's depth-weighted centroid inside the plot must walk right
+// as FOCUS rises, and the PNGs land in fix-round2/ for eyeballing.
+static int runFocusRender()
+{
+    const VoiceSpec his { 120.0f, 0.50f, false, "his" };
+    struct Case { float focus; const char* file; const char* label; };
+    const Case cases[3] = { { 0.0f,   "render_focus_low.png",     "low (250 Hz)" },
+                            { 32.7f,  "render_focus_default.png", "default (620 Hz)" },
+                            { 100.0f, "render_focus_high.png",    "high (4 kHz)" } };
+    double centroid[3] = { -1, -1, -1 };
+    for (int c = 0; c < 3; ++c)
+    {
+        auto p = makeProc();
+        setAll (*p, 72.0f, 50.0f, 60.0f, 32.0f, 50.0f, 70.0f);
+        setParam (*p, "focus", cases[c].focus);
+        renderCapture (*p, 3.9, 128, 0.32f, &his, true);
+        auto img = paintEditor (*p, 1100, 550);
+        const juce::String path = "/home/hatch/workspace/pocket-plugin/fix-round2/"
+                                  + juce::String (cases[c].file);
+        savePng (img, path.toRawUTF8());
+
+        // Per column, the deepest amber stroke pixel below the 0 dB
+        // line (image y ~144 at this size) is the carve depth there;
+        // the depth-weighted centroid of those depths is where the
+        // carve zone sits on screen.
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+        double sumXW = 0, sumW = 0;
+        for (int x = 44; x < 1056; ++x)
+        {
+            int deepest = -1;
+            for (int y = 150; y < 284; ++y)
+            {
+                const auto col = bd.getPixelColour (x, y);
+                if (col.getRed() > 170 && col.getGreen() > 80 && col.getGreen() < 215
+                    && col.getBlue() < 120 && col.getRed() > col.getBlue() + 70)
+                    deepest = y;
+            }
+            if (deepest > 0)
+            {
+                const double w = (double) (deepest - 144);
+                sumXW += (double) x * w;
+                sumW += w;
+            }
+        }
+        centroid[c] = sumW > 0 ? sumXW / sumW : -1;
+        std::printf ("[focus-render] %-18s band ducks %.1f / %.1f / %.1f / %.1f dB | carve centroid x %.0f\n",
+                     cases[c].label, p->getBandDuckDb (0), p->getBandDuckDb (1),
+                     p->getBandDuckDb (2), p->getBandDuckDb (3), centroid[c]);
+        check (centroid[c] > 0, "focus render: no amber carve stroke found in the plot");
+    }
+    check (centroid[1] > centroid[0] + 25 && centroid[2] > centroid[1] + 25,
+           "focus render: amber carve zone does not walk right as FOCUS rises");
+    std::printf ("focus-render: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
+    return failures ? 1 : 0;
+}
+
+//==============================================================================
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
 
     if (argc > 1 && std::strcmp (argv[1], "render") == 0)
         return runRender();
+    if (argc > 1 && std::strcmp (argv[1], "focusrender") == 0)
+        return runFocusRender();
+    if (argc > 1 && std::strcmp (argv[1], "focus") == 0)
+    {
+        suiteFocus();
+        std::printf ("focus: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && std::strcmp (argv[1], "depth") == 0)
+    {
+        suiteDepth();
+        std::printf ("depth: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
+        return failures ? 1 : 0;
+    }
     if (argc > 1 && std::strcmp (argv[1], "sweep") == 0)
     {
         suiteControlSweeps();
@@ -2181,6 +2417,7 @@ int main (int argc, char** argv)
     suiteControls();
     suiteListen();
     suiteControlSweeps();
+    suiteFocus();
     suiteState();
     suiteSoak();
     std::printf ("suite: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
