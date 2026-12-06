@@ -994,8 +994,14 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (! bypassed)
         wasBypassed = false;
 
-    // Input meters + analysis always run on the raw input (also while
-    // bypassed / dry, so LEARN and the spectrum never go blind).
+    // Input meters + analysis banks run on the raw input on EVERY
+    // block, bypassed or not (shipped behaviour, bug-hunt F3: the
+    // analysis always runs so LEARN and the spectrum never go
+    // blind). Build v2 deliberately keeps this: the audio DSP is
+    // frozen except the F1 state-restore sanitisation, and the
+    // F3 bypass-skip the hunt suggested is NOT taken - the cost
+    // is bounded (~3% of a core) and changing when LEARN/spectrum
+    // update would change shipped behaviour.
     for (int ch = 0; ch < numCh; ++ch)
         inputLevel[ch].store (mainOut.getMagnitude (ch, 0, numSamples),
                               std::memory_order_relaxed);
@@ -1492,6 +1498,21 @@ void ThroneProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = apvts.copyState().createXml())
     {
+        // Bug-hunt F1 (build v2): the copied state tree can still
+        // carry a LearnedValues / LearnApplied child restored from
+        // an older (or damaged) session - including a poisoned one.
+        // Drop any inherited copies before the fresh ones are added
+        // below, so a save never contains two copies and the stale
+        // (possibly NaN-carrying) one can never shadow the clean
+        // values on the next restore (getChildByName reads the
+        // first match).
+        for (int i = xml->getNumChildElements() - 1; i >= 0; --i)
+        {
+            auto* child = xml->getChildElement (i);
+            if (child->hasTagName ("LearnedValues") || child->hasTagName ("LearnApplied"))
+                xml->removeChildElement (child, true);
+        }
+
         // Persist the crown state, not just the knobs (house
         // pattern): a landed LEARN pass lives in the knobs, but
         // learnStatus is runtime-only, so on reload the crown
@@ -1525,6 +1546,19 @@ void ThroneProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (xml->hasTagName (apvts.state.getType()))
         {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            // Bug-hunt F1, second half (build v2): ValueTree::
+            // fromXml keeps the LearnedValues / LearnApplied
+            // children INSIDE the APVTS tree, so without this
+            // strip the next getStateInformation would emit the
+            // stale child alongside the fresh one - and a poisoned
+            // child would ride along in every later session
+            // forever, even though the restore below sanitises the
+            // values it actually loads. The members are the single
+            // source of truth; the tree must not carry copies.
+            for (auto tag : { "LearnedValues", "LearnApplied" })
+                if (auto stale = apvts.state.getChildWithName (tag);
+                    stale.isValid())
+                    apvts.state.removeChild (stale, nullptr);
             // Restore the crown state from the LearnApplied child.
             if (auto* applied = xml->getChildByName ("LearnApplied"))
                 if (applied->getIntAttribute ("value", 0) != 0)
@@ -1537,8 +1571,22 @@ void ThroneProcessor::setStateInformation (const void* data, int sizeInBytes)
             if (auto* memory = xml->getChildByName ("LearnedValues"))
             {
                 for (int i = 0; i < 6; ++i)
-                    learnedValues.v[i] = (float) memory->getDoubleAttribute (
+                {
+                    // Bug-hunt F1 (build v2): a damaged or hand-edited
+                    // session can carry NaN / Inf / absurd values here,
+                    // and applyAB writes this array straight into live
+                    // parameters - NaN passes through every jlimit and
+                    // would park the knob on NaN and re-save itself
+                    // into every later session. Sanitise on restore:
+                    // non-finite lands as the value already held (the
+                    // default on a fresh instance), finite values are
+                    // clamped to the knob range 0..100.
+                    const double raw = memory->getDoubleAttribute (
                         knobIds[i], (double) learnedValues.v[i]);
+                    learnedValues.v[i] = std::isfinite (raw)
+                        ? (float) juce::jlimit (0.0, 100.0, raw)
+                        : learnedValues.v[i];
+                }
                 learnedValues.valid = true;
                 hasLearnedValues = true;
             }

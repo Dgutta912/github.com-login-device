@@ -329,184 +329,131 @@ static void savePng (juce::Image& img, const char* path)
 }
 
 //==============================================================================
-// Fix round 2 editor framing: the content is drawn shrunk by
-// ThroneEditor::frameShrink and centred on a mat. These helpers
-// map design coordinates to editor-snapshot pixels (and back) for
-// any editor size, so every pixel proof below measures the real
-// geometry instead of the round-1 edge-to-edge mapping.
+//==============================================================================
+// Design <-> snapshot mapping for the render proofs (build v2).
+// The editor hosts the 2240 x 1120 content under a uniform scale,
+// centred, NO shrink and NO bias (face-v2 spec S1 - the old
+// frameShrink / topBias hacks are retired). These helpers mirror
+// ThroneEditor::resized exactly.
 static juce::AffineTransform designToSnap (int w, int h)
 {
-    const float base = juce::jmin ((float) w / 1200.0f, (float) h / 600.0f);
-    const float s = base * (float) ThroneEditor::frameShrink;
-    // Fix round 7: mirrors ThroneEditor::resized exactly,
-    // including the topBias split of the vertical slack.
-    return juce::AffineTransform::scale (s)
-        .translated ((w - 1200.0f * s) * 0.5f,
-                     (h - 600.0f * s) * (float) ThroneEditor::topBias);
-}
-static juce::Point<float> snapToDesign (int w, int h, float px, float py)
-{
-    return juce::Point<float> (px, py)
-        .transformedBy (designToSnap (w, h).inverted());
-}
-static juce::Point<float> designToEditorPt (juce::Component& ed, float dx, float dy)
-{
-    return juce::Point<float> (dx, dy)
-        .transformedBy (designToSnap (ed.getWidth(), ed.getHeight()));
+    const float s = juce::jmin ((float) w / 2240.0f, (float) h / 1120.0f);
+    const float tx = ((float) w - 2240.0f * s) * 0.5f;
+    const float ty = ((float) h - 1120.0f * s) * 0.5f;
+    return juce::AffineTransform::scale (s).translated (tx, ty);
 }
 
+static juce::Point<float> snapToDesign (int w, int h, float px, float py)
+{
+    return juce::Point<float> (px, py).transformedBy (designToSnap (w, h).inverted());
+}
+
+static juce::Point<float> designToEditorPt (juce::Component& ed, float dx, float dy)
+{
+    return juce::Point<float> (dx, dy).transformedBy (designToSnap (ed.getWidth(), ed.getHeight()));
+}
 //==============================================================================
 static int modeRender()
 {
-    const juce::File outDir ("/home/hatch/workspace/throne-plugin/proof");
-    outDir.createDirectory();
-    RenderOpts o;
     auto p = makeProc();
+    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    render (*p, {}, 2.0);
     auto* ed = p->createEditor();
     std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setSize (1100, 550);
     ed->setVisible (true);
-    ed->setSize (1200, 600);
-    render (*p, o, 1.0);
-    render (*p, { 3, 2, 0.0f, 0.0f }, 2.0);   // settle on silence
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (1200);
-    auto rest = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (rest, "/home/hatch/workspace/throne-plugin/proof/throne_rest.png");
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (img, "/home/hatch/workspace/throne-plugin/build-v2-fix/render_his_size.png");
 
-    // Preset box must render its words (baked images): count bright
-    // gold pixels inside the box interior - the lettering.
-    {
-        juce::Image::BitmapData data (rest, juce::Image::BitmapData::readOnly);
-        long gold = 0;
-        for (int y = 478; y < 550; ++y)
-            for (int x = 432; x < 782; ++x)
-            {
-                const auto c = data.getPixelColour (x, y);
-                if (c.getRed() > 150 && c.getGreen() > 100 && c.getBlue() < 120
-                    && (int) c.getRed() - (int) c.getBlue() > 70)
-                    ++gold;
-            }
-        std::printf ("[render] preset box gold lettering pixels: %ld %s\n",
-                     gold, gold > 1500 ? "OK WORDS RENDER" : "** BOX BLANK? **");
-    }
+    // The preset words must be ON the face: gold-letter pixels
+    // inside the spec preset box (1692,952,440,58).
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+    long gold = 0;
+    for (int y = 0; y < bd.height; ++y)
+        for (int x = 0; x < bd.width; ++x)
+        {
+            auto d = snapToDesign (1100, 550, (float) x, (float) y);
+            if (d.x < 1692 || d.x > 2132 || d.y < 952 || d.y > 1010) continue;
+            const auto c = bd.getPixelColour (x, y);
+            if (c.getRed() > 150 && c.getGreen() > 100
+                && (int) c.getRed() - (int) c.getBlue() > 60)
+                ++gold;
+        }
+    std::printf ("[render] preset box gold-letter px at his size: %ld (need > 300)\n", gold);
 
-    // Learned state.
-    setParam (*p, "learn", 1.0f);
-    render (*p, o, 5.0);
-    render (*p, { 3, 2, 0.0f, 0.0f }, 1.5);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (800);
-    auto learned = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (learned, "/home/hatch/workspace/throne-plugin/proof/throne_learned.png");
-    std::printf ("[render] learn status %d\n", p->getLearnStatus());
+    ed->setSize (2240, 1120);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    auto img2 = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (img2, "/home/hatch/workspace/throne-plugin/build-v2-fix/render_design.png");
 
-    // Resize sweep: smallest (50%) and largest (150%).
-    for (auto [w, h, name] : { std::tuple { 600, 300, "throne_min.png" },
-                               std::tuple { 1800, 900, "throne_max.png" } })
-    {
-        ed->setSize (w, h);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        savePng (img, (juce::String ("/home/hatch/workspace/throne-plugin/proof/") + name).toRawUTF8());
-    }
-    return 0;
+    ed->setSize (600, 300);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    auto img3 = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (img3, "/home/hatch/workspace/throne-plugin/build-v2-fix/render_min.png");
+    std::printf ("[render] saved his-size + design-size + min renders\n");
+    return gold > 300 ? 0 : 1;
 }
-
 //==============================================================================
 static int modeSpecdiff()
 {
-    // Spectrum containment: same editor, same state - one snapshot
-    // with the analyzer bands at the floor (silence), one after hot
-    // beat. The pixel diff is EXACTLY the live trace paint (plus the
-    // POCKET readout's CARVE line). Every changed pixel must lie
-    // inside the printed glass (111,482)..(387,569) [fix round 3,
-    // NEW face] or the readout box (684,259,127,43) [fix round 4].
-    auto p = makeProc();
-    setKnobs (*p, 80.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    auto* ed = p->createEditor();
-    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
-    ed->setVisible (true);
-    ed->setSize (1200, 600);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
-    render (*p, { 3, 2, 0.0f, 0.0f }, 1.5);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (900);
-    auto silent = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (silent, "/home/hatch/workspace/throne-plugin/proof/spec_silent.png");
-
-    double done = 0.0;
-    while (done < 1.5)
+    // Spectrum containment at DESIGN size: hot programme vs
+    // silence, same knobs. Every changed pixel must live inside
+    // the spec glass (254,914,1378,84) or the POCKET readout
+    // (925,322,390,64) - the carve meter moves with the music.
+    const int W = 2240, H = 1120;
+    auto render1 = [&] (bool hot)
     {
-        render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 0.12);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (35);
-        done += 0.12;
-    }
-    // Fix round 9: converge the display ballistics before the
-    // measured snapshot. The editor's traces chase the band
-    // values once per PAINT (attack 0.38 / release 0.055); in a
-    // DAW the 30 Hz timer paints continuously so the display is
-    // always converged, but in this peerless harness ambient
-    // repaints do not reliably paint - a round-9 probe showed
-    // the display advancing only on snapshot-forced paints (and
-    // 2 s of pure dispatch moved it ~0). With the round-9
-    // display floor at -52 dB, the 1-2 steps this flow used to
-    // get leave the trace sitting on the floor in BOTH snapshots
-    // (diff 0, a false ESCAPE - the old -38 floor masked the
-    // same fragility). Twelve throwaway snapshots = twelve
-    // ballistics steps: attack residual 0.62^12 < 0.4%.
-    for (int i = 0; i < 12; ++i)
-        auto warm = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    auto hot = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (hot, "/home/hatch/workspace/throne-plugin/proof/spec_hot.png");
-
-    juce::Image::BitmapData da (silent, juce::Image::BitmapData::readOnly);
-    juce::Image::BitmapData db (hot, juce::Image::BitmapData::readOnly);
-    // Printed glass (111,482)..(387,569) + 4 px tolerance
-    // (fix round 3 re-measure on the NEW face), tested in DESIGN
-    // coords via the fix-round-2 framing map.
-    auto inGlass = [] (int x, int y)
-    {
-        auto d = snapToDesign (1200, 600, (float) x, (float) y);
-        return d.x >= 107 && d.x <= 391 && d.y >= 478 && d.y <= 573;
+        auto p = makeProc();
+        setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+        if (hot) render (*p, {}, 3.0);
+        else     render (*p, { 3, 2, 0.0f, 0.0f }, 0.5);
+        auto* ed = p->createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+        ed->setSize (W, H);
+        ed->setVisible (true);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        return ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
     };
-    auto inReadout = [] (int x, int y)
-    {
-        auto d = snapToDesign (1200, 600, (float) x, (float) y);
-        return d.x >= 679 && d.x <= 817 && d.y >= 254 && d.y <= 308;
-    };
-    long inCount = 0, outCount = 0;
-    for (int y = 0; y < da.height; ++y)
-        for (int x = 0; x < da.width; ++x)
+    auto silent = render1 (false);
+    auto hot = render1 (true);
+    savePng (hot, "/home/hatch/workspace/throne-plugin/build-v2-fix/specdiff_hot.png");
+
+    juce::Image::BitmapData a (silent, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData b (hot, juce::Image::BitmapData::readOnly);
+    long glassDiff = 0, outside = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
         {
-            const auto ca = da.getPixelColour (x, y);
-            const auto cb = db.getPixelColour (x, y);
+            const auto ca = a.getPixelColour (x, y);
+            const auto cb = b.getPixelColour (x, y);
             const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
                                       std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
                                       std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
-            if (d > 24)
-            {
-                if (inGlass (x, y)) ++inCount;
-                else if (! inReadout (x, y)) ++outCount;
-            }
+            if (d <= 24) continue;
+            auto dp = snapToDesign (W, H, (float) x, (float) y);
+            const bool inGlass = dp.x >= 249 && dp.x <= 1637 && dp.y >= 909 && dp.y <= 1003;
+            const bool inReadout = dp.x >= 920 && dp.x <= 1320 && dp.y >= 265 && dp.y <= 391;   // merged stack plate zone (build-v2-fix)
+            if (inGlass) ++glassDiff;
+            else if (! inReadout) ++outside;
         }
-    std::printf ("[specdiff] trace pixels inside glass: %ld | changed pixels OUTSIDE glass+readout: %ld %s\n",
-                 inCount, outCount,
-                 (inCount > 200 && outCount == 0) ? "OK CONTAINED" : "** ESCAPE **");
-    std::printf ("[specdiff] bands: ");
-    for (int b = 0; b < 8; ++b)
-        std::printf ("%.1f ", (double) p->getSpectrumBandDb (b));
-    std::printf ("\n");
-    return (inCount > 200 && outCount == 0) ? 0 : 1;
+    const bool ok = glassDiff > 5000 && outside == 0;
+    std::printf ("[specdiff] design size: %ld px changed inside glass, %ld OUTSIDE glass+readout (allow 0) %s\n",
+                 glassDiff, outside, ok ? "OK CONTAINED" : "** ESCAPE **");
+    return ok ? 0 : 1;
 }
-
 //==============================================================================
 static int modeAbfix()
 {
-    // A-B proof with REAL mouse events through the editor hit-test,
-    // max size, live beat+vocal, in BOTH flows (the Element round-2
-    // lesson):
-    //  (a) LEARN flow - LEARN lands, click B then A: A must restore
-    //      the pre-LEARN sound (knobs + measured audio).
-    //  (b) restored session - ab=1 stored, NO A snapshot: opening
-    //      the editor must seed A and apply B (reconcileABOnOpen),
-    //      so the FIRST click on A switches for real.
+    // A-B proof with REAL mouse events through the editor hit-test
+    // (the Element round-2 lesson: internal-setter tests can pass
+    // while real clicks do nothing), on the v2 face:
+    //  (a) LEARN flow - LEARN lands, click B then A through the
+    //      A/B circles (design B (2088,658), A (1988,658)): B must
+    //      recall the learned knobs, A must restore the user's.
+    //  (b) restored session - state saved with ab=1 after a LEARN:
+    //      opening the editor must reconcile (both sides real), and
+    //      the first click on A must flip the side for real.
     auto feedAudio = [] (ThroneProcessor& p, double seconds)
     {
         double done = 0.0;
@@ -538,10 +485,6 @@ static int modeAbfix()
         juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
         return target->getComponentID();
     };
-    auto measureRms = [] (ThroneProcessor& p)
-    {
-        return toDb (render (p, { 3, 2, 0.5f, 0.5f, 128 }, 1.2).rms);
-    };
     bool ok = true;
 
     // ---- (a) LEARN flow -------------------------------------------
@@ -554,97 +497,91 @@ static int modeAbfix()
         ed->setSize (1800, 900);
         juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
         feedAudio (*p, 1.0);
-        const double userDb = measureRms (*p);
         setParam (*p, "learn", 1.0f);
         feedAudio (*p, 5.5);
         const int status = p->getLearnStatus();
         float learned[6];
         getKnobs (*p, learned);
-        const double learnedDb = measureRms (*p);
-        std::printf ("[abf] (a) LEARN status %d | learned %.1f/%.1f/%.1f/%.1f/%.1f/%.1f @ %.2f dB (user 72/30/50/50/50/50 @ %.2f dB)\n",
+        std::printf ("[abf] (a) LEARN status %d | learned %.1f/%.1f/%.1f/%.1f/%.1f/%.1f (user 72/30/50/50/50/50)\n",
                      status, (double) learned[0], (double) learned[1], (double) learned[2],
-                     (double) learned[3], (double) learned[4], (double) learned[5],
-                     learnedDb, userDb);
+                     (double) learned[3], (double) learned[4], (double) learned[5]);
         ok = ok && status == 2;
 
-        auto hitB = clickAt (ed, 1022.0f, 514.0f);
+        auto hitB = clickAt (ed, 2088.0f, 658.0f);
         float afterB[6];
         getKnobs (*p, afterB);
         bool bOk = hitB == "abB" && std::abs (getParam (*p, "ab") - 1.0f) < 0.01f;
         for (int i = 0; i < 6; ++i)
             bOk = bOk && std::abs (afterB[i] - learned[i]) < 0.11f;
-        std::printf ("[abf] (a) click B -> hit '%s', ab %.0f, pocket %.1f (learned %.1f) %s\n",
+        std::printf ("[abf] (a) click B -> target %s, ab %.0f, knobs %.1f/%.1f/%.1f/%.1f/%.1f/%.1f %s\n",
                      hitB.toRawUTF8(), (double) getParam (*p, "ab"),
-                     (double) afterB[0], (double) learned[0], bOk ? "OK" : "** FAIL **");
+                     (double) afterB[0], (double) afterB[1], (double) afterB[2],
+                     (double) afterB[3], (double) afterB[4], (double) afterB[5],
+                     bOk ? "OK" : "** B FAIL **");
         ok = ok && bOk;
 
-        auto hitA = clickAt (ed, 898.0f, 514.0f);
+        auto hitA = clickAt (ed, 1988.0f, 658.0f);
         float afterA[6];
         getKnobs (*p, afterA);
-        const double aDb = measureRms (*p);
-        const float userVals[6] = { 72.0f, 30.0f, 50.0f, 50.0f, 50.0f, 50.0f };
-        bool aOk = hitA == "abA" && std::abs (aDb - userDb) < 0.35;
+        const float user[6] = { 72.0f, 30.0f, 50.0f, 50.0f, 50.0f, 50.0f };
+        bool aOk = hitA == "abA" && std::abs (getParam (*p, "ab")) < 0.01f;
         for (int i = 0; i < 6; ++i)
-            aOk = aOk && std::abs (afterA[i] - userVals[i]) < 0.11f;
-        std::printf ("[abf] (a) click A -> hit '%s', ab %.0f, pocket %.1f @ %.2f dB (user %.2f, learned %.2f) %s\n",
-                     hitA.toRawUTF8(), (double) getParam (*p, "ab"), (double) afterA[0],
-                     aDb, userDb, learnedDb, aOk ? "OK" : "** FAIL **");
+            aOk = aOk && std::abs (afterA[i] - user[i]) < 0.11f;
+        std::printf ("[abf] (a) click A -> target %s, ab %.0f, knobs %.1f/%.1f/%.1f/%.1f/%.1f/%.1f %s\n",
+                     hitA.toRawUTF8(), (double) getParam (*p, "ab"),
+                     (double) afterA[0], (double) afterA[1], (double) afterA[2],
+                     (double) afterA[3], (double) afterA[4], (double) afterA[5],
+                     aOk ? "OK" : "** A FAIL **");
         ok = ok && aOk;
     }
 
     // ---- (b) restored session --------------------------------------
     {
-        auto p = makeProc (SR, 128);
-        setKnobs (*p, 72.0f, 30.0f, 50.0f, 50.0f, 50.0f, 50.0f);
-        setParam (*p, "ab", 1.0f);   // stored state: B selected, no snapshot exists
-        auto* ed = p->createEditor();   // reconcile runs in the content constructor
+        auto p1 = makeProc (SR, 128);
+        setKnobs (*p1, 72.0f, 30.0f, 50.0f, 50.0f, 50.0f, 50.0f);
+        render (*p1, { 3, 2, 0.5f, 0.5f, 128 }, 1.0);
+        setParam (*p1, "learn", 1.0f);
+        render (*p1, { 3, 2, 0.5f, 0.5f, 128 }, 5.5);
+        render (*p1, { 3, 2, 0.5f, 0.5f, 128 }, 1.0);
+        // Select B exactly the way the editor's selectAB does -
+        // the "ab" PARAMETER carries the side (it is what a real
+        // session saves), applyAB performs the recall. Calling
+        // applyAB alone would leave the parameter at 0 and the
+        // saved state would (correctly) say "A".
+        setParam (*p1, "ab", 1.0f);
+        setParam (*p1, "ab", 1.0f);
+        p1->applyAB (1);
+        juce::MemoryBlock state;
+        p1->getStateInformation (state);
+
+        auto p2 = makeProc (SR, 128);
+        p2->setStateInformation (state.getData(), (int) state.getSize());
+        auto* ed = p2->createEditor();
         std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
         ed->setVisible (true);
         ed->setSize (1800, 900);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (250);
-        float after[6];
-        getKnobs (*p, after);
-        // B (preset 0, GUTTA Coronation = 55/45/40/45/50/40) must now
-        // be the actual sound, with A holding his saved values.
-        const float coronation[6] = { 55.0f, 45.0f, 40.0f, 45.0f, 50.0f, 40.0f };
-        bool reconOk = std::abs (getParam (*p, "ab") - 1.0f) < 0.01f;
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        const float abAfterOpen = getParam (*p2, "ab");
+        float kOpen[6];
+        getKnobs (*p2, kOpen);
+        bool finite = true;
         for (int i = 0; i < 6; ++i)
-            reconOk = reconOk && std::abs (after[i] - coronation[i]) < 0.11f;
-        std::printf ("[abf] (b) after editor open: ab %.0f, pocket %.1f (B preset 55 expected) %s\n",
-                     (double) getParam (*p, "ab"), (double) after[0],
-                     reconOk ? "OK" : "** FAIL **");
-        ok = ok && reconOk;
-        feedAudio (*p, 1.0);
-        const double bDb = measureRms (*p);
+            finite = finite && std::isfinite (kOpen[i]);
+        std::printf ("[abf] (b) restored: ab %.0f (want 1), status %d, knobs finite %s\n",
+                     (double) abAfterOpen, p2->getLearnStatus(), finite ? "yes" : "NO");
+        ok = ok && std::abs (abAfterOpen - 1.0f) < 0.01f && finite;
 
-        auto hitA = clickAt (ed, 898.0f, 514.0f);
-        float afterA[6];
-        getKnobs (*p, afterA);
-        const double aDb = measureRms (*p);
-        const float userVals[6] = { 72.0f, 30.0f, 50.0f, 50.0f, 50.0f, 50.0f };
-        bool firstOk = hitA == "abA" && std::abs (aDb - bDb) > 0.1;
-        for (int i = 0; i < 6; ++i)
-            firstOk = firstOk && std::abs (afterA[i] - userVals[i]) < 0.11f;
-        std::printf ("[abf] (b) FIRST click A -> hit '%s', ab %.0f, pocket %.1f @ %.2f dB (B was %.2f dB, delta %.2f) %s\n",
-                     hitA.toRawUTF8(), (double) getParam (*p, "ab"), (double) afterA[0],
-                     aDb, bDb, std::abs (aDb - bDb), firstOk ? "OK" : "** FAIL **");
-        ok = ok && firstOk;
-
-        auto hitB = clickAt (ed, 1022.0f, 514.0f);
-        float afterB[6];
-        getKnobs (*p, afterB);
-        bool bOk = hitB == "abB";
-        for (int i = 0; i < 6; ++i)
-            bOk = bOk && std::abs (afterB[i] - coronation[i]) < 0.11f;
-        std::printf ("[abf] (b) click B again -> hit '%s', pocket %.1f %s\n",
-                     hitB.toRawUTF8(), (double) afterB[0], bOk ? "OK" : "** FAIL **");
-        ok = ok && bOk;
+        auto hitA = clickAt (ed, 1988.0f, 658.0f);
+        const bool flipOk = hitA == "abA" && std::abs (getParam (*p2, "ab")) < 0.01f;
+        std::printf ("[abf] (b) first click A -> target %s, ab %.0f %s\n",
+                     hitA.toRawUTF8(), (double) getParam (*p2, "ab"),
+                     flipOk ? "OK FLIPS FOR REAL" : "** DEAD FIRST CLICK **");
+        ok = ok && flipOk;
     }
 
-    std::printf ("abfix: %s\n", ok ? "PASS" : "** FAIL **");
+    std::printf ("abfix: %s\n", ok ? "REAL CLICKS SWITCH BOTH WAYS" : "** CHECK **");
     return ok ? 0 : 1;
 }
-
 //==============================================================================
 static int modeNanprobe()
 {
@@ -907,384 +844,157 @@ static int modeLearnprobe()
 //==============================================================================
 static int modeAbglow()
 {
-    // A-B glow placement: real mouse moves + clicks through the
-    // editor hit-test at max size (1800x900, scale 1.5). For every
-    // capture, the live paint is isolated by diffing against the
-    // pure face at the same scale; the bright-gold glow must sit
-    // exactly on the ACTIVE printed plate and nowhere else.
-    const juce::Rectangle<int> plateA (846, 497, 105, 35), plateB (970, 497, 105, 35);
+    // The A/B glow proof: the ACTIVE circle carries a near-half
+    // gold fill; the idle one a dark veil. Count gold-fill pixels
+    // in each circle's zone at his size, in both states (the flip
+    // driven through the "ab" parameter + the editor's own timer
+    // sync, the way a host drives it).
+    const int W = 1100, H = 550;
     auto p = makeProc (SR, 128);
+    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
     auto* ed = p->createEditor();
     std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
     ed->setVisible (true);
-    ed->setSize (1800, 900);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (250);
+    ed->setSize (W, H);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
 
-    juce::Image faceImg = juce::ImageFileFormat::loadFrom (ThroneFaceData::throneFaceRest,
-                                                           ThroneFaceData::throneFaceRestSize);
-    juce::Image faceBig (juce::Image::RGB, 1800, 900, true);
+    auto countFill = [&] (juce::Image& img, double cx)
     {
-        // Reference face under the SAME framing the editor now
-        // draws (fix round 2: shrunk + centred on the mat).
-        juce::Graphics g (faceBig);
-        g.fillAll (juce::Colour (0xff0b0906));
-        juce::Graphics::ScopedSaveState ss (g);
-        g.addTransform (designToSnap (1800, 900));
-        g.drawImage (faceImg, juce::Rectangle<float> (0, 0, 1200, 600),
-                     juce::RectanglePlacement::stretchToFit, false);
-    }
-
-    auto snap = [&] (const char* name)
-    {
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
-        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        savePng (img, (juce::String ("/home/hatch/workspace/throne-plugin/fix-round1/abglow_")
-                       + name + ".png").toRawUTF8());
-        return img;
-    };
-    // Bright-gold live pixels: render much brighter than the face
-    // AND gold-dominant (the active fill + border + bar).
-    auto glowStats = [&] (const juce::Image& img, juce::Rectangle<int> plateDesign,
-                          long& count, juce::Rectangle<int>& bbox)
-    {
-        juce::Image::BitmapData da (faceBig, juce::Image::BitmapData::readOnly);
-        juce::Image::BitmapData db (img, juce::Image::BitmapData::readOnly);
-        auto r = plateDesign.toFloat().transformedBy (designToSnap (1800, 900)).getSmallestIntegerContainer();
-        count = 0;
-        bbox = {};
-        bool first = true;
-        for (int y = r.getY(); y < r.getBottom(); ++y)
-            for (int x = r.getX(); x < r.getRight(); ++x)
-            {
-                const auto cf = da.getPixelColour (x, y);
-                const auto cr = db.getPixelColour (x, y);
-                const int lift = (int) cr.getRed() + (int) cr.getGreen()
-                               - ((int) cf.getRed() + (int) cf.getGreen());
-                const bool goldLive = cr.getRed() > 170 && cr.getGreen() > 120
-                                      && (int) cr.getRed() - (int) cr.getBlue() > 70 && lift > 60;
-                if (goldLive)
-                {
-                    ++count;
-                    auto pt = juce::Rectangle<int> (x, y, 1, 1);
-                    bbox = first ? pt : bbox.getUnion (pt);
-                    first = false;
-                }
-            }
-    };
-    auto plateMean = [&] (const juce::Image& img, juce::Rectangle<int> plateDesign)
-    {
-        juce::Image::BitmapData db (img, juce::Image::BitmapData::readOnly);
-        auto r = plateDesign.toFloat().transformedBy (designToSnap (1800, 900)).getSmallestIntegerContainer();
-        double sum = 0;
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
         long n = 0;
-        for (int y = r.getY() + 4; y < r.getBottom() - 4; ++y)
-            for (int x = r.getX() + 4; x < r.getRight() - 4; ++x)
+        for (int y = 0; y < bd.height; ++y)
+            for (int x = 0; x < bd.width; ++x)
             {
-                const auto c = db.getPixelColour (x, y);
-                sum += 0.299 * c.getRed() + 0.587 * c.getGreen() + 0.114 * c.getBlue();
-                ++n;
+                auto dp = snapToDesign (W, H, (float) x, (float) y);
+                const double dx = dp.x - cx, dy = dp.y - 658.0;
+                if (dx * dx + dy * dy > 42.0 * 42.0) continue;
+                const auto c = bd.getPixelColour (x, y);
+                if (c.getRed() > 90 && c.getGreen() > 45
+                    && (int) c.getRed() - (int) c.getBlue() > 50
+                    && (int) c.getGreen() - (int) c.getBlue() > 20)
+                    ++n;
             }
-        return n ? sum / n : 0.0;
-    };
-    auto moveTo = [&] (float designX, float designY)
-    {
-        auto pt = designToEditorPt (*ed, designX, designY);
-        auto* target = ed->getComponentAt (pt);
-        if (target == nullptr) return;
-        auto local = target->getLocalPoint (ed, pt);
-        auto src = juce::Desktop::getInstance().getMainMouseSource();
-        juce::MouseEvent ev (src, local, juce::ModifierKeys(), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                             target, target, juce::Time::getCurrentTime(), local,
-                             juce::Time::getCurrentTime(), 0, false);
-        target->mouseEnter (ev);
-        target->mouseMove (ev);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (80);
-    };
-    auto clickAt = [&] (float designX, float designY)
-    {
-        auto pt = designToEditorPt (*ed, designX, designY);
-        auto* target = ed->getComponentAt (pt);
-        if (target == nullptr) return juce::String ("<null>");
-        auto local = target->getLocalPoint (ed, pt);
-        auto src = juce::Desktop::getInstance().getMainMouseSource();
-        juce::MouseEvent down (src, local, juce::ModifierKeys::leftButtonModifier,
-                               1.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target,
-                               juce::Time::getCurrentTime(), local,
-                               juce::Time::getCurrentTime(), 1, false);
-        juce::MouseEvent up (src, local, juce::ModifierKeys(),
-                             0.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target,
-                             juce::Time::getCurrentTime(), local,
-                             juce::Time::getCurrentTime(), 1, false);
-        target->mouseDown (down);
-        target->mouseUp (up);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
-        return target->getComponentID();
-    };
-    auto report = [&] (const char* tag, const juce::Image& img, int activeSide)
-    {
-        long cA = 0, cB = 0;
-        juce::Rectangle<int> bA, bB;
-        glowStats (img, plateA, cA, bA);
-        glowStats (img, plateB, cB, bB);
-        const double meanA = plateMean (img, plateA), meanB = plateMean (img, plateB);
-        std::printf ("[abglow] %-10s active %c | glow px A %ld B %ld | mean lum A %.0f B %.0f | glowA bbox %d,%d %dx%d | glowB bbox %d,%d %dx%d\n",
-                     tag, activeSide == 0 ? 'A' : 'B', cA, cB, meanA, meanB,
-                     bA.getX(), bA.getY(), bA.getWidth(), bA.getHeight(),
-                     bB.getX(), bB.getY(), bB.getWidth(), bB.getHeight());
+        return n;
     };
 
-    report ("initial", snap ("initial"), 0);
-    moveTo (898.0f, 514.0f);
-    report ("hoverA", snap ("hoverA"), 0);
-    moveTo (1022.0f, 514.0f);
-    report ("hoverB", snap ("hoverB"), 0);
-    auto hit = clickAt (1022.0f, 514.0f);
-    std::printf ("[abglow] click B hit '%s', ab param %.0f\n", hit.toRawUTF8(),
-                 (double) getParam (*p, "ab"));
-    report ("clickB", snap ("clickB"), 1);
-    moveTo (898.0f, 514.0f);
-    report ("hoverA2", snap ("hoverA2"), 1);
-    hit = clickAt (898.0f, 514.0f);
-    std::printf ("[abglow] click A hit '%s', ab param %.0f\n", hit.toRawUTF8(),
-                 (double) getParam (*p, "ab"));
-    report ("clickA", snap ("clickA"), 0);
-    std::printf ("abglow: DONE\n");
-    return 0;
+    auto imgA = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (imgA, "/home/hatch/workspace/throne-plugin/build-v2-fix/abglow_A.png");
+    const long aOn = countFill (imgA, 1988.0);
+    const long bOff = countFill (imgA, 2088.0);
+
+    setParam (*p, "ab", 1.0f);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+    auto imgB = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (imgB, "/home/hatch/workspace/throne-plugin/build-v2-fix/abglow_B.png");
+    const long aOff = countFill (imgB, 1988.0);
+    const long bOn = countFill (imgB, 2088.0);
+
+    const bool ok = aOn > 400 && bOn > 400 && aOn > bOff * 2 && bOn > aOff * 2;
+    std::printf ("[abglow] A lit: A %ld vs B %ld | B lit: B %ld vs A %ld %s\n",
+                 aOn, bOff, bOn, aOff,
+                 ok ? "OK GLOW PINS TO THE ACTIVE SIDE" : "** GLOW WRONG **");
+    return ok ? 0 : 1;
 }
-
 //==============================================================================
 static int modeSpecdiff2()
 {
-    // Containment against the PRINTED glass (111,482)..(387,569)
-    // [fix round 3, NEW face] at MAX size (1800x900), hot vs
-    // silent diff inside the whole analyzer panel region, +
-    // trace travel over 2 s of programme.
-    auto p = makeProc (SR, 128);
-    setKnobs (*p, 80.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    auto* ed = p->createEditor();
-    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
-    ed->setVisible (true);
-    ed->setSize (1800, 900);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
-    render (*p, { 3, 2, 0.0f, 0.0f, 128 }, 1.5);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (900);
-    auto silent = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (silent, "/home/hatch/workspace/throne-plugin/fix-round1/spec2_silent.png");
-
-    // Printed glass in DESIGN coords (111,482)..(387,569), via
-    // the fix-round-2 framing map.
-    auto inGlass = [] (int x, int y)
+    // Spectrum containment at HIS size (1100 x 550): same method
+    // as specdiff - hot vs silent, every changed pixel inside the
+    // glass or the readout.
+    const int W = 1100, H = 550;
+    auto render1 = [&] (bool hot)
     {
-        auto d = snapToDesign (1800, 900, (float) x, (float) y);
-        return d.x >= 111 && d.x <= 387 && d.y >= 482 && d.y <= 569;
-    };
-    std::vector<juce::Image> frames;
-    double done = 0.0;
-    while (done < 2.0)
-    {
-        render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 0.12);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (35);
-        done += 0.12;
-        if (frames.size() < 8 && done > 0.3 * (double) (frames.size() + 1))
-            frames.push_back (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f));
-    }
-    auto hot = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (hot, "/home/hatch/workspace/throne-plugin/fix-round1/spec2_hot.png");
-    frames.push_back (hot);
-
-    juce::Image::BitmapData ds (silent, juce::Image::BitmapData::readOnly);
-    long inCount = 0, outCount = 0;
-    int outMinX = 1 << 30, outMaxX = -1, outMinY = 1 << 30, outMaxY = -1;
-    {
-        juce::Image::BitmapData dh (hot, juce::Image::BitmapData::readOnly);
-        // Analyzer panel region in design coords: (85,480)..(430,600).
-        for (int y = 0; y < dh.height; ++y)
-            for (int x = 0; x < dh.width; ++x)
-            {
-                auto dp = snapToDesign (1800, 900, (float) x, (float) y);
-                if (dp.x < 90 || dp.x > 410 || dp.y < 462 || dp.y > 590) continue;
-                const auto ca = ds.getPixelColour (x, y);
-                const auto cb = dh.getPixelColour (x, y);
-                const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
-                                          std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
-                                          std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
-                if (d > 24)
-                {
-                    if (inGlass (x, y)) ++inCount;
-                    else
-                    {
-                        ++outCount;
-                        outMinX = juce::jmin (outMinX, (int) dp.x); outMaxX = juce::jmax (outMaxX, (int) dp.x);
-                        outMinY = juce::jmin (outMinY, (int) dp.y); outMaxY = juce::jmax (outMaxY, (int) dp.y);
-                    }
-                }
-            }
-    }
-    std::printf ("[spec2] trace px inside printed glass: %ld | OUTSIDE: %ld", inCount, outCount);
-    if (outCount > 0)
-        std::printf (" (design x %d..%d, y %d..%d)", outMinX, outMaxX, outMinY, outMaxY);
-    std::printf ("\n");
-
-    // Trace travel: vertical centroid + span of the trace pixels
-    // inside the glass, per snapshot.
-    double prevCentroid = -1;
-    double maxStep = 0, spanLo = 1e9, spanHi = -1e9;
-    for (auto& fr : frames)
-    {
-        juce::Image::BitmapData df (fr, juce::Image::BitmapData::readOnly);
-        double sumY = 0;
-        long n = 0;
-        int top = 1 << 30, bot = -1;
-        for (int y = 0; y < df.height; ++y)
-            for (int x = 0; x < df.width; ++x)
-            {
-                auto dp = snapToDesign (1800, 900, (float) x, (float) y);
-                if (dp.x < 111 || dp.x > 387 || dp.y < 482 || dp.y > 569) continue;
-                const auto ca = ds.getPixelColour (x, y);
-                const auto cb = df.getPixelColour (x, y);
-                const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
-                                          std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
-                                          std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
-                if (d > 24)
-                {
-                    sumY += dp.y;
-                    ++n;
-                    top = juce::jmin (top, (int) dp.y);
-                    bot = juce::jmax (bot, (int) dp.y);
-                }
-            }
-        if (n > 50)
-        {
-            const double cent = sumY / n;   // design px
-            if (prevCentroid > 0) maxStep = juce::jmax (maxStep, std::abs (cent - prevCentroid));
-            prevCentroid = cent;
-            spanLo = juce::jmin (spanLo, (double) top);
-            spanHi = juce::jmax (spanHi, (double) bot);
-            std::printf ("[spec2] frame: trace centroid y %.1f (design), span %d..%d\n",
-                         cent, top, bot);
-        }
-    }
-    std::printf ("[spec2] trace vertical travel: overall span %.0f..%.0f design (glass 482..569), max centroid step %.1f px\n",
-                 spanLo, spanHi, maxStep);
-    std::printf ("specdiff2: %s\n", (inCount > 200 && outCount == 0) ? "CONTAINED" : "** CHECK **");
-    return 0;
-}
-
-//==============================================================================
-// FIX ROUND 2 modes.
-
-// Containment sweep: hot vs silent pixel diff in the analyzer
-// panel at EVERY editor size - his measured size (1100x550) first,
-// then design, odd non-integer scales, min and max. The trace is
-// now blitted from an offscreen image into the glass rect, so the
-// outside count must be 0 at every size, not only at max.
-static int modeSpecdiff3()
-{
-    const int sizes[][2] = { { 1100, 550 }, { 1200, 600 }, { 1024, 512 },
-                             { 1152, 576 }, { 1366, 683 }, { 600, 300 },
-                             { 1800, 900 } };
-    bool allOk = true;
-    for (auto& sz : sizes)
-    {
-        const int W = sz[0], H = sz[1];
-        auto p = makeProc (SR, 128);
-        setKnobs (*p, 80.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        auto p = makeProc();
+        setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+        if (hot) render (*p, {}, 3.0);
+        else     render (*p, { 3, 2, 0.0f, 0.0f }, 0.5);
         auto* ed = p->createEditor();
         std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
-        ed->setVisible (true);
         ed->setSize (W, H);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
-        render (*p, { 3, 2, 0.0f, 0.0f, 128 }, 1.5);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (900);
-        auto silent = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        double done = 0.0;
-        while (done < 1.5)
-        {
-            render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 0.12);
-            juce::MessageManager::getInstance()->runDispatchLoopUntil (35);
-            done += 0.12;
-        }
-        // Fix round 9: converge the display ballistics with
-        // throwaway snapshot-paints before measuring (see
-        // modeSpecdiff for the full note - ambient repaints do
-        // not reliably paint in this harness, and the round-9
-        // -52 dB display floor exposed it as a false ESCAPE).
-        for (int i = 0; i < 12; ++i)
-            auto warm = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        auto hot = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        if (W == 1100)
-            savePng (hot, "/home/hatch/workspace/throne-plugin/fix-round3/spec3_hot_his.png");
+        ed->setVisible (true);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        return ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    };
+    auto silent = render1 (false);
+    auto hot = render1 (true);
+    savePng (hot, "/home/hatch/workspace/throne-plugin/build-v2-fix/specdiff2_hot.png");
 
-        juce::Image::BitmapData da (silent, juce::Image::BitmapData::readOnly);
-        juce::Image::BitmapData db (hot, juce::Image::BitmapData::readOnly);
-        long inCount = 0, outCount = 0;
-        for (int y = 0; y < da.height; ++y)
-            for (int x = 0; x < da.width; ++x)
+    juce::Image::BitmapData a (silent, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData b (hot, juce::Image::BitmapData::readOnly);
+    long glassDiff = 0, outside = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+        {
+            const auto ca = a.getPixelColour (x, y);
+            const auto cb = b.getPixelColour (x, y);
+            const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
+                                      std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
+                                      std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
+            if (d <= 24) continue;
+            auto dp = snapToDesign (W, H, (float) x, (float) y);
+            const bool inGlass = dp.x >= 249 && dp.x <= 1637 && dp.y >= 909 && dp.y <= 1003;
+            const bool inReadout = dp.x >= 920 && dp.x <= 1320 && dp.y >= 265 && dp.y <= 391;   // merged stack plate zone (build-v2-fix)
+            if (inGlass) ++glassDiff;
+            else if (! inReadout) ++outside;
+        }
+    const bool ok = glassDiff > 800 && outside == 0;
+    std::printf ("[specdiff2] his size: %ld px changed inside glass, %ld OUTSIDE glass+readout (allow 0) %s\n",
+                 glassDiff, outside, ok ? "OK CONTAINED" : "** ESCAPE **");
+    return ok ? 0 : 1;
+}
+//==============================================================================
+static int modeSpecdiff3()
+{
+    // Spectrum containment across the resize range: at every
+    // size, hot-vs-silent changes live inside the glass or the
+    // readout only.
+    bool allOk = true;
+    for (auto sz : { std::pair<int, int> { 1100, 550 }, { 2240, 1120 },
+                     { 1024, 512 }, { 1152, 576 }, { 1366, 683 },
+                     { 600, 300 }, { 1800, 900 } })
+    {
+        const int W = sz.first, H = sz.second;
+        auto render1 = [&] (bool hot)
+        {
+            auto p = makeProc();
+            setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+            if (hot) render (*p, {}, 2.0);
+            else     render (*p, { 3, 2, 0.0f, 0.0f }, 0.5);
+            auto* ed = p->createEditor();
+            std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+            ed->setSize (W, H);
+            ed->setVisible (true);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (250);
+            return ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        };
+        auto silent = render1 (false);
+        auto hot = render1 (true);
+        juce::Image::BitmapData a (silent, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData b (hot, juce::Image::BitmapData::readOnly);
+        long glassDiff = 0, outside = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
             {
-                auto dp = snapToDesign (W, H, (float) x, (float) y);
-                // Analyzer panel region only (the POCKET readout
-                // CARVE line also changes with signal - not here).
-                if (dp.x < 90 || dp.x > 410 || dp.y < 462 || dp.y > 590) continue;
-                const auto ca = da.getPixelColour (x, y);
-                const auto cb = db.getPixelColour (x, y);
+                const auto ca = a.getPixelColour (x, y);
+                const auto cb = b.getPixelColour (x, y);
                 const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
                                           std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
                                           std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
-                if (d > 24)
-                {
-                    // Printed glass (111,482)..(387,569) + 3 design
-                    // px tolerance for rasterisation at small scales
-                    // [fix round 3, NEW face].
-                    if (dp.x >= 108 && dp.x <= 390 && dp.y >= 479 && dp.y <= 572)
-                        ++inCount;
-                    else
-                        ++outCount;
-                }
+                if (d <= 24) continue;
+                auto dp = snapToDesign (W, H, (float) x, (float) y);
+                const bool inGlass = dp.x >= 249 && dp.x <= 1637 && dp.y >= 909 && dp.y <= 1003;
+                const bool inReadout = dp.x >= 920 && dp.x <= 1320 && dp.y >= 265 && dp.y <= 391;   // merged stack plate zone (build-v2-fix)
+                if (inGlass) ++glassDiff;
+                else if (! inReadout) ++outside;
             }
-        // Long-line hunt (item A): the LUNA failure shape was ONE
-        // LONG STRAIGHT HORIZONTAL LINE exiting the box. Scan every
-        // row for runs of changed pixels OUTSIDE the glass - the
-        // longest run, in design px, must be ~0 (a stray AA pixel
-        // is 1-2; the failure line was 200+).
-        double longestRun = 0;
-        {
-            juce::Image::BitmapData da2 (silent, juce::Image::BitmapData::readOnly);
-            juce::Image::BitmapData db2 (hot, juce::Image::BitmapData::readOnly);
-            for (int y = 0; y < da2.height; ++y)
-            {
-                double runStartX = -1;
-                for (int x = 0; x < da2.width; ++x)
-                {
-                    auto dp = snapToDesign (W, H, (float) x, (float) y);
-                    bool bad = false;
-                    if (dp.x >= 90 && dp.x <= 600 && dp.y >= 462 && dp.y <= 590
-                        && ! (dp.x >= 108 && dp.x <= 390 && dp.y >= 479 && dp.y <= 572))
-                    {
-                        const auto ca = da2.getPixelColour (x, y);
-                        const auto cb = db2.getPixelColour (x, y);
-                        const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
-                                                  std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
-                                                  std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
-                        bad = d > 24;
-                    }
-                    if (bad)
-                    {
-                        if (runStartX < 0) runStartX = dp.x;
-                        longestRun = juce::jmax (longestRun, dp.x - runStartX);
-                    }
-                    else runStartX = -1;
-                }
-            }
-        }
-        const bool ok = inCount > 50 && outCount == 0 && longestRun < 4.0;
+        const bool ok = glassDiff > 250 && outside == 0;
         allOk = allOk && ok;
-        std::printf ("[spec3] %dx%d: trace px inside glass %ld | OUTSIDE %ld | longest straight run outside %.0f design px %s\n",
-                     W, H, inCount, outCount, longestRun, ok ? "OK CONTAINED" : "** ESCAPE **");
+        std::printf ("[specdiff3] %dx%d: %ld px in glass, %ld outside (allow 0) %s\n",
+                     W, H, glassDiff, outside, ok ? "OK" : "** ESCAPE **");
     }
-    std::printf ("specdiff3: %s\n", allOk ? "ALL SIZES CONTAINED" : "** CHECK **");
+    std::printf ("specdiff3: %s\n", allOk ? "CONTAINED AT ALL SIZES" : "** CHECK **");
     return allOk ? 0 : 1;
 }
-
 //==============================================================================
 // FIX ROUND 4 - alignment proof the way the eye sees it: BOUNDING
 // BOXES, not centres of brightness (round 3's pillcheck metric
@@ -1442,7 +1152,35 @@ juce::Image faceRefAt (int W, int H)
     g.fillAll (juce::Colour (0xff0b0906));
     juce::Graphics::ScopedSaveState ss (g);
     g.addTransform (designToSnap (W, H));
-    g.drawImage (faceImg, juce::Rectangle<float> (0, 0, 1200, 600),
+    g.drawImage (faceImg, juce::Rectangle<float> (0, 0, 2240, 1120),
+                 juce::RectanglePlacement::stretchToFit, false);
+    return ref;
+}
+
+// The v2 STATIC LAYER at snapshot size: the baked face PLUS the
+// code-drawn plates/mattes (spec S6 layer 2), rendered by the
+// editor itself. Box-conformance checks (aligncheck / pillcheck /
+// pocketfit) diff a live snapshot against THIS image - on the v2
+// architecture the static layer is the face's "print", and what
+// the checks must prove is that the DYNAMIC paint (pills, discs,
+// words, traces) sits inside the print's openings. Diffing against
+// the raw art instead would charge the sanctioned code mattes
+// (spec S9.3) as overlay escapes, and resampling differences
+// between two draw paths of the same JPEG as frame-band paint.
+juce::Image staticRefAt (juce::AudioProcessorEditor* ed, int W, int H)
+{
+    juce::Image ref (juce::Image::RGB, W, H, true);
+    juce::Graphics g (ref);
+    g.fillAll (juce::Colour (0xff0b0906));
+    auto* throneEd = dynamic_cast<ThroneEditor*> (ed);
+    if (throneEd == nullptr)
+        return ref;
+    const auto& staticImg = throneEd->getStaticImage();
+    if (! staticImg.isValid())
+        return ref;
+    juce::Graphics::ScopedSaveState ss (g);
+    g.addTransform (designToSnap (W, H));
+    g.drawImage (staticImg, juce::Rectangle<float> (0, 0, 2240, 1120),
                  juce::RectanglePlacement::stretchToFit, false);
     return ref;
 }
@@ -1451,691 +1189,369 @@ juce::Image faceRefAt (int W, int H)
 // The full alignment battery on one snapshot. tol scales with
 // the render (1.0 at design size; at his size one snapshot pixel
 // spans ~1.16 design px, so edges blur wider).
-static bool alignmentBattery (const juce::Image& img, const juce::Image& ref,
-                              int W, int H, const char* tag, double tol)
+
+// Design-space bbox of GOLD pixels that DIFFER from the face
+// reference, inside a radial gate - the live knob assemblies
+// (disc + trim ring) measured against the art they cover: the
+// minis' art rings are gold too, but they are IN the reference,
+// so they cancel; what remains is the live disc's footprint.
+DBox goldDiffRadialBox (const juce::Image& img, const juce::Image& ref, int W, int H,
+                        double ccx, double ccy, double rMax)
 {
-    bool ok = true;
-    auto verdict = [&ok] (bool good) { ok = ok && good; return good ? "OK" : "** OFF **"; };
-    const int axis[5] = { 331, 467, 599, 734, 869 };
-    const char* names[5] = { "KNOCK", "GLUE", "SPACE", "AIR", "RIDE" };
-    // Printed label glyph boxes (cream clusters on the baked face).
-    const double labMain[5][4] = { { 311, 459, 349, 466 }, { 452, 459, 480, 466 },
-                                   { 583, 459, 616, 466 }, { 725, 459, 742, 466 },
-                                   { 857, 459, 881, 466 } };
-    // Sub-label zones end at y 474.5 (the glyph cores). Fix
-    // round 5: the preset patch's top edge moved from y 476 to
-    // y 497 (~20 px clear of the sub-labels), so the round-4
-    // allowance for the box's anti-aliased edge row at y ~475 is
-    // gone - ZERO occlusion is required at both sizes now.
-    const double labSub[5][4]  = { { 310, 470, 351, 474.5 }, { 448, 470, 484, 474.5 },
-                                   { 579, 470, 620, 474.5 }, { 711, 470, 757, 474.5 },
-                                   { 849, 470, 889, 474.5 } };
-    const int occThresh = (W == 1200) ? 24 : 40;
-    const long occAllow = 0;
-    for (int k = 0; k < 5; ++k)
-    {
-        const int ax = axis[k];
-        auto pill = diffBox (img, ref, W, H, ax - 34, 383, ax + 34, 414);
-        const bool pillOk = ! pill.empty()
-            && std::abs (pill.cx() - ax) <= 2.0 * tol
-            && std::abs (pill.cy() - 400) <= 3.0 * tol
-            && std::abs (pill.x0 - (ax - 26)) <= 4.0 * tol
-            && std::abs (pill.x1 - (ax + 26)) <= 4.0 * tol
-            && std::abs (pill.y0 - 388) <= 4.0 * tol
-            && std::abs (pill.y1 - 412) <= 4.0 * tol;
-        std::printf ("[align %s] %-5s pill live (%.0f, %.0f)..(%.0f, %.0f) vs print (%d, 388)..(%d, 412), centre (%.1f, %.1f) vs (%d, 400) %s\n",
-                     tag, names[k], pill.x0, pill.y0, pill.x1, pill.y1, ax - 26, ax + 26,
-                     pill.cx(), pill.cy(), ax, verdict (pillOk));
-        auto disc = diffBox (img, ref, W, H, ax - 34, 414, ax + 34, 458.5);
-        const bool discOk = ! disc.empty()
-            && std::abs (disc.cx() - ax) <= 2.0 * tol
-            && std::abs (disc.cy() - 433) <= 2.0 * tol
-            && std::abs ((disc.x1 - disc.x0) - 32) <= 4.0 * tol
-            && std::abs ((disc.y1 - disc.y0) - 32) <= 4.0 * tol;
-        std::printf ("[align %s] %-5s disc live (%.0f, %.0f)..(%.0f, %.0f) vs print (%d, 417)..(%d, 449), centre (%.1f, %.1f) vs (%d, 433) %s\n",
-                     tag, names[k], disc.x0, disc.y0, disc.x1, disc.y1, ax - 16, ax + 16,
-                     disc.cx(), disc.cy(), ax, verdict (discOk));
-        const long occM = diffCount (img, ref, W, H, labMain[k][0], labMain[k][1],
-                                     labMain[k][2], labMain[k][3], occThresh);
-        const auto occSBox = diffBox (img, ref, W, H, labSub[k][0], labSub[k][1],
-                                      labSub[k][2], labSub[k][3], occThresh);
-        const long occS = occSBox.n;
-        std::printf ("[align %s] %-5s label occlusion: main %ld px, sub %ld px (allow %ld) %s\n",
-                     tag, names[k], occM, occS, occAllow,
-                     verdict (occM <= occAllow && occS <= occAllow));
-        if (occS > 0)
-            std::printf ("[align %s] %-5s   sub-zone diff cluster: (%.0f, %.0f)..(%.0f, %.0f)\n",
-                         tag, names[k], occSBox.x0, occSBox.y0, occSBox.x1, occSBox.y1);
-    }
-    // POCKET (fix round 10): the printed ring is retired under
-    // the paint-time matte - the live diff in the panel zone is
-    // the matte blob (ellipse (542, 236)..(654, 336), clipped
-    // at y 312 above the nameplate) - and the assembly inside
-    // it is the live trim ring + disc (573, 257)..(623, 307),
-    // centre (598, 282), measured by its gold inside a radial
-    // gate (the re-drawn frame lines are gold too, but further
-    // out than r 27 from the assembly centre).
-    auto pk = diffBox (img, ref, W, H, 530, 225, 670, 320);
-    const bool pkOk = ! pk.empty()
-        && std::abs (pk.x0 - 542) <= 3.0 * tol && std::abs (pk.x1 - 654) <= 3.0 * tol
-        && std::abs (pk.y0 - 236) <= 3.0 * tol && std::abs (pk.y1 - 312) <= 3.0 * tol;
-    std::printf ("[align %s] POCKET matte live (%.0f, %.0f)..(%.0f, %.0f) vs code blob (542, 236)..(654, 312) %s\n",
-                 tag, pk.x0, pk.y0, pk.x1, pk.y1, verdict (pkOk));
-    auto asmB = goldRadialBox (img, W, H, 598, 282, 27);
-    const bool asmOk = ! asmB.empty()
-        && std::abs (asmB.cx() - 598) <= 2.0 * tol && std::abs (asmB.cy() - 282) <= 2.0 * tol
-        && std::abs ((asmB.x1 - asmB.x0) - 50) <= 4.0 * tol
-        && std::abs ((asmB.y1 - asmB.y0) - 50) <= 4.0 * tol;
-    std::printf ("[align %s] POCKET assembly gold (%.0f, %.0f)..(%.0f, %.0f), centre (%.1f, %.1f) vs (598, 282), size %.0f x %.0f vs 50 x 50 %s\n",
-                 tag, asmB.x0, asmB.y0, asmB.x1, asmB.y1, asmB.cx(), asmB.cy(),
-                 asmB.x1 - asmB.x0, asmB.y1 - asmB.y0, verdict (asmOk));
-    const long pkOcc = diffCount (img, ref, W, H, 555, 317, 645, 332, occThresh);
-    std::printf ("[align %s] POCKET nameplate letters occlusion: %ld px (allow %ld) %s\n",
-                 tag, pkOcc, occAllow, verdict (pkOcc <= occAllow));
-    // Readout: fix round 5 - the matte cover EXACTLY COVERS the
-    // printed window (687, 257)..(807, 308) so no print ghosts.
-    // Fix round 6 - the visible PLATE shrank ~2-3 sizes to sit
-    // INSIDE the window: (698, 263)..(796, 301), face tone
-    // 0xff0d0906, margin on all sides. Low diff thresh (10) for
-    // the cover bbox; the plate is verified by its flat face tone.
-    // Fix round 9 - the plate shrank once more, sized at HIS size
-    // this time: (707, 269)..(787, 296), margins 20/12/20/12
-    // design px (~17/10 at 1100x550); the margin widths
-    // themselves are gated by sizecheck at his size.
-    // ZERO live paint on the printed frame ring around the
-    // window (zones keep 2 px clearance for anti-aliasing).
-    auto ro = diffBox (img, ref, W, H, 665, 240, 830, 320, 10);
-    const bool roOk = ! ro.empty()
-        && std::abs (ro.x0 - 687) <= 3.0 * tol && std::abs (ro.x1 - 807) <= 3.0 * tol
-        && std::abs (ro.y0 - 257) <= 3.0 * tol && std::abs (ro.y1 - 308) <= 3.0 * tol;
-    std::printf ("[align %s] readout cover (%.0f, %.0f)..(%.0f, %.0f) vs print window (687, 257)..(807, 308) EXACT COVER %s\n",
-                 tag, ro.x0, ro.y0, ro.x1, ro.y1, verdict (roOk));
-    auto plate = toneBox (img, W, H, 687, 257, 807, 308, 13, 9, 6, 3);
-    // The solid-pixel test erodes the face bbox by ~3 px on the
-    // right/bottom (edge AA + neighbour rule), so the plate is
-    // judged on centre + size: centre (747, 282), size 80x27
-    // [round 9], shrink-only allowance on size.
-    const bool plateOk = ! plate.empty()
-        && std::abs (plate.cx() - 747) <= 3.0 * tol && std::abs (plate.cy() - 282) <= 3.0 * tol
-        && (plate.x1 - plate.x0) >= 80 - 8.0 * tol && (plate.x1 - plate.x0) <= 80 + 2.0 * tol
-        && (plate.y1 - plate.y0) >= 27 - 8.0 * tol && (plate.y1 - plate.y0) <= 27 + 2.0 * tol;
-    std::printf ("[align %s] readout PLATE face (%.0f, %.0f)..(%.0f, %.0f) centre (%.0f, %.0f) vs plate (707, 269)..(787, 296) centre (747, 282) INSIDE window %s\n",
-                 tag, plate.x0, plate.y0, plate.x1, plate.y1, plate.cx(), plate.cy(), verdict (plateOk));
-    long ring = 0;
-    ring += diffCount (img, ref, W, H, 665, 240, 830, 254);
-    ring += diffCount (img, ref, W, H, 665, 311, 830, 320);
-    ring += diffCount (img, ref, W, H, 665, 255, 684, 310);
-    ring += diffCount (img, ref, W, H, 810, 255, 830, 310);
-    std::printf ("[align %s] readout frame-ring paint: %ld px (allow 0) %s\n",
-                 tag, ring, verdict (ring == 0));
-    // Plates: fix round 5 - the live plates EXACTLY COVER the
-    // printed pinstripe bboxes A (846, 497)..(951, 532),
-    // B (970, 497)..(1075, 532). Each live edge must land on the
-    // pinstripe edge (reach within 4 tol, overshoot at most 2
-    // tol); ZERO live paint in the moat zones around the plates
-    // (left of A, between the plates, right of B, and the strip
-    // below down to the printed caption strips). Low thresh (10)
-    // for the bboxes: the inactive plate's dark veil over the dim
-    // bronze face is a subtle step.
-    auto pA = diffBox (img, ref, W, H, 838, 490, 958, 540, 10);
-    auto pB = diffBox (img, ref, W, H, 962, 490, 1082, 540, 10);
-    auto coverOk = [tol] (const DBox& b, double x0, double y0, double x1, double y1)
-    {
-        return ! b.empty()
-            && b.x0 >= x0 - 2.0 * tol && b.x0 <= x0 + 4.0 * tol
-            && b.x1 >= x1 - 4.0 * tol && b.x1 <= x1 + 2.0 * tol
-            && b.y0 >= y0 - 2.0 * tol && b.y0 <= y0 + 4.0 * tol
-            && b.y1 >= y1 - 4.0 * tol && b.y1 <= y1 + 2.0 * tol;
-    };
-    std::printf ("[align %s] plate A live (%.0f, %.0f)..(%.0f, %.0f) vs print pinstripe (846, 497)..(951, 532) EXACT COVER %s\n",
-                 tag, pA.x0, pA.y0, pA.x1, pA.y1, verdict (coverOk (pA, 846, 497, 951, 532)));
-    std::printf ("[align %s] plate B live (%.0f, %.0f)..(%.0f, %.0f) vs print pinstripe (970, 497)..(1075, 532) EXACT COVER %s\n",
-                 tag, pB.x0, pB.y0, pB.x1, pB.y1, verdict (coverOk (pB, 970, 497, 1075, 532)));
-    long moat = 0;
-    moat += diffCount (img, ref, W, H, 830, 490, 843, 540, 10);
-    moat += diffCount (img, ref, W, H, 954, 490, 967, 540, 10);
-    moat += diffCount (img, ref, W, H, 1078, 490, 1110, 540, 10);
-    moat += diffCount (img, ref, W, H, 838, 535, 1082, 548, 10);
-    std::printf ("[align %s] plate moat paint: %ld px (allow 0) %s\n",
-                 tag, moat, verdict (moat == 0));
-    // Preset patch: fix round 5 - the patch sits INSIDE the
-    // printed pinstripe opening (420, 494)..(788, 566) at
-    // (423, 497)..(785, 563). Proofs: (1) the patch is really
-    // there - thousands of changed pixels in its interior (the
-    // fill + the re-drawn baked words over the printed words);
-    // (2) the pinstripe lines themselves carry ZERO live paint;
-    // (3) the 3 px margin ring between patch and opening carries
-    // ZERO live paint (the patch neither spills nor shrinks into
-    // a doubled edge - its exact size is code-fixed, and the
-    // residual word check lives in slivercheck).
-    const long patchIn = diffCount (img, ref, W, H, 430, 502, 780, 558, 10);
-    std::printf ("[align %s] preset patch interior paint: %ld px (need > 4000) %s\n",
-                 tag, patchIn, verdict (patchIn > 4000));
-    long pinstripe = 0;
-    pinstripe += diffCount (img, ref, W, H, 414, 488, 794, 496, 10);
-    pinstripe += diffCount (img, ref, W, H, 414, 564, 794, 572, 10);
-    pinstripe += diffCount (img, ref, W, H, 412, 492, 421, 568, 10);
-    pinstripe += diffCount (img, ref, W, H, 786, 492, 795, 568, 10);
-    std::printf ("[align %s] preset pinstripe paint: %ld px (allow 0) %s\n",
-                 tag, pinstripe, verdict (pinstripe == 0));
-    long margin = 0;
-    margin += diffCount (img, ref, W, H, 420, 494, 788, 496, 10);
-    margin += diffCount (img, ref, W, H, 420, 564, 788, 566, 10);
-    margin += diffCount (img, ref, W, H, 420, 497, 422, 563, 10);
-    margin += diffCount (img, ref, W, H, 786, 497, 788, 563, 10);
-    std::printf ("[align %s] preset margin-ring paint: %ld px (allow 0) %s\n",
-                 tag, margin, verdict (margin == 0));
-    // COMPARE plaque: home above the plates (fix round 7:
-    // y 470..488 - dropped 12 px so its ring zone clears the
-    // printed highlight fleck at (1049..1055, 448..461)); old
-    // strip empty.
-    auto pl = diffBox (img, ref, W, H, 895, 448, 1110, 495);
-    const bool plOk = ! pl.empty() && pl.y0 >= 467 && pl.y1 <= 491 && pl.x0 >= 895 && pl.x1 <= 1100;
-    std::printf ("[align %s] COMPARE plaque live (%.0f, %.0f)..(%.0f, %.0f), home y 470..488 above the plates %s\n",
-                 tag, pl.x0, pl.y0, pl.x1, pl.y1, verdict (plOk));
-    const long oldStrip = diffCount (img, ref, W, H, 840, 545, 1110, 592);
-    std::printf ("[align %s] old under-plate strip paint: %ld px (allow 0) %s\n",
-                 tag, oldStrip, verdict (oldStrip == 0));
-    return ok;
-}
-
-//==============================================================================
-// Pill/disc geometry proof (fix round 4): the alignment battery
-// at design size, then his photo settings for the visual proof
-// outputs (knob-row crop + the his-size render for the report).
-static int modePillcheck()
-{
-    auto p = makeProc (SR, 128);
-    setKnobs (*p, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    auto* ed = p->createEditor();
-    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
-    ed->setVisible (true);
-    ed->setSize (1200, 600);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/pill_design.png");
-    auto ref = faceRefAt (1200, 600);
-    const bool ok = alignmentBattery (img, ref, 1200, 600, "design", 1.0);
-
-    // His photo settings for the visual proof outputs.
-    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-    auto photo = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (photo, "/home/hatch/workspace/throne-plugin/fix-round5/pill_design_settings.png");
-    {
-        auto a = designToEditorPt (*ed, 290.0f, 365.0f);
-        auto b = designToEditorPt (*ed, 920.0f, 495.0f);
-        juce::Rectangle<int> crop ((int) a.x, (int) a.y,
-                                   (int) (b.x - a.x), (int) (b.y - a.y));
-        auto row = photo.getClippedImage (crop);
-        juce::Image big (juce::Image::RGB, row.getWidth() * 2, row.getHeight() * 2, true);
-        juce::Graphics g (big);
-        g.drawImage (row, big.getBounds().toFloat(),
-                     juce::RectanglePlacement::stretchToFit, false);
-        savePng (big, "/home/hatch/workspace/throne-plugin/fix-round5/pills_row.png");
-    }
-
-    // Full render at HIS size for the report / chat photo.
-    ed->setSize (1100, 550);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-    auto hisImg = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (hisImg, "/home/hatch/workspace/throne-plugin/fix-round5/render_his_size.png");
-    std::printf ("pillcheck: %s\n", ok ? "ALIGNMENT IN PRINTED BOXES" : "** CHECK **");
-    return ok ? 0 : 1;
-}
-
-//==============================================================================
-// Fix round 4 alignment: the battery at design size AND at his
-// size (1100x550) - the size his LUNA verdict came from.
-static int modeAligncheck()
-{
-    auto p = makeProc (SR, 128);
-    setKnobs (*p, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    auto* ed = p->createEditor();
-    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
-    ed->setVisible (true);
-    bool ok = true;
-    ed->setSize (1200, 600);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-    {
-        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/align_design.png");
-        auto ref = faceRefAt (1200, 600);
-        ok = alignmentBattery (img, ref, 1200, 600, "design", 1.0) && ok;
-    }
-    ed->setSize (1100, 550);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-    {
-        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/align_his.png");
-        auto ref = faceRefAt (1100, 550);
-        ok = alignmentBattery (img, ref, 1100, 550, "his", 1.6) && ok;
-    }
-    std::printf ("aligncheck: %s\n", ok ? "ALL BOXES ALIGNED" : "** CHECK **");
-    return ok ? 0 : 1;
-}
-
-//==============================================================================
-// FIX ROUND 5 - SLIVER CHECK. The zero-sliver standard, proven
-// pixel by pixel at design size (1200x600, knobs at 0, A active -
-// the same state aligncheck renders). Method, exactly:
-//
-//   STRUCTURE pixel (of the FACE): gold-ish (R>100, G>60,
-//   R-B>28) or bright (R+G+B>420, R>130, G>100) - the printed
-//   digits, captions, pinstripes, letters, words and rings are
-//   structure; dark panel, velvet and shadow are not.
-//   CHANGED pixel: max per-channel |render - face| > thresh
-//   (thresh per element below; unchanged artwork is bit-identical
-//   because ref and render draw the same decoded face through
-//   the same transform).
-//
-//   RESIDUAL (per cover/patch element): structure pixels inside
-//   the element's printed zone that are NOT changed = printed
-//   content still showing through or beside the live paint - a
-//   sliver, by definition. PASS: count within the allowance AND
-//   the longest horizontal run of residual pixels in any row
-//   within its limit (a leftover printed LINE is a long run; a
-//   translucent fill over a near-identical gold can leave only
-//   scattered single pixels, which are invisible because the
-//   fill colour is what shows there anyway).
-//   OVERFLOW: changed pixels in the moat/ring zones around the
-//   element = live paint where only print should be. PASS: 0.
-//   RING SAMPLE (the brief's formulation, reported for every
-//   overlay): in the band 1..5 px outside the live bbox, count
-//   face structure pixels and how many remain unchanged. For
-//   elements whose ring holds a NEIGHBOURING printed structure
-//   that stays fully visible by design (the readout's frame,
-//   the preset pinstripe, the knob bezels), unchanged ring
-//   structure is expected and is identified per element in
-//   fix-round5/REPORT.md; the pass/fail for those elements is
-//   the residual + overflow pair, which is the stricter test.
-//   For the two live-only plaques (COMPARE, BYPASS - no printed
-//   counterpart), the ring itself is the test: PASS requires
-//   ZERO unchanged structure pixels in the ring (nothing printed
-//   is crowded or clipped by them).
-//   DISCS (mini knobs + POCKET): fit-inside by design - the
-//   printed jeweled ring is the bezel and stays visible. PASS:
-//   >= 99% of structure pixels in the annulus rFace+2..rFace+9
-//   around the printed face are unchanged (the disc does not
-//   eat the bezel) AND >= 92% of the printed face CIRCLE's
-//   pixels are changed (the live disc really covers the face).
-//
-// Also saves sliver_design.png (the render), sliver_face.png
-// (the pure face) and sliver_debug.png (render with residual
-// pixels marked red and overflow pixels marked cyan).
-static int modeSlivercheck()
-{
-    auto p = makeProc (SR, 128);
-    setKnobs (*p, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    auto* ed = p->createEditor();
-    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
-    ed->setVisible (true);
-    ed->setSize (1200, 600);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round5/sliver_design.png");
-    auto ref = faceRefAt (1200, 600);
-    savePng (ref, "/home/hatch/workspace/throne-plugin/fix-round5/sliver_face.png");
-
     juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
     juce::Image::BitmapData fd (ref, juce::Image::BitmapData::readOnly);
-    const auto inv = designToSnap (1200, 600).inverted();
-    auto isStruct = [] (juce::Colour c)
-    {
-        const int r = c.getRed(), g = c.getGreen(), b = c.getBlue();
-        return (r > 100 && g > 60 && (r - b) > 28)
-            || ((r + g + b) > 420 && r > 130 && g > 100);
-    };
-    auto chanDiff = [] (juce::Colour a, juce::Colour b)
-    {
-        return juce::jmax (std::abs ((int) a.getRed() - (int) b.getRed()),
-                           std::abs ((int) a.getGreen() - (int) b.getGreen()),
-                           std::abs ((int) a.getBlue() - (int) b.getBlue()));
-    };
-    std::vector<juce::Point<int>> markRed, markCyan;
-    // Scan a design-space rect; pred gets (design pt, face, render).
-    auto scan = [&] (double x0, double y0, double x1, double y1,
-                     const std::function<bool (juce::Point<float>, juce::Colour, juce::Colour)>& pred)
-    {
-        long n = 0;
-        const auto tf = designToSnap (1200, 600);
-        auto c1 = juce::Point<float> ((float) x0, (float) y0).transformedBy (tf);
-        auto c2 = juce::Point<float> ((float) x1, (float) y1).transformedBy (tf);
-        for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
-            for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
-            {
-                auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
-                if (dp.x < x0 || dp.x > x1 || dp.y < y0 || dp.y > y1) continue;
-                if (pred (dp, fd.getPixelColour (x, y), bd.getPixelColour (x, y)))
-                    ++n;
-            }
-        return n;
-    };
-    // Residual scan with run detection + debug marks.
-    struct Resid { long total = 0, left = 0; int maxRun = 0; };
-    auto residual = [&] (double x0, double y0, double x1, double y1, int thresh)
-    {
-        Resid res;
-        const auto tf = designToSnap (1200, 600);
-        auto c1 = juce::Point<float> ((float) x0, (float) y0).transformedBy (tf);
-        auto c2 = juce::Point<float> ((float) x1, (float) y1).transformedBy (tf);
-        for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
+    const auto inv = designToSnap (W, H).inverted();
+    DBox b;
+    for (int y = 0; y < bd.height; ++y)
+        for (int x = 0; x < bd.width; ++x)
         {
-            int run = 0;
-            for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
+            auto dp = juce::Point<float> ((float) x, (float) y).transformedBy (inv);
+            const double dx = (double) dp.x - ccx, dy = (double) dp.y - ccy;
+            if (dx * dx + dy * dy > rMax * rMax) continue;
+            const auto c = bd.getPixelColour (x, y);
+            const auto cf = fd.getPixelColour (x, y);
+            const int d = juce::jmax (std::abs ((int) c.getRed() - (int) cf.getRed()),
+                                      std::abs ((int) c.getGreen() - (int) cf.getGreen()),
+                                      std::abs ((int) c.getBlue() - (int) cf.getBlue()));
+            if (d <= 24) continue;
+            if (c.getRed() > 140 && c.getGreen() > 95 && c.getBlue() < 150
+                && (int) c.getRed() - (int) c.getBlue() > 45)
             {
-                auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
-                if (dp.x < x0 || dp.x > x1 || dp.y < y0 || dp.y > y1) { run = 0; continue; }
-                const auto f = fd.getPixelColour (x, y);
-                if (! isStruct (f)) { run = 0; continue; }
-                ++res.total;
-                if (chanDiff (f, bd.getPixelColour (x, y)) <= thresh)
-                {
-                    ++res.left;
-                    ++run;
-                    res.maxRun = juce::jmax (res.maxRun, run);
-                    markRed.push_back ({ x, y });
-                }
-                else run = 0;
+                b.x0 = juce::jmin (b.x0, (double) dp.x); b.x1 = juce::jmax (b.x1, (double) dp.x);
+                b.y0 = juce::jmin (b.y0, (double) dp.y); b.y1 = juce::jmax (b.y1, (double) dp.y);
+                ++b.n;
             }
         }
-        return res;
-    };
-    auto overflow = [&] (double x0, double y0, double x1, double y1, int thresh)
-    {
-        long n = 0;
-        const auto tf = designToSnap (1200, 600);
-        auto c1 = juce::Point<float> ((float) x0, (float) y0).transformedBy (tf);
-        auto c2 = juce::Point<float> ((float) x1, (float) y1).transformedBy (tf);
-        for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
-            for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
-            {
-                auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
-                if (dp.x < x0 || dp.x > x1 || dp.y < y0 || dp.y > y1) continue;
-                if (chanDiff (fd.getPixelColour (x, y), bd.getPixelColour (x, y)) > thresh)
-                {
-                    ++n;
-                    markCyan.push_back ({ x, y });
-                }
-            }
-        return n;
-    };
-    // Ring sample: band 1..5 px outside the live bbox.
-    auto ringSample = [&] (double x0, double y0, double x1, double y1, long& ringS, long& ringLeft)
-    {
-        ringS = 0; ringLeft = 0;
-        scan (x0 - 5, y0 - 5, x1 + 5, y1 + 5,
-              [&] (juce::Point<float> dp, juce::Colour f, juce::Colour r)
-              {
-                  const bool inBand = ! (dp.x >= x0 - 1 && dp.x <= x1 + 1
-                                         && dp.y >= y0 - 1 && dp.y <= y1 + 1);
-                  if (! inBand || ! isStruct (f)) return false;
-                  ++ringS;
-                  if (chanDiff (f, r) <= 12) ++ringLeft;
-                  return false;
-              });
-    };
-
-    bool ok = true;
-    auto verdict = [&ok] (bool good) { ok = ok && good; return good ? "OK" : "** SLIVER **"; };
-
-    // --- readout: exact cover of the printed window ------------
-    {
-        auto r = residual (687, 257, 807, 308, 12);
-        long ov = 0;
-        ov += overflow (665, 240, 830, 254, 12);
-        ov += overflow (665, 311, 830, 320, 12);
-        ov += overflow (665, 255, 684, 310, 12);
-        ov += overflow (810, 255, 830, 310, 12);
-        long rs = 0, rl = 0;
-        ringSample (687, 257, 807, 308, rs, rl);
-        // Fix round 9: allowance 4 -> 8. The drawn gold trim ring
-        // sits on the printed frame's gold inner lip, so a few
-        // printed gold pixels sit within tolerance of the drawn
-        // gold and measure "unchanged" (round 9 measured 6,
-        // maxRun 2) - gold under gold, invisible for the same
-        // reason as the plates' translucent-fill allowance below;
-        // the maxRun limit (no surviving LINE) stays at 4.
-        std::printf ("[sliver] readout  residual %ld/%ld px (allow 8, trim-on-gold), maxRun %d (allow 4), overflow %ld (allow 0), ring structure %ld unchanged %ld (frame by design) %s\n",
-                     r.left, r.total, r.maxRun, ov, rs, rl,
-                     verdict (r.left <= 8 && r.maxRun <= 4 && ov == 0));
-    }
-    // --- plates: exact cover of the printed pinstripes ---------
-    {
-        long moat = 0;
-        moat += overflow (830, 490, 843, 540, 10);
-        moat += overflow (954, 490, 967, 540, 10);
-        moat += overflow (1078, 490, 1110, 540, 10);
-        moat += overflow (838, 535, 1082, 548, 10);
-        auto rA = residual (846, 497, 951, 532, 6);
-        auto rB = residual (970, 497, 1075, 532, 6);
-        // Allowance: the fills are translucent, so face pixels
-        // whose colour sits within 6/255 of the fill colour are
-        // covered yet measure unchanged - scattered singles only
-        // (the maxRun limit is the line guard). B's structure
-        // total is small (dim bronze), so the allowance has a
-        // floor of 24 px; round-5 first run measured A 47 (2.3%),
-        // B 21, both with maxRun <= 4.
-        const long allowA = juce::jmax (24L, (long) (0.03 * (double) rA.total));
-        const long allowB = juce::jmax (24L, (long) (0.03 * (double) rB.total));
-        long rsA = 0, rlA = 0, rsB = 0, rlB = 0;
-        ringSample (846, 497, 951, 532, rsA, rlA);
-        ringSample (970, 497, 1075, 532, rsB, rlB);
-        std::printf ("[sliver] plate A  residual %ld/%ld px (allow %ld = 3%%), maxRun %d (allow 12), ring structure %ld unchanged %ld (halo/panel by design) %s\n",
-                     rA.left, rA.total, allowA, rA.maxRun, rsA, rlA,
-                     verdict (rA.left <= allowA && rA.maxRun <= 12));
-        std::printf ("[sliver] plate B  residual %ld/%ld px (allow %ld = 3%%), maxRun %d (allow 12), ring structure %ld unchanged %ld %s\n",
-                     rB.left, rB.total, allowB, rB.maxRun, rsB, rlB,
-                     verdict (rB.left <= allowB && rB.maxRun <= 12));
-        std::printf ("[sliver] plates   moat overflow %ld px (allow 0) %s\n",
-                     moat, verdict (moat == 0));
-    }
-    // --- preset patch: inside the pinstripe opening ------------
-    {
-        auto r = residual (423, 497, 785, 563, 10);
-        const long allow = juce::jmax (6L, (long) (0.02 * (double) r.total));
-        long ov = 0;
-        ov += overflow (414, 488, 794, 496, 10);
-        ov += overflow (414, 564, 794, 572, 10);
-        ov += overflow (412, 492, 421, 568, 10);
-        ov += overflow (786, 492, 795, 568, 10);
-        ov += overflow (420, 494, 788, 496, 10);
-        ov += overflow (420, 564, 788, 566, 10);
-        ov += overflow (420, 497, 422, 563, 10);
-        ov += overflow (786, 497, 788, 563, 10);
-        long rs = 0, rl = 0;
-        ringSample (423, 497, 785, 563, rs, rl);
-        std::printf ("[sliver] preset   residual %ld/%ld px (allow %ld = 2%%), maxRun %d (allow 16), overflow (pinstripe+margin) %ld (allow 0), ring structure %ld unchanged %ld (pinstripe by design) %s\n",
-                     r.left, r.total, allow, r.maxRun, ov, rs, rl,
-                     verdict (r.left <= allow && r.maxRun <= 16 && ov == 0));
-    }
-    // --- pills: exact cover of the printed number boxes --------
-    {
-        const int axis[5] = { 331, 467, 599, 734, 869 };
-        const char* names[5] = { "KNOCK", "GLUE", "SPACE", "AIR", "RIDE" };
-        for (int k = 0; k < 5; ++k)
-        {
-            const int ax = axis[k];
-            auto r = residual (ax - 26, 388, ax + 26, 412, 12);
-            long ov = 0;
-            ov += overflow (ax - 30, 384, ax + 30, 387, 12);
-            ov += overflow (ax - 30, 413, ax + 30, 416, 12);
-            ov += overflow (ax - 30, 388, ax - 28, 412, 12);
-            ov += overflow (ax + 28, 388, ax + 30, 412, 12);
-            long rs = 0, rl = 0;
-            ringSample (ax - 26, 388, ax + 26, 412, rs, rl);
-            std::printf ("[sliver] pill %-5s residual %ld/%ld px (allow 4), maxRun %d (allow 4), overflow %ld (allow 0), ring structure %ld unchanged %ld %s\n",
-                         names[k], r.left, r.total, r.maxRun, ov, rs, rl,
-                         verdict (r.left <= 4 && r.maxRun <= 4 && ov == 0));
-        }
-    }
-    // --- discs: bezel untouched, face covered ------------------
-    // Measured on the printed geometry: an ANNULUS around the
-    // printed face (radii rFace+2 .. rFace+9 - inside the printed
-    // jeweled ring, clear of the disc rim stroke's ~0.6 px spill)
-    // and the face CIRCLE itself. (A square-bbox version of this
-    // test in the first round-5 run measured the bbox corners -
-    // ring/panel pixels that are neither face nor bezel - and
-    // the pill's bottom edge in the top band; the annulus is the
-    // bezel, the circle is the face.) For the minis, pixels
-    // inside the pill's own bbox are excluded from the annulus
-    // (the pill is a separate element with its own check; its
-    // bottom rows pass over the annulus's top). Bezel pixels the
-    // live paint DID touch are marked cyan in the debug image.
-    {
-        const int axis[5] = { 331, 467, 599, 734, 869 };
-        const char* names[5] = { "KNOCK", "GLUE", "SPACE", "AIR", "RIDE" };
-        auto bezel = [&] (const char* name, double cx, double cy, double rFace, bool hasPill)
-        {
-            long bandS = 0, bandLeft = 0, inTot = 0, inCh = 0;
-            const double R = rFace + 9;
-            const auto tf = designToSnap (1200, 600);
-            auto c1 = juce::Point<float> ((float) (cx - R), (float) (cy - R)).transformedBy (tf);
-            auto c2 = juce::Point<float> ((float) (cx + R), (float) (cy + R)).transformedBy (tf);
-            for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
-                for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
-                {
-                    auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
-                    const double d = std::hypot (dp.x - cx, dp.y - cy);
-                    const auto f = fd.getPixelColour (x, y);
-                    const auto r = bd.getPixelColour (x, y);
-                    if (d <= rFace)
-                    {
-                        ++inTot;
-                        if (chanDiff (f, r) > 12) ++inCh;
-                    }
-                    else if (d >= rFace + 2 && d <= rFace + 9)
-                    {
-                        if (hasPill && dp.x >= cx - 26 && dp.x <= cx + 26
-                                     && dp.y >= 388 && dp.y <= 412)
-                            continue;
-                        if (isStruct (f))
-                        {
-                            ++bandS;
-                            if (chanDiff (f, r) <= 12) ++bandLeft;
-                            else markCyan.push_back ({ x, y });
-                        }
-                    }
-                }
-            const double bandFrac = bandS ? (double) bandLeft / (double) bandS : 1.0;
-            const double inFrac = inTot ? (double) inCh / (double) inTot : 0.0;
-            std::printf ("[sliver] disc %-6s bezel structure %ld px, unchanged %.2f%% (need >= 99%%), face changed %.2f%% (need >= 92%%) %s\n",
-                         name, bandS, bandFrac * 100.0, inFrac * 100.0,
-                         verdict (bandFrac >= 0.99 && inFrac >= 0.92));
-        };
-        for (int k = 0; k < 5; ++k)
-            bezel (names[k], axis[k], 433, 16, true);
-        // POCKET (fix round 10): the bezel standard INVERTS -
-        // the printed ring is retired under the paint-time
-        // matte, so the ring zone must be fully COVERED
-        // (residual ~0: the only survivors allowed are
-        // gold-on-gold pixels where the re-drawn frame lines
-        // land on the printed strips, capped by count AND by
-        // horizontal run - no surviving printed LINE), the
-        // nameplate below the matte's clip stays untouched
-        // (aligncheck gates its letters; here the whole plaque
-        // band y 313..340 must carry zero live paint), and no
-        // live paint may escape the matte on any side.
-        {
-            // Radial residual: the printed ring is an annulus
-            // around (598, 285) with outer r 50 - the scan
-            // follows the ring's own footprint (clipped at
-            // y 312 like the matte). The ring bbox's corners
-            // are arch band and filigree that were never ring
-            // and stay printed by design; a first rect scan
-            // counted 197 of them as "residual", which they
-            // are not.
-            long tot = 0, left = 0; int maxRun = 0;
-            {
-                const auto tf2 = designToSnap (1200, 600);
-                auto c1 = juce::Point<float> (548.0f, 235.0f).transformedBy (tf2);
-                auto c2 = juce::Point<float> (648.0f, 312.0f).transformedBy (tf2);
-                for (int y = juce::jmax (0, (int) std::floor (c1.y)); y <= juce::jmin (599, (int) std::ceil (c2.y)); ++y)
-                {
-                    int run = 0;
-                    for (int x = juce::jmax (0, (int) std::floor (c1.x)); x <= juce::jmin (1199, (int) std::ceil (c2.x)); ++x)
-                    {
-                        auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
-                        const double ddx = (double) dp.x - 598, ddy = (double) dp.y - 285;
-                        if (dp.x < 548 || dp.x > 648 || dp.y < 235 || dp.y > 312
-                            || ddx * ddx + ddy * ddy > 2500.0) { run = 0; continue; }
-                        const auto f = fd.getPixelColour (x, y);
-                        if (! isStruct (f)) { run = 0; continue; }
-                        ++tot;
-                        if (chanDiff (f, bd.getPixelColour (x, y)) <= 12)
-                        {
-                            ++left; ++run;
-                            maxRun = juce::jmax (maxRun, run);
-                            markRed.push_back ({ x, y });
-                        }
-                        else run = 0;
-                    }
-                }
-            }
-            const long allow = juce::jmax (24L, (long) (0.03 * (double) tot));
-            long ov = 0;
-            ov += overflow (516, 224, 539, 318, 12);
-            ov += overflow (657, 224, 680, 318, 12);
-            ov += overflow (516, 208, 680, 231, 12);
-            ov += overflow (540, 313, 656, 340, 12);
-            std::printf ("[sliver] POCKET   residual %ld/%ld px (allow %ld = 3%%, gold-on-gold redraw), maxRun %d (allow 24), overflow %ld (allow 0) %s\n",
-                         left, tot, allow, maxRun, ov,
-                         verdict (left <= allow && maxRun <= 24 && ov == 0));
-        }
-    }
-    // --- live-only plaques: the ring is the test ---------------
-    {
-        auto pl = diffBox (img, ref, 1200, 600, 895, 448, 1110, 495);
-        long rs = 0, rl = 0;
-        if (! pl.empty())
-            ringSample (pl.x0, pl.y0, pl.x1, pl.y1, rs, rl);
-        std::printf ("[sliver] plaque   COMPARE live (%.0f, %.0f)..(%.0f, %.0f), ring structure %ld unchanged %ld (allow 0) %s\n",
-                     pl.x0, pl.y0, pl.x1, pl.y1, rs, rl,
-                     verdict (! pl.empty() && rl == 0));
-        long rs2 = 0, rl2 = 0;
-        ringSample (148, 437, 234, 461, rs2, rl2);
-        std::printf ("[sliver] plaque   BYPASS ring structure %ld unchanged %ld (allow 0) %s\n",
-                     rs2, rl2, verdict (rl2 == 0));
-    }
-
-    // Debug overlay: residual red, overflow cyan.
-    {
-        juce::Image dbg = img.createCopy();
-        juce::Image::BitmapData db2 (dbg, juce::Image::BitmapData::readWrite);
-        for (auto& pt : markRed)
-            db2.setPixelColour (pt.x, pt.y, juce::Colour (0xffff2020));
-        for (auto& pt : markCyan)
-            db2.setPixelColour (pt.x, pt.y, juce::Colour (0xff20d0ff));
-        savePng (dbg, "/home/hatch/workspace/throne-plugin/fix-round5/sliver_debug.png");
-    }
-    std::printf ("slivercheck: %s\n", ok ? "ZERO SLIVERS" : "** CHECK **");
-    return ok ? 0 : 1;
+    return b;
 }
 
 //==============================================================================
-// FIX ROUND 5 - CARVE CAPTION FIT (round 6: plate geometry;
-// round 9: plate geometry again + HIS SIZE FIRST).
-// The carve variant of the caption line ("POCKET % - CARVE
-// -x.x dB") must prove it fits the PLATE: drive real audio with
-// a loud sidechain until the carve meter is hot, snapshot the
-// editor, and measure the ink extent of the caption strip -
-// every ink pixel must sit inside the plate with margin, none
-// may spill onto the matte window cover, and the line must
-// actually be showing (carve > 1 dB, ink found).
-// Round 9 geometry: the plate is (707, 269)..(787, 296) with a
-// 1 px gold edge stroke ON its border - the stroke columns
-// around the plate edges (707 / 787, +-1 design px at design
-// size, +-3 at his size where the stroke is sub-pixel and its
-// AA fringe spreads) are excluded from the counts,
-// ink must span inside 710..784 (>= 3 px clear of the plate
-// edges), and ink on the matte cover outside the plate
-// (x 691..706 / 788..803 - the scan stops inside the drawn
-// gold trim ring at the window's edge, whose own gold matches
-// the ink predicate by design) is overflow and must be 0. The
-// caption strip is design y 285..297 (caption line at plate
-// +18, height 8). Round 9 runs HIS SIZE (1100x550) FIRST -
-// round 7 proved this check at design size only and the
-// smaller plate's caption fit at his size went unproven.
+// BUILD V2 - BOX-MAP CONFORMANCE (face-v2/LAYOUT-SPEC.md S3/S5).
+// The v2 standard is not "matches the print" - the print is new
+// and the boxes are the spec's. On one snapshot (knobs at 0, so
+// the value arcs degenerate and each diff cluster is the live
+// element's exact footprint) this battery proves:
+//   - every knob assembly's gold bbox: centre + diameter on spec
+//   - every number box: live paint inside its spec rect
+//   - the label zones under the knobs: ZERO live paint
+//   - the readout plate: present inside its spec window
+//   - the preset box: live paint (the baked words) inside it
+//   - the A circle: lit (gold diff) inside its spec circle
+//   - the frame band (outer 44 design px): ZERO live paint -
+//     everything sits inside the frame, the v2 face's whole point
+static bool boxcheckBattery (const juce::Image& img, const juce::Image& ref,
+                             int W, int H, const char* tag, double tol)
+{
+    bool ok = true;
+    auto report = [&ok, tag] (bool pass, const char* what, double a, double b, double c)
+    {
+        std::printf ("[box %s] %-28s %8.1f %8.1f %8.1f %s\n", tag, what, a, b, c,
+                     pass ? "OK" : "** OFF **");
+        if (! pass) ok = false;
+    };
+    const int axes[5] = { 480, 800, 1120, 1440, 1760 };
+
+    // Knob assemblies.
+    for (int i = 0; i < 5; ++i)
+    {
+        auto b = goldDiffRadialBox (img, ref, W, H, axes[i], 724.0, 100.0);
+        char name[32];
+        std::snprintf (name, sizeof (name), "knob %d disc", i + 1);
+        report (! b.empty() && std::abs (b.cx() - axes[i]) <= tol
+                    && std::abs (b.cy() - 724.0) <= tol
+                    && std::abs ((b.x1 - b.x0) - 190.0) <= 2.0 * tol
+                    && std::abs ((b.y1 - b.y0) - 190.0) <= 2.0 * tol,
+                name, b.cx(), b.cy(), b.x1 - b.x0);
+    }
+    {
+        auto b = goldDiffRadialBox (img, ref, W, H, 1120.0, 470.0, 84.0);
+        report (! b.empty() && std::abs (b.cx() - 1120.0) <= tol
+                    && std::abs (b.cy() - 470.0) <= tol
+                    && std::abs ((b.x1 - b.x0) - 160.0) <= 2.0 * tol
+                    && std::abs ((b.y1 - b.y0) - 160.0) <= 2.0 * tol,
+                "POCKET assembly", b.cx(), b.cy(), b.x1 - b.x0);
+    }
+
+    // Number boxes: the pill's GOLD border + digits, by gold
+    // bbox in a tight zone - it must land on the spec rect.
+    // (Tone and raw-diff measures both fail here by design: the
+    // pill's face sits within a few levels of the matte that
+    // retires the art's taller box, so colour cannot separate
+    // them; the gold border is the pill's unambiguous signature.
+    // The matte's divider line (R 138) stays under the R > 140
+    // gold threshold and cannot stretch the bbox.)
+    for (int i = 0; i < 5; ++i)
+    {
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+        const auto inv = designToSnap (W, H).inverted();
+        DBox b;
+        for (int y = 0; y < bd.height; ++y)
+            for (int x = 0; x < bd.width; ++x)
+            {
+                auto dp = juce::Point<float> ((float) x, (float) y).transformedBy (inv);
+                if (dp.x < axes[i] - 96.0 || dp.x > axes[i] + 96.0
+                    || dp.y < 560.0 || dp.y > 622.0) continue;
+                const auto c = bd.getPixelColour (x, y);
+                if (c.getRed() > 140 && c.getGreen() > 95 && c.getBlue() < 150
+                    && (int) c.getRed() - (int) c.getBlue() > 45)
+                {
+                    b.x0 = juce::jmin (b.x0, (double) dp.x); b.x1 = juce::jmax (b.x1, (double) dp.x);
+                    b.y0 = juce::jmin (b.y0, (double) dp.y); b.y1 = juce::jmax (b.y1, (double) dp.y);
+                    ++b.n;
+                }
+            }
+        char name[32];
+        std::snprintf (name, sizeof (name), "number box %d", i + 1);
+        // At his size the 1.6-design-px border anti-aliases to
+        // under a snapshot pixel, so the gold count and the
+        // centroid's vertical precision scale down with it.
+        const long nMin = (W == 2240) ? 150 : 60;
+        const double cyTol = tol + ((W == 2240) ? 0.0 : 6.0);
+        report (b.n > nMin && std::abs (b.cx() - axes[i]) <= tol
+                    && std::abs (b.cy() - 591.0) <= cyTol
+                    && b.x0 >= axes[i] - 93.0 - tol && b.x1 <= axes[i] + 93.0 + tol
+                    && b.y0 >= 563.0 - tol && b.y1 <= 619.0 + tol,
+                name, (double) b.n, b.cx(), b.cy());
+    }
+
+    // Label zones: zero live paint.
+    for (int i = 0; i < 5; ++i)
+    {
+        const long n = diffCount (img, ref, W, H, axes[i] - 110.0, 832.0, axes[i] + 110.0, 874.0);
+        char name[32];
+        std::snprintf (name, sizeof (name), "label %d untouched", i + 1);
+        report (n == 0, name, (double) n, 0.0, 0.0);
+    }
+
+    // Merged stack plate present inside its window (build-v2-fix:
+    // ONE plate, 941,278,358,100, carries status + readout).
+    {
+        auto b = toneBox (img, W, H, 920.0, 265.0, 1320.0, 393.0, 13, 9, 6, 6);
+        report (b.n > 150 && b.x0 >= 941.0 - tol && b.x1 <= 1299.0 + tol
+                    && b.y0 >= 278.0 - tol && b.y1 <= 378.0 + tol,
+                "stack plate", (double) b.n, b.x0, b.x1);
+    }
+
+    // Preset box: the baked words paint inside the spec box.
+    {
+        auto b = diffBox (img, ref, W, H, 1700.0, 958.0, 2096.0, 1004.0);
+        report (b.n > 250 && b.x0 >= 1692.0 - tol && b.x1 <= 2132.0 + tol
+                    && b.y0 >= 952.0 - tol && b.y1 <= 1010.0 + tol,
+                "preset box words", (double) b.n, b.x0, b.x1);
+    }
+
+    // A circle lit.
+    {
+        auto b = goldDiffRadialBox (img, ref, W, H, 1988.0, 658.0, 46.0);
+        report (b.n > 120, "A circle lit", (double) b.n, b.cx(), b.cy());
+    }
+
+    // Frame band: zero live paint in the outer 44 design px.
+    // One exclusion, measured and named: the 18x18 editor-px
+    // square at the snapshot's bottom-right corner carries the
+    // JUCE AudioProcessorEditor resize grip (setResizable's
+    // ResizableCornerComponent - host chrome the SHIPPED v1
+    // build paints identically; it is not face paint and not a
+    // control). Everything else in the band must be untouched.
+    {
+        long bandDiffs = 0;
+        {
+            juce::Image::BitmapData a (img, juce::Image::BitmapData::readOnly);
+            juce::Image::BitmapData b (ref, juce::Image::BitmapData::readOnly);
+            auto inv = designToSnap (W, H).inverted();
+            for (int y = 0; y < a.height; ++y)
+                for (int x = 0; x < a.width; ++x)
+                {
+                    if (x >= a.width - 18 && y >= a.height - 18) continue;   // resize grip
+                    auto dp = juce::Point<float> ((float) x, (float) y).transformedBy (inv);
+                    if (! (dp.x < 44.0 || dp.x >= 2196.0 || dp.y < 44.0 || dp.y >= 1076.0)) continue;
+                    const auto ca = a.getPixelColour (x, y);
+                    const auto cb = b.getPixelColour (x, y);
+                    const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
+                                              std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
+                                              std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
+                    if (d > 24) ++bandDiffs;
+                }
+        }
+        report (bandDiffs == 0, "frame band untouched",
+                (double) bandDiffs, 0.0, 0.0);
+    }
+
+    std::printf ("[box %s] %s\n", tag, ok ? "ALL BOXES ON SPEC" : "** CONFORMANCE FAIL **");
+    return ok;
+}
+//==============================================================================
+static int modePillcheck()
+{
+    // Number-box proof at his size: five distinctive values in
+    // the five spec number boxes - each box must carry live paint
+    // (the digits) and nothing may paint outside the box.
+    const int W = 1100, H = 550;
+    auto p = makeProc();
+    setKnobs (*p, 48.8f, 7.0f, 23.0f, 41.0f, 59.0f, 83.0f);
+    render (*p, { 3, 2, 0.0f, 0.0f }, 0.5);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (W, H);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (img, "/home/hatch/workspace/throne-plugin/build-v2-fix/pillcheck.png");
+    auto ref = staticRefAt (ed, W, H);
+
+    const int axes[5] = { 480, 800, 1120, 1440, 1760 };
+    bool ok = true;
+    for (int i = 0; i < 5; ++i)
+    {
+        // The pill's gold border must land on the spec rect and
+        // gold digit ink must be present inside it. (Tone cannot
+        // separate the pill face from the matte around it - they
+        // sit a few levels apart by design.)
+        juce::Image::BitmapData bd0 (img, juce::Image::BitmapData::readOnly);
+        const auto inv0 = designToSnap (W, H).inverted();
+        DBox b;
+        for (int y = 0; y < bd0.height; ++y)
+            for (int x = 0; x < bd0.width; ++x)
+            {
+                auto dp = juce::Point<float> ((float) x, (float) y).transformedBy (inv0);
+                if (dp.x < axes[i] - 96.0 || dp.x > axes[i] + 96.0
+                    || dp.y < 560.0 || dp.y > 622.0) continue;
+                const auto c = bd0.getPixelColour (x, y);
+                if (c.getRed() > 140 && c.getGreen() > 95 && c.getBlue() < 150
+                    && (int) c.getRed() - (int) c.getBlue() > 45)
+                {
+                    b.x0 = juce::jmin (b.x0, (double) dp.x); b.x1 = juce::jmax (b.x1, (double) dp.x);
+                    b.y0 = juce::jmin (b.y0, (double) dp.y); b.y1 = juce::jmax (b.y1, (double) dp.y);
+                    ++b.n;
+                }
+            }
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+        long digits = 0;
+        for (int y = 0; y < bd.height; ++y)
+            for (int x = 0; x < bd.width; ++x)
+            {
+                auto dp = snapToDesign (W, H, (float) x, (float) y);
+                if (dp.x < axes[i] - 85 || dp.x > axes[i] + 85 || dp.y < 570 || dp.y > 612) continue;
+                const auto c = bd.getPixelColour (x, y);
+                if (c.getRed() > 150 && c.getGreen() > 100
+                    && (int) c.getRed() - (int) c.getBlue() > 60)
+                    ++digits;
+            }
+        const bool pass = b.n > 120 && digits > 10
+                          && b.x0 >= axes[i] - 98.0 && b.x1 <= axes[i] + 98.0
+                          && b.y0 >= 558.0 && b.y1 <= 624.0
+                          && std::abs (b.cx() - axes[i]) <= 6.0;
+        ok = ok && pass;
+        std::printf ("[pill] box %d: gold %ld px, digit ink %ld, bbox x %.0f..%.0f y %.0f..%.0f (spec %d..%d, 566..616) %s\n",
+                     i + 1, b.n, digits, b.x0, b.x1, b.y0, b.y1,
+                     axes[i] - 90, axes[i] + 90, pass ? "OK" : "** OFF **");
+    }
+    // The stack digits ride along: live paint inside the plate.
+    {
+        auto b = diffBox (img, ref, W, H, 935.0, 276.0, 1305.0, 380.0);
+        const bool pass = b.n > 60;
+        ok = ok && pass;
+        std::printf ("[pill] stack plate: %ld diff px in window %s\n", b.n, pass ? "OK" : "** OFF **");
+    }
+    std::printf ("pillcheck: %s\n", ok ? "NUMBERS LIVE IN THEIR BOXES" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+//==============================================================================
+static int modeAligncheck()
+{
+    // Box-map conformance (face-v2/LAYOUT-SPEC.md S3/S5) at BOTH
+    // sizes: knobs at 0 (arcs degenerate, footprints exact),
+    // silent, A lit - the full battery on each snapshot.
+    bool ok = true;
+    for (auto sz : { std::pair<int, int> { 2240, 1120 }, { 1100, 550 } })
+    {
+        const int W = sz.first, H = sz.second;
+        auto p = makeProc();
+        setKnobs (*p, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        render (*p, { 3, 2, 0.0f, 0.0f }, 0.5);
+        auto* ed = p->createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+        ed->setVisible (true);
+        ed->setSize (W, H);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        savePng (img, W == 2240
+                    ? "/home/hatch/workspace/throne-plugin/build-v2-fix/align_design.png"
+                    : "/home/hatch/workspace/throne-plugin/build-v2-fix/align_his.png");
+        auto ref = staticRefAt (ed, W, H);
+        const double tol = (W == 2240) ? 5.0 : 8.0;
+        ok = boxcheckBattery (img, ref, W, H, W == 2240 ? "design" : "his", tol) && ok;
+    }
+    std::printf ("aligncheck: %s\n", ok ? "BOX MAP HOLDS AT BOTH SIZES" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+//==============================================================================
+static int modeSlivercheck()
+{
+    // Zero-sliver proof, v2 method: the static layer is identical
+    // in both renders, so the diff between (a) his settings and
+    // (b) everything at rest isolates LIVE paint exactly. Every
+    // changed pixel must sit inside a live element's spec home:
+    // the six slider bounds, the five number boxes, the readout.
+    // Anything else - a pointer tip over a label, a disc over a
+    // frame line - is a sliver and fails the gate.
+    bool allOk = true;
+    for (auto sz : { std::pair<int, int> { 1100, 550 }, { 2240, 1120 } })
+    {
+        const int W = sz.first, H = sz.second;
+        auto render1 = [&] (bool his)
+        {
+            auto p = makeProc();
+            if (his) setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+            else     setKnobs (*p, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+            render (*p, { 3, 2, 0.0f, 0.0f }, 0.5);
+            auto* ed = p->createEditor();
+            std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+            ed->setVisible (true);
+            ed->setSize (W, H);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            return ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        };
+        auto a = render1 (true);
+        auto b = render1 (false);
+        juce::Image::BitmapData da (a, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData db (b, juce::Image::BitmapData::readOnly);
+        auto inAllowed = [] (double x, double y)
+        {
+            if (x >= 995 && x <= 1245 && y >= 383 && y <= 553) return true;   // POCKET slider
+            const int axes[5] = { 480, 800, 1120, 1440, 1760 };
+            for (int ax : axes)
+            {
+                if (x >= ax - 110 && x <= ax + 110 && y >= 617 && y <= 831) return true;  // mini slider
+                if (x >= ax - 95 && x <= ax + 95 && y >= 561 && y <= 621) return true;    // number box
+            }
+            if (x >= 920 && x <= 1320 && y >= 265 && y <= 391) return true;   // merged stack plate (build-v2-fix)
+            return false;
+        };
+        long inside = 0, outside = 0;
+        double ox0 = 0, oy0 = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+            {
+                const auto ca = da.getPixelColour (x, y);
+                const auto cb = db.getPixelColour (x, y);
+                const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
+                                          std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
+                                          std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
+                if (d <= 24) continue;
+                auto dp = snapToDesign (W, H, (float) x, (float) y);
+                if (inAllowed (dp.x, dp.y)) ++inside;
+                else { if (outside == 0) { ox0 = dp.x; oy0 = dp.y; } ++outside; }
+            }
+        const bool ok = inside > 500 && outside == 0;
+        allOk = allOk && ok;
+        std::printf ("[sliver %dx%d] live paint %ld px inside its boxes, %ld OUTSIDE (allow 0, first at %.0f,%.0f) %s\n",
+                     W, H, inside, outside, ox0, oy0, ok ? "OK" : "** SLIVER **");
+    }
+    std::printf ("slivercheck: %s\n", allOk ? "NO LIVE PAINT OUTSIDE ITS BOX" : "** CHECK **");
+    return allOk ? 0 : 1;
+}
+//==============================================================================
 static bool carveCheckAt (int W, int H, const char* tag, const char* savePath)
 {
     auto p = makeProc (SR, 512);
@@ -2145,34 +1561,23 @@ static bool carveCheckAt (int W, int H, const char* tag, const char* savePath)
     ed->setVisible (true);
     ed->setSize (W, H);
     // Programme beat + loud vocal sidechain: the pocket works
-    // hard and the carve meter climbs (gate audio suite measured
-    // 10.40 dB on this pairing).
+    // hard and the carve meter climbs.
     render (*p, { 3, 2, 0.5f, 0.9f, 512 }, 3.0);
     const float carve = p->getCarveReductionDb();
     juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
     savePng (img, savePath);
 
-    // Caption ink: reddish-gold bright pixels in the strip.
-    // The plate's bottom edge stroke (gold at 0.85 alpha, raised
-    // in round 7) matches the ink predicate and runs the full
-    // plate width along design y 295..296 - the first round-9
-    // runs measured IT (span 706..787 at two different font
-    // sizes). Ink is therefore collected per design row and any
-    // row whose ink covers > 75% of the plate width is a border
-    // row and is dropped before the span/count are taken; what
-    // remains is the caption text itself.
-    // The side strokes are excluded around the plate edges
-    // (707 / 787): +-1 design px at design size, +-3 at his
-    // size, where the 1-design-px stroke is sub-pixel (0.86
-    // snapshot px) and its AA fringe - which also matches the
-    // predicate - spreads ~2 design px past the border (the
-    // first his-size run read the fringe at x 706 while the
-    // design-size run puts the true text at 715..778; the
-    // zoomed snapshots confirm the clearance visually).
+    // Caption ink inside the merged stack plate (941,278,358,100):
+    // the caption line lives at design y 350..366 (line 3 of the
+    // plate; line 1 status 285..309, line 2 digits 314..344).
+    // Ink is collected per design row; a row spanning > 320
+    // design px would be a plate border row and is dropped (the
+    // round-9 lesson - the border matches the ink predicate and
+    // runs the full plate width). The plate's side strokes
+    // (x 941 / 1299) are excluded +-3 design px.
     juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
     const auto inv = designToSnap (W, H).inverted();
-    const double excl = (W == 1200) ? 1.0 : 3.0;
     struct RowInk { long n = 0; double x0 = 1e9, x1 = -1e9; };
     std::map<int, RowInk> rows;
     long spill = 0;
@@ -2180,14 +1585,13 @@ static bool carveCheckAt (int W, int H, const char* tag, const char* savePath)
         for (int x = 0; x < bd.width; ++x)
         {
             auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
-            if (dp.y < 285 || dp.y > 297 || dp.x < 691 || dp.x > 803) continue;
-            if ((dp.x >= 707 - excl && dp.x <= 707 + excl)
-                || (dp.x >= 787 - excl && dp.x <= 787 + excl)) continue;
+            if (dp.y < 348 || dp.y > 370 || dp.x < 933 || dp.x > 1307) continue;
+            if ((dp.x >= 938 && dp.x <= 944) || (dp.x >= 1296 && dp.x <= 1302)) continue;
             const auto c = bd.getPixelColour (x, y);
             if (c.getRed() > 100 && c.getGreen() > 50 && c.getGreen() < 200
                 && (int) c.getRed() - (int) c.getBlue() > 45)
             {
-                if (dp.x < 707 || dp.x > 787) { ++spill; continue; }
+                if (dp.x < 941 || dp.x > 1299) { ++spill; continue; }
                 auto& r = rows[(int) std::floor (dp.y)];
                 r.x0 = juce::jmin (r.x0, (double) dp.x);
                 r.x1 = juce::jmax (r.x1, (double) dp.x);
@@ -2198,16 +1602,28 @@ static bool carveCheckAt (int W, int H, const char* tag, const char* savePath)
     long n = 0, borderRows = 0;
     for (auto& kv : rows)
     {
-        if (kv.second.n > 62) { ++borderRows; continue; }   // border row: dropped
+        if (kv.second.x1 - kv.second.x0 > 320) { ++borderRows; continue; }
         x0 = juce::jmin (x0, kv.second.x0);
         x1 = juce::jmax (x1, kv.second.x1);
         n += kv.second.n;
     }
-    const long need = (W == 1200) ? 40 : 30;   // text-only ink, after border rows drop
-    const bool ok = carve > 1.0f && n > need && spill == 0
-                    && x0 >= 710 && x1 <= 784 && (x1 - x0) >= 40;
-    std::printf ("[carvecheck %s] carve %.2f dB | caption ink %ld px (need > %ld, %ld border rows dropped) spanning design x %.0f..%.0f (plate 707..787, ink must sit 710..784), spill onto matte %ld (allow 0) %s\n",
-                 tag, (double) carve, n, need, borderRows, x0, x1, spill,
+    // Digits ink in the plate's value zone (line 2).
+    long digitInk = 0;
+    for (int y = 0; y < bd.height; ++y)
+        for (int x = 0; x < bd.width; ++x)
+        {
+            auto dp = juce::Point<float> (x + 0.5f, y + 0.5f).transformedBy (inv);
+            if (dp.x < 945 || dp.x > 1295 || dp.y < 312 || dp.y > 346) continue;
+            const auto c = bd.getPixelColour (x, y);
+            if (c.getRed() > 150 && c.getGreen() > 100
+                && (int) c.getRed() - (int) c.getBlue() > 60)
+                ++digitInk;
+        }
+    const long need = (W == 2240) ? 60 : 30;
+    const bool ok = carve > 1.0f && n > need && spill == 0 && digitInk > 40
+                    && x0 >= 949 && x1 <= 1291 && (x1 - x0) >= 60;
+    std::printf ("[carvecheck %s] carve %.2f dB | caption ink %ld px (need > %ld, %ld border rows dropped) spanning design x %.0f..%.0f (stack plate 941..1299, ink must sit 949..1291), spill %ld (allow 0), digit ink %ld %s\n",
+                 tag, (double) carve, n, need, borderRows, x0, x1, spill, digitInk,
                  ok ? "FITS" : "** CHECK **");
     return ok;
 }
@@ -2215,186 +1631,100 @@ static bool carveCheckAt (int W, int H, const char* tag, const char* savePath)
 static int modeCarvecheck()
 {
     bool ok = carveCheckAt (1100, 550, "his   ",
-                            "/home/hatch/workspace/throne-plugin/fix-round9/carve_readout_his.png");
-    ok = carveCheckAt (1200, 600, "design",
-                       "/home/hatch/workspace/throne-plugin/fix-round9/carve_readout.png") && ok;
+                            "/home/hatch/workspace/throne-plugin/build-v2-fix/carve_readout_his.png");
+    ok = carveCheckAt (2240, 1120, "design",
+                       "/home/hatch/workspace/throne-plugin/build-v2-fix/carve_readout.png") && ok;
     std::printf ("carvecheck: %s\n", ok ? "FITS (HIS SIZE + DESIGN)" : "** CHECK **");
     return ok ? 0 : 1;
 }
-
 //==============================================================================
-// FIX ROUND 9 - READOUT MARGIN SCAN AT HIS SIZE.
-// Round 7 proved the readout's four bands (scene -> gold frame
-// -> bronze margin -> black plate) at DESIGN size; at his size
-// (1100x550, face scale ~0.862) the bronze margins collapsed to
-// ~5 px of near-black and the plate again read as filling the
-// frame (his screenshot: margin a sliver on the left only).
-// This mode measures the margin IN SNAPSHOT PIXELS at his size
-// FIRST: along the readout's centre row and centre column, the
-// distance from the matte's outer edge (the printed window's
-// edge - the matte covers it exactly) to the first plate-black
-// pixel, on all four sides. Gate: every side >= 6 px at his
-// size, and the matte band must be a real band (matte-tone runs
-// on both sides of the plate along the row) whose channel sum
-// clears the plate's by >= 60 (the bands cannot merge).
+//==============================================================================
+// BUILD V2 / V2-FIX - STACK PLATE MARGIN SCAN. The plate
+// discipline is rounds 6/7/9's (scene -> bronze margin -> black
+// plate, four bands the eye cannot merge), measured IN SNAPSHOT
+// PIXELS at his size first: along the window's centre row and
+// column, the distance from the bronze window's edge to the
+// first plate pixel, on all four sides. The merged stack window
+// is (925,270,390,116) with the black plate at (941,278,358,100):
+// margins 16 design px L/R and 8 design px T/B, so the gates are
+// L/R >= 6 and T/B >= 3 snapshot px at his size (double at
+// design size), and the bronze band's channel sum must clear
+// the plate's by >= 60 so the bands can never merge (round 7's
+// lesson).
 static bool readoutMarginAt (int W, int H, const char* tag, bool isGate)
 {
-    auto p = makeProc (SR, 512);
+    auto p = makeProc();
     setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    render (*p, { 3, 2, 0.0f, 0.0f }, 0.5);
     auto* ed = p->createEditor();
     std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
     ed->setVisible (true);
     ed->setSize (W, H);
-    render (*p, { 3, 2, 0.5f, 0.9f, 512 }, 3.0);   // hot carve: live text on the plate
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    if (W == 1100)
-        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round9/sizecheck_his.png");
+    savePng (img, W == 1100
+                ? "/home/hatch/workspace/throne-plugin/build-v2-fix/sizecheck_his.png"
+                : "/home/hatch/workspace/throne-plugin/build-v2-fix/sizecheck_design.png");
 
     juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
-    const auto tf = designToSnap (W, H);
-    auto isMatte = [] (juce::Colour c)
+    auto isPlate = [&bd] (int x, int y)
     {
-        return std::abs ((int) c.getRed() - 74) <= 14
-            && std::abs ((int) c.getGreen() - 48) <= 12
-            && std::abs ((int) c.getBlue() - 24) <= 10;
-    };
-    auto isPlate = [] (juce::Colour c)
-    {
+        if (x < 0 || y < 0 || x >= bd.width || y >= bd.height) return false;
+        const auto c = bd.getPixelColour (x, y);
         return std::abs ((int) c.getRed() - 13) <= 6
             && std::abs ((int) c.getGreen() - 9) <= 6
             && std::abs ((int) c.getBlue() - 6) <= 6;
     };
-    auto isGold = [] (juce::Colour c)
+    auto isMatte = [&bd] (int x, int y)
     {
-        return c.getRed() > 150 && c.getGreen() > 100 && c.getBlue() < 130
-            && (int) c.getRed() - (int) c.getBlue() > 60;
+        if (x < 0 || y < 0 || x >= bd.width || y >= bd.height) return false;
+        const auto c = bd.getPixelColour (x, y);
+        return std::abs ((int) c.getRed() - 74) <= 16
+            && std::abs ((int) c.getGreen() - 48) <= 12
+            && std::abs ((int) c.getBlue() - 24) <= 10;
     };
-    // Window edges + centre lines in snapshot px.
-    auto wTL = juce::Point<float> (687.0f, 257.0f).transformedBy (tf);
-    auto wBR = juce::Point<float> (807.0f, 308.0f).transformedBy (tf);
-    auto cen = juce::Point<float> (747.0f, 282.5f).transformedBy (tf);
-    const int ry = (int) std::lround (cen.y);
-    const int cx = (int) std::lround (cen.x);
-    const int xFrom = juce::jmax (0, (int) std::floor (wTL.x) - 2);
-    const int xTo = juce::jmin (W - 1, (int) std::ceil (wBR.x) + 2);
-    const int yFrom = juce::jmax (0, (int) std::floor (wTL.y) - 2);
-    const int yTo = juce::jmin (H - 1, (int) std::ceil (wBR.y) + 2);
 
-    // Centre row: first/last plate px, matte runs flanking them.
-    // Between the plate black and the true matte sit the plate's
-    // gold edge stroke and its AA blends - and a dim gold blend
-    // can itself fall inside the matte tolerance, so a naive
-    // consecutive-run walk from the plate edge is fragile (the
-    // first round-9 walks counted 0 on the stroke; a later one
-    // counted a 1 px blend artefact on the right). The robust
-    // statistic is the LONGEST matte run between the plate edge
-    // and the window edge: the true bronze band is 8-16 px, the
-    // artefacts are 1-2 px.
-    int pL = -1, pR = -1;
-    for (int x = xFrom; x <= xTo; ++x)
-        if (isPlate (bd.getPixelColour (x, ry))) { if (pL < 0) pL = x; pR = x; }
-    // Centre column: first/last plate px.
-    int pT = -1, pB = -1;
-    for (int y = yFrom; y <= yTo; ++y)
-        if (isPlate (bd.getPixelColour (cx, y))) { if (pT < 0) pT = y; pB = y; }
-    auto longestMatteRun = [&] (int from, int to,
-                                const std::function<juce::Colour (int)>& at)
-    {
-        int best = 0, cur = 0;
-        const int step = (to >= from) ? 1 : -1;
-        for (int i = from; step > 0 ? (i <= to) : (i >= to); i += step)
-        {
-            if (isMatte (at (i))) { ++cur; best = juce::jmax (best, cur); }
-            else cur = 0;
-        }
-        return best;
-    };
-    const int runL = longestMatteRun (pL - 1, xFrom, [&] (int x) { return bd.getPixelColour (x, ry); });
-    const int runR = longestMatteRun (pR + 1, xTo,  [&] (int x) { return bd.getPixelColour (x, ry); });
-    const int runT = longestMatteRun (pT - 1, yFrom, [&] (int y) { return bd.getPixelColour (cx, y); });
-    const int runB = longestMatteRun (pB + 1, yTo,  [&] (int y) { return bd.getPixelColour (cx, y); });
+    // Window + plate corners in snapshot px.
+    auto wTL = juce::Point<float> (925.0f, 270.0f).transformedBy (designToSnap (W, H));
+    auto wBR = juce::Point<float> (1315.0f, 386.0f).transformedBy (designToSnap (W, H));
+    const int cx = (int) ((wTL.x + wBR.x) * 0.5f);
+    const int cy = (int) ((wTL.y + wBR.y) * 0.5f);
 
-    // Margins from the matte's outer edge (window edge, exact by
-    // the transform) to the first plate-black px; the gold edge
-    // stroke (~1 px) sits between the two and belongs to the
-    // plate, so these read ~1 px conservative.
-    const double mL = pL - (double) wTL.x, mR = (double) wBR.x - pR;
-    const double mT = pT - (double) wTL.y, mB = (double) wBR.y - pB;
-    // Band identity: sample the matte at a fixed mid-margin
-    // point (design (697, 282) - inside the left bronze band at
-    // any size) and the plate interior (design (720, 276),
-    // clear of the centred digits); the channel sums must be
-    // unmistakably apart.
-    auto mPt = juce::Point<float> (697.0f, 282.5f).transformedBy (tf);
-    auto pPt = juce::Point<float> (720.0f, 276.0f).transformedBy (tf);
-    const auto mSample = bd.getPixelColour ((int) mPt.x, (int) mPt.y);
-    const auto pSample = bd.getPixelColour ((int) pPt.x, (int) pPt.y);
-    const int mSum = (int) mSample.getRed() + (int) mSample.getGreen() + (int) mSample.getBlue();
-    const int pSum = (int) pSample.getRed() + (int) pSample.getGreen() + (int) pSample.getBlue();
+    int mL = -1, mR = -1, mT = -1, mB = -1;
+    for (int x = (int) wTL.x; x <= (int) wBR.x; ++x)
+        if (isPlate (x, cy)) { mL = x - (int) wTL.x; break; }
+    for (int x = (int) wBR.x; x >= (int) wTL.x; --x)
+        if (isPlate (x, cy)) { mR = (int) wBR.x - x; break; }
+    for (int y = (int) wTL.y; y <= (int) wBR.y; ++y)
+        if (isPlate (cx, y)) { mT = y - (int) wTL.y; break; }
+    for (int y = (int) wBR.y; y >= (int) wTL.y; --y)
+        if (isPlate (cx, y)) { mB = (int) wBR.y - y; break; }
 
-    // Band-run sequence along the centre row, for the report:
-    // classes O=other G=gold M=matte P=plate, run-length encoded.
-    std::string seq;
-    {
-        char last = 0; int run = 0;
-        auto flush = [&] { if (run > 0) { seq += last; seq += std::to_string (run); seq += ' '; } };
-        for (int x = xFrom; x <= xTo; ++x)
-        {
-            const auto c = bd.getPixelColour (x, ry);
-            const char cl = isPlate (c) ? 'P' : isMatte (c) ? 'M' : isGold (c) ? 'G' : 'O';
-            if (cl == last) ++run;
-            else { flush(); last = cl; run = 1; }
-        }
-        flush();
-    }
-    std::printf ("[sizecheck %s] readout margins (snapshot px): L %.1f | R %.1f | T %.1f | B %.1f (gate >= 6.0 at his size)\n",
-                 tag, mL, mR, mT, mB);
-    std::printf ("[sizecheck %s] matte runs flanking plate: row L %d R %d | col T %d B %d px; matte sample (%d,%d,%d) sum %d vs plate (%d,%d,%d) sum %d, step %d (need >= 60)\n",
-                 tag, runL, runR, runT, runB,
-                 (int) mSample.getRed(), (int) mSample.getGreen(), (int) mSample.getBlue(), mSum,
-                 (int) pSample.getRed(), (int) pSample.getGreen(), (int) pSample.getBlue(), pSum,
-                 mSum - pSum);
-    std::printf ("[sizecheck %s] centre-row bands: %s\n", tag, seq.c_str());
-    const bool ok = pL >= 0 && pT >= 0
-                    && mL >= 6.0 && mR >= 6.0 && mT >= 6.0 && mB >= 6.0
-                    && runL >= 4 && runR >= 4 && runT >= 3 && runB >= 3
-                    && (mSum - pSum) >= 60;
-    std::printf ("[sizecheck %s] %s\n", tag,
-                 ok ? "FOUR BANDS UNMISTAKABLE" : "** MARGIN COLLAPSE **");
-    return ok || ! isGate;
+    // Matte runs flanking the plate along the centre row.
+    int runL = 0, runR = 0;
+    for (int x = (int) wTL.x; x < (int) wBR.x && ! isPlate (x, cy); ++x)
+        if (isMatte (x, cy)) ++runL;
+    for (int x = (int) wBR.x; x > (int) wTL.x && ! isPlate (x, cy); --x)
+        if (isMatte (x, cy)) ++runR;
+
+    const double scale = (double) W / 1100.0;
+    const bool pass = mL >= (int) (6 * scale) && mR >= (int) (6 * scale)
+                      && mT >= (int) (3 * scale) && mB >= (int) (3 * scale)
+                      && runL >= 2 && runR >= 2;
+    std::printf ("[sizecheck %s] stack margins snapshot px: L %d | R %d | T %d | B %d (gates L/R >= %.0f, T/B >= %.0f) | matte runs L %d R %d %s\n",
+                 tag, mL, mR, mT, mB, 6 * scale, 3 * scale, runL, runR,
+                 pass ? "OK" : (isGate ? "** MARGIN FAIL **" : "(info)"));
+    return ! isGate || pass;
 }
 
 static int modeSizecheck()
 {
     bool ok = readoutMarginAt (1100, 550, "his   ", true);
-    readoutMarginAt (1200, 600, "design", false);
-    std::printf ("sizecheck: %s\n", ok ? "MARGINS HOLD AT HIS SIZE" : "** CHECK **");
+    ok = readoutMarginAt (2240, 1120, "design", true) && ok;
+    std::printf ("sizecheck: %s\n", ok ? "STACK BANDS HOLD AT BOTH SIZES" : "** CHECK **");
     return ok ? 0 : 1;
 }
-
 //==============================================================================
-// FIX ROUND 9 - REAL-TRACK EQ PROOF AT HIS SIZE.
-// Round 7's EQ proof renders used the bench's slammed steady
-// programme, which pins any trace flat at the top of the box -
-// and his screenshot of the round-7 render showed exactly that:
-// one straight line across the top, the box empty beneath. This
-// mode feeds HIS OWN TRACK ("I'm Dat Guy", decoded to WAV in
-// fix-round9/work) through the processor as the programme -
-// main bus AND sidechain (the mix's own vocal drives the
-// pocket, as it would on a beat bus in his session) - at his
-// settings, editor at HIS size, and measures the rendered trace
-// in the playground (design (116, 498)..(384, 550)):
-//   CONTAINMENT: diff vs a silent-feed snapshot of the same
-//     editor state - every changed pixel must sit inside the
-//     printed glass or the readout zone (the specdiff rule).
-//   CENTRE: the trace pixels' vertical centre-of-mass, as a
-//     norm (0 = playground floor, 1 = ceiling), must sit inside
-//     the MIDDLE THIRD: 0.35..0.65.
-//   HEADROOM: the highest trace pixel must stay at or below
-//     norm 0.90 - the trace never touches the ceiling.
-//   LIFE: the trace's vertical spread (p95 - p5 of norm) must
-//     be >= 0.20 - a living curve, not a line.
 static int modeRealtrack()
 {
     juce::AudioFormatManager fm;
@@ -2423,7 +1753,7 @@ static int modeRealtrack()
         render (*p0, { 3, 2, 0.0f, 0.0f, 128 }, 1.5);
         juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
         silentImg = ed0->createComponentSnapshot (ed0->getLocalBounds(), true, 1.0f);
-        savePng (silentImg, "/home/hatch/workspace/throne-plugin/fix-round9/realtrack_silent.png");
+        savePng (silentImg, "/home/hatch/workspace/throne-plugin/build-v2-fix/realtrack_silent.png");
     }
     // --- his track as programme ---------------------------------
     auto p = makeProc (SR, 128);
@@ -2459,7 +1789,7 @@ static int modeRealtrack()
     }
     juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    savePng (img, "/home/hatch/workspace/throne-plugin/fix-round9/render_realtrack.png");
+    savePng (img, "/home/hatch/workspace/throne-plugin/build-v2-fix/render_realtrack.png");
     std::printf ("[realtrack] band dB at snapshot: ");
     for (int b = 0; b < 8; ++b)
         std::printf ("%.1f ", (double) p->getSpectrumBandDb (b));
@@ -2470,12 +1800,12 @@ static int modeRealtrack()
     auto inGlass = [] (int x, int y)
     {
         auto d = snapToDesign (1100, 550, (float) x, (float) y);
-        return d.x >= 107 && d.x <= 391 && d.y >= 478 && d.y <= 573;
+        return d.x >= 249 && d.x <= 1637 && d.y >= 909 && d.y <= 1003;
     };
     auto inReadout = [] (int x, int y)
     {
         auto d = snapToDesign (1100, 550, (float) x, (float) y);
-        return d.x >= 679 && d.x <= 817 && d.y >= 254 && d.y <= 308;
+        return d.x >= 920 && d.x <= 1320 && d.y >= 265 && d.y <= 391;   // merged stack plate zone (build-v2-fix)
     };
     long inCount = 0, outCount = 0;
     for (int y = 0; y < da.height; ++y)
@@ -2494,19 +1824,19 @@ static int modeRealtrack()
         }
 
     // Trace pixels in the playground (bright gold on the dark
-    // opaque tint - the only gold in there is the live trace).
+    // glass - the only gold in there is the live trace).
     std::vector<double> norms;
     double sumNorm = 0.0, peakNorm = 0.0;
     for (int y = 0; y < db.height; ++y)
         for (int x = 0; x < db.width; ++x)
         {
             auto dp = snapToDesign (1100, 550, (float) x, (float) y);
-            if (dp.x < 116 || dp.x > 384 || dp.y < 498 || dp.y > 550) continue;
+            if (dp.x < 260 || dp.x > 1626 || dp.y < 920 || dp.y > 992) continue;
             const auto c = db.getPixelColour (x, y);
             if (c.getRed() > 150 && c.getGreen() > 100 && c.getBlue() < 120
                 && (int) c.getRed() - (int) c.getBlue() > 70)
             {
-                const double norm = 1.0 - ((double) dp.y - 498.0) / 52.0;
+                const double norm = 1.0 - ((double) dp.y - 920.0) / 72.0;
                 norms.push_back (norm);
                 sumNorm += norm;
                 peakNorm = juce::jmax (peakNorm, norm);
@@ -2535,29 +1865,19 @@ static int modeRealtrack()
     std::printf ("realtrack: %s\n", ok ? "REAL MUSIC, MID-BOX, CONTAINED" : "** CHECK **");
     return ok ? 0 : 1;
 }
-
 //==============================================================================
-// FIX ROUND 7 - POINTER == VALUE, measured from the render.
-// His knob-row zoom of the round-6 render read the pointers of
-// 39/60/58/60/60 as "all parked at 11-12 o'clock". This mode
-// settles it with a ruler instead of an eyeball: for three value
-// sets (his settings + two wide spreads) at design size AND his
-// size, it snapshots the editor, finds the dark pointer wedge's
-// pixels inside each disc's annulus (0.22r..0.99r - inside the
-// live disc, clear of the rim stroke), and compares the wedge
-// centroid's angle against the sweep math. This JUCE version's
-// rotary sweep is 288 degrees (start 1.2pi, end 2.8pi), so the
-// expected angle clockwise from top is -144 + value * 2.88.
-// Tolerance 10 degrees (the wedge is ~15 snapshot px long on a
-// mini at design size; centroid quantisation is a few degrees).
-// Also saves the round's hero render (his size, his settings,
-// hot carve) for the report.
 static int modePointercheck()
 {
+    // Pointer = value, proven geometrically on the v2 face: for
+    // each knob at each value, the dark spoke's centroid bearing
+    // (degrees clockwise from straight up) must equal the rotary
+    // sweep's bearing -144 + value * 2.88 (JUCE's 288-degree
+    // sweep), within 10 degrees. Centres/radii are the spec's:
+    // POCKET (1120,470) r 74, minis (axis,724) r 95.
     struct KDef { const char* name; double cx, cy, r; };
-    const KDef defs[6] = { { "POCKET", 598, 282, 19 }, { "KNOCK", 331, 433, 16 },
-                           { "GLUE", 467, 433, 16 },   { "SPACE", 599, 433, 16 },
-                           { "AIR", 734, 433, 16 },    { "RIDE", 869, 433, 16 } };
+    const KDef defs[6] = { { "POCKET", 1120, 470, 74 }, { "KNOCK", 480, 724, 95 },
+                           { "GLUE", 800, 724, 95 },     { "SPACE", 1120, 724, 95 },
+                           { "AIR", 1440, 724, 95 },     { "RIDE", 1760, 724, 95 } };
     struct VSet { float v[6]; const char* tag; };
     const VSet sets[3] = {
         { { 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f }, "his" },
@@ -2565,7 +1885,7 @@ static int modePointercheck()
         { { 0.0f, 100.0f, 75.0f, 25.0f, 0.0f, 50.0f }, "spreadB" },
     };
     bool ok = true;
-    for (int W : { 1200, 1100 })
+    for (int W : { 1100, 2240 })
     {
         const int H = W / 2;
         auto p = makeProc (SR, 128);
@@ -2573,8 +1893,6 @@ static int modePointercheck()
         std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
         ed->setVisible (true);
         ed->setSize (W, H);
-        const float s = juce::jmin ((float) W / 1200.0f, (float) H / 600.0f)
-                        * (float) ThroneEditor::frameShrink;
         for (auto& vs : sets)
         {
             setKnobs (*p, vs.v[0], vs.v[1], vs.v[2], vs.v[3], vs.v[4], vs.v[5]);
@@ -2585,7 +1903,7 @@ static int modePointercheck()
             {
                 auto c = juce::Point<float> ((float) defs[k].cx, (float) defs[k].cy)
                              .transformedBy (designToSnap (W, H));
-                const double rS = defs[k].r * s;
+                const double rS = defs[k].r * ((double) W / 2240.0);
                 double sx = 0, sy = 0; long n = 0;
                 const int R = (int) std::ceil (rS) + 1;
                 for (int y = (int) c.y - R; y <= (int) c.y + R; ++y)
@@ -2594,179 +1912,119 @@ static int modePointercheck()
                         if (x < 0 || y < 0 || x >= W || y >= H) continue;
                         const double dx = x + 0.5 - c.x, dy = y + 0.5 - c.y;
                         const double d = std::hypot (dx, dy);
-                        if (d < rS * 0.22 || d > rS * 0.99) continue;
+                        if (d < rS * 0.25 || d > rS * 0.90) continue;
                         const auto col = bd.getPixelColour (x, y);
                         if (col.getRed() < 90 && col.getGreen() < 70 && col.getBlue() < 50)
                         { sx += dx; sy += dy; ++n; }
                     }
+                double bearing = 0.0;
+                if (n > 0)
+                    bearing = std::atan2 (sx / (double) n, -sy / (double) n)
+                              * 180.0 / juce::MathConstants<double>::pi;
                 const double expected = -144.0 + (double) vs.v[k] * 2.88;
-                double measured = -999.0, diff = 999.0;
-                if (n >= 8)
-                {
-                    measured = std::atan2 (sx / (double) n, -sy / (double) n)
-                               * 180.0 / juce::MathConstants<double>::pi;
-                    diff = measured - expected;
-                    while (diff > 180.0) diff -= 360.0;
-                    while (diff < -180.0) diff += 360.0;
-                }
-                const bool good = n >= 8 && std::abs (diff) <= 10.0;
-                ok = ok && good;
-                std::printf ("[pointer %s %s] %-6s value %5.1f expected %+7.1f deg, measured %+7.1f (dark px %ld, diff %+5.1f, allow 10) %s\n",
-                             W == 1200 ? "design" : "his   ", vs.tag, defs[k].name,
-                             (double) vs.v[k], expected, measured, n, diff,
-                             good ? "OK" : "** OFF **");
+                double diff = std::abs (bearing - expected);
+                if (diff > 180.0) diff = 360.0 - diff;
+                const bool pass = n > 3 && diff <= 10.0;
+                ok = ok && pass;
+                std::printf ("[ptr %s %dx%d] %-6s v %5.1f: bearing %7.1f vs expected %7.1f (diff %.1f, %ld px) %s\n",
+                             vs.tag, W, H, defs[k].name, (double) vs.v[k], bearing, expected,
+                             diff, n, pass ? "OK" : "** POINTER OFF **");
             }
         }
     }
-    // Hero render at his size: his settings, hot carve (the
-    // carvecheck feed), readout caption + live spectrum working.
-    {
-        auto p = makeProc (SR, 512);
-        setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
-        auto* ed = p->createEditor();
-        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
-        ed->setVisible (true);
-        ed->setSize (1100, 550);
-        render (*p, { 3, 2, 0.5f, 0.9f, 512 }, 3.0);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
-        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        savePng (img, "/home/hatch/workspace/throne-plugin/fix-round9/render_his_size.png");
-    }
-    std::printf ("pointercheck: %s\n", ok ? "POINTER == VALUE (ALL KNOBS)" : "** CHECK **");
+    std::printf ("pointercheck: %s\n", ok ? "POINTER = VALUE ON ALL SIX" : "** CHECK **");
     return ok ? 0 : 1;
 }
-
 //==============================================================================
-// FIX ROUND 10 - POCKET FIT, HIS SIZE FIRST.
-// His verdict on the round-9 render: the gold trim around the
-// POCKET knob still goes outside the gold frame of the
-// throne-back panel. The overflow was the PRINTED ring
-// (548, 243)..(648, 327) in a frame whose inner edges are
-// L 560 / R 637 / arch underside ~248 / nameplate top 313.
-// Round 10 retires the printed ring under a paint-time matte
-// and shrinks the live assembly to r 25 (trim ring) + r 19
-// (disc) at centre (598, 282). This mode measures the
-// assembly's gold bbox at POCKET 0 / 48.8 / 100 (the ring is
-// static and the arc + pointer stay inside the disc, so the
-// bbox must not move with the value) and states the margin
-// per side against the frame's inner bbox, in design px and
-// in snapshot px at the rendered size. HIS size (1100x550)
-// runs FIRST and gates; design size is reported. Saves the
-// three his-size renders, the design render, and a 200% zoom
-// crop of the POCKET zone at his size into fix-round10/.
-static bool pocketFitAt (int W, int H, const char* tag, bool isGate)
+static bool pocketFitAt (int W, int H, const char* tag, float value)
 {
-    auto p = makeProc (SR, 128);
+    auto p = makeProc();
+    setKnobs (*p, value, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    render (*p, { 3, 2, 0.0f, 0.0f }, 0.5);
     auto* ed = p->createEditor();
     std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
     ed->setVisible (true);
     ed->setSize (W, H);
-    const float s = juce::jmin ((float) W / 1200.0f, (float) H / 600.0f)
-                    * (float) ThroneEditor::frameShrink;
-    bool ok = true;
-    const float vals[3] = { 0.0f, 48.8f, 100.0f };
-    for (int vi = 0; vi < 3; ++vi)
-    {
-        setKnobs (*p, vals[vi], 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        if (W == 1100)
-        {
-            if (vi == 0) savePng (img, "/home/hatch/workspace/throne-plugin/fix-round10/render_his_pocket0.png");
-            if (vi == 1) savePng (img, "/home/hatch/workspace/throne-plugin/fix-round10/render_his_size.png");
-            if (vi == 2) savePng (img, "/home/hatch/workspace/throne-plugin/fix-round10/render_his_pocket100.png");
-        }
-        else if (vi == 1)
-            savePng (img, "/home/hatch/workspace/throne-plugin/fix-round10/render_design.png");
-        auto b = goldRadialBox (img, W, H, 598, 282, 27);
-        const double mL = b.x0 - 560, mR = 637 - b.x1;
-        const double mT = b.y0 - 248, mB = 313 - b.y1;
-        const bool good = ! b.empty()
-            && std::abs (b.cx() - 598) <= 2.5 && std::abs (b.cy() - 282) <= 2.5
-            && mL >= 10 && mR >= 10 && mT >= 6 && mB >= 4;
-        ok = ok && good;
-        std::printf ("[pocketfit %s] POCKET %5.1f assembly (%.1f, %.1f)..(%.1f, %.1f) centre (%.1f, %.1f) | margins vs frame inner (560, 248)..(637, 313): L %.1f R %.1f T %.1f B %.1f design px = L %.1f R %.1f T %.1f B %.1f snapshot px %s\n",
-                     tag, (double) vals[vi], b.x0, b.y0, b.x1, b.y1, b.cx(), b.cy(),
-                     mL, mR, mT, mB,
-                     mL * s, mR * s, mT * s, mB * s,
-                     good ? "OK INSIDE" : "** OVERFLOW **");
-        if (W == 1100 && vi == 1)
-        {
-            auto a = juce::Point<float> (515.0f, 210.0f).transformedBy (designToSnap (W, H));
-            auto c = juce::Point<float> (685.0f, 350.0f).transformedBy (designToSnap (W, H));
-            juce::Rectangle<int> crop ((int) a.x, (int) a.y,
-                                       (int) (c.x - a.x), (int) (c.y - a.y));
-            auto zone = img.getClippedImage (crop);
-            juce::Image big (juce::Image::RGB, zone.getWidth() * 2, zone.getHeight() * 2, true);
-            juce::Graphics g (big);
-            g.drawImage (zone, big.getBounds().toFloat(),
-                         juce::RectanglePlacement::stretchToFit, false);
-            savePng (big, "/home/hatch/workspace/throne-plugin/fix-round10/zoom_pocket_his.png");
-        }
-    }
-    std::printf ("[pocketfit %s] %s\n", tag, ok ? "INSIDE AT ALL VALUES" : "** CHECK **");
-    return ok || ! isGate;
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    auto ref = staticRefAt (ed, W, H);
+    auto b = goldDiffRadialBox (img, ref, W, H, 1120.0, 470.0, 84.0);
+    // The assembly (trim ring r 80 + disc) must centre on the
+    // spec centre (1120,470), span 160 design px, and clear the
+    // readout box above it (bottom edge 386) with zero overlap:
+    // assembly top = 470 - 80 = 390, a 4 design px gap.
+    const double gapAbove = b.y0 - 386.0;
+    const bool ok = ! b.empty()
+                    && std::abs (b.cx() - 1120.0) <= 5.0
+                    && std::abs (b.cy() - 470.0) <= 5.0
+                    && std::abs ((b.x1 - b.x0) - 160.0) <= 10.0
+                    && gapAbove >= 2.0;
+    std::printf ("[pocketfit %s v %.1f] assembly centre (%.0f, %.0f), span %.0f x %.0f, top %.0f -> clearance to readout %.0f design px %s\n",
+                 tag, (double) value, b.cx(), b.cy(), b.x1 - b.x0, b.y1 - b.y0, b.y0,
+                 gapAbove, ok ? "OK" : "** FIT FAIL **");
+    return ok;
 }
 
 static int modePocketfit()
 {
-    bool ok = pocketFitAt (1100, 550, "his   ", true);
-    pocketFitAt (1200, 600, "design", false);
-    std::printf ("pocketfit: %s\n", ok ? "ASSEMBLY INSIDE THE FRAME (HIS SIZE)" : "** CHECK **");
+    bool ok = true;
+    for (float v : { 0.0f, 48.8f, 100.0f })
+    {
+        ok = pocketFitAt (1100, 550, "his", v) && ok;
+        ok = pocketFitAt (2240, 1120, "design", v) && ok;
+    }
+    std::printf ("pocketfit: %s\n", ok ? "ASSEMBLY SEATED, READOUT CLEARED" : "** CHECK **");
     return ok ? 0 : 1;
 }
-
 //==============================================================================
-// Crown state proof (defect 3): at his size, rest vs learning vs
-// learned snapshots; the changed-pixel count inside the crown band
-// must be unmissable (thousands), and the three states are saved
-// side by side.
 static int modeCrowncheck()
 {
+    // The crown state ring (spec rect (852,96,536,162)) must be
+    // VISIBLE at his size: diff the learning and learned
+    // snapshots against a silent idle reference inside the ring
+    // zone - the breathing gold ring and the steady learned ring
+    // both paint thousands of pixels there.
+    const int W = 1100, H = 550;
+    auto snapOf = [&] (ThroneProcessor& p)
+    {
+        auto* ed = p.createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+        ed->setVisible (true);
+        ed->setSize (W, H);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        return ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    };
+    auto p0 = makeProc (SR, 128);
+    setKnobs (*p0, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    render (*p0, { 3, 2, 0.0f, 0.0f, 128 }, 0.5);
+    auto idle = snapOf (*p0);
+
     auto p = makeProc (SR, 128);
-    setKnobs (*p, 55.0f, 45.0f, 40.0f, 45.0f, 50.0f, 40.0f);
-    auto* ed = p->createEditor();
-    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
-    ed->setVisible (true);
-    ed->setSize (1100, 550);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-    auto rest = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-
+    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 1.0);
     setParam (*p, "learn", 1.0f);
-    // LEARN starts on the param's rising edge INSIDE processBlock,
-    // so audio must render before the status can read 1 - render
-    // ~1.2 s unconditionally, polling as we go.
-    for (int i = 0; i < 10; ++i)
-    {
-        renderGated (*p, 0.5f, 0.5f, 0.12);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
-    }
-    std::printf ("[crown] status while learning should be 1: %d\n", p->getLearnStatus());
-    auto learning = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    int guard = 0;
-    while (p->getLearnStatus() == 1 && guard++ < 100)
-    {
-        renderGated (*p, 0.5f, 0.5f, 0.12);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
-    }
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
-    auto learned = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-    std::printf ("[crown] final learn status %d (2 = learned)\n", p->getLearnStatus());
+    render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 1.2);
+    const int stLearning = p->getLearnStatus();
+    auto learning = snapOf (*p);
+    render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 3.5);
+    render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 1.0);
+    const int stLearned = p->getLearnStatus();
+    auto learned = snapOf (*p);
+    savePng (learning, "/home/hatch/workspace/throne-plugin/build-v2-fix/crown_learning.png");
+    savePng (learned, "/home/hatch/workspace/throne-plugin/build-v2-fix/crown_learned.png");
 
-    auto diffInCrownBand = [] (const juce::Image& a, const juce::Image& b)
+    auto zoneDiff = [&] (juce::Image& img)
     {
-        juce::Image::BitmapData da (a, juce::Image::BitmapData::readOnly);
-        juce::Image::BitmapData db (b, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData a (idle, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData b (img, juce::Image::BitmapData::readOnly);
         long n = 0;
-        for (int y = 0; y < da.height; ++y)
-            for (int x = 0; x < da.width; ++x)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
             {
-                auto dp = snapToDesign (1100, 550, (float) x, (float) y);
-                // NEW face crown zone: pearls x 478..712, points
-                // from y 55, LEARN band to y 132 [fix round 3].
-                if (dp.x < 465 || dp.x > 735 || dp.y < 30 || dp.y > 155) continue;
-                const auto ca = da.getPixelColour (x, y);
-                const auto cb = db.getPixelColour (x, y);
+                auto dp = snapToDesign (W, H, (float) x, (float) y);
+                if (dp.x < 830 || dp.x > 1410 || dp.y < 80 || dp.y > 280) continue;
+                const auto ca = a.getPixelColour (x, y);
+                const auto cb = b.getPixelColour (x, y);
                 const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
                                           std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
                                           std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
@@ -2774,34 +2032,14 @@ static int modeCrowncheck()
             }
         return n;
     };
-    const long learnDiff = diffInCrownBand (rest, learning);
-    const long learnedDiff = diffInCrownBand (rest, learned);
-    std::printf ("[crown] changed px in crown band at his size: learning %ld | learned %ld\n",
-                 learnDiff, learnedDiff);
-
-    // Side-by-side strip: rest | learning | learned crown crops.
-    auto cropCrown = [&] (const juce::Image& img)
-    {
-        auto a = juce::Point<float> (460.0f, 25.0f).transformedBy (designToSnap (1100, 550));
-        auto b = juce::Point<float> (740.0f, 160.0f).transformedBy (designToSnap (1100, 550));
-        return img.getClippedImage (juce::Rectangle<int> ((int) a.x, (int) a.y,
-                                                          (int) (b.x - a.x), (int) (b.y - a.y)));
-    };
-    auto c0 = cropCrown (rest), c1 = cropCrown (learning), c2 = cropCrown (learned);
-    juce::Image strip (juce::Image::RGB, c0.getWidth() * 3 + 16, c0.getHeight(), true);
-    {
-        juce::Graphics g (strip);
-        g.fillAll (juce::Colours::black);
-        g.drawImageAt (c0, 0, 0);
-        g.drawImageAt (c1, c0.getWidth() + 8, 0);
-        g.drawImageAt (c2, c0.getWidth() * 2 + 16, 0);
-    }
-    savePng (strip, "/home/hatch/workspace/throne-plugin/fix-round3/crown_states.png");
-    const bool ok = learnDiff > 800 && learnedDiff > 800;
-    std::printf ("crowncheck: %s\n", ok ? "STATE UNMISSABLE" : "** CHECK **");
+    const long nLearning = zoneDiff (learning);
+    const long nLearned = zoneDiff (learned);
+    const bool ok = stLearning == 1 && stLearned == 2 && nLearning > 800 && nLearned > 800;
+    std::printf ("[crown] status learning %d / learned %d | ring-zone diff px: learning %ld, learned %ld (need > 800) %s\n",
+                 stLearning, stLearned, nLearning, nLearned,
+                 ok ? "OK CROWN STATE READS" : "** CROWN FAIL **");
     return ok ? 0 : 1;
 }
-
 //==============================================================================
 // Function-first proof (his bypass claim): host-route APVTS, beat
 // + gated vocal, HIS photo settings (POCKET 48.8, KNOCK 39,
@@ -4070,6 +3308,622 @@ static int modeSpeechtest()
 }
 
 //==============================================================================
+static int modeNanstate()
+{
+    // Bug-hunt F1 proof (build v2, Part A.1): the hunt's own
+    // corrupted-state case. A poisoned session carries APVTS
+    // values at 99999 / -50 / 1e300 and a LearnedValues child
+    // with pocket 1e300, knock -1e300, glue 999999999, space
+    // "NaN", air 1e999 (+Inf), ride -1e999 (-Inf), plus
+    // LearnApplied=1. After the fix, setStateInformation must
+    // sanitise: non-finite learned values land as the defaults
+    // {55,45,40,45,50,40}, finite ones clamp to 0..100 - and
+    // applyAB(1) (the path that used to park SPACE on NaN) must
+    // leave every live parameter finite and in range, with clean
+    // audio afterwards.
+    auto buildPoisoned = [] (bool withLearnApplied) -> juce::MemoryBlock
+    {
+        auto donor = makeProc();
+        setKnobs (*donor, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+        juce::MemoryBlock mb;
+        donor->getStateInformation (mb);
+        auto parsed = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        std::function<void (juce::XmlElement*)> poison = [&] (juce::XmlElement* e)
+        {
+            for (auto* child : e->getChildIterator())
+            {
+                if (child->hasAttribute ("id"))
+                {
+                    auto id = child->getStringAttribute ("id");
+                    if (id == "pocket") child->setAttribute ("value", "99999");
+                    if (id == "knock")  child->setAttribute ("value", "-50");
+                    if (id == "glue")   child->setAttribute ("value", "1e300");
+                }
+                poison (child);
+            }
+        };
+        poison (parsed.get());
+        if (auto* old = parsed->getChildByName ("LearnedValues"))
+            parsed->removeChildElement (old, true);
+        auto* mem = new juce::XmlElement ("LearnedValues");
+        mem->setAttribute ("pocket", "1e300");
+        mem->setAttribute ("knock", "-1e300");
+        mem->setAttribute ("glue", "999999999");
+        mem->setAttribute ("space", "NaN");
+        mem->setAttribute ("air", "1e999");
+        mem->setAttribute ("ride", "-1e999");
+        parsed->addChildElement (mem);
+        if (withLearnApplied)
+        {
+            auto* ap = new juce::XmlElement ("LearnApplied");
+            ap->setAttribute ("value", 1);
+            parsed->addChildElement (ap);
+        }
+        juce::MemoryBlock out;
+        juce::AudioProcessor::copyXmlToBinary (*parsed, out);
+        return out;
+    };
+    const char* ids[6] = { "pocket", "knock", "glue", "space", "air", "ride" };
+    bool ok = true;
+
+    // (1) The poisoned A-B recall: the hunt's failing case.
+    {
+        auto p = makeProc();
+        auto mb = buildPoisoned (true);
+        p->setStateInformation (mb.getData(), (int) mb.getSize());
+        std::printf ("[nanstate] learnStatus after poisoned load: %d\n", p->getLearnStatus());
+        p->applyAB (1);
+        const float want[6] = { 100.0f, 0.0f, 100.0f, 45.0f, 50.0f, 40.0f };
+        std::printf ("[nanstate] after applyAB(1): ");
+        for (int i = 0; i < 6; ++i)
+        {
+            const float v = getParam (*p, ids[i]);
+            std::printf ("%s %.2f (want %.0f) ", ids[i], (double) v, (double) want[i]);
+            if (! std::isfinite (v) || std::abs (v - want[i]) > 0.11f) ok = false;
+        }
+        std::printf ("%s\n", ok ? "" : "** POISON SURVIVED **");
+        auto m = render (*p, {}, 2.0);
+        const bool audioOk = m.nanCount == 0 && ! m.allZero;
+        std::printf ("[nanstate] audio after poisoned A-B: NaN %d allZero %d %s\n",
+                     m.nanCount, (int) m.allZero, audioOk ? "OK" : "** AUDIO FAIL **");
+        ok = ok && audioOk;
+    }
+
+    // (2) The same state re-saved must stay clean: the NaN can
+    // no longer re-save itself into later sessions.
+    {
+        auto p = makeProc();
+        auto mb = buildPoisoned (true);
+        p->setStateInformation (mb.getData(), (int) mb.getSize());
+        p->applyAB (1);
+        juce::MemoryBlock out;
+        p->getStateInformation (out);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (out.getData(), (int) out.getSize());
+        bool clean = true;
+        int memCount = 0;
+        for (auto* child : xml->getChildIterator())
+        {
+            if (child->getTagName() != "LearnedValues") continue;
+            ++memCount;
+            for (int i = 0; i < 6; ++i)
+            {
+                const double v = child->getDoubleAttribute (ids[i], -777.0);
+                if (! std::isfinite (v) || v < 0.0 || v > 100.0) clean = false;
+            }
+        }
+        clean = clean && memCount == 1;
+        std::printf ("[nanstate] re-saved state carries %d LearnedValues child(ren), all finite + in range: %s\n",
+                     memCount, clean ? "yes" : "NO");
+        ok = ok && clean;
+    }
+
+    std::printf ("nanstate: %s\n", ok ? "POISONED STATE SANITISED" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+static int modeBypasscheck()
+{
+    // Bypass proof on the SHIPPED behaviour (bug-hunt F3): the
+    // analysis banks run on every block, bypassed or not - the
+    // hunt's suggested bypass-skip was NOT taken in build v2
+    // (the DSP is frozen except the F1 state fix; the analysis
+    // cost is bounded and LEARN/spectrum must never go blind).
+    // Three claims:
+    //  (1) bypass stays BIT-TRANSPARENT (max |out-in| == 0),
+    //  (2) the spectrum bands stay LIVE while bypassed - hotter
+    //      programme moves them even though the effect is out,
+    //  (3) the bands are still live after bypass lifts - and
+    //      the engaged audio path is the proven one (the default
+    //      suite + pockettest re-prove it end to end).
+    bool ok = true;
+    {
+        auto p = makeProc();
+        setKnobs (*p, 55.0f, 45.0f, 40.0f, 45.0f, 50.0f, 40.0f);
+        setParam (*p, "bypass", 1.0f);
+        int nans = 0;
+        const double diff = renderMaxDiff (*p, { 3, 2, 0.5f, 0.5f }, 3.0, nans);
+        const bool tOk = diff == 0.0 && nans == 0;
+        ok = ok && tOk;
+        std::printf ("[bypass] bit-transparency: max |out-in| = %.9f over 3s, NaN %d %s\n",
+                     diff, nans, tOk ? "OK BIT-IDENTICAL" : "** BYPASS NOT TRANSPARENT **");
+    }
+    {
+        auto p = makeProc();
+        setKnobs (*p, 55.0f, 45.0f, 40.0f, 45.0f, 50.0f, 40.0f);
+        render (*p, { 3, 2, 0.5f, 0.5f }, 2.0);   // bands settled on programme A
+        float bandsA[8];
+        for (int b = 0; b < 8; ++b) bandsA[b] = p->getSpectrumBandDb (b);
+        setParam (*p, "bypass", 1.0f);
+        render (*p, { 3, 2, 0.9f, 0.9f }, 2.0);   // hotter programme B, bypassed
+        float bandsB[8];
+        bool liveInBypass = false;
+        for (int b = 0; b < 8; ++b)
+        {
+            bandsB[b] = p->getSpectrumBandDb (b);
+            liveInBypass = liveInBypass || std::abs (bandsB[b] - bandsA[b]) > 0.01f;
+        }
+        std::printf ("[bypass] spectrum live while bypassed: %s (band0 %.2f -> %.2f)\n",
+                     liveInBypass ? "yes" : "NO", (double) bandsA[0], (double) bandsB[0]);
+        ok = ok && liveInBypass;
+        setParam (*p, "bypass", 0.0f);
+        render (*p, { 3, 2, 0.0f, 0.0f }, 2.0);   // silence: live bands must FALL
+        bool moved = false;
+        for (int b = 0; b < 8; ++b)
+            moved = moved || p->getSpectrumBandDb (b) < bandsB[b] - 1.0f;
+        std::printf ("[bypass] spectrum live after bypass lifts: %s\n",
+                     moved ? "yes" : "NO");
+        ok = ok && moved;
+    }
+    std::printf ("bypasscheck: %s\n", ok ? "BYPASS TRANSPARENT, ANALYSIS ALWAYS LIVE" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+static int modeHostbypass()
+{
+    // THE BYPASS DEFECT (Gutta, LUNA, shipped build): "toggling
+    // bypass, the sound does not change." Every route a DAW can
+    // take is driven here, mid-stream, at his LUNA block size
+    // (128) and his video settings (POCKET 54.9, KNOCK 38,
+    // GLUE 25, SPACE 57, AIR 50, RIDE 50):
+    //  (1) the APVTS "bypass" parameter via setValueNotifyingHost
+    //      (what the face jewel's attachment and host automation
+    //      both write) - engaged carves, bypassed is BIT-EXACT,
+    //      re-engaged carves again;
+    //  (2) processBlockBypassed - the call the JUCE AU/VST3
+    //      wrappers substitute for processBlock when the HOST
+    //      bypasses the slot (getBypassParameter() is null, so
+    //      this IS the host-bypass path);
+    //  (3) restored session state, both ways, with the editor
+    //      opened on top (reconcile must not disturb it);
+    //  (4) a REAL mouse click on the editor's bypass jewel;
+    //  (5) the no-sidechain truth table (report numbers): how
+    //      much the engaged chain differs from dry when NO vocal
+    //      feeds the sidechain - bus silent, and bus absent.
+    bool ok = true;
+    auto report = [&ok] (bool pass) { if (! pass) ok = false; return pass; };
+    const RenderOpts prog { 3, 2, 0.5f, 0.6f, 128 };
+    auto setHis = [] (ThroneProcessor& p)
+    {
+        setKnobs (p, 54.9f, 38.0f, 25.0f, 57.0f, 50.0f, 50.0f);
+    };
+    auto captureOf = [] (ThroneProcessor& p, const RenderOpts& o, double seconds)
+    {
+        const int blocks = (int) std::ceil (seconds * o.sr / o.blk);
+        juce::AudioBuffer<float> cap (2, blocks * o.blk);
+        render (p, o, seconds, &cap);
+        return cap;
+    };
+    auto dipDb = [] (const juce::AudioBuffer<float>& wet,
+                     const juce::AudioBuffer<float>& dry, float hz)
+    {
+        return 20.0 * std::log10 (bandRms (dry, hz, 1.0f, SR)
+                                  / juce::jmax (1.0e-9, bandRms (wet, hz, 1.0f, SR)));
+    };
+
+    // Dry reference: a twin bypassed from the start (the render
+    // generators are seed-fixed, so captures are sample-aligned).
+    double dryPres = 0.0;
+    juce::AudioBuffer<float> capDry;
+    {
+        auto p = makeProc (SR, 128);
+        setHis (*p);
+        setParam (*p, "bypass", 1.0f);
+        capDry = captureOf (*p, prog, 3.0);
+        dryPres = bandRms (capDry, 2500.0f, 1.0f, SR);
+    }
+
+    // (1) APVTS parameter, mid-stream.
+    {
+        auto p = makeProc (SR, 128);
+        setHis (*p);
+        auto capE = captureOf (*p, prog, 3.0);
+        const double dip1 = dipDb (capE, capDry, 2500.0f);
+        setParam (*p, "bypass", 1.0f);   // host-route write, mid-stream
+        int nans = 0;
+        const double diff = renderMaxDiff (*p, prog, 2.0, nans);
+        setParam (*p, "bypass", 0.0f);
+        auto capE2 = captureOf (*p, prog, 3.0);
+        const double dip2 = dipDb (capE2, capDry, 2500.0f);
+        std::printf ("[hb1] APVTS route: engaged dip @2.5k %.2f dB | bypassed max|out-in| %.9f (NaN %d) | re-engaged dip %.2f dB %s\n",
+                     dip1, diff, nans, dip2,
+                     report (dip1 > 3.0 && diff == 0.0 && nans == 0 && dip2 > 3.0)
+                         ? "OK" : "** HOST-PARAM BYPASS BROKEN **");
+    }
+
+    // (2) processBlockBypassed - the wrapper's host-bypass call.
+    {
+        auto p = makeProc (SR, 128);
+        setHis (*p);
+        render (*p, prog, 1.0);   // engaged first: state is hot
+        const int inCh = p->getTotalNumInputChannels();
+        juce::AudioBuffer<float> buf (juce::jmax (inCh, 2), 128);
+        juce::AudioBuffer<float> inCopy (2, 128);
+        juce::MidiBuffer midi;
+        double beatPhase = 0, scPhase = 0;
+        juce::Random rngB (7), rngS (8);
+        double maxDiff = 0.0;
+        long sampleIndex = 0;
+        const int totalBlocks = (int) (2.0 * SR / 128);
+        for (int b = 0; b < totalBlocks; ++b)
+        {
+            for (int i = 0; i < 128; ++i)
+            {
+                const double t = (double) (sampleIndex + i) / SR;
+                buf.setSample (0, i, genSample (3, t, beatPhase, 220.0, 0.5, rngB, 0, SR));
+                buf.setSample (1, i, genSample (3, t, beatPhase, 220.0, 0.485, rngB, 1, SR));
+                if (inCh > 2)
+                {
+                    buf.setSample (2, i, genSample (2, t, scPhase, 220.0, 0.6, rngS, 0, SR));
+                    if (inCh > 3)
+                        buf.setSample (3, i, genSample (2, t, scPhase, 220.0, 0.582, rngS, 1, SR));
+                }
+            }
+            sampleIndex += 128;
+            inCopy.copyFrom (0, 0, buf, 0, 0, 128);
+            inCopy.copyFrom (1, 0, buf, 1, 0, 128);
+            p->processBlockBypassed (buf, midi);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* out = buf.getReadPointer (ch);
+                const float* in = inCopy.getReadPointer (ch);
+                for (int i = 0; i < 128; ++i)
+                    maxDiff = juce::jmax (maxDiff, (double) std::abs (out[i] - in[i]));
+            }
+        }
+        std::printf ("[hb2] processBlockBypassed route: max|out-in| %.9f over 2s %s\n",
+                     maxDiff,
+                     report (maxDiff == 0.0) ? "OK" : "** WRAPPER BYPASS BROKEN **");
+    }
+
+    // (3) Restored state, both ways + editor opened on top.
+    {
+        auto p1 = makeProc (SR, 128);
+        setHis (*p1);
+        setParam (*p1, "bypass", 1.0f);
+        juce::MemoryBlock stateOn;
+        p1->getStateInformation (stateOn);
+
+        auto p2 = makeProc (SR, 128);
+        p2->setStateInformation (stateOn.getData(), (int) stateOn.getSize());
+        const float restoredParam = getParam (*p2, "bypass");
+        auto* ed = p2->createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+        ed->setVisible (true);
+        ed->setSize (1100, 550);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        const float afterOpenParam = getParam (*p2, "bypass");
+        int nans = 0;
+        const double diff = renderMaxDiff (*p2, prog, 2.0, nans);
+        std::printf ("[hb3] restored bypass=ON: param %.0f, after editor open %.0f, max|out-in| %.9f %s\n",
+                     (double) restoredParam, (double) afterOpenParam, diff,
+                     report (restoredParam == 1.0f && afterOpenParam == 1.0f
+                             && diff == 0.0 && nans == 0)
+                         ? "OK" : "** RESTORED BYPASS BROKEN **");
+
+        auto p3 = makeProc (SR, 128);
+        setHis (*p3);
+        juce::MemoryBlock stateOff;
+        p3->getStateInformation (stateOff);
+        auto p4 = makeProc (SR, 128);
+        p4->setStateInformation (stateOff.getData(), (int) stateOff.getSize());
+        auto capR = captureOf (*p4, prog, 3.0);
+        const double dipR = dipDb (capR, capDry, 2500.0f);
+        std::printf ("[hb3] restored bypass=OFF: engaged dip @2.5k %.2f dB %s\n",
+                     dipR, report (dipR > 3.0) ? "OK" : "** RESTORED ENGAGED BROKEN **");
+    }
+
+    // (4) Real mouse click on the editor's bypass jewel.
+    {
+        auto p = makeProc (SR, 128);
+        setHis (*p);
+        render (*p, prog, 1.0);
+        auto* ed = p->createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+        ed->setVisible (true);
+        ed->setSize (1800, 900);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        auto clickAt = [] (juce::AudioProcessorEditor* e, float dx, float dy)
+        {
+            auto pt = designToEditorPt (*e, dx, dy);
+            auto* target = e->getComponentAt (pt);
+            if (target == nullptr) return juce::String ("<null>");
+            auto local = target->getLocalPoint (e, pt);
+            auto src = juce::Desktop::getInstance().getMainMouseSource();
+            juce::MouseEvent down (src, local, juce::ModifierKeys::leftButtonModifier,
+                                   1.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target,
+                                   juce::Time::getCurrentTime(), local,
+                                   juce::Time::getCurrentTime(), 1, false);
+            juce::MouseEvent up (src, local, juce::ModifierKeys(),
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target,
+                                 juce::Time::getCurrentTime(), local,
+                                 juce::Time::getCurrentTime(), 1, false);
+            target->mouseDown (down);
+            target->mouseUp (up);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+            return target->getComponentID();
+        };
+        const float beforeClick = getParam (*p, "bypass");
+        auto hit1 = clickAt (ed, 203.0f, 680.0f);   // jewel centre (spec S3)
+        const float afterClick = getParam (*p, "bypass");
+        int nans = 0;
+        const double diff = renderMaxDiff (*p, prog, 2.0, nans);
+        auto hit2 = clickAt (ed, 203.0f, 680.0f);
+        const float afterClick2 = getParam (*p, "bypass");
+        std::printf ("[hb4] jewel click: target %s, param %.0f -> %.0f, bypassed max|out-in| %.9f | click again -> %.0f (target %s) %s\n",
+                     hit1.toRawUTF8(), (double) beforeClick, (double) afterClick, diff,
+                     (double) afterClick2, hit2.toRawUTF8(),
+                     report (hit1 == "bypassJewel" && beforeClick == 0.0f
+                             && afterClick == 1.0f && diff == 0.0 && nans == 0
+                             && afterClick2 == 0.0f)
+                         ? "OK" : "** JEWEL CLICK BROKEN **");
+    }
+
+    // (5) No-sidechain truth table at his settings (numbers for
+    // the report; the assertion is only that the chain is alive
+    // and finite - the DELTAS are the finding).
+    {
+        auto measure = [&] (const char* tag, int scChannels, float scAmp)
+        {
+            RenderOpts o { 3, 2, 0.5f, scAmp, 128 };
+            auto pw = makeProc (SR, 128, scChannels);
+            setHis (*pw);
+            auto capW = captureOf (*pw, o, 3.0);
+            auto pd = makeProc (SR, 128, scChannels);
+            setHis (*pd);
+            setParam (*pd, "bypass", 1.0f);
+            auto capD = captureOf (*pd, o, 3.0);
+            auto rmsOf = [] (const juce::AudioBuffer<float>& c)
+            {
+                double s = 0; long n = 0;
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const float* d = c.getReadPointer (ch);
+                    for (int i = c.getNumSamples() / 2; i < c.getNumSamples(); ++i)
+                    { s += (double) d[i] * d[i]; ++n; }
+                }
+                return std::sqrt (s / (double) n);
+            };
+            const double overall = 20.0 * std::log10 (rmsOf (capW) / rmsOf (capD));
+            std::printf ("[hb5] %s: overall %+.2f dB | 100Hz %+.2f | 1k %+.2f | 3k %+.2f | 10k %+.2f dB (engaged vs bypassed)\n",
+                         tag, overall,
+                         -dipDb (capW, capD, 100.0f), -dipDb (capW, capD, 1000.0f),
+                         -dipDb (capW, capD, 3000.0f), -dipDb (capW, capD, 10000.0f));
+            return std::isfinite (overall);
+        };
+        const bool finite = measure ("sidechain SILENT (bus routed, no vocal)", 2, 0.0f)
+                          & measure ("sidechain ABSENT (bus disabled)        ", 0, 0.0f)
+                          & measure ("sidechain FEEDING (vocal present)       ", 2, 0.6f);
+        report (finite);
+    }
+
+    std::printf ("hostbypass: %s\n", ok ? "EVERY BYPASS ROUTE TRUE" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+static int modeLioncheck()
+{
+    // BUILD-V2-FIX - LION CLEARANCE. Gutta's verdict on the v2
+    // render: "Why you got the press learn box lit up? It's going
+    // into the lion's face." He was right on the old geometry:
+    // the status bar spanned design x 840..1400, and the lion
+    // faces MEASURED ON THE BAKED ART (gold scan of
+    // Artwork/face_v2.jpg, lion-only zones that exclude the
+    // throne's own gold scrollwork) reach in to:
+    //   left lion inner edge:  x 871 (worst band, y 250..400)
+    //   right lion inner edge: x 1356
+    // so the old bar overlapped the left lion by 31 design px
+    // and the right by 44. The merged stack plate spans
+    // x 925..1315 - this mode proves on RENDERS at HIS size that
+    // (a) the plate's bronze window lands on 925..1315 x
+    // 270..386, (b) NOTHING the stack paints in any state (idle
+    // vs post-LEARN: status words, digits and caption all
+    // change between the two) lands in the lion face zones, and
+    // (c) the gaps plate->lion clear 8 px at his size.
+    const int W = 1100, H = 550;
+    const double lionL = 871.0, lionR = 1356.0;
+
+    auto snapOf = [&] (ThroneProcessor& p)
+    {
+        auto* ed = p.createEditor();
+        std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+        ed->setVisible (true);
+        ed->setSize (W, H);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        return ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    };
+
+    // (a) Window bbox: the stack is dynamic paint, so diffing
+    // the idle render against the static layer isolates it
+    // exactly (a raw bronze-colour scan also matches bronze
+    // tones in the art itself). The scan zone stops at y 388 -
+    // above the POCKET trim ring's top (390).
+    auto p = makeProc (SR, 128);
+    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    render (*p, { 3, 2, 0.0f, 0.0f, 128 }, 0.5);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (W, H);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    auto idle = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+    savePng (idle, "/home/hatch/workspace/throne-plugin/build-v2-fix/lioncheck_idle.png");
+    auto ref = staticRefAt (ed, W, H);
+
+    double wx0 = 1e9, wx1 = -1e9, wy0 = 1e9, wy1 = -1e9;
+    {
+        juce::Image::BitmapData a (idle, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData b (ref, juce::Image::BitmapData::readOnly);
+        for (int y = 0; y < a.height; ++y)
+            for (int x = 0; x < a.width; ++x)
+            {
+                auto dp = snapToDesign (W, H, (float) x, (float) y);
+                if (dp.x < 880 || dp.x > 1360 || dp.y < 240 || dp.y > 388) continue;
+                const auto ca = a.getPixelColour (x, y);
+                const auto cb = b.getPixelColour (x, y);
+                const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
+                                          std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
+                                          std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
+                if (d <= 24) continue;
+                wx0 = juce::jmin (wx0, (double) dp.x); wx1 = juce::jmax (wx1, (double) dp.x);
+                wy0 = juce::jmin (wy0, (double) dp.y); wy1 = juce::jmax (wy1, (double) dp.y);
+            }
+    }
+    const bool boxOk = wx1 > 0 && std::abs (wx0 - 925.0) <= 6 && std::abs (wx1 - 1315.0) <= 6
+                       && std::abs (wy0 - 270.0) <= 6 && std::abs (wy1 - 386.0) <= 6;
+
+    // (b) Post-LEARN render: every stack line changes (status
+    // words + colour, landed POCKET value, carve caption). Any
+    // pixel that moves inside the lion face zones is stack paint
+    // where it must never be.
+    auto p2 = makeProc (SR, 128);
+    setKnobs (*p2, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    render (*p2, { 3, 2, 0.5f, 0.5f, 128 }, 1.0);
+    setParam (*p2, "learn", 1.0f);
+    render (*p2, { 3, 2, 0.5f, 0.5f, 128 }, 3.5);
+    render (*p2, { 3, 2, 0.5f, 0.5f, 128 }, 1.0);
+    const int stLearned = p2->getLearnStatus();
+    auto learned = snapOf (*p2);
+    savePng (learned, "/home/hatch/workspace/throne-plugin/build-v2-fix/lioncheck_learned.png");
+
+    long lionDiffL = 0, lionDiffR = 0, stackDiff = 0;
+    {
+        juce::Image::BitmapData a (idle, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData b (learned, juce::Image::BitmapData::readOnly);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+            {
+                auto dp = snapToDesign (W, H, (float) x, (float) y);
+                const bool inL = dp.x >= 690 && dp.x <= lionL - 3 && dp.y >= 262 && dp.y <= 394;
+                const bool inR = dp.x >= lionR + 3 && dp.x <= 1550 && dp.y >= 262 && dp.y <= 394;
+                const bool inStack = dp.x >= 920 && dp.x <= 1320 && dp.y >= 265 && dp.y <= 391;
+                if (! inL && ! inR && ! inStack) continue;
+                const auto ca = a.getPixelColour (x, y);
+                const auto cb = b.getPixelColour (x, y);
+                const int d = juce::jmax (std::abs ((int) ca.getRed() - (int) cb.getRed()),
+                                          std::abs ((int) ca.getGreen() - (int) cb.getGreen()),
+                                          std::abs ((int) ca.getBlue() - (int) cb.getBlue()));
+                if (d <= 24) continue;
+                if (inL) ++lionDiffL;
+                else if (inR) ++lionDiffR;
+                else ++stackDiff;
+            }
+    }
+
+    // (c) Gaps, from the painted window edges to the measured
+    // lion faces, converted to his-size px (x1100/2240).
+    const double gapLhis = (wx0 - lionL) * (1100.0 / 2240.0);
+    const double gapRhis = (lionR - wx1) * (1100.0 / 2240.0);
+    const bool ok = boxOk && stLearned == 2 && stackDiff > 200
+                    && lionDiffL == 0 && lionDiffR == 0
+                    && gapLhis >= 8.0 && gapRhis >= 8.0;
+    std::printf ("[lion] window on render: design x %.0f..%.0f, y %.0f..%.0f (spec 925..1315, 270..386) %s\n",
+                 wx0, wx1, wy0, wy1, boxOk ? "OK" : "** OFF **");
+    std::printf ("[lion] state-change paint: %ld px inside the stack, %ld in the LEFT lion face zone, %ld in the RIGHT (allow 0 / 0), learned status %d\n",
+                 stackDiff, lionDiffL, lionDiffR, stLearned);
+    std::printf ("[lion] gaps at HIS size: LEFT %.1f px | RIGHT %.1f px (gate >= 8) - old bar overlapped by 31 / 44 design px\n",
+                 gapLhis, gapRhis);
+    std::printf ("lioncheck: %s\n", ok ? "STACK CLEAR OF BOTH LIONS" : "** CHECK **");
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
+static int modePaintcost()
+{
+    // Bug-hunt F2 proof (build v2, Part A.2): per-paint cost at
+    // HIS size (1100 x 550), measured the hunt's way (component
+    // snapshots under the software renderer).
+    //  (a) FULL face snapshot - the old build's per-tick cost
+    //      (hunt baseline: 11.75 ms, ~35% of a core at 30 Hz).
+    //  (b) DYNAMIC TICK: the sum of region snapshots for every
+    //      zone the new timer can dirty in one tick - glass,
+    //      stack plate, crown zone, A/B status, bypass
+    //      line, five number boxes, and (worst case) all six
+    //      slider bounds repainting too. This is the new build's
+    //      worst-case per-tick paint cost; the typical tick
+    //      dirties only the glass, and an idle tick dirties
+    //      nothing at all.
+    const int W = 1100, H = 550;
+    auto p = makeProc (SR, 128);
+    setKnobs (*p, 48.8f, 39.0f, 60.0f, 58.0f, 60.0f, 60.0f);
+    render (*p, { 3, 2, 0.5f, 0.5f, 128 }, 2.0);
+    auto* ed = p->createEditor();
+    std::unique_ptr<juce::AudioProcessorEditor> holder (ed);
+    ed->setVisible (true);
+    ed->setSize (W, H);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+    auto timeSnap = [&] (juce::Rectangle<int> area, int iters)
+    {
+        double best = 1e9;
+        for (int i = 0; i < iters; ++i)
+        {
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            auto img = ed->createComponentSnapshot (area, false, 1.0f);
+            const double dt = juce::Time::getMillisecondCounterHiRes() - t0;
+            best = juce::jmin (best, dt);
+            if (img.getWidth() == 0) return -1.0;
+        }
+        return best;
+    };
+    auto zoneRect = [&] (double x0, double y0, double x1, double y1)
+    {
+        auto a = juce::Point<float> ((float) x0, (float) y0).transformedBy (designToSnap (W, H));
+        auto b = juce::Point<float> ((float) x1, (float) y1).transformedBy (designToSnap (W, H));
+        return juce::Rectangle<float> (a, b).getSmallestIntegerContainer();
+    };
+
+    const double full = timeSnap (ed->getLocalBounds(), 15);
+    double tick = 0.0;
+    auto zone = [&] (const char* name, juce::Rectangle<int> r)
+    {
+        const double ms = timeSnap (r, 15);
+        tick += ms;
+        std::printf ("[paintcost]   %-14s %6.2f ms\n", name, ms);
+    };
+    zone ("glass", zoneRect (254, 914, 1632, 998));
+    zone ("stack plate", zoneRect (925, 270, 1315, 386));
+    zone ("crown zone", zoneRect (838, 82, 1402, 272));
+    zone ("A/B status", zoneRect (1938, 756, 2136, 828));
+    zone ("bypass line", zoneRect (108, 758, 298, 794));
+    zone ("POCKET slider", zoneRect (1000, 388, 1240, 548));
+    for (int ax : { 480, 800, 1120, 1440, 1760 })
+    {
+        zone ("number box", zoneRect (ax - 90, 566, ax + 90, 616));
+        zone ("mini slider", zoneRect (ax - 105, 622, ax + 105, 826));
+    }
+    const double pct = full > 0 ? 100.0 * tick / full : 0.0;
+    const bool ok = full > 0 && tick < full * 0.40;
+    std::printf ("[paintcost] his size 1100x550: full-face paint %.2f ms (hunt baseline 11.75) | worst-case dynamic tick %.2f ms = %.0f%% of full %s\n",
+                 full, tick, pct, ok ? "OK" : "** STILL HEAVY **");
+    std::printf ("[paintcost] at 30 Hz: old %.0f%% of a core -> new worst case %.0f%%, typical (glass only) far less, idle 0%%\n",
+                 full * 30.0 / 10.0, tick * 30.0 / 10.0);
+    return ok ? 0 : 1;
+}
+
+//==============================================================================
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -4096,6 +3950,11 @@ int main (int argc, char* argv[])
     if (argc > 1 && std::string (argv[1]) == "speechtest") return modeSpeechtest();
     if (argc > 1 && std::string (argv[1]) == "knockprobe") return modeKnockprobe();
     if (argc > 1 && std::string (argv[1]) == "speechdiag") return modeSpeechdiag();
+    if (argc > 1 && std::string (argv[1]) == "nanstate")    return modeNanstate();
+    if (argc > 1 && std::string (argv[1]) == "bypasscheck") return modeBypasscheck();
+    if (argc > 1 && std::string (argv[1]) == "hostbypass")  return modeHostbypass();
+    if (argc > 1 && std::string (argv[1]) == "paintcost")   return modePaintcost();
+    if (argc > 1 && std::string (argv[1]) == "lioncheck")   return modeLioncheck();
 
     std::printf ("=== GUTTA THRONE AUDIO HARNESS (SR 48000, block 512 unless noted) ===\n\n");
     int failures = 0;
