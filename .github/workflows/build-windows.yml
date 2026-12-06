@@ -1,0 +1,30 @@
+name: Build Windows Plugins
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-windows.yml'
+      - 'pocket/**'
+
+jobs:
+  build-pocket-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+      - name: Configure Pocket
+        run: cmake -S pocket -B build-pocket-win -DCMAKE_BUILD_TYPE=Release
+      - name: Build Pocket
+        run: cmake --build build-pocket-win --config Release
+      - name: Collect the finished Pocket plugin
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-pocket-win
+          Copy-Item -Recurse "build-pocket-win/DGUTTA_Pocket_artefacts/Release/VST3/Gutta Pocket.vst3" dist-pocket-win/
+          Get-ChildItem -Recurse dist-pocket-win
+      - name: Save the Pocket Windows download
+        uses: actions/upload-artifact@v4
+        with:
+          name: DGUTTA-Pocket-Windows
+          path: dist-pocket-win
