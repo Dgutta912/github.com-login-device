@@ -21,10 +21,12 @@
         -> CARVE frequency duck (the beat split into the same 4
            bands, each dipped in proportion to the vocal's energy in
            that band; presence dips most; a silent sidechain carves
-           exactly nothing) - voiced DEEP (Throne fix-round12 law:
-           ~10-12 dB presence dip at CARVE 50, ~14-16 dB at 100) with
-           round-6/8 smoothness discipline and round-12 breathing
-           (the pocket opens back up between phrases)
+           exactly nothing) - voiced MUSICAL (fix round 1: ~5-7 dB
+           steady presence dip at the defaults CARVE 45 / POCKET 72,
+           ~10-12 dB at CARVE 100; the v1 deep voicing drowned the
+           beat in LUNA) with round-6/8 smoothness discipline and
+           round-12 breathing (the pocket opens back up between
+           phrases)
         -> POCKET auto-level & ride (broadband duck keyed by the
            vocal + a slow level ride toward a steady beat level,
            capped +/-3 dB)

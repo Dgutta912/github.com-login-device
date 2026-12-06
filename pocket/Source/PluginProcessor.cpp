@@ -515,7 +515,11 @@ void PocketProcessor::finalizeLearn (bool applyResults)
     {
         presRatio = bandDb (learnScBandSum, 2) - bandDb (learnMainBandSum, 2);
     }
-    const float targetCarve = juce::jlimit (25.0f, 85.0f, 56.0f - presRatio * 2.4f);
+    // Fix round 1: base raised 56 -> 60 so that, under the
+    // re-voiced (shallower) depth law, a balanced-material landing
+    // still sits mid-range and its steady dip lands in the 5-7 dB
+    // musical window instead of falling under it.
+    const float targetCarve = juce::jlimit (25.0f, 85.0f, 60.0f - presRatio * 2.4f);
 
     // POCKET follows the beat's level wander (slow-follower spread)
     // and how far under the beat the vocal sits.
@@ -868,14 +872,23 @@ void PocketProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // vocal, per-sample envelopes, and the smoothed carve gains,
     // written per sample into the trajectory buffers.
     //
-    // Carve law per band (Throne fix-round12, adopted verbatim):
-    // duck (dB) = CARVE * weight * depth * sqrt(clamp((envDb + 46)
-    // / 26)), presence weighted deepest; depths {16.1, 20.7, 27.6,
-    // 18.4} (the x2.3 deep voicing: 6.24 dB @ 48.8 was "too polite").
-    // POCKET drives the broadband duck on the same law (0.35 *
-    // 11.5, sqrt norm on (broadDb + 44) / 24).
+    // Carve law per band (Throne fix-round12 ballistics, RE-VOICED
+    // in Pocket fix round 1): duck (dB) = CARVEcurve * weight *
+    // depth * sqrt(clamp((envDb + 46) / 26)), presence weighted
+    // deepest. The v1 deep voicing (depths {13.7, 17.6, 23.5, 15.6},
+    // linear CARVE) measured 10.7 dB at the defaults and drowned
+    // the beat in LUNA — "every time the vocal speaks the beat
+    // drops too low" — and its sheer depth swamped every other
+    // knob's audible delta. Fix round 1: depths scaled to
+    // {7.1, 9.2, 12.2, 8.1} (~x0.52 of v1) and CARVE given a ^1.3
+    // taper, so the mid-range is the working range (steady dip
+    // 5-7 dB at CARVE 45 + POCKET 72) while the deep end stays
+    // reachable (10-12 dB at CARVE 100). POCKET drives the
+    // broadband duck on the same norm (0.27 * 9.2, sqrt norm on
+    // (broadDb + 44) / 24; trimmed from 0.35 in round 1).
     static constexpr float carveWeight[numBands] = { 0.55f, 0.85f, 1.0f, 0.80f };
-    static constexpr float carveDepthDb[numBands] = { 13.7f, 17.6f, 23.5f, 15.6f };
+    static constexpr float carveDepthDb[numBands] = { 7.1f, 9.2f, 12.2f, 8.1f };
+    const float carveCurve = std::pow (carve01, 1.3f);
     const float envAttack = std::exp (-1.0f / (0.003f * sr));    // 3 ms
     const float envRelease = std::exp (-1.0f / (0.150f * sr));   // 150 ms
     // Round 6/8/12 ballistics: duck smoothed in dB (attack 65 ms /
@@ -987,7 +1000,7 @@ void PocketProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 const float envDb = juce::Decibels::gainToDecibels (env, -100.0f);
                 float norm = std::sqrt (juce::jlimit (0.0f, 1.0f, (envDb + 46.0f) / 26.0f));
                 norm = norm * (0.85f + 0.15f * norm);   // softened low-end slope: quiet voices modulate less
-                const float duckDb = carve01 * carveWeight[b] * carveDepthDb[b] * norm;
+                const float duckDb = carveCurve * carveWeight[b] * carveDepthDb[b] * norm;
 
                 // Breathing: the global gap state (driven by the
                 // vocal's OVERALL level in the broadband section
@@ -1046,7 +1059,7 @@ void PocketProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             const float broadDb = juce::Decibels::gainToDecibels (scBroadEnv, -100.0f);
             const float broadNormRaw = std::sqrt (juce::jlimit (0.0f, 1.0f, (broadDb + 44.0f) / 24.0f));
             const float broadNorm = broadNormRaw * (0.85f + 0.15f * broadNormRaw);
-            const float broadDuckDb = pocket01 * 0.35f * broadNorm * 9.2f;
+            const float broadDuckDb = pocket01 * 0.27f * broadNorm * 9.2f;
             // Global breathing state: a DEDICATED fast peak
             // follower on the vocal (30 ms release - the main
             // detector envelope needs ~450 ms to fall to -34 dB,

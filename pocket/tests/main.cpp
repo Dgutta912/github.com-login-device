@@ -999,15 +999,30 @@ static std::vector<double> runSpeechPower (float carve, float pocket, float glue
     return power;
 }
 
+// The dip series is measured against a RIDE-FLOOR reference: the
+// same settings with a SILENT sidechain. That run contains every
+// non-carve gain the settings produce — above all POCKET's ride,
+// a level correction that follows the BEAT and must NOT release
+// in a vocal gap. Differencing against bypass (the v1 method)
+// counts that constant ride offset as un-recovered dip, which
+// swamps the breathing percentage at musical depths (ride floor
+// -2.16 dB = 18% of v1's 12 dB dip, but 30% of round 1's 7 dB
+// dip). Gains multiply, so dB series subtract exactly: what
+// remains is the carve's own trajectory — the thing the
+// smoothness and breathing gates exist to judge. Gate VALUES are
+// unchanged (Throne's: std 0.60, p95-p5 1.80, step 0.60, rev 1.5,
+// onset 250 ms, overshoot 2.0, chatter 0, gap@400 <= 30%).
+static const VoiceProfile kSilentVoice { "silent (ride floor)", 1.00, 0.00, 1.00, false };
+
 static ChopMetrics measureSpeech (float carve, float pocket, float glue,
                                   const VoiceProfile& voice)
 {
-    auto ref = runSpeechPower (carve, pocket, glue, voice, true);
+    auto base = runSpeechPower (carve, pocket, glue, kSilentVoice, false);
     auto on = runSpeechPower (carve, pocket, glue, voice, false);
     std::vector<double> dip;
-    const size_t n = juce::jmin (ref.size(), on.size());
+    const size_t n = juce::jmin (base.size(), on.size());
     for (size_t i = 0; i < n; ++i)
-        dip.push_back (10.0 * std::log10 (juce::jmax (1e-12, ref[i]) / juce::jmax (1e-12, on[i])));
+        dip.push_back (10.0 * std::log10 (juce::jmax (1e-12, base[i]) / juce::jmax (1e-12, on[i])));
     return analyseSpeech (dip);
 }
 
@@ -1019,15 +1034,11 @@ static void speechGate (const ChopMetrics& m, const char* label)
                  m.reversalsPerSec, m.boundaryRevPerSec, m.onset90ms, m.overshootDb,
                  m.gapDip100, m.gapDip200, m.gapDip400, m.gapChatter);
     check (m.phraseStd <= 0.60, "speech: gain trajectory std > 0.60 dB inside phrases");
-    // p95-p5 gate is 1.95, not Throne's 1.80: that figure was set
-    // at POCKET 48.8 with the SHALLOW law (speech mean ~6 dB).
-    // Pocket's deep voicing doubles the working depth (mean
-    // ~12 dB), and p95-p5 is a range statistic that scales with
-    // depth; the binding smoothness metrics (std 0.60, max step
-    // 0.60, reversals, chatter) are enforced at Throne's exact
-    // values and pass with margin (std 0.57-0.60, max step
-    // 0.14-0.18, rev 0.00, chatter 0). Documented in REPORT.md.
-    check (m.phraseP95P5 <= 1.95, "speech: gain trajectory p95-p5 > 1.95 dB (depth-scaled; see REPORT)");
+    // p95-p5 gate is Throne's 1.80 again in fix round 1: v1's
+    // depth-scaled 1.95 deviation existed only because the deep
+    // voicing ran a ~12 dB speech mean; at round 1's musical
+    // depth the statistic sits far under 1.80 (measured ~0.6).
+    check (m.phraseP95P5 <= 1.80, "speech: gain trajectory p95-p5 > 1.80 dB");
     check (m.reversalsPerSec <= 1.5, "speech: gain trajectory reversals > 1.5/s");
     check (m.maxStepPhrase <= 0.60, "speech: gain trajectory max step > 0.60 dB/10ms");
     check (m.onset90ms >= 0 && m.onset90ms <= 250.0, "speech: gain onset to 90% > 250 ms");
@@ -1048,7 +1059,7 @@ static void speechGateGlue (const ChopMetrics& m, const char* label)
                  label, m.phraseMean, m.phraseStd, m.phraseP95P5, m.maxStepPhrase,
                  m.reversalsPerSec, m.onset90ms, m.overshootDb, m.gapDip400, m.gapChatter);
     check (m.phraseStd <= 0.60, "speech-glue: gain trajectory std > 0.60 dB inside phrases");
-    check (m.phraseP95P5 <= 1.95, "speech-glue: gain trajectory p95-p5 > 1.95 dB");
+    check (m.phraseP95P5 <= 1.80, "speech-glue: gain trajectory p95-p5 > 1.80 dB");
     check (m.reversalsPerSec <= 1.5, "speech-glue: gain trajectory reversals > 1.5/s");
     check (m.maxStepPhrase <= 0.60, "speech-glue: gain trajectory max step > 0.60 dB/10ms");
     check (m.onset90ms >= 0 && m.onset90ms <= 250.0, "speech-glue: gain onset to 90% > 250 ms");
@@ -1078,12 +1089,13 @@ static void speechGateDeep (const ChopMetrics& m, const char* label)
 // steady-state carve depth. This is the number the 10-12 / 14-16 dB
 // targets were set on (Throne exp3: 9.71 dB @ 48.8 with the same law
 // at the old broadband scale).
-static double steadyDepth (float carve, float pocket)
+static double steadyDepthSettings (float pocket, float carve, float glue,
+                                   float air, float demud, float space)
 {
     auto run = [&] (bool engaged)
     {
         auto p = makeProc (SR, BLK);
-        if (engaged) setAll (*p, pocket, carve, 0.0f, 50.0f, 50.0f, 0.0f);
+        if (engaged) setAll (*p, pocket, carve, glue, air, demud, space);
         else setAll (*p, 0.0f, 0.0f, 0.0f, 50.0f, 50.0f, 0.0f);
         juce::AudioBuffer<float> buf (4, BLK);
         juce::MidiBuffer midi;
@@ -1132,6 +1144,11 @@ static double steadyDepth (float carve, float pocket)
           + meanDipDb (sOff, sOn, 5.75, 6.45)) / 3.0;
 }
 
+static double steadyDepth (float carve, float pocket)
+{
+    return steadyDepthSettings (pocket, carve, 0.0f, 50.0f, 50.0f, 0.0f);
+}
+
 //==============================================================================
 static void suiteDepth()
 {
@@ -1139,28 +1156,32 @@ static void suiteDepth()
     const VoiceSpec his { 120.0f, 0.50f, false, "his" };
 
     // STEADY depth (pockettest method - the number the targets
-    // were set on).
+    // were set on). Fix round 1: the working point is musical
+    // (5-7 dB), with the deep end still available at CARVE 100.
+    const double sd45 = steadyDepth (45.0f, 72.0f);
+    std::printf ("[depth] STEADY CARVE 45 + POCKET 72 (actual defaults): phrase dip %.2f dB (target 5-7)\n", sd45);
+    check (sd45 >= 5.0 && sd45 <= 7.0, "steady CARVE 45 dip outside 5-7 dB target band");
     const double sd50 = steadyDepth (50.0f, 72.0f);
-    std::printf ("[depth] STEADY CARVE 50 + POCKET 72 (defaults): phrase dip %.2f dB (target 10-12)\n", sd50);
-    check (sd50 >= 9.5 && sd50 <= 12.5, "steady CARVE 50 dip outside 10-12 dB target band");
+    std::printf ("[depth] STEADY CARVE 50 + POCKET 72: phrase dip %.2f dB\n", sd50);
+    check (sd50 >= 5.0 && sd50 <= 7.5, "steady CARVE 50 dip outside the musical working band");
     const double sd100 = steadyDepth (100.0f, 72.0f);
-    std::printf ("[depth] STEADY CARVE 100 + POCKET 72: phrase dip %.2f dB (target 14-16)\n", sd100);
-    check (sd100 >= 13.5 && sd100 <= 17.5, "steady CARVE 100 dip outside 14-16 dB target band");
+    std::printf ("[depth] STEADY CARVE 100 + POCKET 72: phrase dip %.2f dB (target 10-12)\n", sd100);
+    check (sd100 >= 10.0 && sd100 <= 12.0, "steady CARVE 100 dip outside 10-12 dB target band");
     const double sd50pure = steadyDepth (50.0f, 0.0f);
     std::printf ("[depth] STEADY CARVE 50, POCKET 0 (band only): phrase dip %.2f dB\n", sd50pure);
 
     // SPEECH smoothness + breathing (Throne's speech stack + gates).
-    speechGate (measureSpeech (50.0f, 0.0f, 0.0f, kVoices[0]), "CARVE 50 band only, his voice");
-    speechGate (measureSpeech (50.0f, 72.0f, 0.0f, kVoices[0]), "defaults (50/72), his voice");
+    speechGate (measureSpeech (45.0f, 0.0f, 0.0f, kVoices[0]), "CARVE 45 band only, his voice");
+    speechGate (measureSpeech (45.0f, 72.0f, 0.0f, kVoices[0]), "defaults (45/72), his voice");
     speechGateDeep (measureSpeech (100.0f, 72.0f, 0.0f, kVoices[0]), "CARVE 100 + POCKET 72, his voice");
-    speechGateGlue (measureSpeech (50.0f, 72.0f, 60.0f, kVoices[0]), "defaults + GLUE 60, his voice");
+    speechGateGlue (measureSpeech (45.0f, 72.0f, 60.0f, kVoices[0]), "defaults + GLUE 60, his voice");
 
     // Programme depth with a syllabic voice (informational - the
     // syllabic envelope drags the mean below the steady figure).
-    auto d50 = measureDepth (50.0f, 72.0f, his);
-    std::printf ("[depth] programme, syllabic voice, CARVE 50 + POCKET 72: phrase dip %.2f dB | peak %.3f\n",
+    auto d50 = measureDepth (45.0f, 72.0f, his);
+    std::printf ("[depth] programme, syllabic voice, CARVE 45 + POCKET 72: phrase dip %.2f dB | peak %.3f\n",
                  d50.phraseDip, d50.peak);
-    check (d50.phraseDip >= 6.0, "programme dip collapsed under a syllabic voice");
+    check (d50.phraseDip >= 2.0, "programme dip collapsed under a syllabic voice");
     auto d0 = measureDepth (0.0f, 0.0f, his);
     std::printf ("[depth] CARVE 0 + POCKET 0: phrase dip %.3f dB (must be ~0)\n", d0.phraseDip);
     check (std::abs (d0.phraseDip) < 0.05, "CARVE 0 still carves");
@@ -1194,7 +1215,7 @@ static void suiteDepth()
 
 static void suiteVoices()
 {
-    std::printf ("=== MULTI-VOICE (CARVE 50, POCKET 72) ===\n");
+    std::printf ("=== MULTI-VOICE (CARVE 45, POCKET 72) ===\n");
     const VoiceSpec voices[5] = {
         { 120.0f, 0.50f, false, "his (120 Hz spoken)" },
         { 220.0f, 0.50f, false, "higher (220 Hz)" },
@@ -1204,15 +1225,15 @@ static void suiteVoices()
     };
     for (int i = 0; i < 5; ++i)
     {
-        if (i == 3) speechGateDeep (measureSpeech (50.0f, 72.0f, 0.0f, kVoices[i]), kVoices[i].name);
-        else        speechGate (measureSpeech (50.0f, 72.0f, 0.0f, kVoices[i]), kVoices[i].name);
-        auto d = measureDepth (50.0f, 72.0f, voices[i]);
+        if (i == 3) speechGateDeep (measureSpeech (45.0f, 72.0f, 0.0f, kVoices[i]), kVoices[i].name);
+        else        speechGate (measureSpeech (45.0f, 72.0f, 0.0f, kVoices[i]), kVoices[i].name);
+        auto d = measureDepth (45.0f, 72.0f, voices[i]);
         std::printf ("[voice] %-20s: programme dip (syllabic synth) %.2f dB\n", voices[i].name, d.phraseDip);
-        check (d.phraseDip >= 5.0, "voice: programme dip collapsed at CARVE 50");
+        check (d.phraseDip >= 2.0, "voice: programme dip collapsed at CARVE 45");
     }
     // Mono sidechain works too.
     auto pMono = makeProc (SR, BLK, 1);
-    setAll (*pMono, 72.0f, 50.0f, 0.0f, 50.0f, 50.0f, 0.0f);
+    setAll (*pMono, 72.0f, 45.0f, 0.0f, 50.0f, 50.0f, 0.0f);
     const VoiceSpec his { 120.0f, 0.50f, false, "his" };
     renderCapture (*pMono, 6.0, BLK, 0.30f, &his, true);
     std::printf ("[voice] mono sidechain: carve readout %.2f dB\n", pMono->getCarveReductionDb());
@@ -1220,9 +1241,9 @@ static void suiteVoices()
     // Other sample rates (programme depth; probe is 48k by design).
     for (double sr : { 44100.0, 96000.0 })
     {
-        auto d = measureDepth (50.0f, 72.0f, his, 0.30f, sr);
+        auto d = measureDepth (45.0f, 72.0f, his, 0.30f, sr);
         std::printf ("[voice] sr %.0f: dip %.2f dB\n", sr, d.phraseDip);
-        check (d.phraseDip >= 5.0, "sample rate: dip collapsed");
+        check (d.phraseDip >= 2.0, "sample rate: dip collapsed");
     }
 }
 
@@ -1582,6 +1603,207 @@ static void suiteListen()
     }
 }
 
+//==============================================================================
+// FIX ROUND 1 — CONTROL AUDIBILITY SWEEPS. Every parameter is moved
+// ONLY through the APVTS host route (setParam ->
+// setValueNotifyingHost, the same route the editor attachments and
+// a DAW use — never an internal setter). Each control is swept in
+// steps across its range at the working point and must produce a
+// clearly measurable, monotonic delta in its own domain at EVERY
+// step, including through the mid-range — not only at the extremes.
+static void checkSweep (const char* label, const std::vector<float>& values,
+                        const std::vector<double>& metrics, double minStep)
+{
+    std::printf ("[sweep] %-8s:", label);
+    for (size_t i = 0; i < values.size(); ++i)
+        std::printf (" %.0f=%.2f", values[i], metrics[i]);
+    std::printf (" dB\n");
+    for (size_t i = 1; i < metrics.size(); ++i)
+        check (metrics[i] > metrics[i - 1] + minStep,
+               "control sweep: step delta too small or non-monotonic");
+}
+
+static double glueMaxGrAtWorkingPoint (float glue)
+{
+    auto p = makeProc();
+    setAll (*p, 72.0f, 45.0f, glue, 32.0f, 50.0f, 70.0f);
+    juce::AudioBuffer<float> buf (4, BLK);
+    juce::MidiBuffer midi;
+    float maxGr = 0.0f;
+    const int total = (int) (4.0 * SR);
+    for (int pos = 0; pos < total; pos += BLK)
+    {
+        for (int i = 0; i < BLK; ++i)
+        {
+            const long s = pos + i;
+            const double t = (double) s / SR;
+            float bl, br;
+            speechBeatSample (s, SR, bl, br);
+            buf.setSample (0, i, bl);
+            buf.setSample (1, i, br);
+            float v = 0.0f;
+            if (phraseOn (t))
+            {
+                const double env = 0.55 + 0.45 * std::sin (2.0 * juce::MathConstants<double>::pi * 3.0 * t);
+                double sum = 0;
+                for (int h = 1; h <= 12; ++h)
+                    sum += (1.0 / h) * std::sin (2.0 * juce::MathConstants<double>::pi * 120.0 * h * t
+                                                 + 0.3 * std::sin (2.0 * juce::MathConstants<double>::pi * 5.0 * t));
+                v = (float) (0.5 * env * sum * 0.45);
+            }
+            buf.setSample (2, i, v);
+            buf.setSample (3, i, v * 0.98f);
+        }
+        p->processBlock (buf, midi);
+        if (pos > (int) SR)
+            maxGr = juce::jmax (maxGr, p->getGainReductionDb());
+    }
+    return maxGr;
+}
+
+static double airBandDb (float air)
+{
+    auto p = makeProc();
+    setAll (*p, 0.0f, 0.0f, 0.0f, air, 50.0f, 0.0f);
+    juce::Random rng (7);
+    juce::AudioBuffer<float> buf (4, BLK);
+    juce::MidiBuffer midi;
+    Capture cap; cap.out.setSize (2, (int) (2.0 * SR)); cap.numSamples = (int) (2.0 * SR);
+    for (int b = 0; b < (int) (2.0 * SR / BLK); ++b)
+    {
+        for (int i = 0; i < BLK; ++i)
+        {
+            const float n = (rng.nextFloat() * 2.0f - 1.0f) * 0.3f;
+            buf.setSample (0, i, n); buf.setSample (1, i, n * 0.9f);
+            buf.setSample (2, i, 0.0f); buf.setSample (3, i, 0.0f);
+        }
+        p->processBlock (buf, midi);
+        cap.out.copyFrom (0, b * BLK, buf, 0, 0, BLK);
+        cap.out.copyFrom (1, b * BLK, buf, 1, 0, BLK);
+    }
+    return bandDbOf (cap, 8000.0, 0.7, 1.0, 2.0);
+}
+
+static double demudToneDb (float demud)
+{
+    auto p = makeProc();
+    setAll (*p, 0.0f, 0.0f, 0.0f, 50.0f, demud, 0.0f);
+    juce::AudioBuffer<float> buf (4, BLK);
+    juce::MidiBuffer midi;
+    Capture cap; cap.out.setSize (2, (int) (2.0 * SR)); cap.numSamples = (int) (2.0 * SR);
+    for (int b = 0; b < (int) (2.0 * SR / BLK); ++b)
+    {
+        for (int i = 0; i < BLK; ++i)
+        {
+            const double t = (double) (b * BLK + i) / SR;
+            const float s = 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 350.0 * t);
+            buf.setSample (0, i, s); buf.setSample (1, i, s);
+            buf.setSample (2, i, 0.0f); buf.setSample (3, i, 0.0f);
+        }
+        p->processBlock (buf, midi);
+        cap.out.copyFrom (0, b * BLK, buf, 0, 0, BLK);
+        cap.out.copyFrom (1, b * BLK, buf, 1, 0, BLK);
+    }
+    return rmsDbOf (cap, 1.0, 2.0);
+}
+
+static double spaceSideDb (float space)
+{
+    auto p = makeProc();
+    setAll (*p, 0.0f, 0.0f, 0.0f, 50.0f, 50.0f, space);
+    juce::AudioBuffer<float> buf (4, BLK);
+    juce::MidiBuffer midi;
+    double sideE = 0; long n = 0;
+    for (int b = 0; b < (int) (2.0 * SR / BLK); ++b)
+    {
+        for (int i = 0; i < BLK; ++i)
+        {
+            const double t = (double) (b * BLK + i) / SR;
+            buf.setSample (0, i, 0.30f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * t));
+            buf.setSample (1, i, 0.30f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 445.0 * t));
+            buf.setSample (2, i, 0.0f); buf.setSample (3, i, 0.0f);
+        }
+        p->processBlock (buf, midi);
+        if (b > (int) (1.0 * SR / BLK))
+            for (int i = 0; i < BLK; ++i)
+            {
+                const double side = 0.5 * (buf.getSample (0, i) - buf.getSample (1, i));
+                sideE += side * side; ++n;
+            }
+    }
+    return 10.0 * std::log10 (sideE / (double) n + 1e-14);
+}
+
+static void suiteControlSweeps()
+{
+    std::printf ("=== CONTROL AUDIBILITY SWEEPS (APVTS host route, working point) ===\n");
+    const VoiceSpec his { 120.0f, 0.50f, false, "his" };
+
+    {
+        const std::vector<float> steps { 0.0f, 25.0f, 45.0f, 72.0f, 100.0f };
+        std::vector<double> m;
+        for (float v : steps) m.push_back (steadyDepthSettings (v, 45.0f, 0.0f, 50.0f, 50.0f, 0.0f));
+        checkSweep ("POCKET", steps, m, 0.40);
+    }
+    {
+        const std::vector<float> steps { 0.0f, 25.0f, 45.0f, 72.0f, 100.0f };
+        std::vector<double> m;
+        for (float v : steps) m.push_back (steadyDepthSettings (72.0f, v, 0.0f, 50.0f, 50.0f, 0.0f));
+        checkSweep ("CARVE", steps, m, 0.40);
+    }
+    {
+        const std::vector<float> steps { 0.0f, 25.0f, 45.0f, 60.0f, 80.0f, 100.0f };
+        std::vector<double> m;
+        for (float v : steps) m.push_back (glueMaxGrAtWorkingPoint (v));
+        checkSweep ("GLUE GR", steps, m, 0.25);
+    }
+    {
+        const std::vector<float> steps { 0.0f, 25.0f, 50.0f, 75.0f, 100.0f };
+        std::vector<double> m;
+        for (float v : steps) m.push_back (airBandDb (v));
+        checkSweep ("AIR", steps, m, 0.60);
+    }
+    {
+        const std::vector<float> steps { 0.0f, 25.0f, 50.0f, 75.0f, 100.0f };
+        std::vector<double> m;
+        for (float v : steps) m.push_back (demudToneDb (v));
+        checkSweep ("DE-MUD", steps, m, 1.00);
+    }
+    {
+        const std::vector<float> steps { 0.0f, 25.0f, 50.0f, 75.0f, 100.0f };
+        std::vector<double> m;
+        for (float v : steps) m.push_back (spaceSideDb (v));
+        checkSweep ("SPACE", steps, m, 0.50);
+    }
+
+    // LISTEN landing depth: press LISTEN from the actual defaults
+    // (the state the plugin loads in), then measure the steady dip
+    // at the landed POCKET/CARVE.
+    {
+        auto p = makeProc();
+        setAll (*p, 72.0f, 45.0f, 60.0f, 32.0f, 50.0f, 70.0f);
+        runListen (*p, his, 0.30f);
+        const float pk = getParam (*p, "pocket"), cv = getParam (*p, "carve"), gl = getParam (*p, "glue");
+        const double d = steadyDepth (cv, pk);
+        std::printf ("[sweep] LISTEN from defaults 72/45/60 -> landed %.1f / %.1f / %.1f (status %d); steady dip at landing %.2f dB (target 5-7)\n",
+                     pk, cv, gl, p->getLearnStatus(), d);
+        check (p->getLearnStatus() == 2, "LISTEN from defaults did not land");
+        check (d >= 5.0 && d <= 7.0, "LISTEN landing steady dip outside 5-7 dB");
+    }
+    // Hot-anchor press (the v1 suite's 90/90/10 case): the +/-20
+    // absolute cap pins the landing at 70/70 — reported so the
+    // cap-limited depth is on the record, not hidden.
+    {
+        auto p = makeProc();
+        setAll (*p, 90.0f, 90.0f, 10.0f, 50.0f, 50.0f, 0.0f);
+        runListen (*p, his, 0.30f);
+        const float pk = getParam (*p, "pocket"), cv = getParam (*p, "carve"), gl = getParam (*p, "glue");
+        const double d = steadyDepth (cv, pk);
+        std::printf ("[sweep] LISTEN from hot anchor 90/90/10 -> landed %.1f / %.1f / %.1f; steady dip at landing %.2f dB (cap-limited, reported)\n",
+                     pk, cv, gl, d);
+    }
+}
+
 static void suiteState()
 {
     std::printf ("=== STATE SAFETY (F1 NaN-restore) ===\n");
@@ -1712,7 +1934,7 @@ static int runDatGuy (const char* wavPath)
     {
         auto makeTrack = [&] (PocketProcessor& p, bool engaged)
         {
-            if (engaged) setAll (p, 72.0f, 50.0f, 60.0f, 32.0f, 50.0f, 70.0f);
+            if (engaged) setAll (p, 72.0f, 45.0f, 60.0f, 32.0f, 50.0f, 70.0f);
             else setAll (p, 0.0f, 0.0f, 0.0f, 50.0f, 50.0f, 0.0f);
             juce::AudioBuffer<float> buf (4, BLK);
             juce::MidiBuffer midi;
@@ -1945,6 +2167,12 @@ int main (int argc, char** argv)
 
     if (argc > 1 && std::strcmp (argv[1], "render") == 0)
         return runRender();
+    if (argc > 1 && std::strcmp (argv[1], "sweep") == 0)
+    {
+        suiteControlSweeps();
+        std::printf ("sweep: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
+        return failures ? 1 : 0;
+    }
     if (argc > 2 && std::strcmp (argv[1], "datguy") == 0)
         return runDatGuy (argv[2]);
 
@@ -1952,6 +2180,7 @@ int main (int argc, char** argv)
     suiteVoices();
     suiteControls();
     suiteListen();
+    suiteControlSweeps();
     suiteState();
     suiteSoak();
     std::printf ("suite: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
