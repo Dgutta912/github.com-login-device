@@ -46,7 +46,7 @@ void PocketProcessor::feedSpectrum (const juce::AudioBuffer<float>& buffer,
     if (numSamples <= 0 || numSamples > scratchBuffer.getNumSamples())
         return;
 
-    auto& bank = isVocal ? specScFilters : specBeatFilters;
+    auto* bank = isVocal ? specScFilters : specBeatFilters;
     auto* smooth = isVocal ? specVocalSmooth : specBeatSmooth;
 
     for (int b = 0; b < numSpecBands; ++b)
