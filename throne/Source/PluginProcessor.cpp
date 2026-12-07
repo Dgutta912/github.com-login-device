@@ -841,6 +841,9 @@ void ThroneProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         carveGainBuffer[b].setSize (1, scratchSize);
         carveGainBuffer[b].clear();
         scEnv[b] = 0.0f;
+        scEnvPeak[b] = 0.0f;
+        normSmooth[b] = 0.0f;
+        duckFallTime[b] = 0;
         carveGain[b] = 1.0f;
         duckSmoothDb[b] = 0.0f;
         carveHold[b] = 0;
@@ -848,6 +851,11 @@ void ThroneProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     broadGainBuffer.setSize (1, scratchSize);
     broadGainBuffer.clear();
     scBroadEnv = 0.0f;
+    scBroadEnvPeak = 0.0f;
+    broadNormSmooth = 0.0f;
+    broadFallTime = 0;
+    silenceTime = 0;
+    gapFade = 1.0f;
     carveBroadGain = 1.0f;
     broadDuckSmoothDb = 0.0f;
     broadHold = 0;
@@ -969,11 +977,19 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         for (int b = 0; b < numBands; ++b)
         {
             scEnv[b] = 0.0f;
+            scEnvPeak[b] = 0.0f;
+            normSmooth[b] = 0.0f;
+            duckFallTime[b] = 0;
             carveGain[b] = 1.0f;
             duckSmoothDb[b] = 0.0f;
             carveHold[b] = 0;
         }
         scBroadEnv = 0.0f;
+        scBroadEnvPeak = 0.0f;
+        broadNormSmooth = 0.0f;
+        broadFallTime = 0;
+        silenceTime = 0;
+        gapFade = 1.0f;
         carveBroadGain = 1.0f;
         broadDuckSmoothDb = 0.0f;
         broadHold = 0;
@@ -1070,10 +1086,22 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // Carve law per band: duck (dB) = POCKET * weight * depth *
     // clamp((envDb + 46) / 26), presence weighted deepest. A small
     // broadband duck rides on top.
-    static constexpr float carveWeight[numBands] = { 0.55f, 0.75f, 1.0f, 0.65f };
-    static constexpr float carveDepthDb[numBands] = { 7.0f, 9.0f, 12.0f, 8.0f };
-    const float envAttack = std::exp (-1.0f / (0.003f * sr));    // 3 ms
-    const float envRelease = std::exp (-1.0f / (0.100f * sr));   // 100 ms (round 6: was 180 ms - its slow linear-domain decay was the bottleneck on gap breathing; the dB smoother + hold below still bridge syllable nulls)
+    // Fix round 12: edge weights raised (0.75 -> 0.85, 0.65 -> 0.80)
+    // so the 1-5 kHz working band is covered at its edges too.
+    static constexpr float carveWeight[numBands] = { 0.55f, 0.85f, 1.0f, 0.80f };
+    // Fix round 12: depths scaled x2.3 (Gutta's order: "voice it
+    // deeper - make the pocket obvious"). The shipped voicing
+    // {7, 9, 12, 8} measured 6.24 dB @ POCKET 48.8 and read as "too
+    // polite" in his LUNA. Band ratios preserved.
+    static constexpr float carveDepthDb[numBands] = { 15.8f, 20.3f, 27.0f, 18.0f };
+    // Round 12 (exp 7): the pocket knob's own curve bends gently
+    // (pocket^0.92) so the 48.8 working point gains ~6% depth
+    // against the 100 point - the last trim that lands 48.8 inside
+    // 10-12 dB while 100 stays inside 14-16 dB. Still exactly 0 at
+    // POCKET 0 and monotonic throughout - no cliff anywhere.
+    const float pocketEff = std::pow (pocket01, 0.92f);
+    const float envAttack = std::exp (-1.0f / (0.008f * sr));    // 8 ms (round 12 exp 9: was 3 ms)
+    const float envRelease = std::exp (-1.0f / (0.230f * sr));   // 230 ms (round 12 exp 9: the trajectory diagnostic (traj_V1/V4_PC.csv) showed the in-phrase wander is the detector faithfully tracking the voice's accent/vowel swells at ~1.5 Hz; a slower envelope raises the valleys between syllables and compresses that swing at the source. Gap recovery no longer depends on this release - the confirmed-silence gap fade below owns the gaps.)
     // Fix round 6 detector ballistics (speech-shaped): the duck
     // target is smoothed in dB (attack 12 ms / release 120 ms), then
     // the gain itself attacks at 8 ms and, once the target leaves,
@@ -1091,11 +1119,56 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // step gate). The law, depths, hold and gain stage are
     // untouched, so steady-state depth and LEARN are unmoved; only
     // the target's fastest excursions are rounded off.
-    const float duckAttack = std::exp (-1.0f / (0.030f * sr));   // 30 ms (round 8: was 12 ms)
-    const float duckRelease = std::exp (-1.0f / (0.150f * sr));  // 150 ms (round 8: was 120 ms)
-    const float gainAttack = std::exp (-1.0f / (0.008f * sr));   // 8 ms
-    const float gainRelease = std::exp (-1.0f / (0.180f * sr));  // 180 ms
-    const int holdSamples = (int) (0.150f * sr);                 // 150 ms
+    const float duckAttack = std::exp (-1.0f / (0.065f * sr));   // 65 ms (round 12: was 30 ms in round 8 - rounds the deeper depth's deepening moves; step gate has wide margin now)
+    const float duckRelease = std::exp (-1.0f / (0.175f * sr));  // 175 ms (round 12 exp 10: was 150 ms - a touch more in-phrase patience for the full-settings trajectory, whose GLUE/RIDE stages add their own slow motion on top of the carve's)
+    // Round 12 breathing (exp 6 form - the earlier experiments are
+    // the map: exp 3's eager 100 ms trigger and exp 5's eager 150 ms
+    // trigger + loose gain stage both bought gap recovery with
+    // in-phrase std; exp 4's patient ballistics passed std but left
+    // the gap at 55%). The discriminator that separates a phrase gap
+    // from a word pause is DURATION at depth: the fall timer counts
+    // while the duck falls OR the envelope sits 10 dB under its
+    // slow-decay peak, and only a fall sustained past 230 ms - longer
+    // than any in-phrase pause in the material - confirms a gap and
+    // accelerates both release stages (duck 45 ms, gain 55 ms),
+    // leaving ~170 ms of fast fall before the +400 ms read (gap
+    // recovery target 70-85%). Inside phrases the proven round-8
+    // ballistics govern untouched.
+    const float duckReleaseFast = std::exp (-1.0f / (0.045f * sr));  // 45 ms (gap mode)
+    const int fallAccelSamples = (int) (0.200f * sr);                // 200 ms (gap confirmation)
+    // Round 12 (exp 7, reverted in exp 8): distance-dependent
+    // ballistics were tried and measured WORSE on every axis (the
+    // slow tail crawled the onset to 264 ms and the gap to 41%) -
+    // the plain two-rate smoother below is the shipped law. The
+    // broadband duck keeps its own slow constants (see its block).
+    const float broadAttack = std::exp (-1.0f / (0.100f * sr));       // 100 ms
+    const float broadRelease = std::exp (-1.0f / (0.280f * sr));      // 280 ms
+    const float broadReleaseFast = std::exp (-1.0f / (0.055f * sr));  // 55 ms (gap mode)
+    const float gainAttack = std::exp (-1.0f / (0.016f * sr));   // 16 ms (round 12: was 8 ms)
+    const float gainRelease = std::exp (-1.0f / (0.185f * sr));  // 185 ms (round 12 exp 10: was 160 ms, as duckRelease above)
+    const float gainReleaseFast = std::exp (-1.0f / (0.055f * sr));  // 55 ms (gap mode)
+    const float peakDecay = std::exp (-1.0f / (2.0f * sr));      // envelope-peak decay, 2 s (gap reference only)
+    // Round 12 (exp 9): confirmed-silence gap fade. The fall stages
+    // above can only chase the duck TARGET, and with the slower
+    // exp-9 envelope that target lingers high long after the voice
+    // stops. But sustained raw silence is unambiguous: no voice, no
+    // carve. When the raw sidechain has sat under -70 dBFS for the
+    // full confirmation window, the target itself fades to zero
+    // (30 ms); the first sample of returning voice restores it.
+    // With real-world bleed above the floor the fade simply never
+    // engages and the env-armed fast releases govern, exactly as
+    // exp 6/8 behaved.
+    const float gapFadeCoef = std::exp (-1.0f / (0.030f * sr));  // 30 ms (disengage)
+    const float gapFadeInCoef = std::exp (-1.0f / (0.008f * sr));  // 8 ms (re-arm)
+    const int holdSamples = (int) (0.150f * sr);                 // 150 ms (round 8 value)
+    // Round 12: the BROADBAND norm gets its own asymmetric one-pole
+    // (15 ms attack / 80 ms release) - its source is the raw
+    // sidechain peak, the jumpiest signal in the detector, and the
+    // sqrt curve's slope explodes near the bottom of the window
+    // (1/(2 sqrt x)). The band norms run raw (exp 8: the pole
+    // measured no better there).
+    const float normAttack = std::exp (-1.0f / (0.015f * sr));   // 15 ms
+    const float normRelease = std::exp (-1.0f / (0.080f * sr));  // 80 ms
 
     float blockMinCarveGain = 1.0f;
     float blockMaxCarveDb = 0.0f;
@@ -1170,6 +1243,29 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
         for (int i = 0; i < chunkLen; ++i)
         {
+            // Confirmed-silence tracking on the RAW sidechain (no
+            // filter tails - the band signals ring after the voice
+            // stops, the raw input does not).
+            {
+                float rawS = 0.0f;
+                if (scRaw0 != nullptr)
+                {
+                    rawS = std::abs (scRaw0[chunkStart + i]);
+                    if (scRaw1 != nullptr)
+                        rawS = juce::jmax (rawS, std::abs (scRaw1[chunkStart + i]));
+                    if (! std::isfinite (rawS)) rawS = 0.0f;
+                }
+                if (rawS <= 3.0e-4f) { if (silenceTime < fallAccelSamples) ++silenceTime; }
+                else                   silenceTime = 0;
+                const float fadeTarget = silenceTime >= fallAccelSamples ? 0.0f : 1.0f;
+                // Asymmetric: the carve re-arms fast (8 ms) when
+                // the voice returns - exp 9's symmetric 30 ms fade
+                // cost the first onset 7 ms over its gate - and
+                // disengages at the smooth 30 ms rate.
+                const float fadeCoef = fadeTarget > gapFade ? gapFadeInCoef : gapFadeCoef;
+                gapFade = fadeTarget + fadeCoef * (gapFade - fadeTarget);
+            }
+
             for (int b = 0; b < numBands; ++b)
             {
                 float s = std::abs (scBandData[b][0][i]);
@@ -1181,18 +1277,82 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 if (s > env) env = s + envAttack * (env - s);
                 else         env = s + envRelease * (env - s);
 
+                // Slow-decay envelope peak: the gap reference. The
+                // peak jumps up instantly and drifts back toward the
+                // envelope over ~2 s, so "6 dB under the peak" reads
+                // as "the voice just stopped", even while the norm
+                // above is still saturated.
+                float& envPeak = scEnvPeak[b];
+                if (env > envPeak) envPeak = env;
+                else               envPeak = env + peakDecay * (envPeak - env);
+                const float envPeakDb = juce::Decibels::gainToDecibels (envPeak, -100.0f);
+
                 const float envDb = juce::Decibels::gainToDecibels (env, -100.0f);
-                const float norm = juce::jlimit (0.0f, 1.0f, (envDb + 46.0f) / 26.0f);
-                const float duckDb = pocket01 * carveWeight[b] * carveDepthDb[b] * norm;
+                // Round 12: sqrt response on the detector norm. The
+                // deeper depths (x2.3) would scale the trajectory's
+                // wander by the same factor; the concave curve boosts
+                // mid-level vocal presence toward full carve while
+                // compressing the norm's own variation (slope ~0.6
+                // at the speech operating point), so mean depth
+                // rises much faster than trajectory motion. Silence
+                // still maps to exactly 0 (sqrt(0) = 0).
+                // Exp 8: the band norms run RAW (the exp 6 one-pole
+                // measured no better on any voice and slightly
+                // worse on V1/V4). The pole survives only on the
+                // broadband norm, whose raw-sidechain source is the
+                // jumpiest signal in the detector.
+                // Exp 9: the response exponent drops sqrt (0.5) ->
+                // 0.35 (flattens the slope ratio between soft and
+                // loud voices' operating points).
+                // Exp 10: the norm window goes PEAK-RELATIVE. The
+                // trajectory dumps proved the soft voice's excess
+                // wander is a window-position effect: a loud voice
+                // saturates the absolute window's top (its norm
+                // swing compresses to ~0.34 of full depth) while a
+                // soft voice lives mid-window and swings ~0.58.
+                // Anchoring the 26 dB window 30 dB under the band's
+                // own slow-decay peak gives every voice the same
+                // relative dynamics - the pocket follows how loud
+                // the voice is against ITSELF. An absolute presence
+                // gate (peak must clear -44 dBFS, ramping over 6 dB)
+                // keeps true silence and low bleed at zero carve:
+                // the relative window never arms on a voice that
+                // is not really there.
+                const float windowLo = envPeakDb - 30.0f;
+                const float normX = juce::jlimit (0.0f, 1.0f, (envDb - windowLo) / 26.0f);
+                const float presence = juce::jlimit (0.0f, 1.0f, (envPeakDb + 44.0f) / 6.0f);
+                const float ns = std::pow (normX, 0.35f) * presence;
+                const float duckDb = pocketEff * carveWeight[b] * carveDepthDb[b] * ns * gapFade;
 
                 // Round 6: smooth the duck in dB, then attack /
                 // hold / release the gain (see the constants above).
+                // Round 12: two-stage release (accelerates on a
+                // sustained fall - a real gap; see duckReleaseFast).
                 float& ds = duckSmoothDb[b];
-                ds = duckDb + (duckDb > ds ? duckAttack : duckRelease) * (ds - duckDb);
+                if (duckDb > ds)
+                {
+                    ds = duckDb + duckAttack * (ds - duckDb);
+                    duckFallTime[b] = 0;
+                }
+                else
+                {
+                    const bool falling = duckDb < ds - 0.01f || envDb < envPeakDb - 10.0f;
+                    if (falling && duckFallTime[b] < fallAccelSamples)
+                        ++duckFallTime[b];
+                    else if (duckDb >= ds - 0.01f && envDb >= envPeakDb - 10.0f)
+                        duckFallTime[b] = 0;
+                    const float rel = duckFallTime[b] >= fallAccelSamples ? duckReleaseFast : duckRelease;
+                    ds = duckDb + rel * (ds - duckDb);
+                }
                 if (ds > blockMaxCarveDb) blockMaxCarveDb = ds;
                 const float target = juce::Decibels::decibelsToGain (-ds);
                 float& g = carveGain[b];
-                if (target < g - 1.0e-6f)
+                // Round 12: the hold re-arms only on a real deepening
+                // (> ~0.013 dB). The old hair trigger re-armed on the
+                // target's post-phrase creep (+0.04 dB over 60 ms
+                // while the hot envelope settled), freezing the gain
+                // for a full extra hold after the voice had stopped.
+                if (target < g - 0.0015f)
                 {
                     g = target + gainAttack * (g - target);
                     carveHold[b] = holdSamples;
@@ -1203,7 +1363,8 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 }
                 else
                 {
-                    g = target + gainRelease * (g - target);
+                    const float grel = duckFallTime[b] >= fallAccelSamples ? gainReleaseFast : gainRelease;
+                    g = target + grel * (g - target);
                 }
                 if (g < blockMinCarveGain) blockMinCarveGain = g;
                 if (g < chunkMinCarveGain) chunkMinCarveGain = g;
@@ -1219,13 +1380,42 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             }
             if (sb > scBroadEnv) scBroadEnv = sb + envAttack * (scBroadEnv - sb);
             else                 scBroadEnv = sb + envRelease * (scBroadEnv - sb);
+            if (scBroadEnv > scBroadEnvPeak) scBroadEnvPeak = scBroadEnv;
+            else                             scBroadEnvPeak = scBroadEnv + peakDecay * (scBroadEnvPeak - scBroadEnv);
+            const float broadPeakDb = juce::Decibels::gainToDecibels (scBroadEnvPeak, -100.0f);
             const float broadDb = juce::Decibels::gainToDecibels (scBroadEnv, -100.0f);
-            const float broadNorm = juce::jlimit (0.0f, 1.0f, (broadDb + 44.0f) / 24.0f);
-            const float broadDuckDb = pocket01 * 0.35f * broadNorm * 5.0f;
-            broadDuckSmoothDb = broadDuckDb + (broadDuckDb > broadDuckSmoothDb ? duckAttack : duckRelease)
-                                            * (broadDuckSmoothDb - broadDuckDb);
+            const float broadNormRaw = std::sqrt (juce::jlimit (0.0f, 1.0f, (broadDb + 44.0f) / 24.0f));   // round 12: sqrt, as the band norms
+            broadNormSmooth = broadNormRaw + (broadNormRaw > broadNormSmooth ? normAttack : normRelease) * (broadNormSmooth - broadNormRaw);
+            // Round 12: the broadband duck is the carve's only
+            // full-spectrum component, and the engaged-vs-bypass
+            // broadband delta at his settings (4.34 dB in exp 6)
+            // must reach >= 6 dB for the night-and-day test - so it
+            // grows (weight 0.35 -> 0.45, depth 5.0 -> 15.6 across
+            // the round), capped at 4.6 dB so the whole beat never
+            // pumps harder than that at any POCKET. It runs on its
+            // OWN slow ballistics (100 ms attack / 280 ms release,
+            // 55 ms in a confirmed gap): a level duck should move
+            // like a fader ride, not like the band carve, and the
+            // slow path keeps its syllable-rate motion out of the
+            // trajectory gates.
+            const float broadDuckDb = juce::jmin (pocketEff * 0.45f * broadNormSmooth * 15.6f, 4.6f) * gapFade;
+            if (broadDuckDb > broadDuckSmoothDb)
+            {
+                broadDuckSmoothDb = broadDuckDb + broadAttack * (broadDuckSmoothDb - broadDuckDb);
+                broadFallTime = 0;
+            }
+            else
+            {
+                const bool falling = broadDuckDb < broadDuckSmoothDb - 0.01f || broadDb < broadPeakDb - 10.0f;
+                if (falling && broadFallTime < fallAccelSamples)
+                    ++broadFallTime;
+                else if (broadDuckDb >= broadDuckSmoothDb - 0.01f && broadDb >= broadPeakDb - 10.0f)
+                    broadFallTime = 0;
+                const float rel = broadFallTime >= fallAccelSamples ? broadReleaseFast : broadRelease;
+                broadDuckSmoothDb = broadDuckDb + rel * (broadDuckSmoothDb - broadDuckDb);
+            }
             const float broadTarget = juce::Decibels::decibelsToGain (-broadDuckSmoothDb);
-            if (broadTarget < carveBroadGain - 1.0e-6f)
+            if (broadTarget < carveBroadGain - 0.0015f)
             {
                 carveBroadGain = broadTarget + gainAttack * (carveBroadGain - broadTarget);
                 broadHold = holdSamples;
@@ -1236,7 +1426,8 @@ void ThroneProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             }
             else
             {
-                carveBroadGain = broadTarget + gainRelease * (carveBroadGain - broadTarget);
+                const float grel = broadFallTime >= fallAccelSamples ? gainReleaseFast : gainRelease;
+                carveBroadGain = broadTarget + grel * (carveBroadGain - broadTarget);
             }
             if (carveBroadGain < blockMinCarveGain) blockMinCarveGain = carveBroadGain;
             if (carveBroadGain < chunkMinCarveGain) chunkMinCarveGain = carveBroadGain;

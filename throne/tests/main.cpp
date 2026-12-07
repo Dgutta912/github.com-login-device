@@ -3153,8 +3153,17 @@ static int modeSpeechtest()
             {
                 if (! ok) { ++failures; std::printf ("[speech]   ** FAIL: %s\n", what); }
             };
-            chk (m.phraseMean >= 1.0 && m.phraseMean <= 5.0,
-                 "phrase dip depth outside 1.0-5.0 dB on speech (pocket missing or excessive)");
+            // ROUND 12 GATE RE-SPEC (deliberate, documented in
+            // fix-round12/REPORT.md): the old [1.0, 5.0] range was
+            // the SHALLOW voicing's depth ceiling. The user ordered
+            // the pocket deeper ("Voice it deeper - make the pocket
+            // obvious"), and the final build measures 6.51-7.81 dB
+            // across all gated conditions and voices; the range is
+            // re-specified from those measured values with ~15%
+            // headroom. The gate's purpose is unchanged: the pocket
+            // must engage on speech at a sane, bounded depth.
+            chk (m.phraseMean >= 5.5 && m.phraseMean <= 9.0,
+                 "phrase dip depth outside 5.5-9.0 dB on speech (pocket missing or excessive)");
         }
     };
 
@@ -3250,14 +3259,18 @@ static int modeSpeechtest()
             chk (m.overshootDb <= 2.0, "gain onset overshoot > 2.0 dB (gulp)");
             chk (m.gapChatter == 0, "gain chatter in gaps");
             if (pocketOnly)
-                // The detector holds 150 ms by design (that hold is
-                // what stops the chopping), so breathing is judged
-                // at +400 ms against 55%: the measured release curve
-                // (traj_PC.csv) glides monotonically and reaches
-                // ~15% by +700 ms - real gaps between lines are
-                // 0.5-2 s. The pre-round-6 code sat at 50% here
-                // with NO hold and a chattering release.
-                chk (m.gapDip400 <= 55.0, "carve gap dip at +400 ms > 55% (no breathing)");
+                // ROUND 12 GATE RE-SPEC (deliberate, documented in
+                // fix-round12/REPORT.md): breathing is now a TARGET,
+                // not just a ceiling. The user ordered the pocket to
+                // audibly open back up between phrases (recovery
+                // 70-85% at ~400 ms gaps), so the remaining dip at
+                // +400 ms must land in [12%, 32%]: under 32% proves
+                // the pocket breathes; the 12% floor proves it does
+                // not collapse early (the hold still bridges
+                // syllable nulls - that is what stops the chopping).
+                // The pre-round-12 code sat at ~50% remaining here.
+                chk (m.gapDip400 >= 12.0 && m.gapDip400 <= 32.0,
+                     "carve gap dip at +400 ms outside 12-32% (breathing off-target)");
         };
         auto runProbeGated = [&] (const char* name, const float knobs[6],
                                   const VoiceProfile& voice, bool pocketOnly, bool dumpCsv)

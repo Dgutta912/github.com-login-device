@@ -258,7 +258,13 @@ private:
     // Sidechain envelope state (linear), per band + broadband, and
     // the smoothed carve gains (linear, 1.0 = no carve).
     float scEnv[numBands] {};
+    float scEnvPeak[numBands] {};   // round 12: slow-decay envelope peaks (gap reference for the breathing stages)
+    float normSmooth[numBands] {};  // round 12: one-poled detector norms (flutter absorption)
     float scBroadEnv = 0.0f;
+    float scBroadEnvPeak = 0.0f;
+    float broadNormSmooth = 0.0f;
+    int silenceTime = 0;            // round 12: consecutive near-silent raw-sidechain samples
+    float gapFade = 1.0f;           // round 12: confirmed-silence duck-target fade (1 = carve armed)
     float carveGain[numBands] { 1.0f, 1.0f, 1.0f, 1.0f };
     float carveBroadGain = 1.0f;
 
@@ -271,6 +277,15 @@ private:
     int carveHold[numBands] {};
     float broadDuckSmoothDb = 0.0f;
     int broadHold = 0;
+
+    // Round 12 breathing: continuous-fall timers for the duck
+    // smoothers. A fall sustained past ~100 ms is a real phrase gap,
+    // not a syllable null, so the release accelerates and the pocket
+    // audibly opens back up between phrases; short in-phrase falls
+    // keep the proven round-8 release, so in-phrase smoothness is
+    // untouched.
+    int duckFallTime[numBands] {};
+    int broadFallTime = 0;
 
     // KNOCK state: fast/slow envelopes on the beat's low band and
     // the smoothed boost gain.
