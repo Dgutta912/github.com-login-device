@@ -50,6 +50,7 @@ target_sources(DGUTTA_Fit
         Source/PluginProcessor.h
         Source/PluginEditor.cpp
         Source/PluginEditor.h
+        Source/FaceData.h
 )
 
 target_compile_definitions(DGUTTA_Fit

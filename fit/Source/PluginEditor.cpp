@@ -1,18 +1,20 @@
 #include "PluginEditor.h"
 
+#include "FaceData.h"
+
 #include <cmath>
 
 namespace
 {
-const juce::Colour kPanel (0xff17181c);
-const juce::Colour kPanelEdge (0xff3a3b42);
 const juce::Colour kGold (0xffd4af37);
 const juce::Colour kGoldDim (0xff8a6d2f);
 const juce::Colour kText (0xffe8e6df);
 const juce::Colour kTextDim (0xff9a978c);
-const juce::Colour kKnobBody (0xff24252b);
-const juce::Colour kBeat (0xff8f9299);   // grey, like the poster
-const juce::Colour kAccent (0xffff7847); // heat orange-red (crown jewels)
+const juce::Colour kValueGold (0xfff0d089);
+const juce::Colour kRed (0xffff2b2b);
+const juce::Colour kRedDeep (0xffa01622);
+const juce::Colour kBeat (0xffb0766a);   // dim rose, like the poster
+const juce::Colour kPlate (0xff101114);
 
 juce::String fmtDb (float v, const char* unit = " dB")
 {
@@ -73,85 +75,160 @@ double biquadResponseDb (int kind, double sr, double fc, double qOrSlope,
 //==============================================================================
 FitLookAndFeel::FitLookAndFeel()
 {
-    setColour (juce::Slider::textBoxTextColourId, kText);
-    setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff101116));
-    setColour (juce::Slider::textBoxOutlineColourId, kPanelEdge);
+    setColour (juce::Slider::textBoxTextColourId, kValueGold);
+    setColour (juce::Slider::textBoxBackgroundColourId, kPlate);
+    setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     setColour (juce::Label::textColourId, kText);
-    setColour (juce::TextButton::buttonColourId, juce::Colour (0xff24252b));
-    setColour (juce::TextButton::textColourOffId, kText);
-    setColour (juce::ToggleButton::textColourId, kText);
-    setColour (juce::ToggleButton::tickColourId, kAccent);
+    setColour (juce::TextButton::buttonColourId, kPlate);
+    setColour (juce::TextButton::textColourOffId, kGold);
+    setColour (juce::ToggleButton::textColourId, kGold);
 }
 
 void FitLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                        float pos, float startAngle, float endAngle,
-                                       juce::Slider&)
+                                       juce::Slider& slider)
 {
-    const float radius = (float) juce::jmin (width, height) * 0.38f;
+    const bool isFit = slider.getName() == "fit";
+    const float minDim = (float) juce::jmin (width, height);
+    const float radius = minDim * (isFit ? 0.55f : 0.50f);
     const juce::Point<float> centre ((float) x + (float) width * 0.5f,
                                      (float) y + (float) height * 0.5f);
     const float angle = startAngle + pos * (endAngle - startAngle);
 
+    // FIT burns red behind the knob, like the poster's lit ring.
+    if (isFit)
+    {
+        g.setColour (juce::Colour (0x2eff2020));
+        g.fillEllipse (centre.x - radius - 11.0f, centre.y - radius - 11.0f,
+                       (radius + 11.0f) * 2.0f, (radius + 11.0f) * 2.0f);
+    }
+
+    // Value arc: full-range track, then the live value.
+    const float arcRadius = radius + 7.0f;
+    juce::Path track;
+    track.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
+                         startAngle, endAngle, true);
+    g.setColour (juce::Colour (0xff2c2c31));
+    g.strokePath (track, juce::PathStrokeType (3.0f));
     juce::Path arc;
-    arc.addCentredArc (centre.x, centre.y, radius + 7.0f, radius + 7.0f, 0.0f,
+    arc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
                        startAngle, angle, true);
-    g.setColour (kGold);
+    g.setColour (isFit ? kRed : kGold);
     g.strokePath (arc, juce::PathStrokeType (3.0f));
 
-    g.setColour (kKnobBody);
+    // The black disc.
+    g.setColour (juce::Colour (0xff101013));
     g.fillEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f);
-    g.setColour (kPanelEdge);
+    g.setColour (juce::Colour (0xff000000));
     g.drawEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f, 1.5f);
+    g.setColour (juce::Colour (0x14ffffff));
+    g.fillEllipse (centre.x - radius * 0.62f, centre.y - radius * 0.78f,
+                   radius * 1.24f, radius * 0.62f);
 
+    // The jeweled ring: red gems seated on the rim, like the poster.
+    const int gems = isFit ? 16 : 14;
+    for (int i = 0; i < gems; ++i)
+    {
+        const float a = juce::MathConstants<float>::twoPi * (float) i / (float) gems
+                      - juce::MathConstants<float>::halfPi;
+        const float gx = centre.x + std::cos (a) * (radius + 1.5f);
+        const float gy = centre.y + std::sin (a) * (radius + 1.5f);
+        const float gr = isFit ? 3.1f : 2.4f;
+        g.setColour ((i % 2 == 0) ? juce::Colour (0xffd42438) : kRedDeep);
+        g.fillEllipse (gx - gr, gy - gr, gr * 2.0f, gr * 2.0f);
+    }
+
+    // Gold pointer + centre cap.
     juce::Path pointer;
-    pointer.addRectangle (-2.0f, -radius, 4.0f, radius * 0.55f);
+    pointer.addRectangle (-1.6f, -radius * 0.92f, 3.2f, radius * 0.58f);
     g.setColour (kGold);
     g.fillPath (pointer, juce::AffineTransform::rotation (angle)
                             .translated (centre.x, centre.y));
+    g.fillEllipse (centre.x - 3.0f, centre.y - 3.0f, 6.0f, 6.0f);
+}
+
+void FitLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
+                                       bool, bool)
+{
+    // The BYPASS plate: dark plate over the poster's empty plate,
+    // red dot + red border while bypass is engaged.
+    auto r = button.getLocalBounds().toFloat().reduced (1.5f);
+    const bool on = button.getToggleState();
+    g.setColour (juce::Colour (0xf20d0d10));
+    g.fillRoundedRectangle (r, 6.0f);
+    if (on)
+    {
+        g.setColour (juce::Colour (0x40ff2020));
+        g.drawRoundedRectangle (r.expanded (1.0f), 7.0f, 3.0f);
+    }
+    g.setColour (on ? kRed : juce::Colour (0xff3a3b42));
+    g.drawRoundedRectangle (r, 6.0f, on ? 1.8f : 1.2f);
+
+    const float cy = r.getCentreY();
+    g.setColour (on ? juce::Colour (0xffff3030) : juce::Colour (0xff571d1d));
+    g.fillEllipse (r.getX() + 12.0f, cy - 4.0f, 8.0f, 8.0f);
+
+    g.setColour (kGold);
+    g.setFont (juce::Font (juce::FontOptions (
+        juce::jmin (15.0f, r.getHeight() * 0.42f), juce::Font::bold)));
+    g.drawText (button.getButtonText(),
+                r.withTrimmedLeft (26.0f).withTrimmedRight (6.0f),
+                juce::Justification::centred, false);
+}
+
+void FitLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& button,
+                                           const juce::Colour&, bool isHighlighted, bool isDown)
+{
+    // The A-B plate, matching the BYPASS plate.
+    auto r = button.getLocalBounds().toFloat().reduced (1.5f);
+    g.setColour (juce::Colour (0xf20d0d10));
+    g.fillRoundedRectangle (r, 6.0f);
+    g.setColour (isDown || isHighlighted ? kGold : juce::Colour (0xff3a3b42));
+    g.drawRoundedRectangle (r, 6.0f, isDown ? 1.8f : 1.2f);
+}
+
+void FitLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button,
+                                     bool, bool)
+{
+    g.setColour (kGold);
+    g.setFont (juce::Font (juce::FontOptions (
+        juce::jmin (15.0f, (float) button.getHeight() * 0.42f), juce::Font::bold)));
+    g.drawText (button.getButtonText(), button.getLocalBounds(),
+                juce::Justification::centred, false);
 }
 
 //==============================================================================
 void CrownButton::paint (juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat();
+    // Transparent over the printed crown: only the LEARN state
+    // shows, as a glow around the crown.
     const int status = proc.getLearnStatus();
-    juce::Colour crown = kGold;
+    if (status == 0)
+        return;
+
+    auto area = getLocalBounds().toFloat().reduced (2.0f, 6.0f);
+    float alpha = 0.0f;
+    juce::Colour glow = kGold;
     if (status == 1)
-        crown = kGold.brighter (0.25f + 0.35f * std::abs (std::sin (pulse * 6.28318f)));
-    else if (status == 2)
-        crown = kGold.brighter (0.3f);
-
-    auto crownArea = bounds.removeFromTop (bounds.getHeight() * 0.68f)
-                           .reduced (bounds.getWidth() * 0.16f, 2.0f);
-    const float x0 = crownArea.getX(), x1 = crownArea.getRight();
-    const float yTop = crownArea.getY(), yBase = crownArea.getBottom();
-    const float w = crownArea.getWidth();
-
-    juce::Path crownPath;
-    crownPath.startNewSubPath (x0, yBase);
-    crownPath.lineTo (x0 + w * 0.06f, yTop + crownArea.getHeight() * 0.35f);
-    crownPath.lineTo (x0 + w * 0.27f, yBase - crownArea.getHeight() * 0.42f);
-    crownPath.lineTo (x0 + w * 0.50f, yTop);
-    crownPath.lineTo (x0 + w * 0.73f, yBase - crownArea.getHeight() * 0.42f);
-    crownPath.lineTo (x0 + w * 0.94f, yTop + crownArea.getHeight() * 0.35f);
-    crownPath.lineTo (x1, yBase);
-    crownPath.closeSubPath();
-    g.setColour (crown);
-    g.fillPath (crownPath);
-    g.setColour (kGoldDim);
-    g.strokePath (crownPath, juce::PathStrokeType (1.5f));
-
-    g.setColour (kAccent);
-    for (float fx : { 0.06f, 0.50f, 0.94f })
     {
-        const float cx = x0 + w * fx;
-        const float cy = (fx == 0.50f) ? yTop : yTop + crownArea.getHeight() * 0.35f;
-        g.fillEllipse (cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+        alpha = 0.30f + 0.28f * std::abs (std::sin (pulse * 6.28318f));
+        glow = kGold;
+    }
+    else if (status == 2)
+    {
+        alpha = 0.42f;
+        glow = juce::Colour (0xffff5030);
+    }
+    else
+    {
+        alpha = 0.30f;
+        glow = kRed;
     }
 
-    g.setColour (status == 1 ? crown : kText);
-    g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-    g.drawText ("LEARN", bounds, juce::Justification::centredBottom, false);
+    juce::ColourGradient grad (glow.withAlpha (alpha), area.getCentreX(), area.getCentreY(),
+                               glow.withAlpha (0.0f), area.getX(), area.getCentreY(), true);
+    g.setGradientFill (grad);
+    g.fillEllipse (area);
 }
 
 void CrownButton::mouseDown (const juce::MouseEvent&)
@@ -164,12 +241,12 @@ void CrownButton::mouseDown (const juce::MouseEvent&)
 void SpectrumView::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (juce::Colour (0xff101116));
+    g.setColour (juce::Colour (0xff12040a));
     g.fillRoundedRectangle (bounds, 6.0f);
-    g.setColour (kPanelEdge);
+    g.setColour (juce::Colour (0xff571c26));
     g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
 
-    const auto plot = bounds.reduced (34.0f, 14.0f);
+    const auto plot = bounds.reduced (34.0f, 14.0f).withTrimmedBottom (16.0f);
     const double sr = juce::jmax (1000.0, proc.getSampleRate());
     auto xForFreq = [&plot] (double f)
     {
@@ -191,14 +268,16 @@ void SpectrumView::paint (juce::Graphics& g)
     };
 
     // Grid: 0 dB gain line + frequency ticks.
-    g.setColour (kPanelEdge);
+    g.setColour (juce::Colour (0xff4a1620));
     g.drawHorizontalLine ((int) yForGain (0.0), plot.getX(), plot.getRight());
     g.setFont (juce::Font (juce::FontOptions (9.0f)));
     g.setColour (kTextDim);
     for (double f : { 20.0, 50.0, 100.0, 500.0, 1000.0, 5000.0, 10000.0, 20000.0 })
     {
         const float x = xForFreq (f);
+        g.setColour (juce::Colour (0xff33121a));
         g.drawVerticalLine ((int) x, plot.getY(), plot.getBottom());
+        g.setColour (kTextDim);
         g.drawText (f >= 1000.0 ? juce::String ((int) (f / 1000.0)) + "k"
                                : juce::String ((int) f),
                     juce::Rectangle<float> (x - 14.0f, plot.getBottom() + 1.0f, 28.0f, 10.0f),
@@ -209,8 +288,8 @@ void SpectrumView::paint (juce::Graphics& g)
     g.drawText ("-15", juce::Rectangle<float> (bounds.getX() + 4.0f, plot.getBottom() - 6.0f, 26.0f, 10.0f),
                 juce::Justification::centredLeft, false);
 
-    // Band level curves: BEAT grey, VOCAL gold - smooth polylines
-    // through the four band points, dots at the centres.
+    // Band level curves: BEAT dim rose, VOCAL glowing red - smooth
+    // polylines through the four band points, dots at the centres.
     auto drawBandCurve = [&] (bool vocal)
     {
         juce::Path path;
@@ -222,8 +301,18 @@ void SpectrumView::paint (juce::Graphics& g)
             if (band == 0) path.startNewSubPath (pt);
             else path.lineTo (pt);
         }
-        g.setColour (vocal ? kGold : kBeat);
-        g.strokePath (path, juce::PathStrokeType (2.0f));
+        if (vocal)
+        {
+            g.setColour (kRed.withAlpha (0.32f));
+            g.strokePath (path, juce::PathStrokeType (5.0f));
+            g.setColour (juce::Colour (0xffff3535));
+            g.strokePath (path, juce::PathStrokeType (2.0f));
+        }
+        else
+        {
+            g.setColour (kBeat);
+            g.strokePath (path, juce::PathStrokeType (2.0f));
+        }
         for (int band = 0; band < FitProcessor::numBands; ++band)
         {
             const float lvl = vocal ? proc.getVocalBandDb (band) : proc.getBeatBandDb (band);
@@ -236,7 +325,7 @@ void SpectrumView::paint (juce::Graphics& g)
     drawBandCurve (true);
 
     // The EQ curve itself: combined response of the four biquads at
-    // the current effective (FIT-scaled) gains.
+    // the current effective (FIT-scaled) gains, in gold.
     auto& apvts = proc.getValueTreeState();
     const float fitFrac = apvts.getRawParameterValue ("fit")->load() * 0.01f;
     const float gains[4] = {
@@ -258,37 +347,64 @@ void SpectrumView::paint (juce::Graphics& g)
         const auto pt = juce::Point<float> (xForFreq (f), yForGain (db));
         if (i == 0) eqPath.startNewSubPath (pt); else eqPath.lineTo (pt);
     }
-    g.setColour (kText);
-    g.strokePath (eqPath, juce::PathStrokeType (2.0f));
+    g.setColour (kGold);
+    g.strokePath (eqPath, juce::PathStrokeType (2.25f));
 
     // Legend.
     g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
     g.setColour (kBeat);
     g.drawText ("BEAT", plot.getX() + 6.0f, plot.getY() + 4.0f, 44.0f, 12.0f,
                 juce::Justification::centredLeft, false);
-    g.setColour (kGold);
+    g.setColour (juce::Colour (0xffff3535));
     g.drawText ("VOCAL", plot.getX() + 54.0f, plot.getY() + 4.0f, 48.0f, 12.0f,
                 juce::Justification::centredLeft, false);
-    g.setColour (kText);
+    g.setColour (kGold);
     g.drawText ("EQ", plot.getX() + 106.0f, plot.getY() + 4.0f, 30.0f, 12.0f,
                 juce::Justification::centredLeft, false);
+
+    // Live readouts along the bottom inside edge - the numbers the
+    // old face carried on their own row, kept on the poster face by
+    // moving them onto the display, which is a live surface anyway.
+    const float trim = apvts.getRawParameterValue ("trim")->load() * fitFrac;
+    const float quarter = bounds.getWidth() * 0.25f;
+    const float ry = bounds.getBottom() - 15.0f;
+    g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+    g.setColour (kBeat);
+    g.drawText ("BEAT " + fmtDb (proc.getBeatLevelDb()), bounds.getX() + 6.0f, ry, quarter - 8.0f, 12.0f,
+                juce::Justification::centred, false);
+    g.setColour (juce::Colour (0xffff3535));
+    g.drawText ("VOCAL " + fmtDb (proc.getVocalLevelDb()), bounds.getX() + quarter, ry, quarter - 8.0f, 12.0f,
+                juce::Justification::centred, false);
+    g.setColour (kText);
+    g.drawText ("OUT " + fmtDb (proc.getOutputLevelDb()), bounds.getX() + quarter * 2.0f, ry, quarter - 8.0f, 12.0f,
+                juce::Justification::centred, false);
+    g.setColour (kGold);
+    g.drawText ("TRIM " + fmtDb (trim), bounds.getX() + quarter * 3.0f, ry, quarter - 8.0f, 12.0f,
+                juce::Justification::centred, false);
 }
 
 //==============================================================================
 void PresetBox::paint (juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (juce::Colour (0xff101116));
-    g.fillRoundedRectangle (bounds, 6.0f);
-    g.setColour (kGoldDim);
-    g.drawRoundedRectangle (bounds, 6.0f, 1.5f);
+    // Over the poster's red-glowing preset plate: a translucent
+    // dark fill so the live name owns the box, the glow border
+    // redrawn live, the name in gold.
+    auto bounds = getLocalBounds().toFloat().reduced (2.0f);
+    g.setColour (juce::Colour (0xd90b0b0e));
+    g.fillRoundedRectangle (bounds, 8.0f);
+    g.setColour (juce::Colour (0x59ff2020));
+    g.drawRoundedRectangle (bounds.expanded (1.5f), 9.0f, 3.5f);
+    g.setColour (kRed);
+    g.drawRoundedRectangle (bounds, 8.0f, 1.6f);
 
-    g.setColour (kTextDim);
-    g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
-    g.drawText ("<   PRESET   >", bounds.removeFromTop (16.0f),
+    g.setColour (kGoldDim);
+    g.setFont (juce::Font (juce::FontOptions (
+        juce::jmin (9.0f, bounds.getHeight() * 0.16f), juce::Font::bold)));
+    g.drawText ("<   PRESET   >", bounds.removeFromTop (15.0f),
                 juce::Justification::centred, false);
     g.setColour (kGold);
-    g.setFont (juce::Font (juce::FontOptions (17.0f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions (
+        juce::jmin (19.0f, bounds.getHeight() * 0.34f), juce::Font::bold)));
     g.drawText (FitProcessor::presetName (proc.getCurrentPreset()),
                 bounds, juce::Justification::centred, false);
 }
@@ -310,63 +426,48 @@ FitContent::FitContent (FitProcessor& p)
 {
     setLookAndFeel (&lookAndFeel);
 
-    titleLabel.setText ("GUTTA FIT", juce::dontSendNotification);
-    titleLabel.setFont (juce::Font (juce::FontOptions (26.0f, juce::Font::bold)));
-    titleLabel.setColour (juce::Label::textColourId, kGold);
-    addAndMakeVisible (titleLabel);
+    faceImage = juce::ImageFileFormat::loadFrom (FitFaceData::faceJpg,
+                                                 (size_t) FitFaceData::faceJpgSize);
 
-    subLabel.setText ("AUTO EQ - 2-TRACK BEAT BUS", juce::dontSendNotification);
-    subLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
-    subLabel.setColour (juce::Label::textColourId, kTextDim);
-    addAndMakeVisible (subLabel);
-
-    statusLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+    statusLabel.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
     statusLabel.setColour (juce::Label::textColourId, kGold);
-    statusLabel.setJustificationType (juce::Justification::centredRight);
+    statusLabel.setJustificationType (juce::Justification::centredLeft);
+    statusLabel.setText ("READY", juce::dontSendNotification);
     addAndMakeVisible (statusLabel);
 
-    hintLabel.setText ("FEED THE VOCAL TO THE SIDECHAIN - FIT CARVES THE BEAT, NEVER THE VOICE",
-                       juce::dontSendNotification);
-    hintLabel.setFont (juce::Font (juce::FontOptions (10.0f)));
+    hintLabel.setText ("VOCAL FEEDS THE SIDECHAIN", juce::dontSendNotification);
+    hintLabel.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
     hintLabel.setColour (juce::Label::textColourId, kTextDim);
+    hintLabel.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (hintLabel);
 
     addAndMakeVisible (crownButton);
     addAndMakeVisible (presetBox);
     addAndMakeVisible (spectrum);
 
-    auto setupKnob = [this] (juce::Slider& s, juce::Label& l, const char* name)
+    auto setupKnob = [this] (juce::Slider& s, const char* name, bool isFit)
     {
+        s.setName (name);
         s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 20);
+        if (isFit)
+        {
+            s.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 82, 36);
+            s.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffff4040));
+            s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (0xff4a1216));
+        }
+        else
+        {
+            s.setTextBoxStyle (juce::Slider::TextBoxAbove, false, 76, 30);
+            s.setColour (juce::Slider::textBoxTextColourId, kValueGold);
+            s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (0xff2e2e33));
+        }
         addAndMakeVisible (s);
-        l.setText (name, juce::dontSendNotification);
-        l.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-        l.setJustificationType (juce::Justification::centred);
-        addAndMakeVisible (l);
     };
-    setupKnob (lowSlider, lowLabel, "LOW");
-    setupKnob (lowmidSlider, lowmidLabel, "LOW MID");
-    setupKnob (presenceSlider, presenceLabel, "PRESENCE");
-    setupKnob (airSlider, airLabel, "AIR");
-    setupKnob (fitSlider, fitLabel, "FIT");
-
-    for (auto* l : { &beatLabel, &vocalLabel, &outLabel, &trimLabel })
-    {
-        l->setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-        l->setJustificationType (juce::Justification::centred);
-        addAndMakeVisible (*l);
-    }
-    // The face paints complete from the first frame (blueprint
-    // section 14): honest placeholders until the first measurement.
-    beatLabel.setText ("BEAT -- dB", juce::dontSendNotification);
-    vocalLabel.setText ("VOCAL -- dB", juce::dontSendNotification);
-    outLabel.setText ("OUT -- dB", juce::dontSendNotification);
-    trimLabel.setText ("TRIM -- dB", juce::dontSendNotification);
-    statusLabel.setText ("READY", juce::dontSendNotification);
-    beatLabel.setColour (juce::Label::textColourId, kBeat);
-    vocalLabel.setColour (juce::Label::textColourId, kGold);
-    trimLabel.setColour (juce::Label::textColourId, kGold);
+    setupKnob (lowSlider, "low", false);
+    setupKnob (lowmidSlider, "lowmid", false);
+    setupKnob (presenceSlider, "presence", false);
+    setupKnob (airSlider, "air", false);
+    setupKnob (fitSlider, "fit", true);
 
     abButton.setButtonText ("A-B: A");
     abButton.onClick = [this]
@@ -407,42 +508,35 @@ juce::Rectangle<int> FitContent::scaled (juce::Rectangle<int> r) const noexcept
 
 void FitContent::resized()
 {
-    titleLabel.setBounds (scaled ({ 24, 12, 420, 30 }));
-    subLabel.setBounds (scaled ({ 24, 44, 420, 16 }));
-    crownButton.setBounds (scaled ({ 836, 8, 100, 72 }));
-    statusLabel.setBounds (scaled ({ 536, 84, 400, 16 }));
+    // Boxes first (blueprint section 17): every live control sits
+    // on the seat the poster printed for it, at a real usable size.
+    // Design space 960x600; the face plate is drawn behind them.
+    statusLabel.setBounds (scaled ({ 146, 52, 252, 20 }));
+    hintLabel.setBounds (scaled ({ 562, 52, 252, 20 }));
+    crownButton.setBounds (scaled ({ 398, 28, 146, 102 }));
 
-    spectrum.setBounds (scaled ({ 24, 106, 912, 226 }));
+    spectrum.setBounds (scaled ({ 173, 168, 595, 222 }));
 
-    beatLabel.setBounds (scaled ({ 24, 340, 220, 18 }));
-    vocalLabel.setBounds (scaled ({ 264, 340, 220, 18 }));
-    outLabel.setBounds (scaled ({ 504, 340, 200, 18 }));
-    trimLabel.setBounds (scaled ({ 724, 340, 212, 18 }));
+    // Band knobs: value box above the knob, JUCE TextBoxAbove
+    // layout - box lands on the poster's printed value plate, the
+    // disc lands on the printed knob seat.
+    lowSlider.setBounds (scaled ({ 169, 403, 104, 82 }));
+    lowmidSlider.setBounds (scaled ({ 285, 403, 104, 82 }));
+    presenceSlider.setBounds (scaled ({ 401, 403, 104, 82 }));
+    airSlider.setBounds (scaled ({ 518, 403, 104, 82 }));
+    // FIT: the big knob, right-hand seat.
+    fitSlider.setBounds (scaled ({ 644, 392, 124, 98 }));
 
-    juce::Slider* knobs[5] = { &lowSlider, &lowmidSlider, &presenceSlider, &airSlider, &fitSlider };
-    juce::Label* labels[5] = { &lowLabel, &lowmidLabel, &presenceLabel, &airLabel, &fitLabel };
-    for (int i = 0; i < 5; ++i)
-    {
-        const int x = 24 + i * 182;
-        labels[i]->setBounds (scaled ({ x, 370, 176, 18 }));
-        knobs[i]->setBounds (scaled ({ x, 390, 176, 142 }));
-    }
-
-    hintLabel.setBounds (scaled ({ 24, 552, 300, 34 }));
-    presetBox.setBounds (scaled ({ 330, 540, 300, 52 }));
-    abButton.setBounds (scaled ({ 658, 544, 100, 44 }));
-    bypassButton.setBounds (scaled ({ 786, 544, 150, 44 }));
+    bypassButton.setBounds (scaled ({ 162, 527, 140, 45 }));
+    presetBox.setBounds (scaled ({ 350, 518, 239, 64 }));
+    abButton.setBounds (scaled ({ 637, 527, 143, 45 }));
 }
 
 void FitContent::paint (juce::Graphics& g)
 {
-    g.fillAll (kPanel);
-    g.setColour (kGoldDim);
-    g.drawRect (getLocalBounds().reduced (1), 2);
-    g.setColour (kPanelEdge);
-    const float s = scale();
-    g.drawHorizontalLine (juce::roundToInt (366.0f * s), 16.0f * s, (float) getWidth() - 16.0f * s);
-    g.drawHorizontalLine (juce::roundToInt (536.0f * s), 16.0f * s, (float) getWidth() - 16.0f * s);
+    g.fillAll (juce::Colours::black);
+    if (faceImage.isValid())
+        g.drawImage (faceImage, getLocalBounds().toFloat());
 }
 
 void FitContent::timerCallback()
@@ -452,27 +546,28 @@ void FitContent::timerCallback()
     crownButton.repaint();
     spectrum.repaint();
 
-    beatLabel.setText ("BEAT " + fmtDb (proc.getBeatLevelDb()), juce::dontSendNotification);
-    vocalLabel.setText ("VOCAL " + fmtDb (proc.getVocalLevelDb()), juce::dontSendNotification);
-    outLabel.setText ("OUT " + fmtDb (proc.getOutputLevelDb()), juce::dontSendNotification);
-    const float fitFrac = proc.getValueTreeState().getRawParameterValue ("fit")->load() * 0.01f;
-    const float trim = proc.getValueTreeState().getRawParameterValue ("trim")->load() * fitFrac;
-    trimLabel.setText ("TRIM " + fmtDb (trim), juce::dontSendNotification);
-
     const int status = proc.getLearnStatus();
     if (status != lastLearnStatus)
     {
         lastLearnStatus = status;
         juce::String text = "READY";
+        juce::Colour colour = kGold;
         if (status == 1) text = "LEARNING...";
         else if (status == 2) text = "READY - LEARNED! FINISHED";
         else if (status == 3)
+        {
             text = proc.getLearnAbortReason() == 2 ? "LEARN - NO BEAT HEARD"
                                                    : "LEARN - NO VOCAL HEARD";
+            colour = kRed;
+        }
         statusLabel.setText (text, juce::dontSendNotification);
+        statusLabel.setColour (juce::Label::textColourId, colour);
     }
     if (proc.consumeLearnAutoFinalized())
+    {
         statusLabel.setText ("READY - LEARNED! FINISHED", juce::dontSendNotification);
+        statusLabel.setColour (juce::Label::textColourId, kGold);
+    }
 
     const int preset = proc.getCurrentPreset();
     if (preset != lastPreset)

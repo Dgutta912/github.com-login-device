@@ -6,9 +6,10 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
-/** Simple clean look and feel: dark knobs with a gold pointer and
-    value arc. No artwork - the family rule for the workshop builds:
-    "it don't have to be that fancy, just need to work." */
+/** Poster-face look and feel: black jeweled knobs (red gem ring,
+    gold pointer, gold value arc; the FIT knob runs bigger with a
+    red glow and red arc), plate-style BYPASS toggle and A-B button
+    drawn over the poster's empty plates. */
 class FitLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
@@ -16,13 +17,25 @@ public:
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider&) override;
+    void drawToggleButton (juce::Graphics&, juce::ToggleButton&,
+                           bool shouldDrawButtonAsHighlighted,
+                           bool shouldDrawButtonAsDown) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&,
+                               const juce::Colour& backgroundColour,
+                               bool shouldDrawButtonAsHighlighted,
+                               bool shouldDrawButtonAsDown) override;
+    void drawButtonText (juce::Graphics&, juce::TextButton&,
+                         bool shouldDrawButtonAsHighlighted,
+                         bool shouldDrawButtonAsDown) override;
 };
 
 //==============================================================================
-/** The LEARN crown: a simple gold crown drawn from a path, INSIDE
-    the frame, fully visible, with LEARN written under it. Gold while
-    idle, pulsing while learning, lit steady once learned. Clicking
-    toggles the learn parameter through the APVTS route. */
+/** The LEARN crown: the crown itself is printed on the face plate,
+    INSIDE the frame, fully visible. This is a transparent click
+    layer over it (the Throne pattern) that only paints the LEARN
+    state as a glow - pulsing gold while learning, steady red-gold
+    once learned, dim red when LEARN aborted. Clicking toggles the
+    learn parameter through the APVTS route. */
 class CrownButton final : public juce::Component
 {
 public:
@@ -37,9 +50,12 @@ private:
 };
 
 //==============================================================================
-/** The live display: grey BEAT band levels, gold VOCAL band levels,
-    and the resulting EQ curve (the four biquads' combined response
-    at the current effective gains), like the design poster. */
+/** The live display, drawn over the poster's spectrum window: BEAT
+    band levels (dim rose), VOCAL band levels (glowing red), the
+    resulting EQ curve (gold), plus the live BEAT / VOCAL / OUT /
+    TRIM readouts along the bottom. A functional surface, not
+    decoration - it reads the processor's measured bands every
+    repaint. */
 class SpectrumView final : public juce::Component
 {
 public:
@@ -51,9 +67,10 @@ private:
 };
 
 //==============================================================================
-/** The preset box: raised dark plate, gold border, preset name in
-    the middle. Click the left third for the previous preset, the
-    rest for the next. */
+/** The preset box: drawn over the poster's red-glowing preset
+    plate - translucent dark fill, red glow border, preset name in
+    gold. Click the left third for the previous preset, the rest
+    for the next. */
 class PresetBox final : public juce::Component
 {
 public:
@@ -83,14 +100,13 @@ private:
 
     FitProcessor& proc;
     FitLookAndFeel lookAndFeel;
+    juce::Image faceImage;
 
     CrownButton crownButton;
     PresetBox presetBox;
     SpectrumView spectrum;
     juce::Slider lowSlider, lowmidSlider, presenceSlider, airSlider, fitSlider;
-    juce::Label lowLabel, lowmidLabel, presenceLabel, airLabel, fitLabel;
-    juce::Label titleLabel, subLabel, statusLabel, hintLabel;
-    juce::Label beatLabel, vocalLabel, outLabel, trimLabel;
+    juce::Label statusLabel, hintLabel;
     juce::TextButton abButton;
     juce::ToggleButton bypassButton;
 
