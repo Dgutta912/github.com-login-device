@@ -6,9 +6,10 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
-/** Simple clean look and feel: dark knobs with a gold pointer and
-    value arc. No artwork - Gutta's order for this one: "it don't
-    have to be that fancy, just need to work." */
+/** Poster-face look and feel: jeweled gold rotary knobs drawn live
+    over the clean plate's empty seats (big CLIP knobs get the gem
+    ring, the small bottom knobs a plain gold ring). The value arc
+    burns clip-heat orange. */
 class TwinClipLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
@@ -22,10 +23,11 @@ public:
 };
 
 //==============================================================================
-/** The LEARN crown: a simple gold crown drawn from a path, with
-    LEARN written under it. Gold while idle, pulsing while learning,
-    lit steady once learned. Clicking toggles the learn parameter
-    through the APVTS route. */
+/** The LEARN crown: the printed jeweled crown on the plate IS the
+    button. This component is transparent and only paints the state
+    glow over it - a soft gold halo while idle-learned, pulsing while
+    learning. Clicking toggles the learn parameter through the APVTS
+    route, exactly like the old drawn crown did. */
 class CrownButton final : public juce::Component
 {
 public:
@@ -40,9 +42,10 @@ private:
 };
 
 //==============================================================================
-/** The preset box: raised dark plate, gold border, preset name in
-    the middle. Click the left third for the previous preset, the
-    rest for the next. */
+/** The preset box: the plate carries the ornate gold box; this
+    component paints ONLY the live text inside it (PRESET + the
+    current preset name in gold). Click the left third for the
+    previous preset, the rest for the next. */
 class PresetBox final : public juce::Component
 {
 public:
@@ -52,6 +55,51 @@ public:
 
 private:
     TwinClipProcessor& proc;
+};
+
+//==============================================================================
+/** BYPASS plate: transparent over the printed plate; paints a hot
+    edge glow while bypass is engaged. Toggles the bypass parameter
+    through the APVTS route. */
+class BypassPlate final : public juce::Component
+{
+public:
+    explicit BypassPlate (TwinClipProcessor& p) : proc (p) {}
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    bool isOn() const;
+
+private:
+    TwinClipProcessor& proc;
+};
+
+//==============================================================================
+/** A-B plate: transparent over the printed plate; a gold edge glow
+    plus a lit A / B marker shows which snapshot is live. */
+class ABPlate final : public juce::Component
+{
+public:
+    explicit ABPlate (TwinClipProcessor& p) : proc (p) {}
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+private:
+    TwinClipProcessor& proc;
+};
+
+//==============================================================================
+/** One segmented meter for the right rail (LUFS or TRUE PEAK),
+    drawn live inside the plate's cleaned meter window. */
+class MeterBar final : public juce::Component
+{
+public:
+    enum class Kind { lufs, peak };
+    MeterBar (TwinClipProcessor& p, Kind k) : proc (p), kind (k) {}
+    void paint (juce::Graphics&) override;
+
+private:
+    TwinClipProcessor& proc;
+    Kind kind;
 };
 
 //==============================================================================
@@ -67,30 +115,32 @@ public:
 
 private:
     void timerCallback() override;
-    float scale() const noexcept { return (float) getWidth() / 900.0f; }
+    float scale() const noexcept { return (float) getWidth() / 960.0f; }
     juce::Rectangle<int> scaled (juce::Rectangle<int> designRect) const noexcept;
 
     TwinClipProcessor& proc;
     TwinClipLookAndFeel lookAndFeel;
+    juce::Image faceImage;
 
     CrownButton crownButton;
     PresetBox presetBox;
+    BypassPlate bypassPlate;
+    ABPlate abPlate;
+    MeterBar lufsMeter, peakMeter;
     juce::Slider driveSlider, clip1Slider, clip2Slider, mixSlider, outputSlider;
-    juce::Label driveLabel, clip1Label, clip2Label, mixLabel, outputLabel, ceilingLabel;
-    juce::Label titleLabel, subLabel, statusLabel;
+    juce::Label driveValue, clip1Value, clip2Value, mixValue, outputValue;
+    juce::Label clip1Name, clip2Name, clip1Sub, clip2Sub;
+    juce::Label statusLabel;
     juce::Label inLufsLabel, outLufsLabel, peakLabel, clipLabel;
-    juce::TextButton abButton;
-    juce::ToggleButton bypassButton;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
-    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<SliderAttachment> driveAttachment, clip1Attachment, clip2Attachment,
                                       mixAttachment, outputAttachment;
-    std::unique_ptr<ButtonAttachment> bypassAttachment;
 
     int lastLearnStatus = -1;
     int lastPreset = -1;
     bool lastShowingB = false;
+    bool lastBypass = false;
     int tick = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TwinClipContent)

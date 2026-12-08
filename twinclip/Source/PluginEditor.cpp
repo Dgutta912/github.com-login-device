@@ -1,15 +1,14 @@
 #include "PluginEditor.h"
+#include "FaceData.h"
 
 namespace
 {
-const juce::Colour kPanel (0xff17181c);
-const juce::Colour kPanelEdge (0xff3a3b42);
 const juce::Colour kGold (0xffd4af37);
 const juce::Colour kGoldDim (0xff8a6d2f);
 const juce::Colour kText (0xffe8e6df);
 const juce::Colour kTextDim (0xff9a978c);
-const juce::Colour kKnobBody (0xff24252b);
 const juce::Colour kAccent (0xffff7847); // clip heat orange-red
+const juce::Colour kValueOrange (0xffffa245);
 
 juce::String fmtDb (float v, const char* unit = " dB")
 {
@@ -21,104 +20,110 @@ juce::String fmtDb (float v, const char* unit = " dB")
 //==============================================================================
 TwinClipLookAndFeel::TwinClipLookAndFeel()
 {
-    setColour (juce::Slider::textBoxTextColourId, kText);
-    setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff101116));
-    setColour (juce::Slider::textBoxOutlineColourId, kPanelEdge);
     setColour (juce::Label::textColourId, kText);
-    setColour (juce::TextButton::buttonColourId, juce::Colour (0xff24252b));
-    setColour (juce::TextButton::textColourOffId, kText);
-    setColour (juce::ToggleButton::textColourId, kText);
-    setColour (juce::ToggleButton::tickColourId, kAccent);
 }
 
 void TwinClipLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                             float pos, float startAngle, float endAngle,
-                                            juce::Slider&)
+                                            juce::Slider& slider)
 {
-    const float radius = (float) juce::jmin (width, height) * 0.38f;
+    const bool big = (bool) slider.getProperties().getWithDefault ("bigKnob", false);
     const juce::Point<float> centre ((float) x + (float) width * 0.5f,
                                      (float) y + (float) height * 0.5f);
+    const float radius = (float) juce::jmin (width, height) * 0.5f - 1.5f;
     const float angle = startAngle + pos * (endAngle - startAngle);
 
-    // Value arc.
-    juce::Path arc;
-    arc.addCentredArc (centre.x, centre.y, radius + 7.0f, radius + 7.0f, 0.0f,
-                       startAngle, angle, true);
-    g.setColour (kGold);
-    g.strokePath (arc, juce::PathStrokeType (3.0f));
+    // Seat shadow.
+    g.setColour (juce::Colours::black.withAlpha (0.55f));
+    g.fillEllipse (centre.x - radius, centre.y - radius + radius * 0.06f,
+                   radius * 2.0f, radius * 2.0f);
 
-    // Body.
-    g.setColour (kKnobBody);
+    // Value arc, burned over the outer ring.
+    juce::Path arc;
+    arc.addCentredArc (centre.x, centre.y, radius * 0.90f, radius * 0.90f, 0.0f,
+                       startAngle, angle, true);
+    g.setColour (kAccent);
+    g.strokePath (arc, juce::PathStrokeType (juce::jmax (2.0f, radius * 0.09f),
+                                             juce::PathStrokeType::curved,
+                                             juce::PathStrokeType::rounded));
+
+    // Gold body: radial gradient, lit from the top.
+    juce::ColourGradient goldGrad (juce::Colour (0xfff3d27a), centre.x, centre.y - radius,
+                                   juce::Colour (0xff7a5c14), centre.x, centre.y + radius, false);
+    g.setGradientFill (goldGrad);
     g.fillEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f);
-    g.setColour (kPanelEdge);
-    g.drawEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f, 1.5f);
+    g.setColour (juce::Colour (0xff5e470e));
+    g.drawEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f,
+                   juce::jmax (1.0f, radius * 0.045f));
+
+    if (big)
+    {
+        // The gem ring: alternating ruby / diamond studs, like the poster.
+        const int gems = 14;
+        for (int i = 0; i < gems; ++i)
+        {
+            const float a = (float) i / (float) gems * juce::MathConstants<float>::twoPi;
+            const float gx = centre.x + std::sin (a) * radius * 0.80f;
+            const float gy = centre.y - std::cos (a) * radius * 0.80f;
+            g.setColour ((i % 2 == 0) ? juce::Colour (0xffc22434)
+                                      : juce::Colour (0xfff2ecd8));
+            const float gr = radius * 0.075f;
+            g.fillEllipse (gx - gr, gy - gr, gr * 2.0f, gr * 2.0f);
+        }
+    }
+
+    // Inner disc.
+    const float inner = radius * (big ? 0.60f : 0.68f);
+    juce::ColourGradient discGrad (juce::Colour (0xffe9c25e), centre.x, centre.y - inner,
+                                   juce::Colour (0xff9a741f), centre.x, centre.y + inner, false);
+    g.setGradientFill (discGrad);
+    g.fillEllipse (centre.x - inner, centre.y - inner, inner * 2.0f, inner * 2.0f);
+    g.setColour (juce::Colour (0xff6d5312));
+    g.drawEllipse (centre.x - inner, centre.y - inner, inner * 2.0f, inner * 2.0f, 1.0f);
 
     // Pointer.
     juce::Path pointer;
-    pointer.addRectangle (-2.0f, -radius, 4.0f, radius * 0.55f);
-    g.setColour (kGold);
+    const float pw = juce::jmax (2.0f, radius * 0.09f);
+    pointer.addRectangle (-pw * 0.5f, -inner * 0.92f, pw, inner * 0.62f);
+    g.setColour (juce::Colour (0xfffff3cf));
     g.fillPath (pointer, juce::AffineTransform::rotation (angle)
                             .translated (centre.x, centre.y));
 }
 
-void TwinClipLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
-                                            float sliderPos, float, float,
+void TwinClipLookAndFeel::drawLinearSlider (juce::Graphics&, int, int, int, int,
+                                            float, float, float,
                                             juce::Slider::SliderStyle, juce::Slider&)
 {
-    const float cy = (float) y + (float) height * 0.5f;
-    g.setColour (kPanelEdge);
-    g.fillRect ((float) x, cy - 2.0f, (float) width, 4.0f);
-    g.setColour (kGoldDim);
-    g.fillRect ((float) x, cy - 2.0f, sliderPos - (float) x, 4.0f);
-    g.setColour (kKnobBody);
-    g.fillRect (sliderPos - 8.0f, cy - 12.0f, 16.0f, 24.0f);
-    g.setColour (kGold);
-    g.drawRect (sliderPos - 8.0f, cy - 12.0f, 16.0f, 24.0f, 1.5f);
+    // No linear sliders on this face.
 }
 
 //==============================================================================
 void CrownButton::paint (juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat();
     const int status = proc.getLearnStatus();
-    juce::Colour crown = kGold;
+    if (status != 1 && status != 2)
+        return;
+
+    // The printed crown body inside this component's bounds
+    // (measured on the poster: body x 395..565, y 4..110 in design
+    // coords; this component sits at design x 375, y 0).
+    auto halo = juce::Rectangle<float> (14.0f, 0.0f, 182.0f, 112.0f)
+                    .expanded (6.0f) * (getWidth() / 250.0f);
     if (status == 1) // learning: pulse
-        crown = kGold.brighter (0.25f + 0.35f * std::abs (std::sin (pulse * 6.28318f)));
-    else if (status == 2) // learned: steady lit gold with a hot edge
-        crown = kGold.brighter (0.3f);
-
-    auto crownArea = bounds.removeFromTop (bounds.getHeight() * 0.68f)
-                           .reduced (bounds.getWidth() * 0.16f, 2.0f);
-    const float x0 = crownArea.getX(), x1 = crownArea.getRight();
-    const float yTop = crownArea.getY(), yBase = crownArea.getBottom();
-    const float w = crownArea.getWidth();
-
-    juce::Path crownPath;
-    crownPath.startNewSubPath (x0, yBase);
-    crownPath.lineTo (x0 + w * 0.06f, yTop + crownArea.getHeight() * 0.35f);
-    crownPath.lineTo (x0 + w * 0.27f, yBase - crownArea.getHeight() * 0.42f);
-    crownPath.lineTo (x0 + w * 0.50f, yTop);
-    crownPath.lineTo (x0 + w * 0.73f, yBase - crownArea.getHeight() * 0.42f);
-    crownPath.lineTo (x0 + w * 0.94f, yTop + crownArea.getHeight() * 0.35f);
-    crownPath.lineTo (x1, yBase);
-    crownPath.closeSubPath();
-    g.setColour (crown);
-    g.fillPath (crownPath);
-    g.setColour (kGoldDim);
-    g.strokePath (crownPath, juce::PathStrokeType (1.5f));
-
-    // Jewels on the three tips.
-    g.setColour (kAccent);
-    for (float fx : { 0.06f, 0.50f, 0.94f })
     {
-        const float cx = x0 + w * fx;
-        const float cy = (fx == 0.50f) ? yTop : yTop + crownArea.getHeight() * 0.35f;
-        g.fillEllipse (cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+        const float a = 0.35f + 0.30f * std::abs (std::sin (pulse * 6.28318f));
+        g.setColour (kGold.withAlpha (a * 0.35f));
+        g.fillEllipse (halo);
+        g.setColour (kGold.brighter (0.4f).withAlpha (a));
+        g.drawEllipse (halo, 3.0f);
     }
-
-    g.setColour (status == 1 ? crown : kText);
-    g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-    g.drawText ("LEARN", bounds, juce::Justification::centredBottom, false);
+    else // learned: steady lit halo
+    {
+        g.setColour (kGold.withAlpha (0.16f));
+        g.fillEllipse (halo);
+        g.setColour (kGold.brighter (0.3f).withAlpha (0.9f));
+        g.drawEllipse (halo, 3.0f);
+    }
 }
 
 void CrownButton::mouseDown (const juce::MouseEvent&)
@@ -130,20 +135,19 @@ void CrownButton::mouseDown (const juce::MouseEvent&)
 //==============================================================================
 void PresetBox::paint (juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (juce::Colour (0xff101116));
-    g.fillRoundedRectangle (bounds, 6.0f);
-    g.setColour (kGoldDim);
-    g.drawRoundedRectangle (bounds, 6.0f, 1.5f);
+    auto bounds = getLocalBounds().toFloat();
+    const float h = bounds.getHeight();
 
     g.setColour (kTextDim);
-    g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
-    g.drawText ("<   PRESET   >", bounds.removeFromTop (16.0f),
+    g.setFont (juce::Font (juce::FontOptions (h * 0.16f, juce::Font::bold)));
+    g.drawText ("PRESET", juce::Rectangle<float> (0.0f, h * 0.10f, bounds.getWidth(), h * 0.22f),
                 juce::Justification::centred, false);
+
     g.setColour (kGold);
-    g.setFont (juce::Font (juce::FontOptions (17.0f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions (h * 0.30f, juce::Font::bold)));
     g.drawText (TwinClipProcessor::presetName (proc.getCurrentPreset()),
-                bounds, juce::Justification::centred, false);
+                juce::Rectangle<float> (0.0f, h * 0.34f, bounds.getWidth(), h * 0.55f),
+                juce::Justification::centred, false);
 }
 
 void PresetBox::mouseDown (const juce::MouseEvent& e)
@@ -158,57 +162,174 @@ void PresetBox::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
+bool BypassPlate::isOn() const
+{
+    if (auto* p = proc.getValueTreeState().getRawParameterValue ("bypass"))
+        return p->load (std::memory_order_relaxed) > 0.5f;
+    return false;
+}
+
+void BypassPlate::paint (juce::Graphics& g)
+{
+    if (! isOn())
+        return;
+    auto bounds = getLocalBounds().toFloat().reduced (getWidth() * 0.045f);
+    g.setColour (kAccent.withAlpha (0.14f));
+    g.fillRoundedRectangle (bounds, 8.0f);
+    g.setColour (kAccent.withAlpha (0.95f));
+    g.drawRoundedRectangle (bounds, 8.0f, 3.0f);
+}
+
+void BypassPlate::mouseDown (const juce::MouseEvent&)
+{
+    if (auto* param = proc.getValueTreeState().getParameter ("bypass"))
+        param->setValueNotifyingHost (param->getValue() > 0.5f ? 0.0f : 1.0f);
+    repaint();
+}
+
+//==============================================================================
+void ABPlate::paint (juce::Graphics& g)
+{
+    auto bounds = getLocalBounds().toFloat().reduced (getWidth() * 0.045f);
+    const bool showingB = proc.isShowingB();
+    if (showingB)
+    {
+        g.setColour (kGold.withAlpha (0.13f));
+        g.fillRoundedRectangle (bounds, 8.0f);
+        g.setColour (kGold.withAlpha (0.95f));
+        g.drawRoundedRectangle (bounds, 8.0f, 3.0f);
+    }
+    // The lit A / B marker in the plate's top-right corner.
+    g.setColour (showingB ? kGold : kGold.withAlpha (0.75f));
+    g.setFont (juce::Font (juce::FontOptions (bounds.getHeight() * 0.24f, juce::Font::bold)));
+    g.drawText (showingB ? "B" : "A",
+                juce::Rectangle<float> (bounds.getRight() - bounds.getWidth() * 0.22f,
+                                        bounds.getY(), bounds.getWidth() * 0.18f,
+                                        bounds.getHeight() * 0.34f),
+                juce::Justification::centred, false);
+}
+
+void ABPlate::mouseDown (const juce::MouseEvent&)
+{
+    proc.toggleAB();
+    repaint();
+}
+
+//==============================================================================
+void MeterBar::paint (juce::Graphics& g)
+{
+    const float db = (kind == Kind::lufs) ? proc.getOutputLufs() : proc.getOutputPeakDb();
+    const float frac = juce::jlimit (0.0f, 1.0f, (db + 42.0f) / 42.0f);
+    const int segments = 16;
+    const int lit = juce::roundToInt (frac * (float) segments);
+
+    const float w = (float) getWidth();
+    const float h = (float) getHeight();
+    const float gap = juce::jmax (2.0f, h * 0.012f);
+    const float segH = (h - gap * (float) (segments - 1)) / (float) segments;
+    const float segW = w * 0.44f;
+    const float x0 = (w - segW) * 0.5f;
+
+    for (int i = 0; i < segments; ++i)
+    {
+        const float y = h - (float) (i + 1) * segH - (float) i * gap;
+        juce::Rectangle<float> seg (x0, y, segW, segH);
+        if (i < lit)
+        {
+            juce::Colour c;
+            if (kind == Kind::lufs)
+                c = (i >= segments - 3) ? kAccent : juce::Colour (0xffffb52e);
+            else
+                c = (i >= segments - 2) ? juce::Colour (0xffff3b26)
+                                        : juce::Colour (0xffff7847);
+            g.setColour (c);
+        }
+        else
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
+        }
+        g.fillRect (seg);
+    }
+}
+
+//==============================================================================
 TwinClipContent::TwinClipContent (TwinClipProcessor& p)
-    : proc (p), crownButton (p), presetBox (p)
+    : proc (p), crownButton (p), presetBox (p), bypassPlate (p), abPlate (p),
+      lufsMeter (p, MeterBar::Kind::lufs), peakMeter (p, MeterBar::Kind::peak)
 {
     setLookAndFeel (&lookAndFeel);
 
-    titleLabel.setText ("GUTTA TWIN CLIP", juce::dontSendNotification);
-    titleLabel.setFont (juce::Font (juce::FontOptions (26.0f, juce::Font::bold)));
-    titleLabel.setColour (juce::Label::textColourId, kGold);
-    addAndMakeVisible (titleLabel);
-
-    subLabel.setText ("DUAL CLIPPER - MIX / MASTER BUS", juce::dontSendNotification);
-    subLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
-    subLabel.setColour (juce::Label::textColourId, kTextDim);
-    addAndMakeVisible (subLabel);
-
-    statusLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-    statusLabel.setColour (juce::Label::textColourId, kGold);
-    statusLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (statusLabel);
+    faceImage = juce::ImageFileFormat::loadFrom (TwinClipFaceData::twinClipFace,
+                                                 (size_t) TwinClipFaceData::twinClipFaceSize);
 
     addAndMakeVisible (crownButton);
     addAndMakeVisible (presetBox);
+    addAndMakeVisible (bypassPlate);
+    addAndMakeVisible (abPlate);
+    addAndMakeVisible (lufsMeter);
+    addAndMakeVisible (peakMeter);
 
-    auto setupKnob = [this] (juce::Slider& s, juce::Label& l, const char* name)
+    auto setupKnob = [this] (juce::Slider& s, bool big)
     {
         s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 20);
+        s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        s.getProperties().set ("bigKnob", big);
         addAndMakeVisible (s);
-        l.setText (name, juce::dontSendNotification);
-        l.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    };
+    setupKnob (driveSlider, false);
+    setupKnob (clip1Slider, true);
+    setupKnob (clip2Slider, true);
+    setupKnob (mixSlider, false);
+    setupKnob (outputSlider, false);
+
+    auto setupValue = [this] (juce::Label& l)
+    {
+        l.setColour (juce::Label::textColourId, kValueOrange);
         l.setJustificationType (juce::Justification::centred);
+        l.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
         addAndMakeVisible (l);
     };
-    setupKnob (driveSlider, driveLabel, "DRIVE");
-    setupKnob (clip1Slider, clip1Label, "CLIP 1 SOFT");
-    setupKnob (clip2Slider, clip2Label, "CLIP 2 HARD");
-    setupKnob (mixSlider, mixLabel, "MIX");
-    setupKnob (outputSlider, outputLabel, "OUTPUT");
+    setupValue (driveValue);
+    setupValue (clip1Value);
+    setupValue (clip2Value);
+    setupValue (mixValue);
+    setupValue (outputValue);
 
-    // AUTO CEILING: there is no ceiling dial - it is locked at
-    // -1.0 dBFS and LEARN/the safety stage enforce it. The face
-    // shows it as a locked readout, not a control.
-    ceilingLabel.setText ("CEILING  -1.0 dBFS  -  LOCKED (AUTO)", juce::dontSendNotification);
-    ceilingLabel.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-    ceilingLabel.setColour (juce::Label::textColourId, kGold);
-    addAndMakeVisible (ceilingLabel);
+    // The CLIP 1 / SOFT and CLIP 2 / HARD label blocks are drawn
+    // live (the printed lines were too fine to survive the poster
+    // -> JPG -> editor downscale; the plate has clean black panel
+    // where they were).
+    for (auto* nl : { &clip1Name, &clip2Name })
+    {
+        nl->setColour (juce::Label::textColourId, kGold);
+        nl->setJustificationType (juce::Justification::centred);
+        nl->setFont (juce::Font (juce::FontOptions (14.5f, juce::Font::bold)));
+        addAndMakeVisible (*nl);
+    }
+    for (auto* sl : { &clip1Sub, &clip2Sub })
+    {
+        sl->setColour (juce::Label::textColourId, kTextDim);
+        sl->setJustificationType (juce::Justification::centred);
+        sl->setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        addAndMakeVisible (*sl);
+    }
+    clip1Name.setText ("CLIP 1", juce::dontSendNotification);
+    clip2Name.setText ("CLIP 2", juce::dontSendNotification);
+    clip1Sub.setText ("SOFT", juce::dontSendNotification);
+    clip2Sub.setText ("HARD", juce::dontSendNotification);
+
+    statusLabel.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    statusLabel.setColour (juce::Label::textColourId, kGold);
+    statusLabel.setColour (juce::Label::backgroundColourId,
+                           juce::Colours::black.withAlpha (0.55f));
+    addAndMakeVisible (statusLabel);
 
     for (auto* l : { &inLufsLabel, &outLufsLabel, &peakLabel, &clipLabel })
     {
-        l->setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-        l->setJustificationType (juce::Justification::centred);
+        l->setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+        l->setColour (juce::Label::textColourId, kText);
+        l->setColour (juce::Label::backgroundColourId,
+                      juce::Colours::black.withAlpha (0.55f));
         addAndMakeVisible (*l);
     }
     // The face must paint complete from the first frame (blueprint
@@ -220,24 +341,30 @@ TwinClipContent::TwinClipContent (TwinClipProcessor& p)
     clipLabel.setText ("CLIP -0.0 dB", juce::dontSendNotification);
     statusLabel.setText ("READY", juce::dontSendNotification);
 
-    abButton.setButtonText ("A-B: A");
-    abButton.onClick = [this]
-    {
-        proc.toggleAB();
-        abButton.setButtonText (proc.isShowingB() ? "A-B: B" : "A-B: A");
-    };
-    addAndMakeVisible (abButton);
-
-    bypassButton.setButtonText ("BYPASS");
-    addAndMakeVisible (bypassButton);
-
     auto& apvts = proc.getValueTreeState();
     driveAttachment = std::make_unique<SliderAttachment> (apvts, "drive", driveSlider);
     clip1Attachment = std::make_unique<SliderAttachment> (apvts, "clip1", clip1Slider);
     clip2Attachment = std::make_unique<SliderAttachment> (apvts, "clip2", clip2Slider);
     mixAttachment = std::make_unique<SliderAttachment> (apvts, "mix", mixSlider);
     outputAttachment = std::make_unique<SliderAttachment> (apvts, "output", outputSlider);
-    bypassAttachment = std::make_unique<ButtonAttachment> (apvts, "bypass", bypassButton);
+    // Bypass is driven by the BypassPlate through the APVTS route
+    // (no ButtonAttachment - the plate is a custom component).
+
+    // First-frame completeness (blueprint section 14): the value
+    // boxes show the real current values from the first paint, not
+    // blanks the timer fills in later.
+    {
+        auto raw0 = [&apvts] (const char* id) {
+            return apvts.getRawParameterValue (id)->load (std::memory_order_relaxed);
+        };
+        driveValue.setText (juce::String (raw0 ("drive"), 1), juce::dontSendNotification);
+        clip1Value.setText (juce::String (raw0 ("clip1"), 1), juce::dontSendNotification);
+        clip2Value.setText (juce::String (raw0 ("clip2"), 1), juce::dontSendNotification);
+        mixValue.setText (juce::String (juce::roundToInt (raw0 ("mix"))) + "%",
+                          juce::dontSendNotification);
+        outputValue.setText (juce::String (raw0 ("output"), 1),
+                             juce::dontSendNotification);
+    }
 
     startTimerHz (20);
 }
@@ -259,41 +386,63 @@ juce::Rectangle<int> TwinClipContent::scaled (juce::Rectangle<int> r) const noex
 
 void TwinClipContent::resized()
 {
-    titleLabel.setBounds (scaled ({ 24, 14, 420, 32 }));
-    subLabel.setBounds (scaled ({ 24, 48, 420, 18 }));
-    crownButton.setBounds (scaled ({ 782, 10, 96, 66 }));
-    statusLabel.setBounds (scaled ({ 600, 80, 278, 18 }));
+    // Boxes first (blueprint section 17): every live box below sits
+    // on the seat measured on the approved poster - design coords on
+    // the 960x640 face (poster / 2).
+    crownButton.setBounds (scaled ({ 375, 0, 250, 112 }));
 
-    inLufsLabel.setBounds (scaled ({ 24, 92, 150, 20 }));
-    outLufsLabel.setBounds (scaled ({ 184, 92, 150, 20 }));
-    peakLabel.setBounds (scaled ({ 344, 92, 150, 20 }));
-    clipLabel.setBounds (scaled ({ 504, 92, 150, 20 }));
+    statusLabel.setBounds (scaled ({ 122, 172, 320, 20 }));
+    inLufsLabel.setBounds (scaled ({ 122, 338, 108, 18 }));
+    outLufsLabel.setBounds (scaled ({ 234, 338, 108, 18 }));
+    peakLabel.setBounds (scaled ({ 346, 338, 100, 18 }));
+    clipLabel.setBounds (scaled ({ 450, 338, 140, 18 }));
 
-    juce::Slider* knobs[5] = { &driveSlider, &clip1Slider, &clip2Slider, &mixSlider, &outputSlider };
-    juce::Label* labels[5] = { &driveLabel, &clip1Label, &clip2Label, &mixLabel, &outputLabel };
-    for (int i = 0; i < 5; ++i)
-    {
-        const int x = 24 + i * 170;
-        labels[i]->setBounds (scaled ({ x, 128, 160, 20 }));
-        knobs[i]->setBounds (scaled ({ x, 150, 160, 168 }));
-    }
+    lufsMeter.setBounds (scaled ({ 800, 176, 60, 132 }));
+    peakMeter.setBounds (scaled ({ 800, 330, 60, 133 }));
 
-    ceilingLabel.setBounds (scaled ({ 24, 372, 310, 34 }));
-    presetBox.setBounds (scaled ({ 362, 344, 250, 64 }));
-    abButton.setBounds (scaled ({ 640, 352, 96, 48 }));
-    bypassButton.setBounds (scaled ({ 756, 352, 120, 48 }));
+    clip1Value.setBounds (scaled ({ 352, 356, 70, 30 }));
+    clip1Slider.setBounds (scaled ({ 354, 379, 92, 92 }));
+    clip1Name.setBounds (scaled ({ 354, 462, 92, 17 }));
+    clip1Sub.setBounds (scaled ({ 354, 480, 92, 13 }));
+    clip2Value.setBounds (scaled ({ 535, 356, 70, 30 }));
+    clip2Slider.setBounds (scaled ({ 513, 379, 92, 92 }));
+    clip2Name.setBounds (scaled ({ 513, 462, 92, 17 }));
+    clip2Sub.setBounds (scaled ({ 513, 480, 92, 13 }));
+
+    driveValue.setBounds (scaled ({ 320, 475, 36, 20 }));
+    driveSlider.setBounds (scaled ({ 310, 493, 54, 54 }));
+    mixValue.setBounds (scaled ({ 464, 475, 35, 20 }));
+    mixSlider.setBounds (scaled ({ 453, 493, 54, 54 }));
+    outputValue.setBounds (scaled ({ 602, 475, 50, 20 }));
+    outputSlider.setBounds (scaled ({ 598, 493, 54, 54 }));
+
+    bypassPlate.setBounds (scaled ({ 87, 500, 173, 80 }));
+    abPlate.setBounds (scaled ({ 750, 500, 143, 80 }));
+    presetBox.setBounds (scaled ({ 375, 561, 243, 79 }));
+
+    // Value + readout fonts scale with the window.
+    const float s = scale();
+    clip1Value.setFont (juce::Font (juce::FontOptions (16.0f * s, juce::Font::bold)));
+    clip2Value.setFont (juce::Font (juce::FontOptions (16.0f * s, juce::Font::bold)));
+    clip1Name.setFont (juce::Font (juce::FontOptions (14.5f * s, juce::Font::bold)));
+    clip2Name.setFont (juce::Font (juce::FontOptions (14.5f * s, juce::Font::bold)));
+    clip1Sub.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    clip2Sub.setFont (juce::Font (juce::FontOptions (11.0f * s, juce::Font::bold)));
+    driveValue.setFont (juce::Font (juce::FontOptions (12.0f * s, juce::Font::bold)));
+    mixValue.setFont (juce::Font (juce::FontOptions (12.0f * s, juce::Font::bold)));
+    outputValue.setFont (juce::Font (juce::FontOptions (12.0f * s, juce::Font::bold)));
+    statusLabel.setFont (juce::Font (juce::FontOptions (13.0f * s, juce::Font::bold)));
+    for (auto* l : { &inLufsLabel, &outLufsLabel, &peakLabel, &clipLabel })
+        l->setFont (juce::Font (juce::FontOptions (11.5f * s, juce::Font::bold)));
 }
 
 void TwinClipContent::paint (juce::Graphics& g)
 {
-    g.fillAll (kPanel);
-    g.setColour (kGoldDim);
-    g.drawRect (getLocalBounds().reduced (1), 2);
-    g.setColour (kPanelEdge);
-    // Readout strip divider + bottom row divider.
-    const float s = scale();
-    g.drawHorizontalLine (juce::roundToInt (120.0f * s), 16.0f * s, (float) getWidth() - 16.0f * s);
-    g.drawHorizontalLine (juce::roundToInt (336.0f * s), 16.0f * s, (float) getWidth() - 16.0f * s);
+    if (faceImage.isValid())
+        g.drawImage (faceImage, getLocalBounds().toFloat(),
+                     juce::RectanglePlacement::stretchToFit);
+    else
+        g.fillAll (juce::Colour (0xff17181c));
 }
 
 void TwinClipContent::timerCallback()
@@ -301,6 +450,8 @@ void TwinClipContent::timerCallback()
     ++tick;
     crownButton.setPulsePhase ((float) tick / 20.0f);
     crownButton.repaint();
+    lufsMeter.repaint();
+    peakMeter.repaint();
 
     inLufsLabel.setText ("IN " + fmtDb (proc.getInputLufs(), " LUFS"),
                          juce::dontSendNotification);
@@ -310,6 +461,18 @@ void TwinClipContent::timerCallback()
                        juce::dontSendNotification);
     clipLabel.setText ("CLIP -" + juce::String (proc.getClipReductionDb(), 1) + " dB",
                        juce::dontSendNotification);
+
+    auto& apvts = proc.getValueTreeState();
+    auto raw = [&apvts] (const char* id) {
+        return apvts.getRawParameterValue (id)->load (std::memory_order_relaxed);
+    };
+    driveValue.setText (juce::String (raw ("drive"), 1), juce::dontSendNotification);
+    clip1Value.setText (juce::String (raw ("clip1"), 1), juce::dontSendNotification);
+    clip2Value.setText (juce::String (raw ("clip2"), 1), juce::dontSendNotification);
+    mixValue.setText (juce::String (juce::roundToInt (raw ("mix"))) + "%",
+                      juce::dontSendNotification);
+    outputValue.setText (juce::String (raw ("output"), 1),
+                         juce::dontSendNotification);
 
     const int status = proc.getLearnStatus();
     if (status != lastLearnStatus)
@@ -334,7 +497,13 @@ void TwinClipContent::timerCallback()
     if (showingB != lastShowingB)
     {
         lastShowingB = showingB;
-        abButton.setButtonText (showingB ? "A-B: B" : "A-B: A");
+        abPlate.repaint();
+    }
+    const bool bypass = bypassPlate.isOn();
+    if (bypass != lastBypass)
+    {
+        lastBypass = bypass;
+        bypassPlate.repaint();
     }
 }
 
@@ -344,14 +513,15 @@ TwinClipEditor::TwinClipEditor (TwinClipProcessor& p)
 {
     addAndMakeVisible (content);
     setResizable (true, true);
-    // Design size 900x480 fits his 1280x800 screen with DAW chrome
-    // to spare; resize range 600x320 .. 1350x720 at a fixed aspect.
+    // Design size 960x640 - the approved poster's native 3:2, so the
+    // artwork is never squashed. Fits his 1280x800 screen with DAW
+    // chrome to spare; resize range 600x400 .. 1140x760, fixed aspect.
     if (auto* c = getConstrainer())
     {
-        c->setFixedAspectRatio (900.0 / 480.0);
-        c->setSizeLimits (600, 320, 1350, 720);
+        c->setFixedAspectRatio (960.0 / 640.0);
+        c->setSizeLimits (600, 400, 1140, 760);
     }
-    setSize (900, 480);
+    setSize (960, 640);
 }
 
 void TwinClipEditor::resized()

@@ -1617,7 +1617,7 @@ static void testEditor()
     std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
     check (ed != nullptr, "editor created");
     if (ed == nullptr) return;
-    const int sizes[3][2] = { { 600, 320 }, { 900, 480 }, { 1350, 720 } };
+    const int sizes[3][2] = { { 600, 400 }, { 960, 640 }, { 1140, 760 } };
     for (auto& s : sizes)
     {
         ed->setSize (s[0], s[1]);

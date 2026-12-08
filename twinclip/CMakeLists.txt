@@ -50,6 +50,7 @@ target_sources(DGUTTA_TwinClip
         Source/PluginProcessor.h
         Source/PluginEditor.cpp
         Source/PluginEditor.h
+        Source/FaceData.h
 )
 
 target_compile_definitions(DGUTTA_TwinClip
