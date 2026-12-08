@@ -1,0 +1,37 @@
+name: Build Fit Mac
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+      - name: Configure Fit
+        run: cmake -S fit -B build-fit -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build Fit
+        run: cmake --build build-fit --config Release -j 3
+      - name: Collect the finished plugin
+        run: |
+          mkdir -p dist-fit
+          cp -R "build-fit/DGUTTA_Fit_artefacts/Release/VST3/Gutta Fit.vst3" dist-fit/
+          cp -R "build-fit/DGUTTA_Fit_artefacts/Release/AU/Gutta Fit.component" dist-fit/
+          ls -R dist-fit
+      - name: Sign so the Mac lets it load
+        run: |
+          codesign --force --deep -s - "dist-fit/Gutta Fit.vst3" || true
+          codesign --force --deep -s - "dist-fit/Gutta Fit.component" || true
+      - name: Test the AU actually opens (auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "dist-fit/Gutta Fit.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Dgt3 Dgt9
+      - name: Save the download
+        uses: actions/upload-artifact@v4
+        with:
+          name: DGUTTA-Fit-Mac
+          path: dist-fit
