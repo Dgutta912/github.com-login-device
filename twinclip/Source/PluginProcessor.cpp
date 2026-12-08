@@ -24,9 +24,9 @@ constexpr const char* presetNames[TwinClipProcessor::numPresets] =
 
 // Value ranges for the sanitiser, in snapshot order then learn order.
 constexpr float snapshotMin[TwinClipProcessor::numSnapshotParams] =
-    { 0.0f, -24.0f, -24.0f, 0.0f, -24.0f, -12.0f };
+    { 0.0f, -24.0f, -24.0f, 0.0f, -24.0f };
 constexpr float snapshotMax[TwinClipProcessor::numSnapshotParams] =
-    { 24.0f, 0.0f, 0.0f, 100.0f, 12.0f, -1.0f };
+    { 24.0f, 0.0f, 0.0f, 100.0f, 12.0f };
 constexpr float learnMin[TwinClipProcessor::numLearnKnobs] = { 0.0f, -24.0f, -24.0f, -24.0f };
 constexpr float learnMax[TwinClipProcessor::numLearnKnobs] = { 24.0f, 0.0f, 0.0f, 12.0f };
 
@@ -89,7 +89,6 @@ TwinClipProcessor::TwinClipProcessor()
     clip2Param = apvts.getRawParameterValue ("clip2");
     mixParam = apvts.getRawParameterValue ("mix");
     outputParam = apvts.getRawParameterValue ("output");
-    ceilingParam = apvts.getRawParameterValue ("ceiling");
     learnParam = apvts.getRawParameterValue ("learn");
     bypassParam = apvts.getRawParameterValue ("bypass");
 }
@@ -125,12 +124,10 @@ TwinClipProcessor::createParameterLayout()
         Range (-24.0f, 12.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
-    // The ceiling: its range TOPS OUT at -1.0 dBFS, so no host, no
-    // preset and no LEARN can ever set it above -1.
-    params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID ("ceiling", 1), "Ceiling",
-        Range (-12.0f, ceilingMaxDb, 0.1f), ceilingDefaultDb,
-        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    // NOTE: there is deliberately NO ceiling parameter. The
+    // ceiling is the locked constant TwinClipProcessor::
+    // lockedCeilingDb; a pinned parameter failed auval (see the
+    // header note), and a constant needs no parameter at all.
 
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID ("learn", 1), "Learn", false));
@@ -195,8 +192,8 @@ void TwinClipProcessor::toggleAB()
         snapshotCurrent (abSlotB);
         if (hasLearnedValues)
         {
-            // Seed B with the LEARN result (snapshot order:
-            // drive, clip1, clip2, mix, output, ceiling).
+            // Seed B with the LEARN result (learn order maps onto
+            // snapshot order drive, clip1, clip2, mix, output).
             abSlotB[0] = learnedValues[0];
             abSlotB[1] = learnedValues[1];
             abSlotB[2] = learnedValues[2];
@@ -416,14 +413,11 @@ void TwinClipProcessor::finalizeLearn (bool applyResults)
     const float* base = learnBaseAtPress;
     float target[numLearnKnobs];
 
-    // LEARN auto-sets the ceiling too: it is locked at -1.0, and
-    // the parameter is pinned so the face and any saved state say
-    // so. Thresholds park relative to it: the hard stage 1 dB
-    // under it, the soft stage 4 dB below that - both still inside
-    // the +/-20 absolute window from the baseline.
-    pinCeiling();
-    const float ceilingNow = lockedCeilingDb;
-    target[2] = juce::jlimit (base[2] - 20.0f, base[2] + 20.0f, ceilingNow - 1.0f);
+    // The thresholds park relative to the locked ceiling (the
+    // constant - there is no ceiling parameter to set): the hard
+    // stage 1 dB under it, the soft stage 4 dB below that - both
+    // still inside the +/-20 absolute window from the baseline.
+    target[2] = juce::jlimit (base[2] - 20.0f, base[2] + 20.0f, lockedCeilingDb - 1.0f);
     target[2] = juce::jlimit (learnMin[2], learnMax[2], target[2]);
     target[1] = juce::jlimit (base[1] - 20.0f, base[1] + 20.0f, target[2] - 4.0f);
     target[1] = juce::jlimit (learnMin[1], learnMax[1], target[1]);
@@ -556,16 +550,8 @@ float TwinClipProcessor::catcherRingAt (int ch, long idx) const
                       [(size_t) (idx & catcherRingMask)];
 }
 
-void TwinClipProcessor::pinCeiling()
-{
-    if (auto* param = apvts.getParameter ("ceiling"))
-        if (std::abs (param->convertFrom0to1 (param->getValue()) - lockedCeilingDb) > 0.001f)
-            param->setValueNotifyingHost (param->convertTo0to1 (lockedCeilingDb));
-}
-
 void TwinClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    pinCeiling();
     currentSampleRate = sampleRate;
     inK.prepare (sampleRate);
     outK.prepare (sampleRate);
@@ -906,6 +892,20 @@ void TwinClipProcessor::setStateInformation (const void* data, int sizeInBytes)
                 if (auto stale = apvts.state.getChildWithName (tag); stale.isValid())
                     apvts.state.removeChild (stale, nullptr);
 
+            // States saved by the first build (the one auval
+            // failed) carry a PARAM child for the old "ceiling"
+            // parameter. It binds to nothing now - the ceiling is
+            // a constant - so drop it here: ignored gracefully, no
+            // crash, no behaviour change, and it cannot ride along
+            // into future saves.
+            for (int i = apvts.state.getNumChildren() - 1; i >= 0; --i)
+            {
+                auto child = apvts.state.getChild (i);
+                if (child.hasType ("PARAM")
+                    && child.getProperty ("id").toString() == "ceiling")
+                    apvts.state.removeChild (child, nullptr);
+            }
+
             // Sanitise every continuous parameter: a non-finite
             // restored value goes back to the parameter default.
             for (int i = 0; i < numSnapshotParams; ++i)
@@ -953,8 +953,6 @@ void TwinClipProcessor::setStateInformation (const void* data, int sizeInBytes)
             if (auto* preset = xml->getChildByName ("PresetState"))
                 currentPreset = juce::jlimit (0, numPresets - 1,
                                               preset->getIntAttribute ("index", 0));
-
-            pinCeiling(); // a restored session can never unlock it
         }
     }
 }

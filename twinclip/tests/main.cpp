@@ -508,25 +508,25 @@ static void testCeiling()
         auto p = makeProc();
         setParam (*p, "drive", 18.0f); setParam (*p, "clip1", -14.0f);
         setParam (*p, "clip2", -4.0f);  setParam (*p, "mix", 100.0f);
-        setParam (*p, "output", 4.0f); setParam (*p, "ceiling", -1.0f);
+        setParam (*p, "output", 4.0f);
         // amp 1.4: the programme peaks above 0 dBFS before processing.
         auto r = renderProgramme (*p, 6.0, 1.4f, 0.5);
         const float tp = measureTruePeakDb (r.out);
         const float sp = samplePeakDb (r.out);
-        std::printf ("  [ceil] ceiling -1.0: true peak %.3f dBTP, sample peak %.3f dBFS, non-finite %d\n",
+        std::printf ("  [ceil] ceiling -1.0 (constant): true peak %.3f dBTP, sample peak %.3f dBFS, non-finite %d\n",
                      tp, sp, countNonFinite (r.out));
         check (tp <= -1.0f + 0.05f, "true peak never exceeds -1.0 ceiling");
         check (countNonFinite (r.out) == 0, "no NaN/Inf in hot render");
     }
     {
-        // The ceiling is LOCKED at -1.0: the parameter can never be
-        // set above -1 by range, and prepare pins it to exactly -1.
+        // The ceiling is a CONSTANT, not a parameter: the tree must
+        // not contain one at all (the pinned parameter is what
+        // auval failed - see testParamRetention).
         auto p = makeProc();
-        setParam (*p, "ceiling", 0.0f);
-        std::printf ("  [ceil] ceiling set to 0.0 reads back %.2f\n", getParam (*p, "ceiling"));
-        check (getParam (*p, "ceiling") <= -1.0f, "ceiling hard-capped at -1.0 by range");
-        check (std::abs (getParam (*p, "ceiling") - (-1.0f)) < 0.01f,
-               "ceiling pinned to exactly -1.0 (AUTO CEILING lock)");
+        check (p->getValueTreeState().getParameter ("ceiling") == nullptr,
+               "no parameter named ceiling in the tree");
+        check (p->getValueTreeState().getRawParameterValue ("ceiling") == nullptr,
+               "no raw parameter value for ceiling");
     }
     gNoise = true;
 }
@@ -549,20 +549,52 @@ static void testAutoCeiling()
         check (tp <= -1.0f + 0.05f, "AUTO CEILING holds under full knob abuse (no LEARN)");
         check (countNonFinite (r.out) == 0, "knob abuse renders finite audio");
     }
-    // (b) Dial attempts change nothing: someone (host automation, a
-    // restored session) sets the ceiling parameter to -12; the lock
-    // ignores it - output is governed by -1, NOT clamped at -12.
+    // (b) Legacy state: a session saved by the FIRST build (the
+    // one auval failed) carries a PARAM entry for the old ceiling
+    // parameter - here with auval's own saved value, 0.245455.
+    // Loading it must be a graceful no-op: no crash, the real
+    // parameters keep their values, the render is governed by the
+    // -1.0 constant (NOT by the stray value), and a re-save drops
+    // the orphan for good.
     {
-        auto p = makeProc();
-        setParam (*p, "ceiling", -12.0f);
-        setParam (*p, "drive", 18.0f); setParam (*p, "clip1", -14.0f);
-        setParam (*p, "clip2", -4.0f);  setParam (*p, "output", 4.0f);
-        auto r = renderProgramme (*p, 6.0, 1.4f, 0.5);
-        const float tp = measureTruePeakDb (r.out);
-        const float sp = samplePeakDb (r.out);
-        std::printf ("  [auto] ceiling dial at -12: TP %.3f dBTP, sample peak %.3f (NOT -12-clamped)\n", tp, sp);
-        check (tp <= -1.0f + 0.05f && sp > -5.0f,
-               "ceiling dial is ignored - the -1.0 lock governs");
+        auto a = makeProc();
+        setParam (*a, "drive", 18.0f); setParam (*a, "clip1", -14.0f);
+        setParam (*a, "clip2", -4.0f);  setParam (*a, "output", 4.0f);
+        juce::MemoryBlock s1; a->getStateInformation (s1);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (s1.getData(), (int) s1.getSize());
+        check (xml != nullptr, "legacy-state setup: state parses");
+        if (xml != nullptr)
+        {
+            auto* orphan = new juce::XmlElement ("PARAM");
+            orphan->setAttribute ("id", "ceiling");
+            orphan->setAttribute ("value", 0.245455);
+            xml->addChildElement (orphan);
+            juce::MemoryBlock legacy;
+            juce::AudioProcessor::copyXmlToBinary (*xml, legacy);
+
+            auto b = makeProc();
+            b->setStateInformation (legacy.getData(), (int) legacy.getSize());
+            check (std::abs (getParam (*b, "drive") - 18.0f) < 0.11f
+                   && std::abs (getParam (*b, "clip2") - (-4.0f)) < 0.11f,
+                   "legacy state: real parameters survive the orphan ceiling entry");
+            auto r = renderProgramme (*b, 6.0, 1.4f, 0.5);
+            const float tp = measureTruePeakDb (r.out);
+            const float sp = samplePeakDb (r.out);
+            std::printf ("  [auto] legacy ceiling entry in state: TP %.3f dBTP, sample peak %.3f, non-finite %d\n",
+                         tp, sp, countNonFinite (r.out));
+            check (tp <= -1.0f + 0.05f && sp > -5.0f && countNonFinite (r.out) == 0,
+                   "legacy ceiling entry ignored - the -1.0 constant governs");
+
+            juce::MemoryBlock s2; b->getStateInformation (s2);
+            auto xml2 = juce::AudioProcessor::getXmlFromBinary (s2.getData(), (int) s2.getSize());
+            bool orphanGone = xml2 != nullptr;
+            if (xml2 != nullptr)
+                for (auto* child : xml2->getChildIterator())
+                    if (child->hasTagName ("PARAM")
+                        && child->getStringAttribute ("id") == "ceiling")
+                        orphanGone = false;
+            check (orphanGone, "re-save drops the orphaned ceiling entry");
+        }
     }
     // (c) Factory defaults on hot programme, LEARN never touched.
     {
@@ -591,7 +623,7 @@ static void testLoudness()
         auto p = makeProc();
         setParam (*p, "drive", 10.0f); setParam (*p, "clip1", -10.0f);
         setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
-        setParam (*p, "output", 0.0f); setParam (*p, "ceiling", -1.0f);
+        setParam (*p, "output", 0.0f);
         auto r = renderProgramme (*p, 8.0, amp, 0.5);
         lufsDual = measureLufs (r.out);
         tpDual = measureTruePeakDb (r.out);
@@ -602,7 +634,7 @@ static void testLoudness()
         auto p = makeProc();
         setParam (*p, "drive", 10.0f); setParam (*p, "clip1", 0.0f); // soft stage OFF
         setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
-        setParam (*p, "output", 0.0f); setParam (*p, "ceiling", -1.0f);
+        setParam (*p, "output", 0.0f);
         auto r = renderProgramme (*p, 8.0, amp, 0.5);
         lufsSingle = measureLufs (r.out);
         tpSingle = measureTruePeakDb (r.out);
@@ -627,14 +659,12 @@ static void testLoudness()
             auto p = makeProc();
             setParam (*p, "drive", 10.0f); setParam (*p, "clip1", -10.0f);
             setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
-            setParam (*p, "ceiling", -1.0f);
             tpD = measureTruePeakDb (renderProgramme (*p, 8.0, amp, 0.5).out);
         }
         {
             auto p = makeProc();
             setParam (*p, "drive", 10.0f); setParam (*p, "clip1", 0.0f);
             setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
-            setParam (*p, "ceiling", -1.0f);
             tpS = measureTruePeakDb (renderProgramme (*p, 8.0, amp, 0.5).out);
         }
         gNoise = true;
@@ -659,7 +689,7 @@ static void testBitIdentical()
         auto p = makeProc();
         setParam (*p, "drive", 0.0f); setParam (*p, "clip1", 0.0f);
         setParam (*p, "clip2", 0.0f); setParam (*p, "mix", 100.0f);
-        setParam (*p, "output", 0.0f); setParam (*p, "ceiling", -1.0f);
+        setParam (*p, "output", 0.0f);
         // amp chosen so the dry programme peaks under the -1 ceiling.
         auto dry0 = renderDry (3.0, 0.5f);
         std::printf ("  [off] dry programme peak %.2f dBFS (must be under -1)\n", samplePeakDb (dry0));
@@ -737,7 +767,6 @@ static void testStateSafety()
     // Round-trip: clean state restores the same parameter values.
     auto a = makeProc();
     setParam (*a, "drive", 13.0f); setParam (*a, "clip1", -11.0f);
-    setParam (*a, "ceiling", -3.0f);
     a->applyPreset (2);
     setParam (*a, "drive", 13.0f); // user tweak after preset
     juce::MemoryBlock s1; a->getStateInformation (s1);
@@ -745,6 +774,78 @@ static void testStateSafety()
     b->setStateInformation (s1.getData(), (int) s1.getSize());
     check (std::abs (getParam (*b, "drive") - 13.0f) < 0.11f
            && b->getCurrentPreset() == 2, "clean state round-trips (params + preset)");
+}
+
+static void testParamRetention()
+{
+    std::printf ("=== 5b. PARAMETER RETENTION (auval-style) ===\n");
+    // The exact gate Apple's auval failed the first build on:
+    // set a parameter, save the state, re-initialize, read it
+    // back - the value must be the one that was set. The old
+    // pinned "ceiling" parameter read back 1.000000 against a
+    // saved 0.245455, because prepareToPlay forced it home. This
+    // test runs auval's sequence for EVERY parameter in the
+    // tree, at several non-default values each:
+    //   1. set via the APVTS route, record normalised values
+    //   2. re-run prepareToPlay on the SAME instance (auval's
+    //      re-initialization step) - no value may move
+    //   3. save state, restore into a FRESH instance - every
+    //      value must come back as set
+    // Compared on normalised values with a 1e-5 tolerance (float
+    // + XML round-trip); the auval failure missed by 0.75.
+    struct Round { float drive, clip1, clip2, mix, output; bool bypass, learn; };
+    const Round rounds[] = {
+        { 17.3f, -17.3f,  -7.7f, 43.0f, -8.4f, true,  false },
+        {  2.1f,  -3.9f, -19.2f, 88.0f,  5.6f, false, false },
+        { 23.9f, -23.5f,  -1.1f,  5.0f, 11.9f, true,  true  },
+    };
+    for (int r = 0; r < 3; ++r)
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", rounds[r].drive);
+        setParam (*p, "clip1", rounds[r].clip1);
+        setParam (*p, "clip2", rounds[r].clip2);
+        setParam (*p, "mix", rounds[r].mix);
+        setParam (*p, "output", rounds[r].output);
+        setBool (*p, "bypass", rounds[r].bypass);
+        setBool (*p, "learn", rounds[r].learn);
+
+        std::vector<std::pair<juce::String, float>> before;
+        for (auto* param : p->getParameters())
+            before.emplace_back (dynamic_cast<juce::RangedAudioParameter*> (param)->paramID, param->getValue());
+        check (before.size() == 7, "retention: tree holds exactly the 7 real parameters");
+
+        p->prepareToPlay (SR, BLK); // auval's re-initialization
+        double maxDev = 0.0;
+        for (auto* param : p->getParameters())
+            for (auto& b : before)
+                if (b.first == dynamic_cast<juce::RangedAudioParameter*> (param)->paramID)
+                    maxDev = juce::jmax (maxDev, (double) std::abs (param->getValue() - b.second));
+        std::printf ("  [retain] round %d: max deviation after re-prepare %.2e\n", r + 1, maxDev);
+        check (maxDev <= 1e-5, "retention: every value survives re-initialization");
+
+        juce::MemoryBlock s; p->getStateInformation (s);
+        auto q = makeProc();
+        q->setStateInformation (s.getData(), (int) s.getSize());
+        maxDev = 0.0;
+        for (auto* param : q->getParameters())
+            for (auto& b : before)
+                if (b.first == dynamic_cast<juce::RangedAudioParameter*> (param)->paramID)
+                    maxDev = juce::jmax (maxDev, (double) std::abs (param->getValue() - b.second));
+        std::printf ("  [retain] round %d: max deviation after state restore %.2e\n", r + 1, maxDev);
+        check (maxDev <= 1e-5, "retention: every value survives save/restore into a fresh instance");
+    }
+
+    // The tree's full parameter list, printed for the record -
+    // there is no ceiling parameter left to fail auval.
+    {
+        auto p = makeProc();
+        juce::StringArray ids;
+        for (auto* param : p->getParameters())
+            ids.add (dynamic_cast<juce::RangedAudioParameter*> (param)->paramID);
+        std::printf ("  [retain] parameter ids: %s\n", ids.joinIntoString (", ").toRawUTF8());
+        check (! ids.contains ("ceiling"), "retention: no ceiling parameter exists");
+    }
 }
 
 static void testLearn()
@@ -758,7 +859,7 @@ static void testLearn()
     auto p = makeProc();
     setParam (*p, "drive", 0.0f); setParam (*p, "clip1", -4.0f);
     setParam (*p, "clip2", -1.0f); setParam (*p, "mix", 100.0f);
-    setParam (*p, "output", 0.0f); setParam (*p, "ceiling", -1.0f);
+    setParam (*p, "output", 0.0f);
     setBool (*p, "learn", true);
     renderProgramme (*p, 4.5, 0.30f); // learn window + glide settle
     std::printf ("  [learn] status %d, measured %.2f LUFS, drive %.1f clip1 %.1f clip2 %.1f output %.1f\n",
@@ -1431,24 +1532,25 @@ static void testEverywhere()
     check (monoSeen == 2 && std::abs (monoLufs[0] - monoLufs[1]) <= 0.6,
            "mono renders consistent across sample rates");
 
-    // Restored-session state: a saved session reproduces the sound,
-    // and the ceiling stays locked through the restore.
+    // Restored-session state: a saved session reproduces the
+    // sound. (The legacy stray-ceiling-entry case lives in
+    // testAutoCeiling (b) - there is no ceiling parameter left
+    // for a restored state to carry a live value in.)
     {
         auto a = makeProc();
         setParam (*a, "drive", 13.0f); setParam (*a, "clip1", -11.0f);
         setParam (*a, "clip2", -2.5f); setParam (*a, "mix", 90.0f); setParam (*a, "output", -2.0f);
-        setParam (*a, "ceiling", -12.0f); // stray value in the saved state
         juce::MemoryBlock s1; a->getStateInformation (s1);
         auto ra = renderProgramme (*a, 4.0, 0.6f, 0.5);
         auto b = makeProc();
         b->setStateInformation (s1.getData(), (int) s1.getSize());
         auto rb = renderProgramme (*b, 4.0, 0.6f, 0.5);
         const double dRms = std::abs (rmsDb (ra.out) - rmsDb (rb.out));
-        std::printf ("  [every] restored session: RMS diff %.3f dB, ceiling reads %.2f after restore\n",
-                     dRms, getParam (*b, "ceiling"));
+        std::printf ("  [every] restored session: RMS diff %.3f dB\n", dRms);
         check (dRms <= 0.05, "restored session reproduces the sound");
-        check (std::abs (getParam (*b, "ceiling") - (-1.0f)) < 0.01f,
-               "restored session: ceiling re-locked at -1.0");
+        check (std::abs (getParam (*b, "drive") - 13.0f) < 0.11f
+               && std::abs (getParam (*b, "output") - (-2.0f)) < 0.11f,
+               "restored session: parameter values intact");
     }
     gNoise = true;
 }
@@ -1627,6 +1729,7 @@ int main (int argc, char** argv)
             testLoudness();
             testBitIdentical();
             testStateSafety();
+            testParamRetention();
             testLearn();
             testControls();
             testPresets();

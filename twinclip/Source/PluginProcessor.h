@@ -140,22 +140,25 @@ public:
     // A-B snapshots (every continuous control).
     static constexpr int numLearnKnobs = 4;
     static constexpr const char* learnKnobIds[numLearnKnobs] = { "drive", "clip1", "clip2", "output" };
-    static constexpr int numSnapshotParams = 6;
+    static constexpr int numSnapshotParams = 5;
     static constexpr const char* snapshotIds[numSnapshotParams] =
-        { "drive", "clip1", "clip2", "mix", "output", "ceiling" };
-
-    // The ceiling parameter's hard maximum: -1.0 dBFS, by range.
-    static constexpr float ceilingMaxDb = -1.0f;
-    static constexpr float ceilingDefaultDb = -1.0f;
+        { "drive", "clip1", "clip2", "mix", "output" };
 
     // AUTO CEILING (Gutta's order, 2026-12-07): the ceiling is
-    // LOCKED at -1.0 dBFS true peak. The user never dials it:
-    // LEARN sets it, and even with LEARN never pressed the final
-    // safety stage always enforces it, no matter how the knobs are
-    // set. The "ceiling" parameter stays in the layout for state
-    // compatibility but is pinned to this value (on prepare, on
-    // state restore, and by LEARN) and the DSP reads the constant,
-    // never the dial.
+    // LOCKED at -1.0 dBFS true peak, and it is a CONSTANT, not a
+    // control. The user never dials it: LEARN lands the peaks at
+    // it, and even with LEARN never pressed the final safety
+    // stage always enforces it, no matter how the knobs are set.
+    // The DSP reads this constant directly.
+    //
+    // The first build ALSO carried a "ceiling" APVTS parameter,
+    // pinned back to -1.0 on prepare/restore - and Apple's auval
+    // caught it: a host-set value did not survive initialization
+    // ("Parameter did not retain set value when Initialized"),
+    // AU VALIDATION FAILED. A locked value has no business being
+    // a parameter at all, so the parameter was removed outright
+    // (2026-12-08). States saved by the first build may carry an
+    // orphaned ceiling entry; setStateInformation drops it.
     static constexpr float lockedCeilingDb = -1.0f;
 
 private:
@@ -187,7 +190,6 @@ private:
         float x1[2]{}, x2[2]{}, y1a[2]{}, y2a[2]{}, y1b[2]{}, y2b[2]{}, y1c[2]{}, y2c[2]{};
     };
 
-    void pinCeiling();
     static float shadowChainSample (float x, float driveGain, float t1, float t2);
     void buildCatcherKernel();
     float catcherRingAt (int ch, long idx) const;
@@ -219,7 +221,6 @@ private:
     std::atomic<float>* clip2Param = nullptr;
     std::atomic<float>* mixParam = nullptr;
     std::atomic<float>* outputParam = nullptr;
-    std::atomic<float>* ceilingParam = nullptr;
     std::atomic<float>* learnParam = nullptr;
     std::atomic<float>* bypassParam = nullptr;
 
