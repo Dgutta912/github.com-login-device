@@ -235,6 +235,25 @@ private:
     std::atomic<float> outPeakDb { -70.0f };
     std::atomic<float> clipReductionDb { 0.0f };
 
+    // Display ballistics (fix round 2, 2026-12-07 LUNA findings).
+    // The first build published the RAW per-block (10.7 ms) values:
+    // the LUFS readouts swung ~5 dB block to block, the PEAK
+    // readout plunged tens of dB between blocks, and the CLIP
+    // figure jittered - in LUNA the numbers "jumped wild" and the
+    // user stopped trusting the plugin ("if they lying to me then
+    // they're not working"). The published figures are now proper
+    // ballistics: LUFS is a ~3 s short-term K-weighted level (leaky
+    // integrator, tau 1 s on block energies), PEAK attacks at once
+    // and releases at 9 dB/s, CLIP is smoothed both ways (fast
+    // attack, slow release - a gain-reduction meter's ballistics).
+    // Audio thread only; reset in prepareToPlay.
+    double dispInMs = 0.0, dispOutMs = 0.0;
+    float dispPeakDbF = -70.0f;
+    float dispClipDbF = 0.0f;
+    void updateDisplayMeters (double inBlockMs, double outBlockMs,
+                              float blockPeakLin, float blockClipDb,
+                              int numSamples);
+
     // Preset + A-B state (persisted, sanitised on restore).
     int currentPreset = 0;
     bool abShowingB = false;

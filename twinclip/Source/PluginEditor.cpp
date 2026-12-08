@@ -190,23 +190,41 @@ void BypassPlate::mouseDown (const juce::MouseEvent&)
 //==============================================================================
 void ABPlate::paint (juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat().reduced (getWidth() * 0.045f);
+    // Fix round 2 (his words on the call): "when you push the A
+    // button it lights up on the OUTSIDE of it - flip the B button,
+    // B lit on the outside." The first build lit the WHOLE plate
+    // when B was live and nothing at all when A was live, with the
+    // A/B letter parked in the top-right corner either way - so A
+    // looked dead and B lit both sides. Now the plate's own outer
+    // edge lights on the LIVE side only (the outline is clipped to
+    // that half), and each side carries its own letter: the live
+    // one bright, the other dim.
+    auto bounds = getLocalBounds().toFloat().reduced (2.0f);
     const bool showingB = proc.isShowingB();
-    if (showingB)
+    const auto half = showingB ? bounds.withLeft (bounds.getCentreX())
+                               : bounds.withRight (bounds.getCentreX());
+
+    g.saveState();
+    g.reduceClipRegion (half.expanded (2.0f).toNearestInt());
+    g.setColour (kGold.withAlpha (0.15f));
+    g.fillRoundedRectangle (bounds, 8.0f);
+    g.setColour (kGold);
+    g.drawRoundedRectangle (bounds, 8.0f, 3.5f);
+    g.restoreState();
+
+    auto letter = [&g, &bounds] (bool isB, bool live)
     {
-        g.setColour (kGold.withAlpha (0.13f));
-        g.fillRoundedRectangle (bounds, 8.0f);
-        g.setColour (kGold.withAlpha (0.95f));
-        g.drawRoundedRectangle (bounds, 8.0f, 3.0f);
-    }
-    // The lit A / B marker in the plate's top-right corner.
-    g.setColour (showingB ? kGold : kGold.withAlpha (0.75f));
-    g.setFont (juce::Font (juce::FontOptions (bounds.getHeight() * 0.24f, juce::Font::bold)));
-    g.drawText (showingB ? "B" : "A",
-                juce::Rectangle<float> (bounds.getRight() - bounds.getWidth() * 0.22f,
-                                        bounds.getY(), bounds.getWidth() * 0.18f,
-                                        bounds.getHeight() * 0.34f),
-                juce::Justification::centred, false);
+        g.setColour (live ? kGold.brighter (0.35f) : kGoldDim.withAlpha (0.85f));
+        g.setFont (juce::Font (juce::FontOptions (
+            bounds.getHeight() * (live ? 0.30f : 0.24f), juce::Font::bold)));
+        const float w = bounds.getWidth() * 0.5f;
+        g.drawText (isB ? "B" : "A",
+                    juce::Rectangle<float> (isB ? bounds.getCentreX() : bounds.getX(),
+                                            bounds.getY(), w, bounds.getHeight() * 0.40f),
+                    juce::Justification::centred, false);
+    };
+    letter (false, ! showingB);
+    letter (true, showingB);
 }
 
 void ABPlate::mouseDown (const juce::MouseEvent&)
@@ -238,10 +256,24 @@ void MeterBar::paint (juce::Graphics& g)
         {
             juce::Colour c;
             if (kind == Kind::lufs)
-                c = (i >= segments - 3) ? kAccent : juce::Colour (0xffffb52e);
+            {
+                // Loudness is not an alarm: amber all the way up.
+                c = (i >= segments - 3) ? juce::Colour (0xffffb52e)
+                                        : juce::Colour (0xffffcf6e);
+            }
             else
-                c = (i >= segments - 2) ? juce::Colour (0xffff3b26)
-                                        : juce::Colour (0xffff7847);
+            {
+                // Fix round 2: red means AT THE CEILING, nothing
+                // else. The first build turned red from -5.25 dB
+                // up, so a healthy signal parked at the locked
+                // -1.0 ceiling "jumped into the red" in LUNA while
+                // the audio never broke the ceiling. Now the top
+                // segments burn orange, and red lights only when
+                // the held peak actually reaches the ceiling.
+                const bool atCeiling = db >= TwinClipProcessor::lockedCeilingDb - 0.05f;
+                c = (atCeiling && i >= segments - 2) ? juce::Colour (0xffff3b26)
+                                                     : juce::Colour (0xffff7847);
+            }
             g.setColour (c);
         }
         else

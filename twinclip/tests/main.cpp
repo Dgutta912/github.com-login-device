@@ -1707,10 +1707,360 @@ static void tpCheck()
     }
 }
 
+//==============================================================================
+// FIX ROUND 2 — the meters must tell the truth (Gutta's LUNA test,
+// 2026-12-07: "If they lying to me then they're not working").
+// In LUNA the TRUE PEAK rail jumped into the red while the ceiling
+// readout sat locked at -1.0, and the IN / OUT / PEAK / CLIP
+// readouts under the waveform jumped wild (tens of dB between
+// glances). Bench cause, measured below: the readouts were the
+// RAW per-block (10.7 ms) values - no ballistics at all - and the
+// peak meter's red zone started at -5.25 dB, so a healthy signal
+// at the locked ceiling lit red by design. These tests sample the
+// published readouts block by block and hold them to account.
+namespace
+{
+struct MeterTrace
+{
+    std::vector<float> inLufs, outLufs, peakDb, clipDb;
+    juce::AudioBuffer<float> out;
+};
+
+MeterTrace traceRender (TwinClipProcessor& p, double seconds, float amp,
+                        const std::function<void (int, double)>& perBlock = nullptr)
+{
+    const int total = (int) (seconds * SR);
+    MeterTrace tr;
+    tr.out.setSize (2, total);
+    juce::Random rng (12345);
+    juce::AudioBuffer<float> block (2, BLK);
+    juce::MidiBuffer midi;
+    int done = 0, blkIdx = 0;
+    double t = 0.0;
+    while (done < total)
+    {
+        if (perBlock) perBlock (blkIdx, t);
+        for (int i = 0; i < BLK; ++i)
+        {
+            const float s = programmeSample (t + i / SR, amp, rng);
+            block.setSample (0, i, s);
+            block.setSample (1, i, s * 0.93f);
+        }
+        p.processBlock (block, midi);
+        tr.inLufs.push_back (p.getInputLufs());
+        tr.outLufs.push_back (p.getOutputLufs());
+        tr.peakDb.push_back (p.getOutputPeakDb());
+        tr.clipDb.push_back (p.getClipReductionDb());
+        for (int i = 0; i < BLK && done < total; ++i, ++done)
+            for (int ch = 0; ch < 2; ++ch)
+                tr.out.setSample (ch, done, block.getSample (ch, i));
+        t += BLK / SR;
+        ++blkIdx;
+    }
+    return tr;
+}
+
+double maxStep (const std::vector<float>& v, size_t from)
+{
+    double m = 0.0;
+    for (size_t i = juce::jmax (from, (size_t) 1); i < v.size(); ++i)
+        m = juce::jmax (m, (double) std::abs (v[i] - v[i - 1]));
+    return m;
+}
+double maxFall (const std::vector<float>& v, size_t from)
+{
+    double m = 0.0;
+    for (size_t i = juce::jmax (from, (size_t) 1); i < v.size(); ++i)
+        m = juce::jmax (m, (double) (v[i - 1] - v[i]));
+    return m;
+}
+double spreadOf (const std::vector<float>& v, size_t from)
+{
+    float lo = 1.0e9f, hi = -1.0e9f;
+    for (size_t i = from; i < v.size(); ++i)
+    {
+        lo = juce::jmin (lo, v[i]);
+        hi = juce::jmax (hi, v[i]);
+    }
+    return (double) (hi - lo);
+}
+double meanOf (const std::vector<float>& v, size_t from)
+{
+    double s = 0.0;
+    for (size_t i = from; i < v.size(); ++i) s += v[i];
+    return v.size() > from ? s / (double) (v.size() - from) : 0.0;
+}
+
+// Independent integrated LUFS of a captured buffer (test-side
+// BS.1770: RBJ shelf +4 dB @ 1682 Hz + RBJ high-pass @ 38.135 Hz,
+// ungated channel-summed energy). An approximation of the published
+// filters, good to a few tenths of a dB on programme - the check
+// tolerance carries that.
+double integratedLufs (const juce::AudioBuffer<float>& buf, double sr)
+{
+    struct Bq
+    {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        float process (float x)
+        {
+            const double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = x; y2 = y1; y1 = y;
+            return (float) y;
+        }
+    };
+    auto shelf = [] (Bq& b, double sr_)
+    {
+        const double A = std::pow (10.0, 4.0 / 40.0);
+        const double w0 = 2.0 * juce::MathConstants<double>::pi * 1681.97 / sr_;
+        const double cw = std::cos (w0), sw = std::sin (w0);
+        const double alpha = sw * 0.5 * std::sqrt ((A + 1.0 / A) * (1.0 / 1.0 - 1.0) + 2.0);
+        const double sqA = std::sqrt (A);
+        const double b0 = A * ((A + 1.0) + (A - 1.0) * cw + 2.0 * sqA * alpha);
+        const double b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cw);
+        const double b2 = A * ((A + 1.0) + (A - 1.0) * cw - 2.0 * sqA * alpha);
+        const double a0 = (A + 1.0) - (A - 1.0) * cw + 2.0 * sqA * alpha;
+        const double a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cw);
+        const double a2 = (A + 1.0) - (A - 1.0) * cw - 2.0 * sqA * alpha;
+        b.b0 = b0 / a0; b.b1 = b1 / a0; b.b2 = b2 / a0; b.a1 = a1 / a0; b.a2 = a2 / a0;
+    };
+    auto hipass = [] (Bq& b, double sr_)
+    {
+        const double w0 = 2.0 * juce::MathConstants<double>::pi * 38.135 / sr_;
+        const double cw = std::cos (w0), sw = std::sin (w0);
+        const double alpha = sw / (2.0 * 0.5);
+        const double a0 = 1.0 + alpha;
+        b.b0 = 1.0 / a0; b.b1 = -2.0 / a0; b.b2 = 1.0 / a0;
+        b.a1 = -2.0 * cw / a0; b.a2 = (1.0 - alpha) / a0;
+    };
+    double sum = 0.0;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+    {
+        Bq s1, s2;
+        shelf (s1, sr); hipass (s2, sr);
+        const float* d = buf.getReadPointer (ch);
+        for (int i = 0; i < buf.getNumSamples(); ++i)
+        {
+            const float w = s2.process (s1.process (d[i]));
+            sum += (double) w * (double) w;
+        }
+    }
+    return -0.691 + 10.0 * std::log10 (juce::jmax (sum / buf.getNumSamples(), 1.0e-12));
+}
+
+int goldBorderCount (const juce::Image& img, juce::Rectangle<int> r)
+{
+    int n = 0;
+    for (int x = r.getX(); x < r.getRight(); ++x)
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+        {
+            const bool border = x < r.getX() + 9 || x >= r.getRight() - 9
+                             || y < r.getY() + 9 || y >= r.getBottom() - 9;
+            if (! border) continue;
+            const auto c = img.getPixelAt (x, y);
+            if (c.getRed() >= 170 && c.getGreen() >= 120 && c.getBlue() <= 130
+                && (int) c.getRed() > (int) c.getBlue() + 50)
+                ++n;
+        }
+    return n;
+}
+} // namespace
+
+static void testFixRound2()
+{
+    std::printf ("=== 15. FIX ROUND 2: METER TRUTH + A-B LIGHT ===\n");
+
+    // 15a. OUT LUFS: a loudness figure, not per-block noise.
+    {
+        gDyn = false; gNoise = true;
+        auto p = makeProc();
+        setParam (*p, "drive", 10.0f); setParam (*p, "clip1", -10.0f);
+        setParam (*p, "clip2", -2.0f);
+        auto tr = traceRender (*p, 12.0, 0.6f);
+        const size_t from = (size_t) (6.0 * SR / BLK);
+        const double step = maxStep (tr.outLufs, from);
+        const double spread = spreadOf (tr.outLufs, from);
+        const double indep = integratedLufs (tr.out, SR);
+        const double disp = meanOf (tr.outLufs, from);
+        std::printf ("  [fr2] OUT LUFS steady programme: max block step %.2f dB, spread %.2f dB, displayed %.2f vs independent integrated %.2f LUFS\n",
+                     step, spread, disp, indep);
+        check (step <= 0.6, "OUT LUFS: block-to-block step is small (short-term ballistics, not raw 10 ms blocks)");
+        check (spread <= 1.5, "OUT LUFS: steady on steady programme");
+        check (std::abs (disp - indep) <= 1.25, "OUT LUFS: agrees with an independent integrated measurement");
+        gDyn = true;
+    }
+
+    // 15b. PEAK: ballistics + never above the locked ceiling, even
+    // while LEARN glides the knobs (his exact LUNA scenario).
+    {
+        gDyn = true; gNoise = true;
+        auto p = makeProc();
+        setParam (*p, "drive", 18.0f); setParam (*p, "clip1", -14.0f);
+        setParam (*p, "clip2", -4.0f);  setParam (*p, "output", 4.0f);
+        bool learned = false;
+        auto tr = traceRender (*p, 10.0, 1.4f, [&] (int, double t)
+        {
+            if (t >= 2.0 && ! learned) { learned = true; setBool (*p, "learn", true); }
+        });
+        float worst = -100.0f;
+        for (auto v : tr.peakDb) worst = juce::jmax (worst, v);
+        const double fall = maxFall (tr.peakDb, (size_t) (1.0 * SR / BLK));
+        const double lufsStep = maxStep (tr.outLufs, (size_t) (1.0 * SR / BLK));
+        std::printf ("  [fr2] PEAK during hot programme + LEARN: worst displayed %.2f dB, max fall %.2f dB/block, OUT LUFS max step %.2f dB\n",
+                     worst, fall, lufsStep);
+        check (worst <= -0.9f, "PEAK readout never displays above the -1.0 ceiling");
+        check (fall <= 2.0, "PEAK readout falls with ballistics, not block-to-block plunges");
+        check (lufsStep <= 1.0, "OUT LUFS stays smooth on dynamic programme");
+        check (p->getLearnStatus() == 2, "LEARN applied during the traced render");
+
+        // The rail itself: with the output legally under the
+        // ceiling, the TRUE PEAK meter must not show RED. Pre-fix
+        // the red zone started at -5.25 dB, so a working-level
+        // peak lit red segments. A fresh knob-abuse processor
+        // holds a steady ~-2 dB peak against the rail.
+        auto hot = makeProc();
+        setParam (*hot, "drive", 24.0f); setParam (*hot, "clip1", -24.0f);
+        setParam (*hot, "clip2", -1.0f);  setParam (*hot, "output", 12.0f);
+        gDyn = false;
+        traceRender (*hot, 2.0, 1.4f);
+        gDyn = true;
+        std::unique_ptr<juce::AudioProcessorEditor> ed (hot->createEditor());
+        if (ed != nullptr)
+        {
+            ed->setSize (960, 640);
+            juce::Image img (juce::Image::RGB, 960, 640, true);
+            juce::Graphics g (img);
+            ed->paintEntireComponent (g, true);
+            int redPx = 0;
+            for (int x = 800; x < 860; ++x)
+                for (int y = 330; y < 463; ++y)
+                    if (img.getPixelAt (x, y) == juce::Colour (0xffff3b26))
+                        ++redPx;
+            std::printf ("  [fr2] TRUE PEAK rail at displayed %.2f dB: red pixels %d\n",
+                         hot->getOutputPeakDb(), redPx);
+            check (redPx == 0, "TRUE PEAK rail shows no red while the output is under the ceiling");
+        }
+    }
+
+    // 15c. CLIP: the gain-reduction figure settles and means it.
+    {
+        gDyn = false; gNoise = true;
+        auto p = makeProc();
+        setParam (*p, "drive", 18.0f); setParam (*p, "clip1", -14.0f);
+        setParam (*p, "clip2", -4.0f);
+        auto tr = traceRender (*p, 8.0, 0.6f);
+        const size_t from = (size_t) (4.0 * SR / BLK);
+        std::printf ("  [fr2] CLIP steady clipping: mean %.2f dB, max step %.2f, spread %.2f\n",
+                     meanOf (tr.clipDb, from), maxStep (tr.clipDb, from), spreadOf (tr.clipDb, from));
+        check (meanOf (tr.clipDb, from) >= 0.8, "CLIP shows the real reduction while clipping hard");
+        check (maxStep (tr.clipDb, from) <= 0.6, "CLIP readout is steady, not per-block jitter");
+        check (spreadOf (tr.clipDb, from) <= 1.5, "CLIP spread is small on steady programme");
+
+        auto q = makeProc();
+        setParam (*q, "clip1", 0.0f); setParam (*q, "clip2", 0.0f);
+        auto tq = traceRender (*q, 3.0, 0.05f);
+        std::printf ("  [fr2] CLIP with stages out: last %.2f dB\n", tq.clipDb.back());
+        check (tq.clipDb.back() <= 0.05f, "CLIP reads 0.0 when nothing is clipping");
+        gDyn = true;
+    }
+
+    // 15d. Bypass: the meters must keep telling the truth (the
+    // bypass path used to skip metering entirely - frozen/stale
+    // readouts while the dry signal played).
+    {
+        auto p = makeProc();
+        setBool (*p, "bypass", true);
+        auto tr = traceRender (*p, 3.0, 0.8f);
+        std::printf ("  [fr2] bypassed: OUT LUFS %.2f, PEAK %.2f (input is loud programme)\n",
+                     tr.outLufs.back(), tr.peakDb.back());
+        check (tr.outLufs.back() > -25.0f, "bypassed: OUT LUFS still tracks the signal");
+        check (tr.peakDb.back() > -25.0f, "bypassed: PEAK still tracks the signal");
+    }
+
+    // 15e. A-B: the LIVE side lights on the OUTSIDE of the plate,
+    // switching works mid-stream through the snapshot/APVTS route,
+    // and the state + the light survive an editor close/reopen.
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 7.0f); setParam (*p, "clip1", -9.0f);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        check (ed != nullptr, "A-B test: editor created");
+        if (ed != nullptr)
+        {
+            ed->setSize (960, 640);
+            auto paintEd = [&ed]
+            {
+                juce::Image img (juce::Image::RGB, 960, 640, true);
+                juce::Graphics g (img);
+                ed->paintEntireComponent (g, true);
+                return img;
+            };
+            const juce::Rectangle<int> halfA (750, 500, 72, 80), halfB (822, 500, 71, 80);
+            auto imgA = paintEd();
+            p->toggleAB(); // to B
+            auto imgB = paintEd();
+            p->toggleAB(); // back to A
+            const int dLeft = goldBorderCount (imgA, halfA) - goldBorderCount (imgB, halfA);
+            const int dRight = goldBorderCount (imgB, halfB) - goldBorderCount (imgA, halfB);
+            std::printf ("  [fr2] A-B outside light: A-side delta %+d px, B-side delta %+d px\n",
+                         dLeft, dRight);
+            check (dLeft > 30, "A-B: side A lights on its outside edge when A is live");
+            check (dRight > 30, "A-B: side B lights on its outside edge when B is live");
+        }
+
+        // Mid-stream toggling (the plate's own call path: toggleAB
+        // writes every parameter through the APVTS route).
+        auto q = makeProc();
+        setParam (*q, "drive", 7.0f); setParam (*q, "clip1", -9.0f);
+        q->toggleAB(); // to B (seeded from A - no learn yet)
+        setParam (*q, "drive", 15.0f); // the user's B tweak
+        bool flipsOk = true, finite = true;
+        for (int k = 0; k < 6; ++k)
+        {
+            auto r = renderProgramme (*q, 0.25, 0.6f, 0.3);
+            if (countNonFinite (r.out) > 0) finite = false;
+            q->toggleAB();
+            const bool expectB = (k % 2 == 1);
+            const float expectDrive = expectB ? 15.0f : 7.0f;
+            if (q->isShowingB() != expectB
+                || std::abs (getParam (*q, "drive") - expectDrive) > 0.11f)
+                flipsOk = false;
+        }
+        check (flipsOk, "A-B: 6 mid-stream toggles land on the right snapshot every time");
+        check (finite, "A-B: audio stays finite across mid-stream toggles");
+
+        // Editor close/reopen on a restored session (showing B).
+        juce::MemoryBlock st;
+        q->getStateInformation (st);
+        auto q2 = makeProc();
+        q2->setStateInformation (st.getData(), (int) st.getSize());
+        check (q2->isShowingB() && std::abs (getParam (*q2, "drive") - 15.0f) < 0.11f,
+               "A-B: state survives save/restore (showing B, B's values)");
+        std::unique_ptr<juce::AudioProcessorEditor> ed2 (q2->createEditor());
+        if (ed2 != nullptr)
+        {
+            ed2->setSize (960, 640);
+            juce::Image img (juce::Image::RGB, 960, 640, true);
+            juce::Graphics g (img);
+            ed2->paintEntireComponent (g, true);
+            const int dB = goldBorderCount (img, { 822, 500, 71, 80 })
+                         - goldBorderCount (img, { 750, 500, 72, 80 });
+            std::printf ("  [fr2] reopened editor: B-side light delta %+d px\n", dB);
+            check (dB > 30, "A-B: reopened editor lights the live side (B) on first paint");
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc > 1 && std::strcmp (argv[1], "tpcheck") == 0) { tpCheck(); return 0; }
+    if (argc > 1 && std::strcmp (argv[1], "repro") == 0)
+    {
+        testFixRound2();
+        std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
+        return failures == 0 ? 0 : 1;
+    }
     const bool renderOnly = argc > 1 && std::strcmp (argv[1], "render") == 0;
     if (renderOnly)
     {
@@ -1741,6 +2091,7 @@ int main (int argc, char** argv)
                          pass, failures);
         }
         testMusic();
+        testFixRound2();
         testSoak();
     }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);

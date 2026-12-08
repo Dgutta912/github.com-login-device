@@ -580,6 +580,17 @@ void TwinClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     outputGainSmooth.setCurrentAndTargetValue (
         juce::Decibels::decibelsToGain (outputParam->load()));
     cancelLearnGlide();
+    // Display ballistics start from silence on every prepare.
+    inK.reset();
+    outK.reset();
+    dispInMs = 0.0;
+    dispOutMs = 0.0;
+    dispPeakDbF = -70.0f;
+    dispClipDbF = 0.0f;
+    inLufsDb.store (-70.0f, std::memory_order_relaxed);
+    outLufsDb.store (-70.0f, std::memory_order_relaxed);
+    outPeakDb.store (-70.0f, std::memory_order_relaxed);
+    clipReductionDb.store (0.0f, std::memory_order_relaxed);
     prepared = true;
     juce::ignoreUnused (samplesPerBlock);
 }
@@ -612,13 +623,33 @@ void TwinClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         for (int ch = 0; ch < numChannels; ++ch)
             outputLevel[ch].store (inputLevel[ch].load (std::memory_order_relaxed),
                                    std::memory_order_relaxed);
+        // The meters keep telling the truth in bypass (fix round
+        // 2: this path used to skip metering entirely, so the
+        // readouts froze at stale values while the dry signal
+        // played). Input and output are the same signal here.
+        double sum = 0.0;
+        float peak = 0.0f;
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            const float* d = buffer.getReadPointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float w = inK.process (ch, d[i]);
+                sum += (double) w * (double) w;
+                peak = juce::jmax (peak, std::abs (d[i]));
+            }
+        }
+        const double blockMs = sum / numSamples;
+        updateDisplayMeters (blockMs, blockMs, peak, 0.0f, numSamples);
         return;
     }
 
     updateLearn (buffer, numChannels, numSamples);
     stepLearnGlide();
 
-    // Input loudness readout (K-weighted, per block).
+    // Input loudness measurement (K-weighted, per block) - fed to
+    // the ballistics at the end of the block, with the output's.
+    double inBlockMs = 0.0;
     {
         double sum = 0.0;
         for (int ch = 0; ch < numChannels; ++ch)
@@ -630,8 +661,7 @@ void TwinClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 sum += (double) w * (double) w;
             }
         }
-        inLufsDb.store ((float) (-0.691 + 10.0 * std::log10 (
-            juce::jmax (sum / numSamples, 1.0e-9))), std::memory_order_relaxed);
+        inBlockMs = sum / numSamples;
     }
 
     driveGainSmooth.setTargetValue (juce::Decibels::decibelsToGain (driveParam->load()));
@@ -711,10 +741,10 @@ void TwinClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
 
-    clipReductionDb.store (
+    const float blockClipDb =
         (peakPre > peakPost && peakPost > 0.0f)
             ? juce::Decibels::gainToDecibels (peakPre) - juce::Decibels::gainToDecibels (peakPost)
-            : 0.0f, std::memory_order_relaxed);
+            : 0.0f;
 
     //==================================================================
     // TRUE-PEAK CATCHER. Push the finished block into the lookahead
@@ -779,7 +809,8 @@ void TwinClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         catcherBlockStart += numSamples;
     }
 
-    // Output readouts (post-catcher: what actually leaves).
+    // Output readouts (post-catcher: what actually leaves),
+    // published through the display ballistics.
     {
         double sum = 0.0;
         float finalPeak = 0.0f;
@@ -795,12 +826,54 @@ void TwinClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 finalPeak = juce::jmax (finalPeak, std::abs (d[i]));
             }
         }
-        outLufsDb.store ((float) (-0.691 + 10.0 * std::log10 (
-            juce::jmax (sum / numSamples, 1.0e-9))), std::memory_order_relaxed);
-        outPeakDb.store (finalPeak > 0.0f ? juce::Decibels::gainToDecibels (finalPeak) : -70.0f,
-                         std::memory_order_relaxed);
+        updateDisplayMeters (inBlockMs, sum / numSamples, finalPeak,
+                             blockClipDb, numSamples);
         outPeak = finalPeak;
     }
+}
+
+//==============================================================================
+// Display ballistics (fix round 2): LUFS as a ~3 s short-term
+// figure (leaky integrator over block energies, tau 1 s - steady
+// programme converges to the true integrated value, transients
+// glide instead of jumping), PEAK with instant attack and a
+// 9 dB/s release, CLIP as a hold with a 6 dB/s decay. All rates
+// are time-based, so the readouts behave the same at any block
+// size the host hands over.
+void TwinClipProcessor::updateDisplayMeters (double inBlockMs, double outBlockMs,
+                                             float blockPeakLin, float blockClipDb,
+                                             int numSamples)
+{
+    const double blockDur = (double) numSamples / currentSampleRate;
+    const double kE = 1.0 - std::exp (-blockDur / 1.0);
+    dispInMs += (inBlockMs - dispInMs) * kE;
+    dispOutMs += (outBlockMs - dispOutMs) * kE;
+    inLufsDb.store (dispInMs > 1.0e-9
+                        ? (float) (-0.691 + 10.0 * std::log10 (dispInMs))
+                        : -70.0f,
+                    std::memory_order_relaxed);
+    outLufsDb.store (dispOutMs > 1.0e-9
+                         ? (float) (-0.691 + 10.0 * std::log10 (dispOutMs))
+                         : -70.0f,
+                     std::memory_order_relaxed);
+
+    const float blockPeakDb = blockPeakLin > 0.0f
+        ? juce::Decibels::gainToDecibels (blockPeakLin) : -70.0f;
+    dispPeakDbF = blockPeakDb > dispPeakDbF
+        ? blockPeakDb
+        : juce::jmax (blockPeakDb, dispPeakDbF - (float) (9.0 * blockDur));
+    outPeakDb.store (dispPeakDbF, std::memory_order_relaxed);
+
+    // CLIP: the per-block peak reduction itself jumps around on
+    // real programme (each block's loudest sample clips by a
+    // different amount), so it is smoothed both ways - attack
+    // tau 0.3 s, release tau 1.2 s, the way a hardware
+    // gain-reduction meter behaves. A hold/decay alone still let
+    // every louder block kick the needle up by 2+ dB (measured).
+    const double kClip = 1.0 - std::exp (-blockDur / (blockClipDb > dispClipDbF ? 0.30 : 1.2));
+    dispClipDbF += (float) ((double) blockClipDb - (double) dispClipDbF) * (float) kClip;
+    if (dispClipDbF < 0.0f) dispClipDbF = 0.0f;
+    clipReductionDb.store (dispClipDbF, std::memory_order_relaxed);
 }
 
 //==============================================================================
