@@ -50,12 +50,14 @@ private:
 };
 
 //==============================================================================
-/** The live display, drawn over the poster's spectrum window: BEAT
-    band levels (dim rose), VOCAL band levels (glowing red), the
-    resulting EQ curve (gold), plus the live BEAT / VOCAL / OUT /
-    TRIM readouts along the bottom. A functional surface, not
-    decoration - it reads the processor's measured bands every
-    repaint. */
+/** The live display, drawn over the poster's spectrum window:
+    BEAT and VOCAL as smooth FILLED spectrum shapes (Pocket /
+    Phil Speiser standard - fix round 2), the EQ carve as one
+    smooth gold curve with a translucent fill under it, a glow,
+    and round node handles at the band centres, plus the live
+    BEAT / VOCAL / OUT / TRIM readouts along the bottom. A
+    functional surface, not decoration - it reads the processor's
+    measured spectrum every repaint. */
 class SpectrumView final : public juce::Component
 {
 public:

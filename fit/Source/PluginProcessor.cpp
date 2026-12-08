@@ -38,9 +38,9 @@ constexpr float snapshotMin[FitProcessor::numSnapshotParams] =
 constexpr float snapshotMax[FitProcessor::numSnapshotParams] =
     { 15.0f, 15.0f, 15.0f, 15.0f, 100.0f, 12.0f };
 constexpr float learnMin[FitProcessor::numLearnKnobs] =
-    { -15.0f, -15.0f, -15.0f, -15.0f, -12.0f };
+    { -15.0f, -15.0f, -15.0f, -15.0f, 0.0f, -12.0f };
 constexpr float learnMax[FitProcessor::numLearnKnobs] =
-    { 15.0f, 15.0f, 15.0f, 15.0f, 12.0f };
+    { 15.0f, 15.0f, 15.0f, 15.0f, 100.0f, 12.0f };
 
 float sanitiseTo (double raw, float fallback, float lo, float hi) noexcept
 {
@@ -158,6 +158,13 @@ FitProcessor::FitProcessor()
         beatBandDb[band].store (-90.0f, std::memory_order_relaxed);
         vocalBandDb[band].store (-90.0f, std::memory_order_relaxed);
     }
+    for (int band = 0; band < numSpecBands; ++band)
+    {
+        dispSpecBeat[band] = -70.0f;
+        dispSpecVocal[band] = -70.0f;
+        specBeatDb[band].store (-70.0f, std::memory_order_relaxed);
+        specVocalDb[band].store (-70.0f, std::memory_order_relaxed);
+    }
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
@@ -255,13 +262,11 @@ void FitProcessor::toggleAB()
         snapshotCurrent (abSlotB);
         if (hasLearnedValues)
         {
-            // Seed B with the LEARN result (snapshot order:
-            // low, lowmid, presence, air, fit, trim).
+            // Seed B with the LEARN result (learn order and
+            // snapshot order are the same: low, lowmid, presence,
+            // air, fit, trim).
             for (int i = 0; i < numLearnKnobs; ++i)
-            {
-                const int snapIdx = (i < 4) ? i : 5; // trim sits at index 5
-                abSlotB[snapIdx] = learnedValues[i];
-            }
+                abSlotB[i] = learnedValues[i];
         }
         abInitialised = true;
         applySnapshot (abSlotB);
@@ -343,7 +348,7 @@ void FitProcessor::startLearnGlide (const char* id, float to01)
         g.from01 = param->getValue();
         g.to01 = to01;
         g.last01 = g.from01;
-        learnGlideStepsLeft = kLearnGlideSteps;
+        learnGlideStepsLeft = learnGlideStepsTotal;
     }
 }
 
@@ -351,7 +356,7 @@ void FitProcessor::stepLearnGlide()
 {
     if (learnGlideCount == 0 || learnGlideStepsLeft <= 0) return;
     --learnGlideStepsLeft;
-    const float t = 1.0f - (float) learnGlideStepsLeft / (float) kLearnGlideSteps;
+    const float t = 1.0f - (float) learnGlideStepsLeft / (float) juce::jmax (1, learnGlideStepsTotal);
     const float smooth = t * t * (3.0f - 2.0f * t);
     for (int i = learnGlideCount - 1; i >= 0; --i)
     {
@@ -387,6 +392,11 @@ void FitProcessor::updateLearnEdges()
     {
         captureLearnBaselineIfNeeded();
         resetLearnAccumulators();
+        // Clean analysis filters at the press (fix round 2): the
+        // banks used to keep ringing with whatever section played
+        // BEFORE the press, which biased short windows.
+        mainBank.reset();
+        scBank.reset();
         learnArmed = true;
         learnStatus.store (1, std::memory_order_relaxed);
     }
@@ -420,7 +430,12 @@ void FitProcessor::finalizeLearn (bool applyResults)
     learnVocalDb.store ((float) vocalBroad, std::memory_order_relaxed);
     learnBeatDb.store ((float) beatBroad, std::memory_order_relaxed);
 
-    const float* base = learnBaseAtPress;
+    const float* base = learnBaseAtPress;   // parameter space
+    // Fix round 2: the carve law works in EFFECTIVE space (what
+    // the ear hears: parameter x FIT). The baseline's effective
+    // values are the anchor for the absolute caps.
+    const float baseFit = juce::jlimit (1.0f, 100.0f, base[4]);
+    const float baseFitFrac = baseFit * 0.01f;
     float target[numLearnKnobs];
 
     // The carve law: in each band, if the vocal genuinely lives
@@ -446,6 +461,8 @@ void FitProcessor::finalizeLearn (bool applyResults)
     for (int band = 0; band < numBands; ++band)
         vPeak = juce::jmax (vPeak, msToDb (learnBandSumSc[band] / scDenom));
 
+    float effTarget[numBands];
+    float maxCut = 0.0f;
     for (int band = 0; band < numBands; ++band)
     {
         const double vBand = msToDb (learnBandSumSc[band] / scDenom);
@@ -477,21 +494,48 @@ void FitProcessor::finalizeLearn (bool applyResults)
             const double cut = juce::jlimit (0.0, 6.0, bWide - vWide + 4.0);
             gain = (float) -cut;
         }
-        else if ((bWide - beatBroad) < -10.0)
+        else if ((bWide - beatBroad) < -10.0 && vBand < vPeak - 12.0)
         {
+            // A gentle fill where the beat has a hole - but only
+            // where the vocal does NOT live (fix round 2). Filling
+            // the vocal's home band in a quiet section fought the
+            // carve the loud section needed, and the press-to-press
+            // answer swung with whichever section dominated the
+            // window.
             gain = 1.5f;
         }
-        target[band] = juce::jlimit (base[band] - learnCap[band],
-                                     base[band] + learnCap[band], gain);
-        target[band] = juce::jlimit (learnMin[band], learnMax[band], target[band]);
+        const float effBase = base[band] * baseFitFrac;
+        float eff = juce::jlimit (effBase - learnCap[band],
+                                  effBase + learnCap[band], gain);
+        effTarget[band] = juce::jlimit (-15.0f, 15.0f, eff);
+        maxCut = juce::jmax (maxCut, -effTarget[band]);
     }
 
-    // Level trim: land the beat 2 dB under the vocal, capped.
+    // The FIT landing (fix round 2): the strength of the fit
+    // decides where the knob lands - 50 for a gentle fit, up to
+    // the 85 cap for a full-strength carve. 85, not 100: a
+    // learned fit leaves the last stretch of the knob in the
+    // user's hand - if he wants more than LEARN chose he pushes
+    // it there himself; LEARN never spends the whole knob (his
+    // rule from the LUNA test). The band and trim targets are
+    // compensated by 100/landing, so the EFFECTIVE fit - what
+    // the bench and the drop-in measured - is unchanged.
+    const float fitTarget = juce::jlimit (50.0f, kLearnFitCap, 50.0f + 6.0f * maxCut);
+    const float invFit = 100.0f / fitTarget;
+    for (int band = 0; band < numBands; ++band)
+        target[band] = juce::jlimit (learnMin[band], learnMax[band],
+                                     effTarget[band] * invFit);
+    target[4] = fitTarget;
+
+    // Level trim: land the beat 2 dB under the vocal, capped -
+    // computed in effective space and compensated like the bands.
     {
         const double trimWanted = (vocalBroad - 2.0) - beatBroad;
-        float trim = (float) juce::jlimit (-6.0, 3.0, trimWanted);
-        trim = juce::jlimit (base[4] - learnCap[4], base[4] + learnCap[4], trim);
-        target[4] = juce::jlimit (learnMin[4], learnMax[4], trim);
+        float trimEff = (float) juce::jlimit (-6.0, 3.0, trimWanted);
+        const float effBaseTrim = base[5] * baseFitFrac;
+        trimEff = juce::jlimit (effBaseTrim - learnCap[5],
+                                effBaseTrim + learnCap[5], trimEff);
+        target[5] = juce::jlimit (learnMin[5], learnMax[5], trimEff * invFit);
     }
 
     for (int i = 0; i < numLearnKnobs; ++i)
@@ -499,6 +543,9 @@ void FitProcessor::finalizeLearn (bool applyResults)
     hasLearnedValues = true;
 
     cancelLearnGlide();
+    // ~0.5 s of programme at the current block size (fix round 2).
+    learnGlideStepsTotal = juce::jlimit (4, 64,
+        (int) std::lround (0.5 * currentSampleRate / (double) juce::jmax (1, lastBlockSize)));
     for (int i = 0; i < numLearnKnobs; ++i)
         if (auto* param = apvts.getParameter (learnKnobIds[i]))
             startLearnGlide (learnKnobIds[i], param->convertTo0to1 (target[i]));
@@ -515,6 +562,16 @@ void FitProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     currentSampleRate = sampleRate;
     mainBank.prepare (sampleRate);
     scBank.prepare (sampleRate);
+    specMain.prepare (sampleRate);
+    specSc.prepare (sampleRate);
+    for (int band = 0; band < numSpecBands; ++band)
+    {
+        dispSpecBeat[band] = -70.0f;
+        dispSpecVocal[band] = -70.0f;
+        specBeatDb[band].store (-70.0f, std::memory_order_relaxed);
+        specVocalDb[band].store (-70.0f, std::memory_order_relaxed);
+    }
+    vocalHoldSec = 0.0;
     for (int band = 0; band < numBands; ++band)
         for (int ch = 0; ch < 2; ++ch)
             eqBand[band][ch].reset();
@@ -558,6 +615,7 @@ void FitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     const int numCh = juce::jmin (2, mainOut.getNumChannels());
     const int numSamples = buffer.getNumSamples();
     if (numCh <= 0 || numSamples <= 0) return;
+    lastBlockSize = numSamples;
 
     // Sidechain view: absent, disabled or unrouted reads as silence.
     juce::AudioBuffer<float> scView;
@@ -599,9 +657,12 @@ void FitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     }
 
     //==================================================================
-    // Analysis: raw taps of BOTH buses (pre-EQ), per band + broadband.
-    // Feeds the display and, while armed, the LEARN accumulators.
+    // Analysis: raw taps of BOTH buses (pre-EQ), per band +
+    // broadband + the fine spectrum for the graph. Feeds the
+    // display and, while armed, the LEARN accumulators.
     double blockBandMain[numBands] {}, blockBandSc[numBands] {};
+    double blockSelMain[numBands] {}, blockSelSc[numBands] {};
+    double blockSpecMain[numSpecBands] {}, blockSpecSc[numSpecBands] {};
     double blockBroadMain = 0.0, blockBroadSc = 0.0;
     for (int ch = 0; ch < numCh; ++ch)
     {
@@ -611,17 +672,17 @@ void FitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
             float x = d[i];
             if (! std::isfinite (x)) x = 0.0f;
             blockBroadMain += (double) x * (double) x;
-            if (learnArmed) learnBroadMain += (double) x * (double) x;
             for (int band = 0; band < numBands; ++band)
             {
                 float wide = 0.0f;
                 const float y = mainBank.process (band, ch, x, wide);
                 blockBandMain[band] += (double) wide * (double) wide;
-                if (learnArmed)
-                {
-                    learnBandSumMain[band] += (double) y * (double) y;
-                    learnBandWideMain[band] += (double) wide * (double) wide;
-                }
+                blockSelMain[band] += (double) y * (double) y;
+            }
+            for (int band = 0; band < numSpecBands; ++band)
+            {
+                const float y = specMain.process (band, ch, x);
+                blockSpecMain[band] += (double) y * (double) y;
             }
         }
     }
@@ -633,17 +694,17 @@ void FitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
             float x = d[i];
             if (! std::isfinite (x)) x = 0.0f;
             blockBroadSc += (double) x * (double) x;
-            if (learnArmed) learnBroadSc += (double) x * (double) x;
             for (int band = 0; band < numBands; ++band)
             {
                 float wide = 0.0f;
                 const float y = scBank.process (band, ch, x, wide);
                 blockBandSc[band] += (double) wide * (double) wide;
-                if (learnArmed)
-                {
-                    learnBandSumSc[band] += (double) y * (double) y;
-                    learnBandWideSc[band] += (double) wide * (double) wide;
-                }
+                blockSelSc[band] += (double) y * (double) y;
+            }
+            for (int band = 0; band < numSpecBands; ++band)
+            {
+                const float y = specSc.process (band, ch, x);
+                blockSpecSc[band] += (double) y * (double) y;
             }
         }
     }
@@ -654,41 +715,111 @@ void FitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     const double vocalBlockDb = scCh > 0
         ? msToDb (blockBroadSc / ((double) numSamples * (double) scCh)) : -120.0;
 
-    // Display smoothing (per block, dB domain).
-    auto smoothDisp = [] (float prev, double nowDb)
+    // LEARN accumulation is GATED on co-presence (fix round 2):
+    // only blocks where BOTH the beat and the vocal are actually
+    // sounding count. Before, every block inside a 3 s wall-clock
+    // window counted - phrase gaps diluted the vocal sums and
+    // whichever section happened to be playing when the window
+    // closed decided the answer, so the same track landed
+    // somewhere different on every press.
+    if (learnArmed && beatBlockDb > -60.0 && vocalBlockDb > -60.0)
+    {
+        for (int band = 0; band < numBands; ++band)
+        {
+            learnBandSumMain[band] += blockSelMain[band];
+            learnBandWideMain[band] += blockBandMain[band];
+            learnBandSumSc[band] += blockSelSc[band];
+            learnBandWideSc[band] += blockBandSc[band];
+        }
+        learnBroadMain += blockBroadMain;
+        learnBroadSc += blockBroadSc;
+        learnSampleCount += numSamples;
+    }
+
+    // Display ballistics (fix round 2): time-based smoothing in
+    // the dB domain - fast attack, musical release. The old
+    // fixed 0.65/0.35 per-block blend had a ~30 ms time constant,
+    // so the VOCAL readouts plunged to the "--" floor inside
+    // every phrase gap of a take that was routed and playing.
+    auto smoothDb = [blockSec] (float prev, double nowDb, double atkTau, double relTau)
     {
         const float now = (float) juce::jlimit (-90.0, 6.0, nowDb);
-        return prev * 0.65f + now * 0.35f;
+        const double tau = now > prev ? atkTau : relTau;
+        const float a = 1.0f - (float) std::exp (-blockSec / tau);
+        return prev + (now - prev) * a;
     };
     for (int band = 0; band < numBands; ++band)
     {
-        dispBeatBand[band] = smoothDisp (dispBeatBand[band],
-                                         msToDb (blockBandMain[band] / mainDenom));
-        dispVocalBand[band] = scCh > 0
-            ? smoothDisp (dispVocalBand[band],
-                          msToDb (blockBandSc[band] / ((double) numSamples * (double) scCh)))
-            : smoothDisp (dispVocalBand[band], -120.0);
+        dispBeatBand[band] = smoothDb (dispBeatBand[band],
+                                       msToDb (blockBandMain[band] / mainDenom), 0.05, 0.35);
         beatBandDb[band].store (dispBeatBand[band], std::memory_order_relaxed);
-        vocalBandDb[band].store (dispVocalBand[band], std::memory_order_relaxed);
     }
-    dispBeatBroad = smoothDisp (dispBeatBroad, beatBlockDb);
-    dispVocalBroad = smoothDisp (dispVocalBroad, vocalBlockDb);
+    // The vocal readouts HOLD through gaps shorter than 1.5 s (a
+    // singer breathes; the sidechain is still routed and the take
+    // is still playing), then fall with a musical release. "--"
+    // means the sidechain is genuinely silent, not "between
+    // phrases".
+    const bool vocalPresent = vocalBlockDb > -65.0;
+    if (vocalPresent) vocalHoldSec = 0.0;
+    else vocalHoldSec += blockSec;
+    const bool vocalFrozen = ! vocalPresent && vocalHoldSec < 1.5;
+    if (! vocalFrozen)
+    {
+        for (int band = 0; band < numBands; ++band)
+        {
+            dispVocalBand[band] = smoothDb (dispVocalBand[band],
+                                            scCh > 0 ? msToDb (blockBandSc[band] / ((double) numSamples * (double) scCh)) : -120.0,
+                                            0.05, 0.40);
+            vocalBandDb[band].store (dispVocalBand[band], std::memory_order_relaxed);
+        }
+        dispVocalBroad = smoothDb (dispVocalBroad, vocalBlockDb, 0.05, 0.40);
+        vocalBroadDb.store (dispVocalBroad, std::memory_order_relaxed);
+    }
+    dispBeatBroad = smoothDb (dispBeatBroad, beatBlockDb, 0.05, 0.40);
     beatBroadDb.store (dispBeatBroad, std::memory_order_relaxed);
-    vocalBroadDb.store (dispVocalBroad, std::memory_order_relaxed);
 
-    // LEARN timing: ~3 s of programme with both voices present
-    // applies; 10 s without them aborts and applies nothing.
+    // Fine spectrum for the graph (Pocket ballistics + the same
+    // +10 dB band calibration offset Pocket uses).
+    for (int band = 0; band < numSpecBands; ++band)
+    {
+        const float bDb = (float) juce::jlimit (-70.0, 0.0,
+                                                msToDb (blockSpecMain[band] / mainDenom) + 10.0);
+        const float aB = 1.0f - (float) std::exp (-blockSec / (bDb > dispSpecBeat[band] ? 0.04 : 0.28));
+        dispSpecBeat[band] += (bDb - dispSpecBeat[band]) * aB;
+        specBeatDb[band].store (dispSpecBeat[band], std::memory_order_relaxed);
+        if (! vocalFrozen)
+        {
+            const float vDb = (float) juce::jlimit (-70.0, 0.0,
+                                                    scCh > 0 ? msToDb (blockSpecSc[band] / ((double) numSamples * (double) scCh)) + 10.0 : -70.0);
+            const float aV = 1.0f - (float) std::exp (-blockSec / (vDb > dispSpecVocal[band] ? 0.04 : 0.28));
+            dispSpecVocal[band] += (vDb - dispSpecVocal[band]) * aV;
+            specVocalDb[band].store (dispSpecVocal[band], std::memory_order_relaxed);
+        }
+    }
+
+    // LEARN timing: 5.5 s of CO-PRESENT programme applies. The
+    // window is deliberately longer than the old 3 s wall clock:
+    // gaps and silent sections no longer count toward it, and a
+    // longer window spans more of the track, so the answer
+    // characterises the TRACK instead of whichever section
+    // happened to be playing when a short window closed (the
+    // press-to-press scatter Gutta heard in LUNA). At the 10 s
+    // wall-clock timeout: a sparse take that WAS heard on both
+    // buses (>= 3 s co-present) still applies; a bus that never
+    // sounded aborts and applies nothing.
     if (learnArmed)
     {
-        learnSampleCount += numSamples;
         learnElapsed += blockSec;
         if (beatBlockDb > -60.0) learnBeatHeardSec += blockSec;
         if (vocalBlockDb > -60.0) learnVocalHeardSec += blockSec;
         learnElapsedSeconds.store ((float) learnElapsed, std::memory_order_relaxed);
-        if (learnElapsed >= 3.0 && learnVocalHeardSec >= 1.5 && learnBeatHeardSec >= 1.5)
+        const double heardSec = currentSampleRate > 0.0
+            ? learnSampleCount / currentSampleRate : 0.0;
+        if (heardSec >= 5.5 && learnVocalHeardSec >= 1.5 && learnBeatHeardSec >= 1.5)
             finalizeLearn (true);
         else if (learnElapsed >= 10.0)
-            finalizeLearn (false);
+            finalizeLearn (heardSec >= 3.0 && learnVocalHeardSec >= 1.5
+                           && learnBeatHeardSec >= 1.5);
     }
 
     stepLearnGlide();
@@ -795,7 +926,7 @@ void FitProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
             for (int i = 0; i < numSamples; ++i)
                 sum += (double) d[i] * (double) d[i];
         }
-        dispOutBroad = smoothDisp (dispOutBroad, msToDb (sum / mainDenom));
+        dispOutBroad = smoothDb (dispOutBroad, msToDb (sum / mainDenom), 0.05, 0.40);
         outBroadDb.store (dispOutBroad, std::memory_order_relaxed);
     }
 }
@@ -903,17 +1034,28 @@ void FitProcessor::setStateInformation (const void* data, int sizeInBytes)
             if (auto* memory = xml->getChildByName ("LearnedValues"))
             {
                 for (int i = 0; i < numLearnKnobs; ++i)
+                {
+                    // States saved before fix round 2 have no
+                    // learned FIT (LEARN never set it): land it
+                    // mid-strong rather than at the 0 default.
+                    double def = (double) learnedValues[i];
+                    if (i == 4 && ! memory->hasAttribute (learnKnobIds[i])) def = 85.0;
                     learnedValues[i] = sanitiseTo (
-                        memory->getDoubleAttribute (learnKnobIds[i], (double) learnedValues[i]),
+                        memory->getDoubleAttribute (learnKnobIds[i], def),
                         learnedValues[i], learnMin[i], learnMax[i]);
+                }
                 hasLearnedValues = true;
             }
             if (auto* base = xml->getChildByName ("LearnBaseline"))
             {
                 for (int i = 0; i < numLearnKnobs; ++i)
+                {
+                    double def = (double) learnBaseline[i];
+                    if (i == 4 && ! base->hasAttribute (learnKnobIds[i])) def = 100.0;
                     learnBaseline[i] = sanitiseTo (
-                        base->getDoubleAttribute (learnKnobIds[i], (double) learnBaseline[i]),
+                        base->getDoubleAttribute (learnKnobIds[i], def),
                         learnBaseline[i], learnMin[i], learnMax[i]);
+                }
                 hasLearnBaseline = true;
             }
             if (auto* ab = xml->getChildByName ("ABState"))

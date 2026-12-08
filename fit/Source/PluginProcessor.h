@@ -122,12 +122,34 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     // The parameters LEARN sets, and the full set A-B snapshots.
-    static constexpr int numLearnKnobs = 5;
+    // Fix round 2: LEARN also lands the FIT knob itself (it never
+    // used to - the knob just sat wherever it was, usually pinned
+    // at the 100 default). The learned FIT landing is capped at
+    // kLearnFitCap so a learned fit always leaves headroom in the
+    // user's hand; band/trim targets are compensated by
+    // 100/landing so the effective carve is unchanged.
+    static constexpr int numLearnKnobs = 6;
     static constexpr const char* learnKnobIds[numLearnKnobs] =
-        { "low", "lowmid", "presence", "air", "trim" };
-    // Absolute caps from the pre-LEARN baseline (bands +/-6 dB,
-    // trim +/-5 dB - the blueprint loudness cap).
-    static constexpr float learnCap[numLearnKnobs] = { 6.0f, 6.0f, 6.0f, 6.0f, 5.0f };
+        { "low", "lowmid", "presence", "air", "fit", "trim" };
+    // Absolute caps from the pre-LEARN baseline, in EFFECTIVE
+    // (post-FIT) space (bands +/-6 dB, trim +/-5 dB - the
+    // blueprint loudness cap; the FIT entry is unused).
+    static constexpr float learnCap[numLearnKnobs] = { 6.0f, 6.0f, 6.0f, 6.0f, 100.0f, 5.0f };
+    static constexpr float kLearnFitCap = 85.0f;
+
+    // Fine spectrum for the graph (Pocket standard: 40 log-spaced
+    // bands, 60 Hz - 16 kHz). Display only - LEARN keeps its own
+    // 4-band analysis.
+    static constexpr int numSpecBands = 40;
+    static float specCentreHz (int band) noexcept
+    {
+        const float t = (float) juce::jlimit (0, numSpecBands - 1, band) / (float) (numSpecBands - 1);
+        return 60.0f * std::pow (16000.0f / 60.0f, t);
+    }
+    float getSpecBeatDb (int band) const noexcept
+    { return specBeatDb[juce::jlimit (0, numSpecBands - 1, band)].load (std::memory_order_relaxed); }
+    float getSpecVocalDb (int band) const noexcept
+    { return specVocalDb[juce::jlimit (0, numSpecBands - 1, band)].load (std::memory_order_relaxed); }
     static constexpr int numSnapshotParams = 6;
     static constexpr const char* snapshotIds[numSnapshotParams] =
         { "low", "lowmid", "presence", "air", "fit", "trim" };
@@ -183,13 +205,20 @@ private:
     void captureLearnBaselineIfNeeded();
     void turnLearnToggleOff();
 
-    // LEARN glide: learned values glide over 24 blocks (~0.5 s,
-    // smoothstepped); a user grab mid-glide wins. Audio-thread only.
+    // LEARN glide: learned values glide over ~0.5 s of programme
+    // (smoothstepped); a user grab mid-glide wins. Audio-thread
+    // only. The step count is derived from the block size at
+    // finalize time (fix round 2): a fixed 24 blocks is 0.26 s at
+    // 512-sample blocks but over 2 s at 4096-sample blocks, which
+    // left the knobs visibly still travelling long after LEARN
+    // had finished at large host buffer sizes.
     struct LearnGlide { const char* id; float from01; float to01; float last01; };
     static constexpr int kLearnGlideSteps = 24;
     LearnGlide learnGlides[numLearnKnobs];
     int learnGlideCount = 0;
     int learnGlideStepsLeft = 0;
+    int learnGlideStepsTotal = kLearnGlideSteps;
+    int lastBlockSize = 512;
     void startLearnGlide (const char* id, float to01);
     void stepLearnGlide();
     void cancelLearnGlide();
@@ -220,17 +249,48 @@ private:
     // Analysis banks (raw input taps: main = beat, sidechain = vocal).
     BandBank mainBank, scBank;
 
-    // Display metering (smoothed per block).
+    // Fine spectrum bank for the graph: one bandpass per spec band
+    // per channel (Pocket's recipe, Q 1.2).
+    struct SpecBank
+    {
+        Biquad bp[numSpecBands][2];
+        void prepare (double sr)
+        {
+            for (int band = 0; band < numSpecBands; ++band)
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const double fc = juce::jmin ((double) specCentreHz (band), sr * 0.45);
+                    Biquad::bandpass (bp[band][ch], sr, fc, 1.2);
+                    bp[band][ch].reset();
+                }
+        }
+        void reset()
+        {
+            for (int band = 0; band < numSpecBands; ++band)
+                for (int ch = 0; ch < 2; ++ch)
+                    bp[band][ch].reset();
+        }
+        float process (int band, int ch, float x) { return bp[band][ch].process (x); }
+    };
+    SpecBank specMain, specSc;
+
+    // Display metering (smoothed per block, time-based ballistics;
+    // the vocal readouts hold through phrase gaps - fix round 2).
     std::atomic<float> beatBandDb[numBands] {};
     std::atomic<float> vocalBandDb[numBands] {};
     std::atomic<float> beatBroadDb { -90.0f };
     std::atomic<float> vocalBroadDb { -90.0f };
     std::atomic<float> outBroadDb { -90.0f };
+    std::atomic<float> specBeatDb[numSpecBands] {};
+    std::atomic<float> specVocalDb[numSpecBands] {};
     std::atomic<float> inputLevel[2] { 0.0f, 0.0f };
     std::atomic<float> outputLevel[2] { 0.0f, 0.0f };
     float dispBeatBand[numBands];
     float dispVocalBand[numBands];
+    float dispSpecBeat[numSpecBands];
+    float dispSpecVocal[numSpecBands];
     float dispBeatBroad = -90.0f, dispVocalBroad = -90.0f, dispOutBroad = -90.0f;
+    double vocalHoldSec = 0.0;   // time since the sidechain last sounded
 
     // Preset + A-B state (persisted, sanitised on restore).
     int currentPreset = 0;

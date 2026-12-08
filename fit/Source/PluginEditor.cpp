@@ -254,10 +254,12 @@ void SpectrumView::paint (juce::Graphics& g)
                        / (std::log10 (20000.0) - std::log10 (20.0));
         return plot.getX() + (float) (t * (double) plot.getWidth());
     };
-    // EQ gain scale: +9 dB top .. -15 dB bottom.
+    // EQ gain scale: +6 dB top .. -12 dB bottom (tightened in fix
+    // round 2 so a learned carve reads as a clear valley, not a
+    // near-flat line on a 24 dB axis).
     auto yForGain = [&plot] (double db)
     {
-        const double t = (9.0 - juce::jlimit (-15.0, 9.0, db)) / 24.0;
+        const double t = (6.0 - juce::jlimit (-12.0, 6.0, db)) / 18.0;
         return plot.getY() + (float) (t * (double) plot.getHeight());
     };
     // Level scale for the band curves: 0 dBFS top .. -66 bottom.
@@ -283,49 +285,74 @@ void SpectrumView::paint (juce::Graphics& g)
                     juce::Rectangle<float> (x - 14.0f, plot.getBottom() + 1.0f, 28.0f, 10.0f),
                     juce::Justification::centred, false);
     }
-    g.drawText ("+9", juce::Rectangle<float> (bounds.getX() + 4.0f, plot.getY() - 4.0f, 26.0f, 10.0f),
+    g.drawText ("+6", juce::Rectangle<float> (bounds.getX() + 4.0f, plot.getY() - 4.0f, 26.0f, 10.0f),
                 juce::Justification::centredLeft, false);
-    g.drawText ("-15", juce::Rectangle<float> (bounds.getX() + 4.0f, plot.getBottom() - 6.0f, 26.0f, 10.0f),
+    g.drawText ("-12", juce::Rectangle<float> (bounds.getX() + 4.0f, plot.getBottom() - 6.0f, 26.0f, 10.0f),
                 juce::Justification::centredLeft, false);
 
-    // Band level curves: BEAT dim rose, VOCAL glowing red - smooth
-    // polylines through the four band points, dots at the centres.
-    auto drawBandCurve = [&] (bool vocal)
+    //==================================================================
+    // The spectra (fix round 2, the Pocket / Phil Speiser
+    // standard): BEAT and VOCAL as smooth FILLED shapes built from
+    // the processor's 40-band spectrum - log-interpolated across
+    // 96 columns, filled down to the floor with a glowing top
+    // edge. The old drawing joined the four analysis bands with
+    // straight segments, which sliced across the graph as
+    // diagonals and told him nothing true.
+    auto specAt = [&] (bool vocal, double f) -> float
     {
-        juce::Path path;
-        for (int band = 0; band < FitProcessor::numBands; ++band)
+        const double lo = std::log10 ((double) FitProcessor::specCentreHz (0));
+        const double hi = std::log10 ((double) FitProcessor::specCentreHz (FitProcessor::numSpecBands - 1));
+        double t = (std::log10 (f) - lo) / (hi - lo);
+        t = juce::jlimit (0.0, 1.0, t);
+        const double pos = t * (double) (FitProcessor::numSpecBands - 1);
+        const int i0 = (int) std::floor (pos);
+        const int i1 = juce::jmin (i0 + 1, FitProcessor::numSpecBands - 1);
+        const float frac = (float) (pos - (double) i0);
+        const float a = vocal ? proc.getSpecVocalDb (i0) : proc.getSpecBeatDb (i0);
+        const float b = vocal ? proc.getSpecVocalDb (i1) : proc.getSpecBeatDb (i1);
+        return a + (b - a) * frac;
+    };
+    const int specSteps = 96;
+    auto drawSpectrum = [&] (bool vocal)
+    {
+        juce::Path shape;
+        for (int i = 0; i <= specSteps; ++i)
         {
-            const float lvl = vocal ? proc.getVocalBandDb (band) : proc.getBeatBandDb (band);
-            const auto pt = juce::Point<float> (xForFreq ((double) FitProcessor::bandCentreHz[band]),
-                                                yForLevel ((double) lvl));
-            if (band == 0) path.startNewSubPath (pt);
-            else path.lineTo (pt);
+            const double f = 20.0 * std::pow (1000.0, (double) i / (double) specSteps);
+            const auto pt = juce::Point<float> (xForFreq (f), yForLevel ((double) specAt (vocal, f)));
+            if (i == 0) shape.startNewSubPath (pt); else shape.lineTo (pt);
         }
+        juce::Path fill = shape;
+        fill.lineTo (plot.getRight(), plot.getBottom());
+        fill.lineTo (plot.getX(), plot.getBottom());
+        fill.closeSubPath();
         if (vocal)
         {
-            g.setColour (kRed.withAlpha (0.32f));
-            g.strokePath (path, juce::PathStrokeType (5.0f));
+            g.setColour (juce::Colour (0xffff3535).withAlpha (0.45f));
+            g.fillPath (fill);
+            g.setColour (juce::Colour (0xffff2020).withAlpha (0.30f));
+            g.strokePath (shape, juce::PathStrokeType (5.0f));
             g.setColour (juce::Colour (0xffff3535));
-            g.strokePath (path, juce::PathStrokeType (2.0f));
+            g.strokePath (shape, juce::PathStrokeType (2.0f));
         }
         else
         {
+            g.setColour (kBeat.withAlpha (0.55f));
+            g.fillPath (fill);
             g.setColour (kBeat);
-            g.strokePath (path, juce::PathStrokeType (2.0f));
-        }
-        for (int band = 0; band < FitProcessor::numBands; ++band)
-        {
-            const float lvl = vocal ? proc.getVocalBandDb (band) : proc.getBeatBandDb (band);
-            const float x = xForFreq ((double) FitProcessor::bandCentreHz[band]);
-            const float y = yForLevel ((double) lvl);
-            g.fillEllipse (x - 3.0f, y - 3.0f, 6.0f, 6.0f);
+            g.strokePath (shape, juce::PathStrokeType (1.75f));
         }
     };
-    drawBandCurve (false);
-    drawBandCurve (true);
+    drawSpectrum (false);
+    drawSpectrum (true);
 
-    // The EQ curve itself: combined response of the four biquads at
-    // the current effective (FIT-scaled) gains, in gold.
+    //==================================================================
+    // The EQ carve (Phil Speiser style): ONE smooth gold curve -
+    // the combined response of the four biquads at the current
+    // effective (FIT-scaled) gains - with a soft translucent
+    // gold fill between the curve and the 0 dB line, a glow under
+    // the stroke, and small round node handles on the curve at
+    // the four band centres.
     auto& apvts = proc.getValueTreeState();
     const float fitFrac = apvts.getRawParameterValue ("fit")->load() * 0.01f;
     const float gains[4] = {
@@ -334,21 +361,47 @@ void SpectrumView::paint (juce::Graphics& g)
         apvts.getRawParameterValue ("presence")->load() * fitFrac,
         apvts.getRawParameterValue ("air")->load() * fitFrac
     };
+    auto eqResponseAt = [&] (double f)
+    {
+        double db = biquadResponseDb (1, sr, 120.0, 0.9, (double) gains[0], f)
+                  + biquadResponseDb (0, sr, 400.0, 0.9, (double) gains[1], f)
+                  + biquadResponseDb (0, sr, 3000.0, 0.9, (double) gains[2], f)
+                  + biquadResponseDb (2, sr, 9000.0, 0.9, (double) gains[3], f);
+        return std::isfinite (db) ? db : 0.0; // never draw a 0/0 notch
+    };
     juce::Path eqPath;
     const int steps = 96;
     for (int i = 0; i <= steps; ++i)
     {
         const double f = 20.0 * std::pow (1000.0, (double) i / (double) steps);
-        double db = biquadResponseDb (1, sr, 120.0, 0.9, (double) gains[0], f)
-                  + biquadResponseDb (0, sr, 400.0, 0.9, (double) gains[1], f)
-                  + biquadResponseDb (0, sr, 3000.0, 0.9, (double) gains[2], f)
-                  + biquadResponseDb (2, sr, 9000.0, 0.9, (double) gains[3], f);
-        if (! std::isfinite (db)) db = 0.0; // never draw a 0/0 notch
-        const auto pt = juce::Point<float> (xForFreq (f), yForGain (db));
+        const auto pt = juce::Point<float> (xForFreq (f), yForGain (eqResponseAt (f)));
         if (i == 0) eqPath.startNewSubPath (pt); else eqPath.lineTo (pt);
     }
+    {
+        juce::Path eqFill = eqPath;
+        eqFill.lineTo (plot.getRight(), yForGain (0.0));
+        eqFill.lineTo (plot.getX(), yForGain (0.0));
+        eqFill.closeSubPath();
+        g.setColour (kGold.withAlpha (0.28f));
+        g.fillPath (eqFill);
+    }
+    g.setColour (kGold.withAlpha (0.35f));
+    g.strokePath (eqPath, juce::PathStrokeType (5.0f));
     g.setColour (kGold);
     g.strokePath (eqPath, juce::PathStrokeType (2.25f));
+    // Node handles at the band centres (EQ centres: 120 / 400 /
+    // 3000 / 9000 Hz).
+    for (double fc : { 120.0, 400.0, 3000.0, 9000.0 })
+    {
+        const float x = xForFreq (fc);
+        const float y = yForGain (eqResponseAt (fc));
+        g.setColour (kGold);
+        g.fillEllipse (x - 3.5f, y - 3.5f, 7.0f, 7.0f);
+        g.setColour (kGoldDim);
+        g.drawEllipse (x - 3.5f, y - 3.5f, 7.0f, 7.0f, 1.2f);
+        g.setColour (juce::Colour (0xff2a1e05));
+        g.fillEllipse (x - 1.2f, y - 1.2f, 2.4f, 2.4f);
+    }
 
     // Legend.
     g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
@@ -435,7 +488,7 @@ FitContent::FitContent (FitProcessor& p)
     statusLabel.setText ("READY", juce::dontSendNotification);
     addAndMakeVisible (statusLabel);
 
-    hintLabel.setText ("VOCAL FEEDS THE SIDECHAIN", juce::dontSendNotification);
+    hintLabel.setText ("FIT LISTENS TO YOUR VOCAL", juce::dontSendNotification);
     hintLabel.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
     hintLabel.setColour (juce::Label::textColourId, kTextDim);
     hintLabel.setJustificationType (juce::Justification::centredRight);
@@ -469,7 +522,11 @@ FitContent::FitContent (FitProcessor& p)
     setupKnob (airSlider, "air", false);
     setupKnob (fitSlider, "fit", true);
 
-    abButton.setButtonText ("A-B: A");
+    // First paint must tell the truth about a restored session
+    // (fix round 2): read the live side from the processor
+    // instead of assuming A.
+    lastShowingB = proc.isShowingB();
+    abButton.setButtonText (lastShowingB ? "A-B: B" : "A-B: A");
     abButton.onClick = [this]
     {
         proc.toggleAB();

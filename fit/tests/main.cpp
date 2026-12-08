@@ -433,10 +433,14 @@ static void testCarve()
                "bands where the vocal is absent are NOT cut");
 
         // Measure the carve itself (band gains only, trim zeroed so
-        // the broadband trim cannot masquerade as a band cut).
+        // the broadband trim cannot masquerade as a band cut). The
+        // learned FIT goes across too (fix round 2): the params are
+        // compensated for it, so the pair reproduces the effective
+        // carve exactly.
         auto q = makeProc();
         setParam (*q, "low", g[0]); setParam (*q, "lowmid", g[1]);
         setParam (*q, "presence", g[2]); setParam (*q, "air", g[3]);
+        setParam (*q, "fit", getParam (*p, "fit"));
         auto wet = renderDual (*q, beat, sil, 4.0, SR, BLK).out;
         auto dryP = makeProc();
         setBool (*dryP, "bypass", true);
@@ -470,6 +474,7 @@ static void testCarve()
         auto q = makeProc();
         setParam (*q, "low", g[0]); setParam (*q, "lowmid", g[1]);
         setParam (*q, "presence", g[2]); setParam (*q, "air", g[3]);
+        setParam (*q, "fit", getParam (*p, "fit"));
         auto wet = renderDual (*q, beat, sil, 4.0, SR, BLK).out;
         auto dryP = makeProc();
         setBool (*dryP, "bypass", true);
@@ -664,7 +669,10 @@ static void testLearnRepeat()
                 if (std::abs (g[i] - first[i]) > 0.15f) same = false;
             check (same, "repeat press lands in the same place (no stacking)");
         }
-        check (g[2] >= -6.06f && g[2] <= 0.06f, "landing stays inside the baseline cap window");
+        // The cap window lives in EFFECTIVE space (fix round 2):
+        // the parameter is compensated for the learned FIT.
+        const float effPres = g[2] * getParam (*p, "fit") * 0.01f;
+        check (effPres >= -6.06f && effPres <= 0.06f, "landing stays inside the baseline cap window (effective)");
     }
     // Stillness: no press, no movement, ever.
     auto q = makeProc();
@@ -886,8 +894,8 @@ static void testDropIn()
     check (learnRender.nonFinite == 0, "drop-in LEARN render is clean");
     check (p->getLearnStatus() == 2, "drop-in: LEARN applied on the real pair");
     float g[5]; readFit (*p, g);
-    std::printf ("  [dropin] LEARN chose: low %.1f, lowmid %.1f, presence %.1f, air %.1f, trim %.1f\n",
-                 g[0], g[1], g[2], g[3], g[4]);
+    std::printf ("  [dropin] LEARN chose: low %.1f, lowmid %.1f, presence %.1f, air %.1f, fit %.1f, trim %.1f\n",
+                 g[0], g[1], g[2], g[3], getParam (*p, "fit"), g[4]);
     std::printf ("  [dropin] LEARN heard: vocal %.2f dBFS, beat %.2f dBFS\n",
                  p->getLearnVocalDb(), p->getLearnBeatDb());
 
@@ -900,7 +908,7 @@ static void testDropIn()
         setParam (*q, "low", g[0]); setParam (*q, "lowmid", g[1]);
         setParam (*q, "presence", g[2]); setParam (*q, "air", g[3]);
         setParam (*q, "trim", withTrim ? g[4] : 0.0f);
-        setParam (*q, "fit", 100.0f);
+        setParam (*q, "fit", getParam (*p, "fit"));
         return renderDual (*q, beat, silentSource (sr, 30.0), 30.0, sr, BLK).out;
     };
     auto beatFitTotal = renderProcessed (true);
@@ -963,11 +971,378 @@ static void testSoak()
 }
 
 //==============================================================================
+//==============================================================================
+// FIX ROUND 2 — Gutta's LUNA findings (2026-12-07). The bench had
+// passed 173/173 and these still shipped, so each test below is
+// built to REPRODUCE the LUNA symptom against the pre-fix code:
+//  - LEARN lands somewhere different every press on real,
+//    non-stationary programme (his three presses: three answers);
+//  - LEARN leaves the FIT knob sitting at 100 (it never set it);
+//  - the VOCAL readout drops to "--" in the gaps of a take whose
+//    sidechain is routed and playing;
+//  - the graph draws the beat/vocal as 4-point straight diagonals
+//    and the EQ as a near-flat line (the standard now: Pocket /
+//    Phil Speiser - smooth filled curves);
+//  - A-B state must survive an editor reopen with the button
+//    telling the truth on first paint.
+static juce::AudioBuffer<float> makeMusicBeat (double sr, double seconds)
+{
+    // Non-stationary on purpose: sections alternate every 4 s -
+    // A is the full synth beat, B is 5 dB down with the presence
+    // cluster pulled out (a thinner section), like verse/hook.
+    auto full = makeSynthBeat (sr, seconds);
+    auto pres = makeCluster (sr, seconds, 2800.0, 0.7, -18.0, 303);
+    auto out = full;
+    const int secLen = (int) (4.0 * sr);
+    for (int ch = 0; ch < out.getNumChannels(); ++ch)
+        for (int i = 0; i < out.getNumSamples(); ++i)
+        {
+            if (((i / secLen) % 2) == 1)
+            {
+                float v = out.getSample (ch, i) - pres.getSample (ch, i);
+                v += pres.getSample (ch, i) * 0.18f;
+                out.setSample (ch, i, v * 0.56f);
+            }
+        }
+    return out;
+}
+
+static juce::AudioBuffer<float> makePhraseVocal (double sr, double seconds)
+{
+    // A take with phrases: presence + low-mid sine clusters gated
+    // 0.9 s on / 0.5 s off - the gaps of a real rap take.
+    auto pres = makeSineCluster (sr, seconds, 2800.0, -20.0, 1);
+    auto lowm = makeSineCluster (sr, seconds, 400.0, -23.0, 1);
+    auto out = mixSources ({ pres, lowm });
+    const int on = (int) (0.9 * sr), off = (int) (0.5 * sr);
+    const int fade = (int) (0.03 * sr);
+    for (int ch = 0; ch < out.getNumChannels(); ++ch)
+        for (int i = 0; i < out.getNumSamples(); ++i)
+        {
+            const int ph = i % (on + off);
+            float env = 1.0f;
+            if (ph >= on) env = 0.0f;
+            else if (ph > on - fade) env = (float) (on - ph) / (float) fade;
+            else if (ph < fade) env = (float) ph / (float) fade;
+            out.setSample (ch, i, out.getSample (ch, i) * env);
+        }
+    return out;
+}
+
+static juce::AudioBuffer<float> rotated (const juce::AudioBuffer<float>& src, double offsetSec, double sr)
+{
+    juce::AudioBuffer<float> out (src.getNumChannels(), src.getNumSamples());
+    const int off = (int) (offsetSec * sr) % juce::jmax (1, src.getNumSamples());
+    for (int ch = 0; ch < src.getNumChannels(); ++ch)
+        for (int i = 0; i < src.getNumSamples(); ++i)
+            out.setSample (ch, i, src.getSample (ch, (i + off) % src.getNumSamples()));
+    return out;
+}
+
+// Render like renderDual but sample the vocal display readouts
+// after every block.
+static void traceVocalDisplay (FitProcessor& p, const juce::AudioBuffer<float>& beat,
+                               const juce::AudioBuffer<float>& vocal, double seconds,
+                               double sr, int blk,
+                               std::vector<float>& dispOut, std::vector<float>& bandOut)
+{
+    const int mainCh = p.getMainBusNumInputChannels();
+    const int scCh = p.getTotalNumInputChannels() - mainCh;
+    const int totalCh = juce::jmax (p.getTotalNumInputChannels(), mainCh);
+    const int total = (int) (sr * seconds);
+    juce::AudioBuffer<float> buf (totalCh, blk);
+    juce::MidiBuffer midi;
+    int pos = 0;
+    while (pos < total)
+    {
+        const int len = juce::jmin (blk, total - pos);
+        buf.clear();
+        for (int i = 0; i < len; ++i)
+        {
+            const int bp = (pos + i) % juce::jmax (1, beat.getNumSamples());
+            for (int ch = 0; ch < mainCh; ++ch)
+                buf.setSample (ch, i, beat.getSample (juce::jmin (ch, beat.getNumChannels() - 1), bp));
+            if (scCh > 0 && vocal.getNumSamples() > 0)
+            {
+                const int vp = (pos + i) % vocal.getNumSamples();
+                for (int ch = 0; ch < scCh; ++ch)
+                    buf.setSample (mainCh + ch, i,
+                                   vocal.getSample (juce::jmin (ch, vocal.getNumChannels() - 1), vp));
+            }
+        }
+        juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), totalCh, 0, len);
+        p.processBlock (view, midi);
+        dispOut.push_back (p.getVocalLevelDb());
+        bandOut.push_back (p.getVocalBandDb (2));
+        pos += len;
+    }
+}
+
+static void testFixRound2()
+{
+    std::printf ("=== 12. FIX ROUND 2: LEARN CONSISTENCY, FIT CAP, VOCAL DISPLAY, GRAPH, A-B ===\n");
+
+    // 12a. LEARN consistency: 5 presses on the SAME non-stationary
+    // programme, each press starting at a different phase of the
+    // loop (the LUNA situation: same track, press it again a few
+    // seconds later). Landings must agree within a tight spread.
+    {
+        auto beat = makeMusicBeat (SR, 16.0);
+        auto vocal = makePhraseVocal (SR, 16.0);
+        auto p = makeProc();
+        const double phases[5] = { 0.0, 1.37, 2.91, 0.53, 4.13 };
+        const char* names[6] = { "low", "lowmid", "presence", "air", "fit", "trim" };
+        float land[5][6] {};
+        bool applied = true;
+        for (int k = 0; k < 5; ++k)
+        {
+            auto b = rotated (beat, phases[k], SR);
+            auto v = rotated (vocal, phases[k], SR);
+            // 10 s per press: the phrase take's gaps mean the
+            // 4.5 s co-present window needs ~7 s of wall clock.
+            pressLearn (*p, b, v, 10.0);
+            if (p->getLearnStatus() != 2) applied = false;
+            for (int i = 0; i < 6; ++i) land[k][i] = getParam (*p, names[i]);
+            std::printf ("  [fr2] press %d (phase %.2f s): low %.2f, lowmid %.2f, presence %.2f, air %.2f, fit %.1f, trim %.2f\n",
+                         k + 1, phases[k], land[k][0], land[k][1], land[k][2],
+                         land[k][3], land[k][4], land[k][5]);
+        }
+        check (applied, "consistency: every press applied (status LEARNED)");
+        for (int i = 0; i < 6; ++i)
+        {
+            float lo = 1.0e9f, hi = -1.0e9f;
+            for (int k = 0; k < 5; ++k)
+            {
+                lo = juce::jmin (lo, land[k][i]);
+                hi = juce::jmax (hi, land[k][i]);
+            }
+            const float tol = (i == 4) ? 4.0f : 0.75f;
+            std::printf ("  [fr2] spread %s: %.2f (tolerance %.2f)\n", names[i], hi - lo, tol);
+            check (hi - lo <= tol,
+                   (juce::String ("LEARN consistency: ") + names[i] + " spread is tight across 5 presses").toRawUTF8());
+        }
+    }
+
+    // 12b. The FIT landing cap: LEARN must set the FIT knob, and
+    // never pin it at 100 - while the carve it computed still
+    // lands at full intent (effective = param x FIT).
+    {
+        auto beat = makeSynthBeat (SR, 8.0);
+        auto vocal = makeSineCluster (SR, 8.0, 2800.0, -20.0, 1);
+        auto p = makeProc();
+        pressLearn (*p, beat, vocal);
+        const float fit = getParam (*p, "fit");
+        const float effPres = getParam (*p, "presence") * fit / 100.0f;
+        std::printf ("  [fr2] FIT landing: fit %.1f, presence param %.2f, effective %.2f\n",
+                     fit, getParam (*p, "presence"), effPres);
+        check (p->getLearnStatus() == 2, "FIT cap: LEARN applied");
+        check (fit <= 85.5f && fit >= 40.0f, "FIT cap: LEARN lands FIT at 85 or under (never pinned at 100)");
+        check (effPres <= -2.5f, "FIT cap: the effective carve still lands at full intent");
+    }
+
+    // 12c. VOCAL display: a routed, playing sidechain must not
+    // read "--" in the gaps between phrases; genuine silence
+    // still falls to "--", just not instantly.
+    {
+        auto beat = makeSynthBeat (SR, 8.0);
+        auto vocal = makePhraseVocal (SR, 8.0);
+        auto sil = silentSource (SR, 8.0);
+        auto p = makeProc();
+        std::vector<float> disp, band;
+        traceVocalDisplay (*p, beat, vocal, 6.0, SR, BLK, disp, band);
+        const size_t fromBlk = (size_t) (1.0 * SR / BLK);
+        int dashes = 0, bandDashes = 0;
+        float minDisp = 0.0f;
+        for (size_t i = fromBlk; i < disp.size(); ++i)
+        {
+            if (disp[i] <= -89.0f) ++dashes;
+            if (band[i] <= -89.0f) ++bandDashes;
+            minDisp = juce::jmin (minDisp, disp[i]);
+        }
+        std::printf ("  [fr2] vocal display during phrases: %d '--' blocks of %zu (min %.1f dB), band '--' blocks %d\n",
+                     dashes, disp.size() - fromBlk, minDisp, bandDashes);
+        check (dashes == 0, "VOCAL readout never drops to '--' in the gaps of a playing take");
+        check (bandDashes == 0, "VOCAL band readout never drops to '--' in the gaps either");
+
+        std::vector<float> disp2, band2;
+        traceVocalDisplay (*p, beat, sil, 4.0, SR, BLK, disp2, band2);
+        const float atHalfSec = disp2[(size_t) (0.5 * SR / BLK)];
+        std::printf ("  [fr2] vocal display in true silence: at 0.5 s %.1f dB, final %.1f dB\n",
+                     atHalfSec, disp2.back());
+        check (atHalfSec > -89.0f, "VOCAL readout holds briefly when the take ends (no instant '--')");
+        check (disp2.back() <= -89.0f, "VOCAL readout does fall to '--' when the sidechain is truly silent");
+    }
+
+    // 12d. The graph: smooth filled curves (Pocket / Speiser
+    // standard), not 4-point diagonals; the learned EQ carve
+    // clearly visible. Measured on the painted pixels.
+    {
+        auto beat = makeSynthBeat (SR, 8.0);
+        auto vocal = makeSineCluster (SR, 8.0, 2800.0, -20.0, 1);
+        auto p = makeProc();
+        pressLearn (*p, beat, vocal);
+        renderDual (*p, beat, vocal, 1.0, SR, BLK, false); // spectra live
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        check (ed != nullptr, "graph test: editor created");
+        if (ed != nullptr)
+        {
+            ed->setSize (960, 600);
+            juce::Image img (juce::Image::RGB, 960, 600, true);
+            juce::Graphics g (img);
+            ed->paintEntireComponent (g, true);
+            auto pngFile = juce::File::getCurrentWorkingDirectory()
+                               .getChildFile ("render_graph_fr2.png");
+            pngFile.deleteFile();
+            juce::FileOutputStream stream (pngFile);
+            if (stream.openedOk())
+            {
+                juce::PNGImageFormat png;
+                png.writeImageToStream (img, stream);
+            }
+            // The spectrum window seat (design coords at 960x600).
+            const juce::Rectangle<int> win (173, 168, 595, 222);
+            // Vocal curve: the bright red core stroke. Track its
+            // topmost pixel per column and count curvature events -
+            // a 4-point polyline has ~zero curvature except at its
+            // two joints; a real spectrum curves everywhere.
+            int cols = 0, curvatureEvents = 0, prevY = -1, prevDir = 0;
+            std::vector<int> ys;
+            for (int x = win.getX() + 40; x < win.getRight() - 40; ++x)
+            {
+                int yFound = -1;
+                for (int y = win.getY() + 16; y < win.getBottom() - 34; ++y)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    if (c.getRed() > 200 && c.getGreen() < 110 && c.getBlue() < 110)
+                    {
+                        yFound = y;
+                        break;
+                    }
+                }
+                ys.push_back (yFound);
+                if (yFound >= 0) ++cols;
+            }
+            for (size_t i = 2; i < ys.size(); ++i)
+            {
+                if (ys[i] < 0 || ys[i - 1] < 0 || ys[i - 2] < 0) continue;
+                const int d2 = ys[i] - 2 * ys[i - 1] + ys[i - 2];
+                if (std::abs (d2) >= 2) ++curvatureEvents;
+                juce::ignoreUnused (prevY, prevDir);
+            }
+            // Filled mass: rose/red spectrum fill pixels in the
+            // window (a filled shape covers thousands; bare 2 px
+            // strokes cover ~1-2k).
+            long fillPx = 0;
+            for (int x = win.getX() + 36; x < win.getRight() - 36; ++x)
+                for (int y = win.getY() + 16; y < win.getBottom() - 34; ++y)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    if (c.getRed() > 90 && (int) c.getRed() > (int) c.getGreen() + 25
+                        && (int) c.getRed() > (int) c.getBlue() + 10)
+                        ++fillPx;
+                }
+            std::printf ("  [fr2] graph: vocal curve columns %d, curvature events %d, red/rose fill pixels %ld\n",
+                         cols, curvatureEvents, fillPx);
+            check (cols > 300, "graph: the vocal curve spans the window");
+            check (curvatureEvents >= 12, "graph: the vocal curve is a real curve, not straight segments");
+            check (fillPx >= 8000, "graph: the spectra are filled shapes, not bare thin lines");
+
+            // The EQ carve: gold pixels' vertical dip at the
+            // presence centre vs the low end.
+            auto goldY = [&img, &win] (int x)
+            {
+                std::vector<int> hits;
+                for (int y = win.getY() + 16; y < win.getBottom() - 34; ++y)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    if (c.getRed() > 180 && c.getGreen() > 130 && c.getBlue() < 120
+                        && (int) c.getRed() > (int) c.getBlue() + 60)
+                        hits.push_back (y);
+                }
+                if (hits.empty()) return -1;
+                return hits[hits.size() / 2];
+            };
+            // Plot geometry mirrors the editor: window reduced
+            // (34, 14) trimmed 16 bottom; x log 20..20000.
+            const float plotX = 173.0f + 34.0f, plotW = 595.0f - 68.0f;
+            auto xFor = [&] (double f)
+            {
+                const double t = (std::log10 (f) - std::log10 (20.0))
+                               / (std::log10 (20000.0) - std::log10 (20.0));
+                return (int) (plotX + (float) (t * (double) plotW));
+            };
+            const int yLow = goldY (xFor (100.0));
+            const int yPres = goldY (xFor (2800.0));
+            std::printf ("  [fr2] graph: EQ gold y at 100 Hz = %d, at 2.8 kHz = %d (dip %d px)\n",
+                         yLow, yPres, yLow >= 0 && yPres >= 0 ? yPres - yLow : -1);
+            check (yLow >= 0 && yPres >= 0 && (yPres - yLow) >= 15,
+                   "graph: the learned EQ carve draws as a clear visible dip");
+        }
+    }
+
+    // 12e. A-B: mid-stream toggles through the processor route
+    // land on the right snapshot every time, and a restored
+    // session's editor tells the truth on first paint.
+    {
+        auto beat = makeSynthBeat (SR, 8.0);
+        auto sil = silentSource (SR, 8.0);
+        auto p = makeProc();
+        setParam (*p, "low", -3.0f); setParam (*p, "presence", -4.0f);
+        setParam (*p, "fit", 80.0f); setParam (*p, "trim", -1.0f);
+        p->toggleAB(); // to B (seeded from A)
+        setParam (*p, "presence", 4.0f); // the user's B tweak
+        bool flipsOk = true, finite = true;
+        for (int k = 0; k < 8; ++k)
+        {
+            auto r = renderDual (*p, beat, sil, 0.25, SR, BLK);
+            if (r.nonFinite > 0) finite = false;
+            p->toggleAB();
+            const bool expectB = (k % 2 == 1); // pre-loop state is B; first toggle lands on A
+            const float expectPres = expectB ? 4.0f : -4.0f;
+            if (p->isShowingB() != expectB
+                || std::abs (getParam (*p, "presence") - expectPres) > 0.11f)
+                flipsOk = false;
+        }
+        check (flipsOk, "A-B: 8 mid-stream toggles land on the right snapshot every time");
+        check (finite, "A-B: audio stays finite across mid-stream toggles");
+
+        // Now showing B. Save, restore into a fresh processor,
+        // open the editor: the button must read B on first paint.
+        juce::MemoryBlock st;
+        p->getStateInformation (st);
+        auto q = makeProc();
+        q->setStateInformation (st.getData(), (int) st.getSize());
+        check (q->isShowingB() && std::abs (getParam (*q, "presence") - 4.0f) < 0.11f,
+               "A-B: state survives save/restore (showing B, B's values)");
+        std::unique_ptr<juce::AudioProcessorEditor> edB (q->createEditor());
+        auto a = makeProc(); // fresh, showing A
+        std::unique_ptr<juce::AudioProcessorEditor> edA (a->createEditor());
+        if (edB != nullptr && edA != nullptr)
+        {
+            edB->setSize (960, 600);
+            edA->setSize (960, 600);
+            juce::Image imgB (juce::Image::RGB, 960, 600, true);
+            juce::Image imgA (juce::Image::RGB, 960, 600, true);
+            juce::Graphics gB (imgB), gA (imgA);
+            edB->paintEntireComponent (gB, true);
+            edA->paintEntireComponent (gA, true);
+            long diff = 0;
+            for (int x = 637; x < 780; ++x)
+                for (int y = 527; y < 572; ++y)
+                    if (imgB.getPixelAt (x, y) != imgA.getPixelAt (x, y))
+                        ++diff;
+            std::printf ("  [fr2] A-B button region: restored-B vs fresh-A differ in %ld px\n", diff);
+            check (diff > 40, "A-B: reopened editor's button tells the truth on first paint (B)");
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     const bool renderOnly = argc > 1 && std::strcmp (argv[1], "render") == 0;
     const bool dropinOnly = argc > 1 && std::strcmp (argv[1], "dropin") == 0;
+    const bool reproOnly = argc > 1 && std::strcmp (argv[1], "repro") == 0;
     if (renderOnly)
     {
         testEditor();
@@ -975,6 +1350,10 @@ int main (int argc, char** argv)
     else if (dropinOnly)
     {
         testDropIn();
+    }
+    else if (reproOnly)
+    {
+        testFixRound2();
     }
     else
     {
@@ -996,6 +1375,7 @@ int main (int argc, char** argv)
             std::printf ("######## PASS %d complete: %d cumulative failures ########\n",
                          pass, failures);
         }
+        testFixRound2();
         testDropIn();
         testSoak();
     }
