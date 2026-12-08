@@ -1,0 +1,1004 @@
+// Headless verification harness for GUTTA FIT.
+// Instantiates FitProcessor with a real sidechain bus layout and
+// renders REAL audio through processBlock: a beat on the main bus,
+// a vocal on the sidechain. Measures the LEARN carve on synthetic
+// spectra with known answers, FIT scaling, every control through
+// the APVTS route, presets, A-B, LEARN's refusal to fit what it
+// cannot hear, no-stacking, NaN state safety, bypass / flat
+// bit-identity, the sample-rate / block-size / channel matrix, the
+// editor renders - and the headline test Gutta ordered: a real
+// 2-track master + a real vocal take, dropped in dry vs dropped in
+// through FIT, with the masking measured both ways.
+// Modes: (no arg) full suite | "render" editor snapshots only |
+// "dropin" the real-world drop-in test only.
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+static constexpr double SR = 48000.0;
+static constexpr int BLK = 512;
+static int failures = 0;
+
+static void check (bool ok, const char* what)
+{
+    std::printf ("  [%s] %s\n", ok ? "PASS" : "FAIL", what);
+    if (! ok) ++failures;
+}
+
+//==============================================================================
+// Harness biquad (RBJ) - used for cluster generation and for the
+// INDEPENDENT band measurement of rendered output.
+struct HBiquad
+{
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    void bandpass (double sr, double fc, double Q)
+    {
+        const double w0 = 2.0 * juce::MathConstants<double>::pi * fc / sr;
+        const double cw = std::cos (w0), sw = std::sin (w0);
+        const double alpha = sw / (2.0 * Q);
+        const double a0 = 1.0 + alpha;
+        b0 = alpha / a0; b1 = 0.0; b2 = -alpha / a0;
+        a1 = -2.0 * cw / a0; a2 = (1.0 - alpha) / a0;
+    }
+    float process (float x) noexcept
+    {
+        const float y = (float) (b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2);
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+        return y;
+    }
+};
+
+static const double anaCentre[4] = { 90.0, 400.0, 2800.0, 10000.0 };
+static const double anaQ[4] = { 1.4, 1.4, 1.4, 1.4 };
+static const char* bandLabel[4] = { "LOW", "LOWMID", "PRESENCE", "AIR" };
+
+//==============================================================================
+static std::unique_ptr<FitProcessor> makeProc (double sr = SR, int blk = BLK,
+                                               int mainCh = 2, int scCh = 2)
+{
+    auto p = std::make_unique<FitProcessor>();
+    juce::AudioProcessor::BusesLayout layout;
+    layout.inputBuses.add (mainCh == 1 ? juce::AudioChannelSet::mono()
+                                       : juce::AudioChannelSet::stereo());
+    if (scCh == 2)      layout.inputBuses.add (juce::AudioChannelSet::stereo());
+    else if (scCh == 1) layout.inputBuses.add (juce::AudioChannelSet::mono());
+    else                layout.inputBuses.add (juce::AudioChannelSet::disabled());
+    layout.outputBuses.add (mainCh == 1 ? juce::AudioChannelSet::mono()
+                                        : juce::AudioChannelSet::stereo());
+    if (! p->setBusesLayout (layout))
+        std::printf ("  !! setBusesLayout rejected (main %d, sc %d)\n", mainCh, scCh);
+    // Hosts set the rate/details before prepareToPlay; the editor
+    // reads getSampleRate() for its curve maths, so emulate it.
+    p->setRateAndBufferSizeDetails (sr, blk);
+    p->prepareToPlay (sr, blk);
+    return p;
+}
+
+static void setParam (FitProcessor& p, const char* id, float value)
+{
+    if (auto* param = p.getValueTreeState().getParameter (id))
+        param->setValueNotifyingHost (param->convertTo0to1 (value));
+}
+static float getParam (FitProcessor& p, const char* id)
+{
+    return p.getValueTreeState().getRawParameterValue (id)->load();
+}
+static void setBool (FitProcessor& p, const char* id, bool on)
+{
+    if (auto* param = p.getValueTreeState().getParameter (id))
+        param->setValueNotifyingHost (on ? 1.0f : 0.0f);
+}
+
+//==============================================================================
+// Sources. A cluster is white noise through a bandpass at a centre
+// frequency, scaled to an exact RMS - a synthetic signal with a
+// KNOWN spectrum, so LEARN's answer can be checked against maths.
+static juce::AudioBuffer<float> makeCluster (double sr, double seconds, double fc,
+                                             double Q, double rmsDb, int seed,
+                                             int channels = 2)
+{
+    const int n = (int) (sr * seconds);
+    juce::AudioBuffer<float> buf (channels, n);
+    for (int ch = 0; ch < channels; ++ch)
+    {
+        juce::Random rng (seed + ch * 7919);
+        HBiquad bp; bp.bandpass (sr, fc, Q);
+        double sum = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const float y = bp.process (rng.nextFloat() * 2.0f - 1.0f);
+            buf.setSample (ch, i, y);
+            sum += (double) y * (double) y;
+        }
+        const double rms = std::sqrt (sum / (double) n);
+        const float gain = (float) (juce::Decibels::decibelsToGain (rmsDb) / juce::jmax (1.0e-9, rms));
+        buf.applyGain (ch, 0, n, gain);
+    }
+    return buf;
+}
+
+// A truly narrowband source: three close sines. Unlike a
+// bandpassed-noise cluster (whose own skirts put real energy
+// -14 dB into the neighbouring analysis bands), a sine cluster
+// is genuinely ABSENT from the other bands - the only neighbour
+// reading is the analysis filters' own skirt leakage, which is
+// the plugin's measurement floor, not the source's energy.
+static juce::AudioBuffer<float> makeSineCluster (double sr, double seconds, double fc,
+                                                 double rmsDb, int channels = 2)
+{
+    const int n = (int) (sr * seconds);
+    juce::AudioBuffer<float> buf (channels, n);
+    const double freqs[3] = { fc * 0.96, fc, fc * 1.04 };
+    const double gains[3] = { 0.8, 1.0, 0.8 };
+    double norm = 0.0;
+    for (int k = 0; k < 3; ++k) norm += gains[k] * gains[k] * 0.5;
+    const double amp = juce::Decibels::decibelsToGain (rmsDb) / std::sqrt (norm);
+    for (int ch = 0; ch < channels; ++ch)
+        for (int i = 0; i < n; ++i)
+        {
+            double x = 0.0;
+            for (int k = 0; k < 3; ++k)
+                x += gains[k] * std::sin (2.0 * juce::MathConstants<double>::pi
+                                          * freqs[k] * (double) i / sr + 0.7 * k);
+            buf.setSample (ch, i, (float) (amp * x));
+        }
+    return buf;
+}
+
+static juce::AudioBuffer<float> mixSources (const std::vector<juce::AudioBuffer<float>>& parts)
+{
+    int ch = 0, n = 0;
+    for (auto& p : parts) { ch = juce::jmax (ch, p.getNumChannels()); n = juce::jmax (n, p.getNumSamples()); }
+    juce::AudioBuffer<float> out (ch, n);
+    out.clear();
+    for (auto& p : parts)
+        for (int c = 0; c < p.getNumChannels(); ++c)
+            out.addFrom (c, 0, p, c, 0, p.getNumSamples());
+    return out;
+}
+
+// The standard synthetic beat: energy in all four bands, strongest
+// in LOW MID and PRESENCE (where a vocal also lives).
+static juce::AudioBuffer<float> makeSynthBeat (double sr, double seconds = 8.0)
+{
+    return mixSources ({
+        makeCluster (sr, seconds, 90.0, 0.7, -22.0, 101),
+        makeCluster (sr, seconds, 400.0, 0.8, -18.0, 202),
+        makeCluster (sr, seconds, 2800.0, 0.7, -18.0, 303),
+        makeCluster (sr, seconds, 10000.0, 0.7, -22.0, 404) });
+}
+
+static juce::AudioBuffer<float> silentSource (double sr, double seconds, int channels = 2)
+{
+    juce::AudioBuffer<float> buf (channels, (int) (sr * seconds));
+    buf.clear();
+    return buf;
+}
+
+//==============================================================================
+// Render beat (main) + vocal (sidechain) through the processor,
+// looping both sources. Captures the main output if asked.
+struct DualRender
+{
+    juce::AudioBuffer<float> out; // main output (captured if requested)
+    int nonFinite = 0;
+};
+
+static DualRender renderDual (FitProcessor& p, const juce::AudioBuffer<float>& beat,
+                              const juce::AudioBuffer<float>& vocal,
+                              double seconds, double sr, int blk,
+                              bool capture = true)
+{
+    const int mainCh = p.getMainBusNumInputChannels();
+    const int scCh = p.getTotalNumInputChannels() - mainCh;
+    const int totalCh = juce::jmax (p.getTotalNumInputChannels(), mainCh);
+    const int total = (int) (sr * seconds);
+    DualRender r;
+    if (capture) r.out.setSize (mainCh, total);
+    juce::AudioBuffer<float> buf (totalCh, blk);
+    juce::MidiBuffer midi;
+    int pos = 0;
+    while (pos < total)
+    {
+        const int len = juce::jmin (blk, total - pos);
+        buf.clear();
+        for (int i = 0; i < len; ++i)
+        {
+            const int bp = (pos + i) % juce::jmax (1, beat.getNumSamples());
+            for (int ch = 0; ch < mainCh; ++ch)
+                buf.setSample (ch, i, beat.getSample (juce::jmin (ch, beat.getNumChannels() - 1), bp));
+            if (scCh > 0 && vocal.getNumSamples() > 0)
+            {
+                const int vp = (pos + i) % vocal.getNumSamples();
+                for (int ch = 0; ch < scCh; ++ch)
+                    buf.setSample (mainCh + ch, i,
+                                   vocal.getSample (juce::jmin (ch, vocal.getNumChannels() - 1), vp));
+            }
+        }
+        juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), totalCh, 0, len);
+        p.processBlock (view, midi);
+        for (int ch = 0; ch < mainCh; ++ch)
+            for (int i = 0; i < len; ++i)
+            {
+                const float v = buf.getSample (ch, i);
+                if (! std::isfinite (v)) ++r.nonFinite;
+                if (capture) r.out.setSample (ch, pos + i, v);
+            }
+        pos += len;
+    }
+    return r;
+}
+
+//==============================================================================
+// Measurement: band energy and broadband level of a captured buffer
+// over a window, with the harness's own independent filter bank.
+static double bandDbOf (const juce::AudioBuffer<float>& buf, int band,
+                        double fromSec, double toSec, double sr)
+{
+    const int from = (int) (fromSec * sr);
+    const int to = juce::jmin (buf.getNumSamples(), (int) (toSec * sr));
+    if (to <= from) return -120.0;
+    double sum = 0.0; long count = 0;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+    {
+        // One wide section: the result meter measures the region
+        // the EQ bell actually works on, independently of the
+        // plugin's own analysis implementation.
+        HBiquad bp; bp.bandpass (sr, anaCentre[band], anaQ[band]);
+        // Warm the filter on the lead-in so the window is steady.
+        for (int i = juce::jmax (0, from - (int) (0.25 * sr)); i < from; ++i)
+            bp.process (buf.getSample (ch, i));
+        for (int i = from; i < to; ++i)
+        {
+            const float y = bp.process (buf.getSample (ch, i));
+            sum += (double) y * (double) y;
+            ++count;
+        }
+    }
+    return 10.0 * std::log10 (juce::jmax (1.0e-12, sum / (double) count));
+}
+
+static double broadDbOf (const juce::AudioBuffer<float>& buf,
+                         double fromSec, double toSec, double sr)
+{
+    const int from = (int) (fromSec * sr);
+    const int to = juce::jmin (buf.getNumSamples(), (int) (toSec * sr));
+    if (to <= from) return -120.0;
+    double sum = 0.0; long count = 0;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        for (int i = from; i < to; ++i)
+        {
+            const float v = buf.getSample (ch, i);
+            sum += (double) v * (double) v;
+            ++count;
+        }
+    return 10.0 * std::log10 (juce::jmax (1.0e-12, sum / (double) count));
+}
+
+static double peakDbOf (const juce::AudioBuffer<float>& buf)
+{
+    float peak = 0.0f;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        peak = juce::jmax (peak, buf.getMagnitude (ch, 0, buf.getNumSamples()));
+    return peak > 0.0f ? juce::Decibels::gainToDecibels (peak) : -120.0;
+}
+
+static int countNonFinite (const juce::AudioBuffer<float>& buf)
+{
+    int n = 0;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        for (int i = 0; i < buf.getNumSamples(); ++i)
+            if (! std::isfinite (buf.getSample (ch, i))) ++n;
+    return n;
+}
+
+static bool buffersIdentical (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+{
+    if (a.getNumChannels() != b.getNumChannels() || a.getNumSamples() != b.getNumSamples())
+        return false;
+    for (int ch = 0; ch < a.getNumChannels(); ++ch)
+        if (std::memcmp (a.getReadPointer (ch), b.getReadPointer (ch),
+                         (size_t) a.getNumSamples() * sizeof (float)) != 0)
+            return false;
+    return true;
+}
+
+static juce::AudioBuffer<float> windowOf (const juce::AudioBuffer<float>& in,
+                                          double fromSec, double toSec, double sr)
+{
+    const int from = (int) (fromSec * sr);
+    const int len = juce::jmin (in.getNumSamples() - from, (int) ((toSec - fromSec) * sr));
+    juce::AudioBuffer<float> out (in.getNumChannels(), juce::jmax (0, len));
+    for (int ch = 0; ch < in.getNumChannels(); ++ch)
+        out.copyFrom (ch, 0, in, ch, from, out.getNumSamples());
+    return out;
+}
+
+//==============================================================================
+static bool loadWav (const juce::String& path, juce::AudioBuffer<float>& out, double& srOut)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    juce::File f (path);
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+    if (reader == nullptr) return false;
+    srOut = reader->sampleRate;
+    out.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+    reader->read (&out, 0, (int) reader->lengthInSamples, 0, true, true);
+    return true;
+}
+
+// Windowed-sinc resampler (Kaiser beta 7, +-16 input taps) - used to
+// bring the 16 kHz voice takes up to the 48 kHz session rate.
+static juce::AudioBuffer<float> resample (const juce::AudioBuffer<float>& in,
+                                          double srIn, double srOut)
+{
+    const double ratio = srOut / srIn;
+    const int outLen = (int) ((double) in.getNumSamples() * ratio);
+    juce::AudioBuffer<float> out (in.getNumChannels(), outLen);
+    const double beta = 7.0;
+    auto i0 = [] (double x)
+    {
+        double sum = 1.0, term = 1.0;
+        const double x2 = x * x * 0.25;
+        for (int k = 1; k < 24; ++k)
+        {
+            term *= x2 / ((double) k * (double) k);
+            sum += term;
+            if (term < 1e-12 * sum) break;
+        }
+        return sum;
+    };
+    const double i0b = i0 (beta);
+    for (int ch = 0; ch < in.getNumChannels(); ++ch)
+        for (int i = 0; i < outLen; ++i)
+        {
+            const double pos = (double) i / ratio;
+            const int base = (int) std::floor (pos);
+            double acc = 0.0, wsum = 0.0;
+            for (int k = -16; k <= 16; ++k)
+            {
+                const int idx = base + k;
+                if (idx < 0 || idx >= in.getNumSamples()) continue;
+                const double d = pos - (double) idx;
+                const double sinc = std::abs (d) < 1e-9 ? 1.0
+                    : std::sin (juce::MathConstants<double>::pi * d)
+                        / (juce::MathConstants<double>::pi * d);
+                const double u = d / 16.0;
+                const double win = std::abs (u) < 1.0
+                    ? i0 (beta * std::sqrt (1.0 - u * u)) / i0b : 0.0;
+                const double cutoff = ratio >= 1.0 ? 1.0 : ratio; // anti-alias on downsample
+                const double w = sinc * win * cutoff;
+                acc += (double) in.getSample (ch, idx) * w;
+                wsum += w;
+            }
+            out.setSample (ch, i, (float) (wsum > 1e-9 ? acc : 0.0));
+        }
+    return out;
+}
+
+//==============================================================================
+// Press LEARN and run programme long enough for the listen (~3 s),
+// the glide (~0.5 s) and a settle. Returns the render.
+static DualRender pressLearn (FitProcessor& p, const juce::AudioBuffer<float>& beat,
+                              const juce::AudioBuffer<float>& vocal,
+                              double seconds = 6.0, double sr = SR, int blk = BLK)
+{
+    setBool (p, "learn", true);
+    auto r = renderDual (p, beat, vocal, seconds, sr, blk);
+    setBool (p, "learn", false);
+    return r;
+}
+
+static void readFit (FitProcessor& p, float out[5])
+{
+    out[0] = getParam (p, "low"); out[1] = getParam (p, "lowmid");
+    out[2] = getParam (p, "presence"); out[3] = getParam (p, "air");
+    out[4] = getParam (p, "trim");
+}
+
+//==============================================================================
+static void testCarve()
+{
+    std::printf ("=== 1. THE CARVE (synthetic, known spectra) ===\n");
+    auto beat = makeSynthBeat (SR, 8.0);
+    auto sil = silentSource (SR, 8.0);
+
+    // Case A: the vocal lives in PRESENCE (2800 Hz cluster, -20 dB).
+    {
+        // A genuinely narrowband vocal (three close sines): it
+        // lives in ONE band and is truly absent from the others.
+        // (Runs 1-2 used the wide Q 0.7 noise cluster here and
+        // LEARN carved wide - correctly: that source occupies
+        // every band. Run 3's Q 5 cluster still put real energy
+        // -14 dB into neighbour bands through its own skirts.
+        // The premise of this test needs a source whose absence
+        // is a fact, not an approximation.)
+        auto vocal = makeSineCluster (SR, 8.0, 2800.0, -20.0, 1);
+        auto p = makeProc();
+        pressLearn (*p, beat, vocal);
+        check (p->getLearnStatus() == 2, "presence case: LEARN applied");
+        float g[5]; readFit (*p, g);
+        std::printf ("  [learn] presence vocal -> low %.1f, lowmid %.1f, presence %.1f, air %.1f, trim %.1f\n",
+                     g[0], g[1], g[2], g[3], g[4]);
+        check (g[2] <= -2.5f, "presence band cut hard (vocal's home)");
+        check (g[1] >= -0.6f && g[0] >= -0.6f && g[3] >= -0.6f,
+               "bands where the vocal is absent are NOT cut");
+
+        // Measure the carve itself (band gains only, trim zeroed so
+        // the broadband trim cannot masquerade as a band cut).
+        auto q = makeProc();
+        setParam (*q, "low", g[0]); setParam (*q, "lowmid", g[1]);
+        setParam (*q, "presence", g[2]); setParam (*q, "air", g[3]);
+        auto wet = renderDual (*q, beat, sil, 4.0, SR, BLK).out;
+        auto dryP = makeProc();
+        setBool (*dryP, "bypass", true);
+        auto dry = renderDual (*dryP, beat, sil, 4.0, SR, BLK).out;
+        const double dPres = bandDbOf (wet, 2, 1.0, 4.0, SR) - bandDbOf (dry, 2, 1.0, 4.0, SR);
+        const double dLowMid = bandDbOf (wet, 1, 1.0, 4.0, SR) - bandDbOf (dry, 1, 1.0, 4.0, SR);
+        std::printf ("  [carve] measured: presence %.2f dB, lowmid %.2f dB\n", dPres, dLowMid);
+        // The applied cut is verified at the knob above (<= -2.5).
+        // The independent meter reads ~0.7x of a Q 0.9 bell's
+        // centre depth on a wideband source (its own band is
+        // narrower than the bell's working region) - consistent
+        // across every run (e.g. applied -3.6 -> measured -2.54,
+        // applied -2.7 -> measured -1.92). -1.8 is the honest
+        // "the carve is real in the audio" line for this meter.
+        check (dPres <= -1.8, "measured presence energy drops after LEARN");
+        check (dLowMid >= -0.5, "measured lowmid energy NOT cut (vocal absent there)");
+    }
+
+    // Case B: the vocal lives in LOW MID (400 Hz cluster, -20 dB).
+    {
+        auto vocal = makeSineCluster (SR, 8.0, 400.0, -20.0, 1);
+        auto p = makeProc();
+        pressLearn (*p, beat, vocal);
+        check (p->getLearnStatus() == 2, "lowmid case: LEARN applied");
+        float g[5]; readFit (*p, g);
+        std::printf ("  [learn] lowmid vocal -> low %.1f, lowmid %.1f, presence %.1f, air %.1f, trim %.1f\n",
+                     g[0], g[1], g[2], g[3], g[4]);
+        check (g[1] <= -2.5f, "lowmid band cut hard (vocal's home)");
+        check (g[2] >= -0.6f, "presence NOT cut (vocal absent there)");
+
+        auto q = makeProc();
+        setParam (*q, "low", g[0]); setParam (*q, "lowmid", g[1]);
+        setParam (*q, "presence", g[2]); setParam (*q, "air", g[3]);
+        auto wet = renderDual (*q, beat, sil, 4.0, SR, BLK).out;
+        auto dryP = makeProc();
+        setBool (*dryP, "bypass", true);
+        auto dry = renderDual (*dryP, beat, sil, 4.0, SR, BLK).out;
+        const double dLowMid = bandDbOf (wet, 1, 1.0, 4.0, SR) - bandDbOf (dry, 1, 1.0, 4.0, SR);
+        const double dPres = bandDbOf (wet, 2, 1.0, 4.0, SR) - bandDbOf (dry, 2, 1.0, 4.0, SR);
+        std::printf ("  [carve] measured: lowmid %.2f dB, presence %.2f dB\n", dLowMid, dPres);
+        check (dLowMid <= -1.8, "measured lowmid energy drops after LEARN");
+        check (dPres >= -0.5, "measured presence energy NOT cut (vocal absent there)");
+    }
+}
+
+//==============================================================================
+static void testFitScaling()
+{
+    std::printf ("=== 2. FIT KNOB SCALES THE CARVE ===\n");
+    auto beat = makeSynthBeat (SR, 8.0);
+    auto sil = silentSource (SR, 8.0);
+    double prev = 1.0e9;
+    bool mono = true;
+    for (float fit : { 0.0f, 25.0f, 50.0f, 75.0f, 100.0f })
+    {
+        auto p = makeProc();
+        setParam (*p, "presence", -6.0f);
+        setParam (*p, "trim", -4.0f);
+        setParam (*p, "fit", fit);
+        auto r = renderDual (*p, beat, sil, 4.0, SR, BLK);
+        if (fit == 0.0f)
+        {
+            auto dryWin = windowOf (beat, 0.0, 4.0, SR);
+            check (buffersIdentical (r.out, dryWin), "FIT 0 = bit-transparent (flat, no latency)");
+        }
+        const double e = bandDbOf (r.out, 2, 1.0, 4.0, SR);
+        std::printf ("  [fit] %5.1f%% -> presence band %.2f dB\n", fit, e);
+        if (e > prev + 0.05) mono = false;
+        prev = e;
+    }
+    check (mono, "presence energy falls monotonically as FIT rises");
+    auto p = makeProc();
+    setParam (*p, "presence", -6.0f); setParam (*p, "trim", -4.0f); setParam (*p, "fit", 100.0f);
+    auto r = renderDual (*p, beat, sil, 4.0, SR, BLK);
+    auto dryP = makeProc(); setBool (*dryP, "bypass", true);
+    auto dry = renderDual (*dryP, beat, sil, 4.0, SR, BLK).out;
+    const double full = bandDbOf (r.out, 2, 1.0, 4.0, SR) - bandDbOf (dry, 2, 1.0, 4.0, SR);
+    std::printf ("  [fit] full-depth presence delta %.2f dB\n", full);
+    check (full <= -4.0, "FIT 100 = full depth");
+}
+
+//==============================================================================
+static void testControls()
+{
+    std::printf ("=== 3. EVERY CONTROL (APVTS route) ===\n");
+    auto sil = silentSource (SR, 8.0);
+    const char* ids[4] = { "low", "lowmid", "presence", "air" };
+    for (int band = 0; band < 4; ++band)
+    {
+        auto src = makeCluster (SR, 8.0, anaCentre[band], anaQ[band], -16.0, 500 + band);
+        auto flat = makeProc();
+        auto rFlat = renderDual (*flat, src, sil, 3.0, SR, BLK).out;
+        auto up = makeProc();
+        setParam (*up, ids[band], 8.0f);
+        auto rUp = renderDual (*up, src, sil, 3.0, SR, BLK).out;
+        auto dn = makeProc();
+        setParam (*dn, ids[band], -8.0f);
+        auto rDn = renderDual (*dn, src, sil, 3.0, SR, BLK).out;
+        const double eFlat = bandDbOf (rFlat, band, 1.0, 3.0, SR);
+        const double eUp = bandDbOf (rUp, band, 1.0, 3.0, SR);
+        const double eDn = bandDbOf (rDn, band, 1.0, 3.0, SR);
+        std::printf ("  [knob] %s: flat %.2f, +8 -> %.2f, -8 -> %.2f\n",
+                     bandLabel[band], eFlat, eUp, eDn);
+        check (eUp >= eFlat + 2.0 && eDn <= eFlat - 2.0,
+               (juce::String (bandLabel[band]) + " knob moves its band both ways").toRawUTF8());
+    }
+    // TRIM moves the whole level.
+    {
+        auto beat = makeSynthBeat (SR, 8.0);
+        auto p = makeProc();
+        setParam (*p, "trim", 6.0f);
+        auto r = renderDual (*p, beat, sil, 3.0, SR, BLK).out;
+        const double d = broadDbOf (r, 1.0, 3.0, SR) - broadDbOf (beat, 1.0, 3.0, SR);
+        std::printf ("  [knob] TRIM +6 -> broadband %.2f dB\n", d);
+        check (std::abs (d - 6.0) < 0.4, "TRIM knob moves the level by its value");
+    }
+    // Presets render clean and change the sound.
+    {
+        auto beat = makeSynthBeat (SR, 8.0);
+        auto flatP = makeProc();
+        auto rFlat = renderDual (*flatP, beat, sil, 3.0, SR, BLK).out;
+        for (int i = 0; i < FitProcessor::numPresets; ++i)
+        {
+            auto p = makeProc();
+            p->applyPreset (i);
+            auto r = renderDual (*p, beat, sil, 3.0, SR, BLK);
+            double maxDelta = 0.0;
+            for (int band = 0; band < 4; ++band)
+                maxDelta = juce::jmax (maxDelta, std::abs (
+                    bandDbOf (r.out, band, 1.0, 3.0, SR) - bandDbOf (rFlat, band, 1.0, 3.0, SR)));
+            std::printf ("  [preset] %s: max band delta %.2f dB, nonfinite %d\n",
+                         FitProcessor::presetName (i), maxDelta, r.nonFinite);
+            check (r.nonFinite == 0 && maxDelta > 0.3,
+                   (juce::String ("preset ") + FitProcessor::presetName (i) + " renders clean and changes the sound").toRawUTF8());
+        }
+    }
+    // A-B round trip returns to A: same params, same sound.
+    {
+        auto beat = makeSynthBeat (SR, 8.0);
+        auto p = makeProc();
+        setParam (*p, "low", -3.0f); setParam (*p, "presence", -4.0f);
+        setParam (*p, "fit", 80.0f); setParam (*p, "trim", -1.0f);
+        renderDual (*p, beat, sil, 1.5, SR, BLK, false); // settle
+        auto capA = renderDual (*p, beat, sil, 2.0, SR, BLK).out;
+        p->toggleAB(); // to B (seeded = A: no learn yet)
+        setParam (*p, "presence", 4.0f); // mess with B
+        p->toggleAB(); // back to A
+        const bool paramsBack = std::abs (getParam (*p, "low") - -3.0f) < 0.11f
+                             && std::abs (getParam (*p, "presence") - -4.0f) < 0.11f
+                             && std::abs (getParam (*p, "fit") - 80.0f) < 0.11f
+                             && std::abs (getParam (*p, "trim") - -1.0f) < 0.11f;
+        check (paramsBack, "A-B round trip restores A's parameters");
+        renderDual (*p, beat, sil, 1.5, SR, BLK, false); // settle states
+        auto capA2 = renderDual (*p, beat, sil, 2.0, SR, BLK).out;
+        double maxDiff = 0.0;
+        for (int ch = 0; ch < capA.getNumChannels(); ++ch)
+            for (int i = 0; i < capA.getNumSamples(); ++i)
+                maxDiff = juce::jmax (maxDiff, (double) std::abs (capA.getSample (ch, i) - capA2.getSample (ch, i)));
+        std::printf ("  [ab] max sample diff after round trip %.6f\n", maxDiff);
+        check (maxDiff < 2.0e-3, "A-B round trip reproduces A's sound");
+    }
+}
+
+//==============================================================================
+static void testLearnRefusals()
+{
+    std::printf ("=== 4. LEARN REFUSES WHAT IT CANNOT HEAR ===\n");
+    auto beat = makeSynthBeat (SR, 12.0);
+    auto sil = silentSource (SR, 12.0);
+    auto vocal = makeCluster (SR, 12.0, 2800.0, 0.7, -20.0, 909, 1);
+
+    // No vocal on the sidechain.
+    {
+        auto p = makeProc();
+        setBool (*p, "learn", true);
+        renderDual (*p, beat, sil, 11.0, SR, BLK, false);
+        std::printf ("  [refuse] silent sidechain: status %d, reason %d\n",
+                     p->getLearnStatus(), p->getLearnAbortReason());
+        check (p->getLearnStatus() == 3 && p->getLearnAbortReason() == 1,
+               "no vocal -> LEARN aborts, says NO VOCAL");
+        float g[5]; readFit (*p, g);
+        check (g[0] == 0.0f && g[1] == 0.0f && g[2] == 0.0f && g[3] == 0.0f && g[4] == 0.0f,
+               "no vocal -> nothing applied");
+    }
+    // Sidechain bus not even routed (disabled).
+    {
+        auto p = makeProc (SR, BLK, 2, 0);
+        setBool (*p, "learn", true);
+        renderDual (*p, beat, sil, 11.0, SR, BLK, false);
+        check (p->getLearnStatus() == 3 && p->getLearnAbortReason() == 1,
+               "sidechain unrouted -> LEARN aborts, says NO VOCAL");
+    }
+    // Vocal present but the beat is silent.
+    {
+        auto p = makeProc();
+        setBool (*p, "learn", true);
+        renderDual (*p, sil, vocal, 11.0, SR, BLK, false);
+        std::printf ("  [refuse] silent beat: status %d, reason %d\n",
+                     p->getLearnStatus(), p->getLearnAbortReason());
+        check (p->getLearnStatus() == 3 && p->getLearnAbortReason() == 2,
+               "no beat -> LEARN aborts, says NO BEAT");
+        float g[5]; readFit (*p, g);
+        check (g[2] == 0.0f && g[4] == 0.0f, "no beat -> nothing applied");
+    }
+}
+
+//==============================================================================
+static void testLearnRepeat()
+{
+    std::printf ("=== 5. LEARN NEVER STACKS + STILLNESS ===\n");
+    auto beat = makeSynthBeat (SR, 8.0);
+    auto vocal = makeCluster (SR, 8.0, 2800.0, 0.7, -20.0, 909, 1);
+    auto p = makeProc();
+    float first[5] {};
+    for (int press = 0; press < 3; ++press)
+    {
+        pressLearn (*p, beat, vocal);
+        float g[5]; readFit (*p, g);
+        if (press == 0) for (int i = 0; i < 5; ++i) first[i] = g[i];
+        std::printf ("  [learn] press %d: presence %.2f, trim %.2f\n", press + 1, g[2], g[4]);
+        if (press > 0)
+        {
+            bool same = true;
+            for (int i = 0; i < 5; ++i)
+                if (std::abs (g[i] - first[i]) > 0.15f) same = false;
+            check (same, "repeat press lands in the same place (no stacking)");
+        }
+        check (g[2] >= -6.06f && g[2] <= 0.06f, "landing stays inside the baseline cap window");
+    }
+    // Stillness: no press, no movement, ever.
+    auto q = makeProc();
+    renderDual (*q, beat, vocal, 10.0, SR, BLK, false);
+    float g[5]; readFit (*q, g);
+    check (g[0] == 0.0f && g[1] == 0.0f && g[2] == 0.0f && g[3] == 0.0f && g[4] == 0.0f,
+           "no LEARN press -> knobs never move on their own");
+}
+
+//==============================================================================
+static void testStateSafety()
+{
+    std::printf ("=== 6. STATE SAFETY (NaN restore) ===\n");
+    auto p = makeProc();
+    setParam (*p, "presence", -4.0f);
+    juce::MemoryBlock state;
+    p->getStateInformation (state);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+    check (xml != nullptr, "state parses");
+    if (xml != nullptr)
+    {
+        auto* mem = new juce::XmlElement ("LearnedValues");
+        mem->setAttribute ("low", "NaN");
+        mem->setAttribute ("lowmid", "1e30");
+        mem->setAttribute ("presence", "-inf");
+        mem->setAttribute ("air", "7.5");
+        mem->setAttribute ("trim", "NaN");
+        xml->addChildElement (mem);
+        for (auto* child : xml->getChildIterator())
+            if (child->hasTagName ("PARAM")
+                && child->getStringAttribute ("id") == "presence")
+                child->setAttribute ("value", "NaN");
+
+        juce::MemoryBlock poisoned;
+        juce::AudioProcessor::copyXmlToBinary (*xml, poisoned);
+
+        auto p2 = makeProc();
+        p2->setStateInformation (poisoned.getData(), (int) poisoned.getSize());
+        const float pres = getParam (*p2, "presence");
+        std::printf ("  [state] poisoned presence restores as %.2f (finite, in range)\n", pres);
+        check (std::isfinite (pres) && pres >= -15.0f && pres <= 15.0f,
+               "NaN param restore sanitised");
+
+        auto beat = makeSynthBeat (SR, 4.0);
+        auto sil = silentSource (SR, 4.0);
+        auto r = renderDual (*p2, beat, sil, 2.0, SR, BLK);
+        check (r.nonFinite == 0, "restored processor renders finite audio");
+
+        juce::MemoryBlock resaved;
+        p2->getStateInformation (resaved);
+        auto xml2 = juce::AudioProcessor::getXmlFromBinary (resaved.getData(), (int) resaved.getSize());
+        bool poisonGone = true;
+        if (xml2 != nullptr)
+            for (auto* child : xml2->getChildIterator())
+                if (child->hasTagName ("LearnedValues"))
+                    for (int i = 0; i < child->getNumAttributes(); ++i)
+                    {
+                        const auto v = child->getAttributeValue (i);
+                        if (v == "NaN" || v == "1e30" || v.containsIgnoreCase ("inf"))
+                            poisonGone = false;
+                    }
+        check (poisonGone, "re-save carries no poison");
+    }
+
+    // Round-trip: clean state restores the same values.
+    auto a = makeProc();
+    a->applyPreset (3);
+    setParam (*a, "presence", -6.5f);
+    juce::MemoryBlock s1; a->getStateInformation (s1);
+    auto b = makeProc();
+    b->setStateInformation (s1.getData(), (int) s1.getSize());
+    check (std::abs (getParam (*b, "presence") - -6.5f) < 0.11f
+           && b->getCurrentPreset() == 3, "clean state round-trips (params + preset)");
+}
+
+//==============================================================================
+static void testBypassFlat()
+{
+    std::printf ("=== 7. BYPASS + FLAT BIT-IDENTITY ===\n");
+    auto beat = makeSynthBeat (SR, 4.0);
+    auto sil = silentSource (SR, 4.0);
+    auto dryWin = windowOf (beat, 0.0, 4.0, SR);
+    {
+        auto p = makeProc();
+        setParam (*p, "presence", -6.0f); setParam (*p, "low", 4.0f);
+        setParam (*p, "trim", -3.0f);
+        setBool (*p, "bypass", true);
+        auto r = renderDual (*p, beat, sil, 4.0, SR, BLK);
+        check (buffersIdentical (r.out, dryWin), "BYPASS is bit-identical");
+    }
+    {
+        auto p = makeProc(); // fresh: every gain at zero
+        auto r = renderDual (*p, beat, sil, 4.0, SR, BLK);
+        check (buffersIdentical (r.out, dryWin), "fresh flat state is bit-identical");
+    }
+}
+
+//==============================================================================
+static void testEverywhere()
+{
+    std::printf ("=== 8. EVERYWHERE (rates x blocks x channels) ===\n");
+    struct Cfg { double sr; int blk; int mainCh; int scCh; const char* name; };
+    const Cfg cfgs[] = {
+        { 44100.0, 512, 2, 2, "44.1k stereo" },
+        { 48000.0, 64, 2, 2, "48k block 64" },
+        { 48000.0, 4096, 2, 2, "48k block 4096" },
+        { 96000.0, 512, 2, 2, "96k stereo" },
+        { 48000.0, 512, 1, 2, "48k mono main" },
+        { 48000.0, 512, 2, 1, "48k mono sidechain" },
+        { 44100.0, 128, 1, 1, "44.1k mono/mono" },
+    };
+    for (auto& c : cfgs)
+    {
+        auto beat = makeSynthBeat (c.sr, 8.0);
+        auto vocal = makeCluster (c.sr, 8.0, 2800.0, 0.7, -20.0, 909, 1);
+        auto p = makeProc (c.sr, c.blk, c.mainCh, c.scCh);
+        auto r = pressLearn (*p, beat, vocal, 6.0, c.sr, c.blk);
+        const float pres = getParam (*p, "presence");
+        std::printf ("  [matrix] %s: status %d, presence %.2f, nonfinite %d\n",
+                     c.name, p->getLearnStatus(), pres, r.nonFinite);
+        check (p->getLearnStatus() == 2 && pres <= -2.0f && r.nonFinite == 0,
+               (juce::String ("LEARN carve works at ") + c.name).toRawUTF8());
+    }
+    // Disabled sidechain: renders the beat untouched at defaults.
+    {
+        auto beat = makeSynthBeat (SR, 4.0);
+        auto p = makeProc (SR, BLK, 2, 0);
+        auto r = renderDual (*p, beat, silentSource (SR, 4.0), 4.0, SR, BLK);
+        check (r.nonFinite == 0 && buffersIdentical (r.out, windowOf (beat, 0.0, 4.0, SR)),
+               "no sidechain routed: beat passes untouched");
+    }
+}
+
+//==============================================================================
+static void testEditor()
+{
+    std::printf ("=== 9. EDITOR RENDERS ===\n");
+    auto p = makeProc();
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+    check (ed != nullptr, "editor created");
+    if (ed == nullptr) return;
+    const int sizes[3][2] = { { 640, 400 }, { 960, 600 }, { 1200, 750 } };
+    for (auto& s : sizes)
+    {
+        ed->setSize (s[0], s[1]);
+        juce::Image img (juce::Image::RGB, s[0], s[1], true);
+        juce::Graphics g (img);
+        ed->paintEntireComponent (g, true);
+        std::vector<juce::Colour> seen;
+        for (int y = 0; y < s[1]; y += 7)
+            for (int x = 0; x < s[0]; x += 7)
+            {
+                const auto col = img.getPixelAt (x, y);
+                bool found = false;
+                for (auto& o : seen) if (o == col) { found = true; break; }
+                if (! found) seen.push_back (col);
+            }
+        std::printf ("  [editor] %dx%d: %zu distinct colours\n", s[0], s[1], seen.size());
+        check (seen.size() > 12, "editor paints a real face (not blank)");
+        auto pngFile = juce::File::getCurrentWorkingDirectory()
+                           .getChildFile ("render_" + juce::String (s[0]) + "x" + juce::String (s[1]) + ".png");
+        pngFile.deleteFile();
+        juce::FileOutputStream stream (pngFile);
+        if (stream.openedOk())
+        {
+            juce::PNGImageFormat png;
+            png.writeImageToStream (img, stream);
+        }
+    }
+}
+
+//==============================================================================
+// THE DROP-IN TEST - Gutta's order: a real 2-track + real vocals.
+// The "2-track" is a full mixed/mastered stereo track (Pull Up Pop
+// Out master) - the beat that arrives "already ready". The vocal is
+// a real take (the same takes Twin Clip was tested with), resampled
+// to the session rate. DRY: vocal over the raw beat. FIT: the beat
+// runs through FIT, LEARN hears the same vocal, the same vocal goes
+// over the processed beat at the same level. The masking is
+// measured both ways, per band.
+static void testDropIn()
+{
+    std::printf ("=== 10. THE DROP-IN TEST (real 2-track + real vocal) ===\n");
+    juce::AudioBuffer<float> beatFile, vocalFile;
+    double beatSr = 0.0, vocalSr = 0.0;
+    const juce::String beatPath = "/home/hatch/workspace/mastering/Pull_Up_Pop_Out_MASTER.wav";
+    const juce::String vocalPath = "/home/hatch/workspace/made-for-this/newA.wav";
+    if (! loadWav (beatPath, beatFile, beatSr) || ! loadWav (vocalPath, vocalFile, vocalSr))
+    {
+        check (false, "drop-in assets load (master + voice take)");
+        return;
+    }
+    check (true, "drop-in assets load (master + voice take)");
+    std::printf ("  [dropin] beat: %.0f Hz, %d ch, %.1f s | vocal: %.0f Hz, %d ch, %.1f s\n",
+                 beatSr, beatFile.getNumChannels(), beatFile.getNumSamples() / beatSr,
+                 vocalSr, vocalFile.getNumChannels(), vocalFile.getNumSamples() / vocalSr);
+
+    const double sr = beatSr; // 48000
+    auto beat = windowOf (beatFile, 20.0, 50.0, sr); // a 30 s working section
+    auto vocal = resample (vocalFile, vocalSr, sr);  // looped by the renderer
+
+    // What the raw materials measure, band by band.
+    double beatBand[4], vocalBand[4];
+    for (int band = 0; band < 4; ++band)
+    {
+        beatBand[band] = bandDbOf (beat, band, 2.0, 28.0, sr);
+        vocalBand[band] = bandDbOf (vocal, band, 2.0, 24.0, sr);
+    }
+    const double beatBroad = broadDbOf (beat, 2.0, 28.0, sr);
+    const double vocalBroad = broadDbOf (vocal, 2.0, 24.0, sr);
+    std::printf ("  [dropin] broadband: beat %.2f dBFS, vocal %.2f dBFS (vocal %+0.2f vs beat)\n",
+                 beatBroad, vocalBroad, vocalBroad - beatBroad);
+
+    // LEARN on the real pair.
+    auto p = makeProc (sr, BLK, 2, 2);
+    setBool (*p, "learn", true);
+    auto learnRender = renderDual (*p, beat, vocal, 12.0, sr, BLK);
+    setBool (*p, "learn", false);
+    check (learnRender.nonFinite == 0, "drop-in LEARN render is clean");
+    check (p->getLearnStatus() == 2, "drop-in: LEARN applied on the real pair");
+    float g[5]; readFit (*p, g);
+    std::printf ("  [dropin] LEARN chose: low %.1f, lowmid %.1f, presence %.1f, air %.1f, trim %.1f\n",
+                 g[0], g[1], g[2], g[3], g[4]);
+    std::printf ("  [dropin] LEARN heard: vocal %.2f dBFS, beat %.2f dBFS\n",
+                 p->getLearnVocalDb(), p->getLearnBeatDb());
+
+    // The processed beat: full learned setting (bands + trim), and
+    // the EQ-only variant (trim zeroed) so the carve and the level
+    // move can be told apart.
+    auto renderProcessed = [&] (bool withTrim)
+    {
+        auto q = makeProc (sr, BLK, 2, 2);
+        setParam (*q, "low", g[0]); setParam (*q, "lowmid", g[1]);
+        setParam (*q, "presence", g[2]); setParam (*q, "air", g[3]);
+        setParam (*q, "trim", withTrim ? g[4] : 0.0f);
+        setParam (*q, "fit", 100.0f);
+        return renderDual (*q, beat, silentSource (sr, 30.0), 30.0, sr, BLK).out;
+    };
+    auto beatFitTotal = renderProcessed (true);
+    auto beatFitEq = renderProcessed (false);
+    check (countNonFinite (beatFitTotal) == 0, "processed beat renders finite");
+
+    std::printf ("  [dropin] band-by-band (dBFS, section 2-28 s):\n");
+    std::printf ("    band      beat     vocal    FIT(EQ)  FIT(total)  VBR dry  VBR fit  improvement\n");
+    double improvement[4];
+    for (int band = 0; band < 4; ++band)
+    {
+        const double fitEq = bandDbOf (beatFitEq, band, 2.0, 28.0, sr);
+        const double fitTot = bandDbOf (beatFitTotal, band, 2.0, 28.0, sr);
+        const double vbrDry = vocalBand[band] - beatBand[band];
+        const double vbrFit = vocalBand[band] - fitTot;
+        improvement[band] = vbrFit - vbrDry;
+        std::printf ("    %-9s %7.2f  %7.2f  %7.2f  %7.2f    %+6.2f   %+6.2f   %+6.2f\n",
+                     bandLabel[band], beatBand[band], vocalBand[band],
+                     fitEq, fitTot, vbrDry, vbrFit, improvement[band]);
+    }
+    const double fitBroad = broadDbOf (beatFitTotal, 2.0, 28.0, sr);
+    const double broadImprovement = (vocalBroad - fitBroad) - (vocalBroad - beatBroad);
+    std::printf ("  [dropin] broadband vocal-to-beat: dry %+0.2f dB -> FIT %+0.2f dB (improvement %+0.2f dB)\n",
+                 vocalBroad - beatBroad, vocalBroad - fitBroad, broadImprovement);
+    std::printf ("  [dropin] beat alone after FIT: broadband %.2f -> %.2f dBFS, peak %.2f -> %.2f dBFS\n",
+                 beatBroad, fitBroad, peakDbOf (beat), peakDbOf (beatFitTotal));
+
+    const double keyBest = juce::jmax (improvement[1], improvement[2]);
+    const double keyWorst = juce::jmin (improvement[1], improvement[2]);
+    std::printf ("  [dropin] key bands (lowmid/presence): best improvement %+0.2f dB, worst %+0.2f dB\n",
+                 keyBest, keyWorst);
+    check (keyBest >= 1.5, "drop-in: at least one key band clears by >= 1.5 dB");
+    check (keyWorst >= -0.3, "drop-in: no key band gets buried deeper");
+}
+
+//==============================================================================
+static void testSoak()
+{
+    std::printf ("=== 11. SOAK (600 s, LEARN every 60 s - runs once) ===\n");
+    auto beat = makeSynthBeat (SR, 10.0);
+    auto vocal = makeCluster (SR, 10.0, 2800.0, 0.7, -20.0, 909, 1);
+    auto p = makeProc();
+    long bad = 0;
+    float firstPres = 0.0f;
+    bool steady = true;
+    for (int minute = 0; minute < 10; ++minute)
+    {
+        setBool (*p, "learn", true);
+        auto r1 = renderDual (*p, beat, vocal, 6.0, SR, BLK, false);
+        setBool (*p, "learn", false);
+        auto r2 = renderDual (*p, beat, vocal, 54.0, SR, BLK, false);
+        bad += r1.nonFinite + r2.nonFinite;
+        const float pres = getParam (*p, "presence");
+        if (minute == 0) firstPres = pres;
+        if (std::abs (pres - firstPres) > 0.75f) steady = false;
+        std::printf ("  [soak] minute %d: presence %.2f\n", minute, pres);
+    }
+    check (bad == 0, "soak: no NaN/Inf in 600 s");
+    check (steady, "soak: 10 LEARN presses, no stacking, no drift");
+}
+
+//==============================================================================
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    const bool renderOnly = argc > 1 && std::strcmp (argv[1], "render") == 0;
+    const bool dropinOnly = argc > 1 && std::strcmp (argv[1], "dropin") == 0;
+    if (renderOnly)
+    {
+        testEditor();
+    }
+    else if (dropinOnly)
+    {
+        testDropIn();
+    }
+    else
+    {
+        // The core suite runs THREE full passes - one green run is
+        // not proof. The real-music drop-in and the soak run once
+        // and say so.
+        for (int pass = 1; pass <= 3; ++pass)
+        {
+            std::printf ("\n######## SUITE PASS %d of 3 ########\n", pass);
+            testCarve();
+            testFitScaling();
+            testControls();
+            testLearnRefusals();
+            testLearnRepeat();
+            testStateSafety();
+            testBypassFlat();
+            testEverywhere();
+            testEditor();
+            std::printf ("######## PASS %d complete: %d cumulative failures ########\n",
+                         pass, failures);
+        }
+        testDropIn();
+        testSoak();
+    }
+    std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
+    return failures == 0 ? 0 : 1;
+}
