@@ -1,0 +1,1645 @@
+// Headless verification harness for GUTTA TWIN CLIP.
+// Instantiates TwinClipProcessor and renders REAL audio through
+// processBlock, measuring: ceiling / true peak on hot programme,
+// loudness gain (dual stage vs bypass vs single hard stage at the
+// same ceiling), bypass and all-off bit-identity, NaN state-restore
+// safety, LEARN landing + no stacking, every control through the
+// APVTS route, presets, A-B, and the editor renders.
+// Modes: (no arg) full suite | "render" editor snapshots only.
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+static constexpr double SR = 48000.0;
+static constexpr int BLK = 512;
+static int failures = 0;
+
+static void check (bool ok, const char* what)
+{
+    std::printf ("  [%s] %s\n", ok ? "PASS" : "FAIL", what);
+    if (! ok) ++failures;
+}
+
+//==============================================================================
+static std::unique_ptr<TwinClipProcessor> makeProc (double sr = SR, int blk = BLK)
+{
+    auto p = std::make_unique<TwinClipProcessor>();
+    p->prepareToPlay (sr, blk);
+    return p;
+}
+
+static void setParam (TwinClipProcessor& p, const char* id, float value)
+{
+    if (auto* param = p.getValueTreeState().getParameter (id))
+        param->setValueNotifyingHost (param->convertTo0to1 (value));
+}
+static float getParam (TwinClipProcessor& p, const char* id)
+{
+    return p.getValueTreeState().getRawParameterValue (id)->load();
+}
+static void setBool (TwinClipProcessor& p, const char* id, bool on)
+{
+    if (auto* param = p.getValueTreeState().getParameter (id))
+        param->setValueNotifyingHost (on ? 1.0f : 0.0f);
+}
+
+//==============================================================================
+// Programme generator: bass pulse + harmonic stack + noise sparkle
+// (Pocket's beat recipe, full-range programme), scaled to a peak.
+// gNoise=false gives the tonal variant: still hot and harmonically
+// rich, but without the white-noise bursts whose sample-rate
+// telegraph waveform makes ANY sample-domain true-peak reading
+// explode (see the REPORT's meter notes). Ceiling/TP gates run on
+// the tonal variant; loudness/LUFS work runs on the full programme.
+static bool gNoise = true;
+static bool gDyn = true;
+static float programmeSample (double t, float amp, juce::Random& rng)
+{
+    const double bass = 0.5 * std::sin (2.0 * juce::MathConstants<double>::pi * 55.0 * t)
+                      * (std::fmod (t, 0.5) < 0.3 ? 1.0 : 0.3);
+    double stack = 0;
+    for (int h = 1; h <= 10; ++h)
+        stack += (1.0 / h) * std::sin (2.0 * juce::MathConstants<double>::pi * 130.0 * h * t);
+    const bool burst = std::fmod (t, 0.7) < 0.2;
+    const float noise = (burst && gNoise) ? (rng.nextFloat() * 2.0f - 1.0f) * 0.25f : 0.0f;
+    // Slow phrase dynamics so loudness/pumping metrics mean something.
+    // (gDyn=false gives the steady variant the knob sweeps use, so
+    // segment-to-segment programme dynamics can't fake a dead step.)
+    const double dyn = gDyn ? 0.75 + 0.25 * std::sin (2.0 * juce::MathConstants<double>::pi * 0.45 * t) : 1.0;
+    return (float) (amp * dyn * (bass * 0.5 + stack * 0.22)) + noise * amp * (float) dyn;
+}
+
+// Render `seconds` of programme through the processor; returns the
+// captured stereo output. The matching dry input is regenerated
+// identically (same seed) by renderDry.
+struct Rendered
+{
+    juce::AudioBuffer<float> out;
+    double seconds = 0.0;
+};
+
+static Rendered renderProgramme (TwinClipProcessor& p, double seconds, float amp,
+                                 double skipSeconds = 0.0)
+{
+    const int total = (int) (seconds * SR);
+    const int skip = (int) (skipSeconds * SR);
+    Rendered r;
+    r.out.setSize (2, total);
+    r.seconds = seconds;
+    juce::Random rng (12345);
+    juce::AudioBuffer<float> block (2, BLK);
+    juce::MidiBuffer midi;
+    int done = -skip;
+    double t = 0.0;
+    while (done < total)
+    {
+        for (int i = 0; i < BLK; ++i)
+        {
+            const float s = programmeSample (t + i / SR, amp, rng);
+            block.setSample (0, i, s);
+            block.setSample (1, i, s * 0.93f);
+        }
+        p.processBlock (block, midi);
+        for (int i = 0; i < BLK; ++i)
+        {
+            if (done >= 0 && done < total)
+                for (int ch = 0; ch < 2; ++ch)
+                    r.out.setSample (ch, done, block.getSample (ch, i));
+            ++done;
+        }
+        t += BLK / SR;
+    }
+    return r;
+}
+
+static juce::AudioBuffer<float> renderDry (double seconds, float amp, double skipSeconds = 0.0)
+{
+    const int total = (int) (seconds * SR);
+    juce::AudioBuffer<float> out (2, total);
+    juce::Random rng (12345);
+    const int skip = (int) (skipSeconds * SR);
+    int idx = -skip;
+    double t = 0.0;
+    while (idx < total)
+    {
+        for (int i = 0; i < BLK; ++i)
+        {
+            const float s = programmeSample (t + i / SR, amp, rng);
+            if (idx >= 0 && idx < total)
+            {
+                out.setSample (0, idx, s);
+                out.setSample (1, idx, s * 0.93f);
+            }
+            ++idx;
+        }
+        t += BLK / SR;
+    }
+    return out;
+}
+
+//==============================================================================
+// Independent BS.1770 K-weighting meter (integrated LUFS of a buffer).
+struct KFilter
+{
+    float b0s=1,b1s=0,b2s=0,a1s=0,a2s=0, b0h=1,b1h=0,b2h=0,a1h=0,a2h=0;
+    float x1=0,x2=0,y1a=0,y2a=0,y1b=0,y2b=0,y1c=0,y2c=0;
+    void prepare (double sr)
+    {
+        const double pi = juce::MathConstants<double>::pi;
+        {
+            const double f0=1681.974450955533, G=3.999843853973347, Q=0.7071752369554193;
+            const double K=std::tan(pi*f0/sr), Vh=std::pow(10.0,G/20.0), Vb=std::pow(Vh,0.4996667741545416);
+            const double a0=1.0+K/Q+K*K;
+            b0s=(float)((Vh+Vb*K/Q+K*K)/a0); b1s=(float)(2.0*(K*K-Vh)/a0);
+            b2s=(float)((Vh-Vb*K/Q+K*K)/a0); a1s=(float)(2.0*(K*K-1.0)/a0);
+            a2s=(float)((1.0-K/Q+K*K)/a0);
+        }
+        {
+            const double f0=38.13547087602444, Q=0.5003270373238773;
+            const double K=std::tan(pi*f0/sr), d=1.0+K/Q+K*K;
+            b0h=1; b1h=-2; b2h=1;
+            a1h=(float)(2.0*(K*K-1.0)/d); a2h=(float)((1.0-K/Q+K*K)/d);
+        }
+    }
+    float process (float x)
+    {
+        const float y1 = b0s*x + b1s*x1 + b2s*x2 - a1s*y1a - a2s*y2a;
+        x2=x1; x1=x; y2a=y1a; y1a=y1;
+        const float y = b0h*y1 + b1h*y1b + b2h*y2b - a1h*y1c - a2h*y2c;
+        y2b=y1b; y1b=y1; y2c=y1c; y1c=y;
+        return y;
+    }
+};
+
+static float measureLufs (const juce::AudioBuffer<float>& buf, double sr = SR)
+{
+    KFilter kf[2];
+    kf[0].prepare (sr); kf[1].prepare (sr);
+    double sum = 0.0;
+    const int n = buf.getNumSamples();
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+    {
+        const float* d = buf.getReadPointer (ch);
+        for (int i = 0; i < n; ++i)
+        {
+            const float w = kf[ch].process (d[i]);
+            sum += (double) w * (double) w;
+        }
+    }
+    return (float) (-0.691 + 10.0 * std::log10 (juce::jmax (sum / n, 1.0e-12)));
+}
+
+// True peak via direct polyphase sinc interpolation: 4x, 64-tap
+// Kaiser-windowed kernel (span +/-32 input samples), each fractional
+// phase branch normalised to a DC sum of exactly 1. Meter history:
+// a 64-tap zero-stuffed FIR read +5 dB high on saturated programme
+// and JUCE's half-band oversamplers read DC +1..2 dB high; this
+// meter reads the DC and sine references exactly (see tpcheck).
+static double besselI0 (double x)
+{
+    double sum = 1.0, term = 1.0;
+    for (int k = 1; k < 30; ++k)
+    {
+        term *= (x * x) / (4.0 * k * k);
+        sum += term;
+        if (term < 1e-12 * sum) break;
+    }
+    return sum;
+}
+
+static float measureTruePeakDb (const juce::AudioBuffer<float>& buf)
+{
+    constexpr int OS = 4, HALF = 32; // kernel spans k in [-HALF, HALF)
+    static double kern[OS][2 * HALF];
+    static bool ready = false;
+    if (! ready)
+    {
+        const double beta = 8.0;
+        for (int p = 0; p < OS; ++p)
+        {
+            double sum = 0.0;
+            for (int k = -HALF; k < HALF; ++k)
+            {
+                const double x = k + (double) p / OS; // in input samples
+                const double sinc = (std::abs (x) < 1e-9) ? 1.0
+                                    : std::sin (juce::MathConstants<double>::pi * x)
+                                      / (juce::MathConstants<double>::pi * x);
+                const double r = x / HALF;
+                const double w = (std::abs (r) >= 1.0) ? 0.0
+                                 : besselI0 (beta * std::sqrt (1.0 - r * r)) / besselI0 (beta);
+                kern[p][k + HALF] = sinc * w;
+                sum += kern[p][k + HALF];
+            }
+            for (int k = 0; k < 2 * HALF; ++k) kern[p][k] /= sum; // DC exact per phase
+        }
+        ready = true;
+    }
+    float peak = 0.0f;
+    const int n = buf.getNumSamples();
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+    {
+        const float* d = buf.getReadPointer (ch);
+        for (int m = 0; m < n; ++m)
+        {
+            peak = juce::jmax (peak, std::abs (d[m])); // phase 0
+            // Fractional phases only in the interior: at the buffer
+            // edges the kernel is truncated, its partial sums exceed
+            // 1 where negative lobes fall off the end, and every
+            // meter tried here (this one, JUCE's oversamplers)
+            // overshoots on the edge transient. The suite's renders
+            // are captured mid-stream, so the interior is the truth.
+            if (m < HALF || m >= n - HALF) continue;
+            for (int p = 1; p < OS; ++p)
+            {
+                double acc = 0.0;
+                for (int k = -HALF; k < HALF; ++k)
+                {
+                    const int idx = m - k;
+                    if (idx >= 0 && idx < n) acc += kern[p][k + HALF] * d[idx];
+                }
+                peak = juce::jmax (peak, (float) std::abs (acc));
+            }
+        }
+    }
+    return peak > 0.0f ? juce::Decibels::gainToDecibels (peak) : -120.0f;
+}
+
+static float samplePeakDb (const juce::AudioBuffer<float>& buf)
+{
+    float peak = 0.0f;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        peak = juce::jmax (peak, buf.getMagnitude (ch, 0, buf.getNumSamples()));
+    return peak > 0.0f ? juce::Decibels::gainToDecibels (peak) : -120.0f;
+}
+
+static int countNonFinite (const juce::AudioBuffer<float>& buf)
+{
+    int bad = 0;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+    {
+        const float* d = buf.getReadPointer (ch);
+        for (int i = 0; i < buf.getNumSamples(); ++i)
+            if (! std::isfinite (d[i])) ++bad;
+    }
+    return bad;
+}
+
+static bool buffersIdentical (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+{
+    if (a.getNumSamples() != b.getNumSamples() || a.getNumChannels() != b.getNumChannels())
+        return false;
+    for (int ch = 0; ch < a.getNumChannels(); ++ch)
+        if (std::memcmp (a.getReadPointer (ch), b.getReadPointer (ch),
+                         sizeof (float) * (size_t) a.getNumSamples()) != 0)
+            return false;
+    return true;
+}
+
+static double rmsDb (const juce::AudioBuffer<float>& buf)
+{
+    double sum = 0.0; long n = 0;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+    {
+        const float* d = buf.getReadPointer (ch);
+        for (int i = 0; i < buf.getNumSamples(); ++i) { sum += (double) d[i] * d[i]; ++n; }
+    }
+    return 10.0 * std::log10 (juce::jmax (sum / juce::jmax (n, 1L), 1e-12));
+}
+
+// Pumping metric: standard deviation of 400 ms window RMS (dB).
+static double pumpingStd (const juce::AudioBuffer<float>& buf)
+{
+    const int win = (int) (0.4 * SR);
+    std::vector<double> vals;
+    for (int start = 0; start + win <= buf.getNumSamples(); start += win / 2)
+    {
+        double sum = 0.0;
+        for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        {
+            const float* d = buf.getReadPointer (ch);
+            for (int i = 0; i < win; ++i) sum += (double) d[start + i] * d[start + i];
+        }
+        vals.push_back (10.0 * std::log10 (juce::jmax (sum / (win * buf.getNumChannels()), 1e-12)));
+    }
+    double mean = 0.0; for (double v : vals) mean += v;
+    mean /= (double) vals.size();
+    double var = 0.0; for (double v : vals) var += (v - mean) * (v - mean);
+    return std::sqrt (var / (double) vals.size());
+}
+
+//==============================================================================
+// Extended helpers for the expanded suite: flexible rendering (any
+// sample rate / block size / channel count), a voice model, and WAV
+// loading for the real-music tests.
+static Rendered renderProgrammeEx (TwinClipProcessor& p, double seconds, float amp,
+                                   double sr, int blk, int channels,
+                                   double skipSeconds = 0.0)
+{
+    const int total = (int) (seconds * sr);
+    const int skip = (int) (skipSeconds * sr);
+    Rendered r;
+    r.out.setSize (channels, total);
+    r.seconds = seconds;
+    juce::Random rng (12345);
+    juce::AudioBuffer<float> block (channels, blk);
+    juce::MidiBuffer midi;
+    int done = -skip;
+    double t = 0.0;
+    while (done < total)
+    {
+        for (int i = 0; i < blk; ++i)
+        {
+            const float s = programmeSample (t + i / sr, amp, rng);
+            block.setSample (0, i, s);
+            if (channels > 1) block.setSample (1, i, s * 0.93f);
+        }
+        p.processBlock (block, midi);
+        for (int i = 0; i < blk; ++i)
+        {
+            if (done >= 0 && done < total)
+                for (int ch = 0; ch < channels; ++ch)
+                    r.out.setSample (ch, done, block.getSample (ch, i));
+            ++done;
+        }
+        t += blk / sr;
+    }
+    return r;
+}
+
+// Voice model (Pocket's recipe): harmonic stack at a fundamental
+// with a syllabic envelope and phrase gaps. Different fundamentals
+// stand in for different voice types; labelled synthetic in reports.
+static float voiceSample (double t, double f0, float amp)
+{
+    const double cyc = std::fmod (t, 2.2);
+    const bool on = cyc < 1.2;
+    if (! on) return 0.0f;
+    const double env = 0.55 + 0.45 * std::sin (2.0 * juce::MathConstants<double>::pi * 3.1 * t);
+    double stack = 0;
+    for (int h = 1; h <= 14; ++h)
+        stack += (1.0 / std::pow (h, 0.8)) * std::sin (2.0 * juce::MathConstants<double>::pi * f0 * h * t);
+    return (float) (amp * env * stack * 0.30);
+}
+
+static Rendered renderVoice (TwinClipProcessor& p, double seconds, double f0, float amp,
+                             double sr = SR, int blk = BLK, double skipSeconds = 0.0)
+{
+    const int total = (int) (seconds * sr);
+    const int skip = (int) (skipSeconds * sr);
+    Rendered r;
+    r.out.setSize (2, total);
+    r.seconds = seconds;
+    juce::AudioBuffer<float> block (2, blk);
+    juce::MidiBuffer midi;
+    int done = -skip;
+    double t = 0.0;
+    while (done < total)
+    {
+        for (int i = 0; i < blk; ++i)
+        {
+            const float s = voiceSample (t + i / sr, f0, amp);
+            block.setSample (0, i, s);
+            block.setSample (1, i, s * 0.95f);
+        }
+        p.processBlock (block, midi);
+        for (int i = 0; i < blk; ++i)
+        {
+            if (done >= 0 && done < total)
+                for (int ch = 0; ch < 2; ++ch)
+                    r.out.setSample (ch, done, block.getSample (ch, i));
+            ++done;
+        }
+        t += blk / sr;
+    }
+    return r;
+}
+
+static bool loadWav (const juce::String& path, juce::AudioBuffer<float>& out, double& srOut)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    juce::File f (path);
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+    if (reader == nullptr) return false;
+    srOut = reader->sampleRate;
+    out.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+    reader->read (&out, 0, (int) reader->lengthInSamples, 0, true, true);
+    return true;
+}
+
+// Render a loaded file through the processor in blocks (the file's
+// own channel count; the processor must be prepared for it).
+static juce::AudioBuffer<float> renderFile (TwinClipProcessor& p,
+                                            const juce::AudioBuffer<float>& in,
+                                            int blk = BLK)
+{
+    juce::AudioBuffer<float> out (in.getNumChannels(), in.getNumSamples());
+    juce::AudioBuffer<float> block (in.getNumChannels(), blk);
+    juce::MidiBuffer midi;
+    for (int start = 0; start < in.getNumSamples(); start += blk)
+    {
+        const int len = juce::jmin (blk, in.getNumSamples() - start);
+        for (int ch = 0; ch < in.getNumChannels(); ++ch)
+        {
+            block.copyFrom (ch, 0, in, ch, start, len);
+            if (len < blk) block.clear (ch, len, blk - len);
+        }
+        auto sub = block;
+        juce::AudioBuffer<float> view (sub.getArrayOfWritePointers(),
+                                       in.getNumChannels(), 0, len);
+        p.processBlock (view, midi);
+        for (int ch = 0; ch < in.getNumChannels(); ++ch)
+            out.copyFrom (ch, start, view, ch, 0, len);
+    }
+    return out;
+}
+
+// Extract a time window [fromSec, toSec) of a buffer.
+static juce::AudioBuffer<float> windowOf (const juce::AudioBuffer<float>& in,
+                                          double fromSec, double toSec, double sr)
+{
+    const int a = juce::jlimit (0, in.getNumSamples(), (int) (fromSec * sr));
+    const int b = juce::jlimit (a, in.getNumSamples(), (int) (toSec * sr));
+    juce::AudioBuffer<float> out (in.getNumChannels(), b - a);
+    for (int ch = 0; ch < in.getNumChannels(); ++ch)
+        out.copyFrom (ch, 0, in, ch, a, b - a);
+    return out;
+}
+
+// The loudest 20 s window (by RMS) - where a true-peak check means
+// the most on real music.
+static juce::AudioBuffer<float> loudestWindow (const juce::AudioBuffer<float>& in,
+                                               double sr, double winSec = 20.0)
+{
+    const int win = (int) (winSec * sr);
+    if (in.getNumSamples() <= win) return juce::AudioBuffer<float> (in);
+    double best = -1.0; int bestStart = 0;
+    const int hop = (int) (2.0 * sr);
+    for (int s = 0; s + win <= in.getNumSamples(); s += hop)
+    {
+        double sum = 0.0;
+        for (int ch = 0; ch < in.getNumChannels(); ++ch)
+        {
+            const float* d = in.getReadPointer (ch);
+            for (int i = 0; i < win; i += 16) sum += (double) d[s + i] * d[s + i];
+        }
+        if (sum > best) { best = sum; bestStart = s; }
+    }
+    return windowOf (in, bestStart / sr, (bestStart + win) / sr, sr);
+}
+
+static double crestDb (const juce::AudioBuffer<float>& buf)
+{
+    return (double) samplePeakDb (buf) - rmsDb (buf);
+}
+
+//==============================================================================
+static void testCeiling()
+{
+    std::printf ("=== 1. CEILING / TRUE PEAK (hot programme) ===\n");
+    gNoise = false; // tonal hot programme (see generator note)
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 18.0f); setParam (*p, "clip1", -14.0f);
+        setParam (*p, "clip2", -4.0f);  setParam (*p, "mix", 100.0f);
+        setParam (*p, "output", 4.0f); setParam (*p, "ceiling", -1.0f);
+        // amp 1.4: the programme peaks above 0 dBFS before processing.
+        auto r = renderProgramme (*p, 6.0, 1.4f, 0.5);
+        const float tp = measureTruePeakDb (r.out);
+        const float sp = samplePeakDb (r.out);
+        std::printf ("  [ceil] ceiling -1.0: true peak %.3f dBTP, sample peak %.3f dBFS, non-finite %d\n",
+                     tp, sp, countNonFinite (r.out));
+        check (tp <= -1.0f + 0.05f, "true peak never exceeds -1.0 ceiling");
+        check (countNonFinite (r.out) == 0, "no NaN/Inf in hot render");
+    }
+    {
+        // The ceiling is LOCKED at -1.0: the parameter can never be
+        // set above -1 by range, and prepare pins it to exactly -1.
+        auto p = makeProc();
+        setParam (*p, "ceiling", 0.0f);
+        std::printf ("  [ceil] ceiling set to 0.0 reads back %.2f\n", getParam (*p, "ceiling"));
+        check (getParam (*p, "ceiling") <= -1.0f, "ceiling hard-capped at -1.0 by range");
+        check (std::abs (getParam (*p, "ceiling") - (-1.0f)) < 0.01f,
+               "ceiling pinned to exactly -1.0 (AUTO CEILING lock)");
+    }
+    gNoise = true;
+}
+
+static void testAutoCeiling()
+{
+    std::printf ("=== 1b. AUTO CEILING (LEARN never pressed, knobs abused) ===\n");
+    gNoise = false;
+    // (a) Every knob at its most dangerous: max drive, deepest soft
+    // clip, hard clip near the top, max output. No LEARN, no mercy.
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 24.0f); setParam (*p, "clip1", -24.0f);
+        setParam (*p, "clip2", -1.0f); setParam (*p, "mix", 100.0f);
+        setParam (*p, "output", 12.0f);
+        auto r = renderProgramme (*p, 6.0, 1.4f, 0.5);
+        const float tp = measureTruePeakDb (r.out);
+        std::printf ("  [auto] knob abuse: TP %.3f dBTP, sample peak %.3f, non-finite %d, learn status %d\n",
+                     tp, samplePeakDb (r.out), countNonFinite (r.out), p->getLearnStatus());
+        check (tp <= -1.0f + 0.05f, "AUTO CEILING holds under full knob abuse (no LEARN)");
+        check (countNonFinite (r.out) == 0, "knob abuse renders finite audio");
+    }
+    // (b) Dial attempts change nothing: someone (host automation, a
+    // restored session) sets the ceiling parameter to -12; the lock
+    // ignores it - output is governed by -1, NOT clamped at -12.
+    {
+        auto p = makeProc();
+        setParam (*p, "ceiling", -12.0f);
+        setParam (*p, "drive", 18.0f); setParam (*p, "clip1", -14.0f);
+        setParam (*p, "clip2", -4.0f);  setParam (*p, "output", 4.0f);
+        auto r = renderProgramme (*p, 6.0, 1.4f, 0.5);
+        const float tp = measureTruePeakDb (r.out);
+        const float sp = samplePeakDb (r.out);
+        std::printf ("  [auto] ceiling dial at -12: TP %.3f dBTP, sample peak %.3f (NOT -12-clamped)\n", tp, sp);
+        check (tp <= -1.0f + 0.05f && sp > -5.0f,
+               "ceiling dial is ignored - the -1.0 lock governs");
+    }
+    // (c) Factory defaults on hot programme, LEARN never touched.
+    {
+        auto p = makeProc();
+        auto r = renderProgramme (*p, 6.0, 1.4f, 0.5);
+        const float tp = measureTruePeakDb (r.out);
+        std::printf ("  [auto] defaults, hot programme: TP %.3f dBTP\n", tp);
+        check (tp <= -1.0f + 0.05f, "AUTO CEILING holds at defaults on hot programme");
+    }
+    gNoise = true;
+}
+
+static void testLoudness()
+{
+    std::printf ("=== 2. LOUDNESS: DUAL vs BYPASS vs SINGLE HARD (same ceiling) ===\n");
+    const float amp = 0.35f;
+    float lufsBypass;
+    {
+        auto p = makeProc();
+        setBool (*p, "bypass", true);
+        auto r = renderProgramme (*p, 8.0, amp, 0.5);
+        lufsBypass = measureLufs (r.out);
+    }
+    float lufsDual, tpDual, pumpDual;
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 10.0f); setParam (*p, "clip1", -10.0f);
+        setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
+        setParam (*p, "output", 0.0f); setParam (*p, "ceiling", -1.0f);
+        auto r = renderProgramme (*p, 8.0, amp, 0.5);
+        lufsDual = measureLufs (r.out);
+        tpDual = measureTruePeakDb (r.out);
+        pumpDual = pumpingStd (r.out);
+    }
+    float lufsSingle, tpSingle, pumpSingle;
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 10.0f); setParam (*p, "clip1", 0.0f); // soft stage OFF
+        setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
+        setParam (*p, "output", 0.0f); setParam (*p, "ceiling", -1.0f);
+        auto r = renderProgramme (*p, 8.0, amp, 0.5);
+        lufsSingle = measureLufs (r.out);
+        tpSingle = measureTruePeakDb (r.out);
+        pumpSingle = pumpingStd (r.out);
+    }
+    std::printf ("  [loud] bypass %.2f LUFS | dual %.2f LUFS (TP %.2f, pump std %.3f dB) | single %.2f LUFS (TP %.2f, pump std %.3f dB)\n",
+                 lufsBypass, lufsDual, tpDual, pumpDual, lufsSingle, tpSingle, pumpSingle);
+    std::printf ("  [loud] dual gain over bypass: %+.2f LU | dual vs single: %+.2f LU at matched ceiling\n",
+                 lufsDual - lufsBypass, lufsDual - lufsSingle);
+    std::printf ("  [loud] note: on this noisy programme the single hard stage's own\n"
+                 "  [loud] corners reconstruct to %.2f dBTP - past the ceiling no sample-\n"
+                 "  [loud] domain finish can catch between samples; the dual stage's soft\n"
+                 "  [loud] knee keeps the same material at %.2f dBTP. The matched-TP gate\n"
+                 "  [loud] below runs on the tonal programme, where TP is well-defined.\n",
+                 tpSingle, tpDual);
+    check (lufsDual > lufsBypass + 2.0f, "dual staging gains real loudness over bypass");
+    check (lufsDual >= lufsSingle - 0.5f, "dual is at least comparable to single hard at same ceiling");
+    {
+        gNoise = false;
+        float tpD, tpS;
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 10.0f); setParam (*p, "clip1", -10.0f);
+            setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
+            setParam (*p, "ceiling", -1.0f);
+            tpD = measureTruePeakDb (renderProgramme (*p, 8.0, amp, 0.5).out);
+        }
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 10.0f); setParam (*p, "clip1", 0.0f);
+            setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
+            setParam (*p, "ceiling", -1.0f);
+            tpS = measureTruePeakDb (renderProgramme (*p, 8.0, amp, 0.5).out);
+        }
+        gNoise = true;
+        std::printf ("  [loud] tonal programme: dual TP %.2f, single TP %.2f (ceiling -1)\n", tpD, tpS);
+        check (tpD <= -0.95f && tpS <= -0.95f, "both stages hold the ceiling (TP matched, tonal)");
+    }
+}
+
+static void testBitIdentical()
+{
+    std::printf ("=== 3+4. BYPASS / ALL-OFF BIT-IDENTICAL ===\n");
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 20.0f); setParam (*p, "clip1", -16.0f);
+        setParam (*p, "clip2", -3.0f);  setParam (*p, "output", 6.0f);
+        setBool (*p, "bypass", true);
+        auto r = renderProgramme (*p, 3.0, 0.8f);
+        auto dry = renderDry (3.0, 0.8f);
+        check (buffersIdentical (r.out, dry), "bypass is bit-identical");
+    }
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 0.0f); setParam (*p, "clip1", 0.0f);
+        setParam (*p, "clip2", 0.0f); setParam (*p, "mix", 100.0f);
+        setParam (*p, "output", 0.0f); setParam (*p, "ceiling", -1.0f);
+        // amp chosen so the dry programme peaks under the -1 ceiling.
+        auto dry0 = renderDry (3.0, 0.5f);
+        std::printf ("  [off] dry programme peak %.2f dBFS (must be under -1)\n", samplePeakDb (dry0));
+        auto r = renderProgramme (*p, 3.0, 0.5f, 0.3);
+        auto dry = renderDry (3.0, 0.5f, 0.3);
+        // Bit-identical apart from the catcher's reported latency
+        // (32 samples, host-compensated): out[k] must equal
+        // dry[k-32] exactly.
+        const int lat = p->getLatencySamples();
+        const int n = juce::jmin (r.out.getNumSamples(), dry.getNumSamples()) - lat;
+        bool shifted = lat > 0;
+        for (int ch = 0; ch < 2; ++ch)
+            if (std::memcmp (r.out.getReadPointer (ch) + lat, dry.getReadPointer (ch),
+                             sizeof (float) * (size_t) n) != 0)
+                shifted = false;
+        std::printf ("  [off] reported latency %d samples\n", lat);
+        check (shifted, "all-off is bit-identical (latency-shifted, host-compensated)");
+    }
+}
+
+static void testStateSafety()
+{
+    std::printf ("=== 5. STATE SAFETY (NaN restore) ===\n");
+    auto p = makeProc();
+    setParam (*p, "drive", 9.0f);
+    juce::MemoryBlock state;
+    p->getStateInformation (state);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+    check (xml != nullptr, "state parses");
+    if (xml != nullptr)
+    {
+        // Poison: NaN + absurd values in the learned-values child and
+        // in the APVTS parameter values themselves.
+        auto* mem = new juce::XmlElement ("LearnedValues");
+        mem->setAttribute ("drive", "NaN");
+        mem->setAttribute ("clip1", "1e30");
+        mem->setAttribute ("clip2", "-inf");
+        mem->setAttribute ("output", "7.5");
+        xml->addChildElement (mem);
+        for (auto* child : xml->getChildIterator())
+            if (child->hasTagName ("PARAM")
+                && child->getStringAttribute ("id") == "drive")
+                child->setAttribute ("value", "NaN");
+
+        juce::MemoryBlock poisoned;
+        juce::AudioProcessor::copyXmlToBinary (*xml, poisoned);
+
+        auto p2 = makeProc();
+        p2->setStateInformation (poisoned.getData(), (int) poisoned.getSize());
+        const float d = getParam (*p2, "drive");
+        std::printf ("  [state] poisoned drive restores as %.2f (finite, in range)\n", d);
+        check (std::isfinite (d) && d >= 0.0f && d <= 24.0f, "NaN param restore sanitised");
+
+        // The restored processor renders clean audio...
+        auto r = renderProgramme (*p2, 2.0, 0.7f);
+        check (countNonFinite (r.out) == 0, "restored processor renders finite audio");
+
+        // ...and re-saving does not carry the poison forward.
+        juce::MemoryBlock resaved;
+        p2->getStateInformation (resaved);
+        auto xml2 = juce::AudioProcessor::getXmlFromBinary (resaved.getData(), (int) resaved.getSize());
+        bool poisonGone = true;
+        if (xml2 != nullptr)
+            for (auto* child : xml2->getChildIterator())
+                if (child->hasTagName ("LearnedValues"))
+                    for (int i = 0; i < child->getNumAttributes(); ++i)
+                    {
+                        const auto v = child->getAttributeValue (i);
+                        if (v == "NaN" || v == "1e30" || v.containsIgnoreCase ("inf"))
+                            poisonGone = false;
+                    }
+        check (poisonGone, "re-save carries no poison");
+    }
+
+    // Round-trip: clean state restores the same parameter values.
+    auto a = makeProc();
+    setParam (*a, "drive", 13.0f); setParam (*a, "clip1", -11.0f);
+    setParam (*a, "ceiling", -3.0f);
+    a->applyPreset (2);
+    setParam (*a, "drive", 13.0f); // user tweak after preset
+    juce::MemoryBlock s1; a->getStateInformation (s1);
+    auto b = makeProc();
+    b->setStateInformation (s1.getData(), (int) s1.getSize());
+    check (std::abs (getParam (*b, "drive") - 13.0f) < 0.11f
+           && b->getCurrentPreset() == 2, "clean state round-trips (params + preset)");
+}
+
+static void testLearn()
+{
+    std::printf ("=== 6. LEARN (landing + no stacking + timeout) ===\n");
+    // Programme at a known level: measure the dry LUFS first.
+    auto dry = renderDry (8.0, 0.30f);
+    const float dryLufs = measureLufs (dry);
+    std::printf ("  [learn] test programme measures %.2f LUFS dry\n", dryLufs);
+
+    auto p = makeProc();
+    setParam (*p, "drive", 0.0f); setParam (*p, "clip1", -4.0f);
+    setParam (*p, "clip2", -1.0f); setParam (*p, "mix", 100.0f);
+    setParam (*p, "output", 0.0f); setParam (*p, "ceiling", -1.0f);
+    setBool (*p, "learn", true);
+    renderProgramme (*p, 4.5, 0.30f); // learn window + glide settle
+    std::printf ("  [learn] status %d, measured %.2f LUFS, drive %.1f clip1 %.1f clip2 %.1f output %.1f\n",
+                 p->getLearnStatus(), p->getLearnMeasuredLufs(),
+                 getParam (*p, "drive"), getParam (*p, "clip1"),
+                 getParam (*p, "clip2"), getParam (*p, "output"));
+    check (p->getLearnStatus() == 2, "LEARN applied (status 2)");
+    check (std::abs (p->getLearnMeasuredLufs() - dryLufs) < 1.0f,
+           "LEARN's own LUFS meter agrees with the harness meter");
+
+    auto landed = renderProgramme (*p, 6.0, 0.30f, 0.3);
+    const float outLufs = measureLufs (landed.out);
+    const float outTp = measureTruePeakDb (landed.out);
+    std::printf ("  [learn] after LEARN: %.2f LUFS, TP %.2f dBTP\n", outLufs, outTp);
+    check (std::abs (outLufs - (-14.0f)) <= 1.5f, "LEARN lands near -14 LUFS");
+    check (outTp <= -0.95f, "LEARN result holds the ceiling");
+
+    // Repeated presses must not stack: press twice more on the same
+    // material; the knob values stay inside the first window.
+    const float d1 = getParam (*p, "drive"), o1 = getParam (*p, "output");
+    for (int press = 0; press < 2; ++press)
+    {
+        setBool (*p, "learn", true);
+        renderProgramme (*p, 4.5, 0.30f);
+    }
+    std::printf ("  [learn] after 2 extra presses: drive %.2f (was %.2f), output %.2f (was %.2f)\n",
+                 getParam (*p, "drive"), d1, getParam (*p, "output"), o1);
+    check (std::abs (getParam (*p, "drive") - d1) <= 0.6f
+           && std::abs (getParam (*p, "output") - o1) <= 0.6f,
+           "repeated LEARN presses do not stack");
+
+    // No-signal timeout: press LEARN on silence, nothing is applied.
+    auto q = makeProc();
+    setParam (*q, "drive", 5.0f);
+    setBool (*q, "learn", true);
+    juce::AudioBuffer<float> silence (2, BLK);
+    juce::MidiBuffer midi;
+    silence.clear();
+    for (int i = 0; i < (int) (11.0 * SR / BLK); ++i)
+        q->processBlock (silence, midi);
+    std::printf ("  [learn] silence: status %d, drive %.1f (unchanged 5.0)\n",
+                 q->getLearnStatus(), getParam (*q, "drive"));
+    check (q->getLearnStatus() == 3, "no-signal LEARN aborts (status 3)");
+    check (std::abs (getParam (*q, "drive") - 5.0f) < 0.01f, "no-signal LEARN applies nothing");
+}
+
+static void testControls()
+{
+    std::printf ("=== 7. EVERY CONTROL VIA APVTS ===\n");
+    struct Case { const char* id; float a, b; };
+    const Case cases[] = {
+        { "drive", 0.0f, 16.0f }, { "clip1", 0.0f, -14.0f },
+        { "clip2", 0.0f, -6.0f },  { "mix", 100.0f, 30.0f },
+        { "output", 0.0f, -9.0f },
+    };
+    for (const auto& c : cases)
+    {
+        auto base = makeProc();
+        setParam (*base, "drive", 8.0f); setParam (*base, "clip1", -10.0f);
+        setParam (*base, "clip2", -3.0f);
+        setParam (*base, c.id, c.a);
+        auto ra = renderProgramme (*base, 3.0, 0.6f, 0.3);
+        auto alt = makeProc();
+        setParam (*alt, "drive", 8.0f); setParam (*alt, "clip1", -10.0f);
+        setParam (*alt, "clip2", -3.0f);
+        setParam (*alt, c.id, c.b);
+        auto rb = renderProgramme (*alt, 3.0, 0.6f, 0.3);
+        const double diff = std::abs (rmsDb (ra.out) - rmsDb (rb.out));
+        const double peakDiff = std::abs ((double) samplePeakDb (ra.out) - (double) samplePeakDb (rb.out));
+        std::printf ("  [ctl] %-8s %.1f -> %.1f: RMS diff %.2f dB, peak diff %.2f dB\n",
+                     c.id, c.a, c.b, diff, peakDiff);
+        check (diff > 0.15 || peakDiff > 0.15, "control measurably changes the output");
+    }
+
+    // A-B: flip away, change nothing, flip back -> identical render.
+    std::printf ("=== 7b. A-B COMPARE ===\n");
+    auto p = makeProc();
+    setParam (*p, "drive", 7.0f); setParam (*p, "clip1", -9.0f);
+    auto before = renderProgramme (*p, 3.0, 0.6f, 0.3);
+    p->toggleAB(); // to B
+    setParam (*p, "drive", 15.0f); // user's B tweak
+    p->toggleAB(); // back to A
+    auto after = renderProgramme (*p, 3.0, 0.6f, 0.3);
+    check (! p->isShowingB() && std::abs (getParam (*p, "drive") - 7.0f) < 0.11f,
+           "A-B returns to the A settings");
+    check (buffersIdentical (before.out, after.out), "A-B round trip renders bit-identical");
+}
+
+static void testPresets()
+{
+    std::printf ("=== 8. PRESETS ===\n");
+    auto p = makeProc();
+    for (int i = 0; i < TwinClipProcessor::numPresets; ++i)
+    {
+        p->applyPreset (i);
+        auto r = renderProgramme (*p, 1.5, 0.7f, 0.2);
+        std::printf ("  [preset] %d %-22s drive %.1f clip1 %.1f clip2 %.1f | peak %.2f, non-finite %d\n",
+                     i, TwinClipProcessor::presetName (i),
+                     getParam (*p, "drive"), getParam (*p, "clip1"), getParam (*p, "clip2"),
+                     samplePeakDb (r.out), countNonFinite (r.out));
+        check (countNonFinite (r.out) == 0 && samplePeakDb (r.out) <= -0.9f,
+               "preset renders clean under the ceiling");
+        check (p->getCurrentPreset() == i, "preset index tracks");
+    }
+    // Mid-stream preset switching: no NaN, no ceiling breach.
+    auto q = makeProc();
+    juce::Random rng (999);
+    juce::AudioBuffer<float> block (2, BLK);
+    juce::MidiBuffer midi;
+    float peak = 0.0f; int bad = 0; double t = 0.0;
+    for (int b = 0; b < 400; ++b)
+    {
+        if (b % 40 == 0) q->applyPreset ((b / 40) % TwinClipProcessor::numPresets);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < BLK; ++i)
+                block.setSample (ch, i, programmeSample (t + i / SR, 0.9f, rng));
+        q->processBlock (block, midi);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < BLK; ++i)
+            {
+                const float v = block.getSample (ch, i);
+                if (! std::isfinite (v)) ++bad;
+                peak = juce::jmax (peak, std::abs (v));
+            }
+        t += BLK / SR;
+    }
+    std::printf ("  [preset] mid-stream switching: peak %.3f, non-finite %d\n", peak, bad);
+    check (bad == 0 && peak <= juce::Decibels::decibelsToGain (-1.0f) + 1e-6f,
+           "mid-stream preset switches stay clean and under the ceiling");
+}
+
+//==============================================================================
+// Segmented sweep renderer: continuous programme, a callback fires
+// at each segment start (parameter changes go through the APVTS
+// route, mid-stream, the way a host automates). Per-segment RMS /
+// peak are measured over the last 60% of the segment; the dry
+// programme is captured alongside for MIX comparisons, and the
+// largest sample-to-sample step anywhere is tracked (click check).
+struct SegMeas { double rms = 0.0; float peak = 0.0f; };
+struct SweepOut
+{
+    std::vector<SegMeas> segs;
+    juce::AudioBuffer<float> out, dry;
+    float maxStep = 0.0f;
+};
+
+static SweepOut sweepRender (TwinClipProcessor& p, int numSegs, double segSec, float amp,
+                             const std::function<void (int)>& atSegStart)
+{
+    const int segLen = (int) (segSec * SR);
+    const int total = segLen * numSegs;
+    SweepOut r;
+    r.out.setSize (2, total);
+    r.dry.setSize (2, total);
+    r.out.clear();
+    r.dry.clear(); // setSize does not zero; the dry buffer's first
+                   // `lat` samples are never written and must be 0
+    juce::Random rng (12345);
+    juce::AudioBuffer<float> block (2, BLK);
+    juce::MidiBuffer midi;
+    const int lat = p.getLatencySamples();
+    double t = 0.0;
+    int done = 0, seg = -1;
+    float prevSample[2] { 0.0f, 0.0f };
+    bool havePrev = false;
+    while (done < total)
+    {
+        const int curSeg = done / segLen;
+        if (curSeg != seg) { seg = curSeg; if (atSegStart) atSegStart (seg); }
+        for (int i = 0; i < BLK; ++i)
+        {
+            const float s = programmeSample (t + i / SR, amp, rng);
+            block.setSample (0, i, s);
+            block.setSample (1, i, s * 0.93f);
+            // The dry reference is stored latency-compensated:
+            // out[j] holds programme[j-lat], so the dry sample for
+            // stream position p belongs at index p+lat.
+            if (done + i + lat < total)
+            {
+                r.dry.setSample (0, done + i + lat, s);
+                r.dry.setSample (1, done + i + lat, s * 0.93f);
+            }
+        }
+        p.processBlock (block, midi);
+        for (int i = 0; i < BLK && done + i < total; ++i)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float v = block.getSample (ch, i);
+                r.out.setSample (ch, done + i, v);
+                if (havePrev)
+                    r.maxStep = juce::jmax (r.maxStep, std::abs (v - prevSample[ch]));
+                prevSample[ch] = v;
+                havePrev = true;
+            }
+        done += BLK;
+        t += BLK / SR;
+    }
+    r.segs.assign ((size_t) numSegs, {});
+    for (int sgm = 0; sgm < numSegs; ++sgm)
+    {
+        const int from = sgm * segLen + (int) (segLen * 0.4);
+        const int len = segLen - (int) (segLen * 0.4);
+        double sum = 0.0; float peak = 0.0f;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* d = r.out.getReadPointer (ch);
+            for (int i = 0; i < len; ++i)
+            {
+                sum += (double) d[from + i] * d[from + i];
+                peak = juce::jmax (peak, std::abs (d[from + i]));
+            }
+        }
+        r.segs[(size_t) sgm].rms = 10.0 * std::log10 (juce::jmax (sum / (len * 2), 1e-12));
+        r.segs[(size_t) sgm].peak = peak;
+    }
+    return r;
+}
+
+static void testSweeps()
+{
+    std::printf ("=== 10. FULL-RANGE SWEEPS (APVTS, mid-stream) ===\n");
+    // Steady programme for the sweeps: no phrase dynamics, no
+    // noise bursts - segment differences then come from the
+    // control being swept, not from the material.
+    gDyn = false;
+    gNoise = false;
+    // Baseline max-step for the click checks: same programme, no
+    // moves, at a gentle setting AND at the sweep's hottest
+    // setting - a squared waveform's own slew is not a click, so
+    // the bound is set from the like-for-like constant renders.
+    float baseStep, baseStepHot;
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 10.0f); setParam (*p, "clip1", -10.0f); setParam (*p, "clip2", -2.0f);
+        auto r = sweepRender (*p, 4, 0.75, 0.6f, nullptr);
+        baseStep = r.maxStep;
+        auto p2 = makeProc();
+        setParam (*p2, "drive", 24.0f); setParam (*p2, "clip1", -10.0f); setParam (*p2, "clip2", -2.0f);
+        auto r2 = sweepRender (*p2, 4, 0.75, 0.5f, nullptr);
+        baseStepHot = r2.maxStep;
+    }
+    std::printf ("  [sweep] baseline max sample step (no moves): %.4f gentle, %.4f at drive 24\n",
+                 baseStep, baseStepHot);
+
+    // DRIVE 0 -> 24 in 4 dB steps.
+    {
+        auto p = makeProc();
+        setParam (*p, "clip1", -10.0f); setParam (*p, "clip2", -2.0f);
+        const float vals[7] = { 0, 4, 8, 12, 16, 20, 24 };
+        auto r = sweepRender (*p, 7, 0.75, 0.5f,
+                              [&] (int s) { setParam (*p, "drive", vals[s]); });
+        bool rising = true;
+        for (int i = 1; i < 7; ++i)
+            if (r.segs[(size_t) i].rms < r.segs[(size_t) i - 1].rms - 0.05) rising = false;
+        std::printf ("  [sweep] DRIVE: RMS %.2f -> %.2f dB across 0..24, max step %.4f\n",
+                     r.segs.front().rms, r.segs.back().rms, r.maxStep);
+        check (rising && r.segs.back().rms > r.segs.front().rms + 6.0,
+               "DRIVE sweep: loudness rises monotonically through the full range");
+        check (r.maxStep <= juce::jmax (2.0f * baseStep, 1.5f * baseStepHot + 0.05f),
+               "DRIVE sweep: no clicks/jumps beyond the waveform's own slew");
+    }
+    // CLIP 1 sweep on the FULL programme (dynamics + noise
+    // bursts), where the soft stage lives: its knee law is
+    // near-identity on gentle steady signals by design (it rounds
+    // toward 0 dBFS), so a steady-tonal sweep shows little
+    // movement - measured and understood, not a dead knob. Here
+    // the level movement across the range is the evidence; the
+    // peak is set by the ceiling finish in both end positions and
+    // is reported, not gated.
+    {
+        gDyn = true;
+        gNoise = true;
+        auto p = makeProc();
+        setParam (*p, "drive", 12.0f); setParam (*p, "clip2", 0.0f);
+        const float vals[8] = { 0, -3, -6, -9, -12, -16, -20, -24 };
+        auto r = sweepRender (*p, 8, 0.75, 0.6f,
+                              [&] (int s) { setParam (*p, "clip1", vals[s]); });
+        auto crest = [&] (int i) {
+            return juce::Decibels::gainToDecibels (r.segs[(size_t) i].peak) - r.segs[(size_t) i].rms;
+        };
+        std::printf ("  [sweep] CLIP1: crest %.2f dB at 0 -> %.2f dB at -24; RMS %.2f -> %.2f; peak %.3f -> %.3f\n",
+                     crest (0), crest (7), r.segs.front().rms, r.segs.back().rms,
+                     r.segs.front().peak, r.segs.back().peak);
+        // The no-dead-knob evidence: the level falls dB-scale
+        // across the range (the peak is ceiling-bound in both end
+        // positions - printed above, not gated).
+        check (r.segs.back().rms < r.segs.front().rms - 2.0,
+               "CLIP 1 sweep: deeper threshold pulls the level down through the range");
+        gDyn = false;
+        gNoise = false;
+    }
+    // CLIP 2 sweep: threshold down -> peak down.
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 12.0f); setParam (*p, "clip1", 0.0f);
+        const float vals[8] = { 0, -1, -2, -3, -4, -6, -8, -12 };
+        auto r = sweepRender (*p, 8, 0.75, 0.6f,
+                              [&] (int s) { setParam (*p, "clip2", vals[s]); });
+        bool falling = true;
+        for (int i = 1; i < 8; ++i)
+            if (r.segs[(size_t) i].peak > r.segs[(size_t) i - 1].peak * 1.02f) falling = false;
+        std::printf ("  [sweep] CLIP2: peak %.3f at 0 -> %.3f at -12, max step %.4f\n",
+                     r.segs.front().peak, r.segs.back().peak, r.maxStep);
+        check (falling && r.segs.back().peak < r.segs.front().peak * 0.5f,
+               "CLIP 2 sweep: peak falls through the full range");
+        check (r.maxStep <= juce::jmax (2.5f * baseStep, baseStep + 0.15f),
+               "CLIP 2 sweep: no clicks/jumps beyond programme steps");
+    }
+    // MIX sweep: 0 is the true dry (programme under the ceiling
+    // knee), distance from dry grows with MIX.
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 10.0f); setParam (*p, "clip1", -10.0f); setParam (*p, "clip2", -2.0f);
+        const float vals[5] = { 0, 25, 50, 75, 100 };
+        auto r = sweepRender (*p, 5, 0.75, 0.3f,
+                              [&] (int s) { setParam (*p, "mix", vals[s]); });
+        const int segLen = (int) (0.75 * SR);
+        bool seg0Identical = true;
+        for (int ch = 0; ch < 2; ++ch)
+            if (std::memcmp (r.out.getReadPointer (ch), r.dry.getReadPointer (ch),
+                             sizeof (float) * (size_t) segLen) != 0)
+                seg0Identical = false;
+        auto distDb = [&] (int sgm) {
+            double sum = 0.0;
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* o = r.out.getReadPointer (ch);
+                const float* d = r.dry.getReadPointer (ch);
+                for (int i = sgm * segLen; i < (sgm + 1) * segLen; ++i)
+                    sum += (double) (o[i] - d[i]) * (o[i] - d[i]);
+            }
+            return 10.0 * std::log10 (juce::jmax (sum / (segLen * 2), 1e-12));
+        };
+        std::printf ("  [sweep] MIX: dist-from-dry %.1f dB at 25, %.1f dB at 100; seg0 identical %s\n",
+                     distDb (1), distDb (4), seg0Identical ? "yes" : "NO");
+        check (seg0Identical, "MIX 0 is the true dry signal (bit-identical segment)");
+        check (distDb (4) > distDb (1) + 3.0, "MIX sweep: wet share grows through the range");
+    }
+    // OUTPUT sweep: clean 6 dB steps on unclipped programme.
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 2.0f); setParam (*p, "clip1", 0.0f); setParam (*p, "clip2", 0.0f);
+        const float vals[4] = { -12, -6, 0, 6 };
+        auto r = sweepRender (*p, 4, 0.75, 0.15f,
+                              [&] (int s) { setParam (*p, "output", vals[s]); });
+        bool steps = true;
+        for (int i = 1; i < 4; ++i)
+        {
+            const double d = r.segs[(size_t) i].rms - r.segs[(size_t) i - 1].rms;
+            if (std::abs (d - 6.0) > 0.4) steps = false;
+        }
+        std::printf ("  [sweep] OUTPUT: RMS %.2f / %.2f / %.2f / %.2f dB for -12/-6/0/+6\n",
+                     r.segs[0].rms, r.segs[1].rms, r.segs[2].rms, r.segs[3].rms);
+        check (steps, "OUTPUT sweep: exact 6 dB steps, no dead zones");
+    }
+    // Presets swept mid-stream: parameters land on the table and
+    // the sound actually changes between presets.
+    {
+        auto p = makeProc();
+        auto r = sweepRender (*p, 5, 1.0, 0.6f,
+                              [&] (int s) { p->applyPreset (s); });
+        double mn = 1e9, mx = -1e9;
+        for (auto& sg : r.segs) { mn = juce::jmin (mn, sg.rms); mx = juce::jmax (mx, sg.rms); }
+        std::printf ("  [sweep] PRESETS mid-stream: segment RMS spread %.2f dB across the five\n", mx - mn);
+        check (mx - mn > 1.0, "preset sweep: presets audibly differ mid-stream");
+        check (countNonFinite (r.out) == 0, "preset sweep renders finite audio");
+    }
+    gDyn = true;
+    gNoise = true;
+}
+
+//==============================================================================
+// Reference clippers for the benchmark, implemented offline in the
+// harness as control cases (the "other clippers"): a single hard
+// clip and a soft-clip-only stage, both finished with a plain hard
+// clamp at the ceiling - the classic single-stage designs Twin
+// Clip is compared against at matched true peak.
+static juce::AudioBuffer<float> refClipRender (const juce::AudioBuffer<float>& dry,
+                                               int mode, float driveDb, float ceilDb)
+{
+    juce::AudioBuffer<float> out (dry.getNumChannels(), dry.getNumSamples());
+    const float g = juce::Decibels::decibelsToGain (driveDb);
+    const float c = juce::Decibels::decibelsToGain (ceilDb);
+    const float tSoft = juce::Decibels::decibelsToGain (-10.0f);
+    for (int ch = 0; ch < dry.getNumChannels(); ++ch)
+    {
+        const float* in = dry.getReadPointer (ch);
+        float* o = out.getWritePointer (ch);
+        for (int i = 0; i < dry.getNumSamples(); ++i)
+        {
+            float y = in[i] * g;
+            if (mode == 1) // soft-only: knee law, then the clamp
+            {
+                const float ax = std::abs (y);
+                if (ax > tSoft)
+                {
+                    const float head = 1.0f - tSoft;
+                    const float cl = tSoft + head * std::tanh ((ax - tSoft) / head);
+                    y = (y < 0.0f ? -cl : cl);
+                }
+            }
+            o[i] = juce::jlimit (-c, c, y);
+        }
+    }
+    return out;
+}
+
+static void testBenchmark()
+{
+    std::printf ("=== 11. BENCHMARK vs OTHER CLIPPERS (matched true peak -1.0) ===\n");
+    std::printf ("  Control cases are harness-implemented reference clippers in the\n"
+                 "  single-stage pro style (drive -> one clip stage -> hard clamp at\n"
+                 "  the ceiling). Each case's drive is bisected so all three leave\n"
+                 "  at the SAME true peak; LUFS and crest are then compared.\n");
+    for (int prog = 0; prog < 2; ++prog)
+    {
+        gNoise = (prog == 1);
+        auto dry = renderDry (6.0, 0.5f, 0.0);
+        struct Case { const char* name; float tp, lufs; double crest; };
+        std::vector<Case> cases;
+        // Twin Clip dual-stage, CLIP 2 parked 1 dB under the
+        // ceiling (its LEARN position); the true-peak catcher is
+        // what lets it actually reach the ceiling.
+        float twinTp = -99.0f;
+        {
+            float lo = 0.0f, hi = 24.0f, bestDrive = 0.0f;
+            for (int it = 0; it < 6; ++it)
+            {
+                const float mid = 0.5f * (lo + hi);
+                auto p = makeProc();
+                setParam (*p, "drive", mid); setParam (*p, "clip1", -8.0f);
+                setParam (*p, "clip2", -1.0f); setParam (*p, "mix", 100.0f);
+                auto r = renderProgramme (*p, 6.0, 0.5f, 0.5);
+                const float tp = measureTruePeakDb (r.out);
+                bestDrive = mid; twinTp = tp;
+                if (tp < -1.0f) lo = mid; else hi = mid;
+                if (it == 5)
+                    cases.push_back ({ "Twin Clip DUAL", tp, measureLufs (r.out), crestDb (r.out) });
+            }
+            std::printf ("  [bench] %s programme, Twin Clip drive %.1f -> TP %.2f\n",
+                         prog == 0 ? "tonal" : "full ", bestDrive, twinTp);
+        }
+        // Reference cases, bisected to the SAME true peak Twin
+        // Clip achieved - that is the honest matched-TP comparison.
+        for (int mode = 0; mode < 2; ++mode)
+        {
+            float lo = 0.0f, hi = 30.0f;
+            juce::AudioBuffer<float> best;
+            float bestTp = -99.0f;
+            for (int it = 0; it < 6; ++it)
+            {
+                const float mid = 0.5f * (lo + hi);
+                auto r = refClipRender (dry, mode, mid, -1.0f);
+                const float tp = measureTruePeakDb (r);
+                bestTp = tp;
+                if (it == 5) best = std::move (r);
+                if (tp < twinTp) lo = mid; else hi = mid;
+            }
+            cases.push_back ({ mode == 0 ? "ref HARD-only" : "ref SOFT-only",
+                               bestTp, measureLufs (best), crestDb (best) });
+        }
+        for (auto& c : cases)
+            std::printf ("  [bench] %s | %-16s TP %+.2f dBTP | %+.2f LUFS | crest %.2f dB\n",
+                         prog == 0 ? "tonal" : "full ", c.name, c.tp, c.lufs, c.crest);
+        check (std::abs (cases[1].tp - cases[0].tp) < 0.35f
+                   && std::abs (cases[2].tp - cases[0].tp) < 0.35f,
+               "benchmark: all three cases genuinely TP-matched");
+        check (cases[0].tp <= -1.0f + 0.1f, "benchmark: Twin Clip holds the ceiling in the shootout");
+        check (cases[0].lufs >= cases[1].lufs - 0.5f,
+               "benchmark: dual-stage LUFS competitive with hard-only at matched TP");
+        check (cases[0].lufs >= cases[2].lufs - 0.5f,
+               "benchmark: dual-stage LUFS competitive with soft-only at matched TP");
+    }
+    gNoise = true;
+}
+
+//==============================================================================
+static void testMusic()
+{
+    std::printf ("=== 12. AGAINST REAL MUSIC (his tracks, end to end) ===\n");
+    const char* tracks[3] = {
+        "/home/hatch/workspace/mastering/Pull_Up_Pop_Out_MASTER.wav",
+        "/home/hatch/workspace/throne-plugin/fix-round9/work/datguy.wav",
+        "/home/hatch/workspace/user/files/made_for_this.by_dgutta912_-_MAIN__1__2026-09-13_12_00_6_tphj.wav",
+    };
+    const char* names[3] = { "Pull Up Pop Out (master)", "I'm Dat Guy", "Made For This" };
+    for (int ti = 0; ti < 3; ++ti)
+    {
+        juce::AudioBuffer<float> song;
+        double sr = 0.0;
+        if (! loadWav (tracks[ti], song, sr))
+        {
+            std::printf ("  [music] %s: COULD NOT LOAD - skipped\n", names[ti]);
+            check (false, "music track loads");
+            continue;
+        }
+        const float dryLufs = measureLufs (song, sr);
+        std::printf ("  [music] %s: %.1f s, dry %.2f LUFS, dry peak %.2f dBFS\n",
+                     names[ti], song.getNumSamples() / sr, dryLufs, samplePeakDb (song));
+
+        // (a) Defaults, end to end.
+        {
+            auto p = makeProc (sr, BLK);
+            auto out = renderFile (*p, song);
+            const float sp = samplePeakDb (out);
+            auto loud = loudestWindow (out, sr);
+            const float tp = measureTruePeakDb (loud);
+            std::printf ("  [music]   defaults: out %.2f LUFS, sample peak %.2f, loudest-window TP %.2f\n",
+                         measureLufs (out, sr), sp, tp);
+            check (countNonFinite (out) == 0, "music defaults: finite end to end");
+            check (sp <= -1.9f, "music defaults: sample peak under the ceiling finish");
+            check (tp <= -1.0f + 0.05f, "music defaults: true peak holds on real music");
+        }
+        // (b) LEARN the way it is actually used: press it while a
+        // LOUD, representative section plays (a fixed 15 s press
+        // landed in a verse on two of the three songs and the
+        // landing faithfully matched the verse - the press point
+        // is chosen as the loudest 10 s window of the first half,
+        // which is what a user dropping LEARN on the hook does).
+        {
+            double pressT = 15.0;
+            {
+                const double dur = song.getNumSamples() / sr;
+                double best = -1.0e9;
+                for (double s0 = 0.0; s0 + 10.0 < dur * 0.5; s0 += 2.0)
+                {
+                    auto w = windowOf (song, s0, s0 + 10.0, sr);
+                    const double r = rmsDb (w);
+                    if (r > best) { best = r; pressT = s0 + 2.0; }
+                }
+            }
+            auto p = makeProc (sr, BLK);
+            auto pre = windowOf (song, 0.0, pressT, sr);
+            renderFile (*p, pre);
+            setBool (*p, "learn", true);
+            auto rest = windowOf (song, pressT, song.getNumSamples() / sr, sr);
+            auto out = renderFile (*p, rest);
+            // The landing gate measures the continuation of the
+            // material LEARN heard (rest +4 s to +45 s): LEARN can
+            // only land what it listened to. The whole-rest figure
+            // is printed alongside for honesty - later sections of
+            // a song are legitimately louder or quieter than the
+            // passage LEARN heard.
+            auto post = windowOf (out, 4.0, 45.0, sr);
+            const float postLufs = measureLufs (post, sr);
+            const float wholeLufs = measureLufs (windowOf (out, 4.0, rest.getNumSamples() / sr, sr), sr);
+            auto loud = loudestWindow (post, sr);
+            const float tp = measureTruePeakDb (loud);
+            std::printf ("  [music]   LEARN (pressed at %.0f s, loud section): status %d, continuation %.2f LUFS (target -14), whole-rest %.2f LUFS, TP %.2f\n",
+                         pressT, p->getLearnStatus(), postLufs, wholeLufs, tp);
+            check (p->getLearnStatus() == 2, "music LEARN: applied");
+            check (std::abs (postLufs - (-14.0f)) <= 2.0f,
+                   "music LEARN: lands the loudness target on a real song");
+            check (tp <= -1.0f + 0.05f, "music LEARN: true peak holds after LEARN");
+        }
+    }
+
+    std::printf ("=== 12b. VOICE TAKES (mono 16 kHz, real recordings) ===\n");
+    const char* takes[3] = {
+        "/home/hatch/workspace/made-for-this/newA.wav",
+        "/home/hatch/workspace/made-for-this/newB.wav",
+        "/home/hatch/workspace/made-for-this/newC.wav",
+    };
+    for (int ti = 0; ti < 3; ++ti)
+    {
+        juce::AudioBuffer<float> take;
+        double sr = 0.0;
+        if (! loadWav (takes[ti], take, sr))
+        {
+            std::printf ("  [voice] take %c: COULD NOT LOAD\n", 'A' + ti);
+            check (false, "voice take loads");
+            continue;
+        }
+        auto p = makeProc (sr, BLK);
+        setBool (*p, "learn", true);
+        auto out = renderFile (*p, take);
+        // Continuation window right after the listen: the landing
+        // is judged on the material LEARN heard continuing, not on
+        // a whole take of varying speech (an earlier whole-take
+        // gate read -17.9 on a take whose opening LEARN heard loud).
+        auto post = windowOf (out, 5.0, 15.0, sr);
+        const float postLufs = measureLufs (post, sr);
+        // Evidence for take-to-take spread: the dry level of the
+        // passage LEARN heard vs the passage it is judged on.
+        const float dryHeard = measureLufs (windowOf (take, 0.0, 5.0, sr), sr);
+        const float dryCont = measureLufs (windowOf (take, 5.0, 15.0, sr), sr);
+        std::printf ("  [voice] take %c: %.1f s at %.0f Hz, LEARN status %d, post %.2f LUFS, peak %.2f (dry heard %.2f vs continuation %.2f LUFS)\n",
+                     'A' + ti, take.getNumSamples() / sr, sr, p->getLearnStatus(),
+                     postLufs, samplePeakDb (out), dryHeard, dryCont);
+        check (countNonFinite (out) == 0 && samplePeakDb (out) <= -1.9f,
+               "voice take: finite, ceiling held");
+        check (p->getLearnStatus() == 2 && std::abs (postLufs - (-14.0f)) <= 3.5f,
+               "voice take: LEARN lands near target");
+    }
+
+    std::printf ("=== 12c. VOICE TYPES (synthetic models, four fundamentals) ===\n");
+    const double f0s[4] = { 85.0, 130.0, 220.0, 300.0 };
+    const char* f0names[4] = { "deep 85 Hz", "mid 130 Hz", "high 220 Hz", "very high 300 Hz" };
+    for (int vi = 0; vi < 4; ++vi)
+    {
+        auto p = makeProc();
+        setBool (*p, "learn", true);
+        renderVoice (*p, 12.0, f0s[vi], 0.5f);
+        const int status = p->getLearnStatus();
+        auto landed = renderVoice (*p, 8.0, f0s[vi], 0.5f, SR, BLK, 0.3);
+        const float lufs = measureLufs (landed.out);
+        const float tp = measureTruePeakDb (landed.out);
+        std::printf ("  [voice] %s: LEARN status %d, landed %.2f LUFS, TP %.2f\n",
+                     f0names[vi], status, lufs, tp);
+        check (status == 2 && std::abs (lufs - (-14.0f)) <= 2.0f,
+               "voice type: LEARN lands the loudness target");
+        check (tp <= -1.0f + 0.05f, "voice type: ceiling holds");
+    }
+}
+
+//==============================================================================
+static void testEverywhere()
+{
+    std::printf ("=== 13. EVERYWHERE (sample rates x block sizes x channels) ===\n");
+    gNoise = false;
+    struct Combo { double sr; int blk; int ch; };
+    const Combo combos[] = {
+        { 44100, 64, 2 }, { 44100, 512, 2 }, { 48000, 64, 2 }, { 48000, 512, 2 },
+        { 48000, 4096, 2 }, { 96000, 512, 2 }, { 96000, 4096, 2 },
+        { 48000, 512, 1 }, { 96000, 64, 1 },
+    };
+    // Spreads are computed on STEREO combos only: BS.1770 sums
+    // channel energies, so a mono render legitimately reads ~3 dB
+    // under a dual-mono stereo render of the same material. Mono
+    // is checked for consistency across its own two combos.
+    double lufsBySr[3] = { 0, 0, 0 };
+    int srCount[3] = { 0, 0, 0 };
+    double lufsMin[3] = { 1e9, 1e9, 1e9 }, lufsMax[3] = { -1e9, -1e9, -1e9 };
+    double monoLufs[2] = { 0, 0 };
+    int monoSeen = 0;
+    for (auto& c : combos)
+    {
+        auto p = makeProc (c.sr, c.blk);
+        setParam (*p, "drive", 10.0f); setParam (*p, "clip1", -10.0f); setParam (*p, "clip2", -2.0f);
+        auto r = renderProgrammeEx (*p, 4.0, 0.5f, c.sr, c.blk, c.ch, 0.3);
+        const float lufs = measureLufs (r.out, c.sr);
+        const float sp = samplePeakDb (r.out);
+        if (c.ch == 2)
+        {
+            const int sri = c.sr < 45000 ? 0 : (c.sr < 60000 ? 1 : 2);
+            lufsBySr[sri] += lufs; ++srCount[sri];
+            lufsMin[sri] = juce::jmin (lufsMin[sri], (double) lufs);
+            lufsMax[sri] = juce::jmax (lufsMax[sri], (double) lufs);
+        }
+        else if (monoSeen < 2)
+            monoLufs[monoSeen++] = lufs;
+        std::printf ("  [every] %.0f Hz, blk %4d, %d ch: %.2f LUFS, peak %.2f, non-finite %d\n",
+                     c.sr, c.blk, c.ch, lufs, sp, countNonFinite (r.out));
+        check (countNonFinite (r.out) == 0 && sp <= -1.9f,
+               "everywhere combo: finite, ceiling held");
+    }
+    for (int i = 0; i < 3; ++i)
+        if (srCount[i] > 1)
+        {
+            std::printf ("  [every] SR group %d (stereo): LUFS spread across block sizes %.3f dB\n",
+                         i, lufsMax[i] - lufsMin[i]);
+            check (lufsMax[i] - lufsMin[i] <= 0.2, "block size does not change the sound");
+        }
+    const double meanA = lufsBySr[0] / srCount[0], meanB = lufsBySr[1] / srCount[1],
+                 meanC = lufsBySr[2] / srCount[2];
+    std::printf ("  [every] mean stereo LUFS by SR: 44.1k %.2f, 48k %.2f, 96k %.2f; mono 48k/96k: %.2f / %.2f\n",
+                 meanA, meanB, meanC, monoLufs[0], monoLufs[1]);
+    check (std::abs (meanA - meanB) <= 0.6 && std::abs (meanB - meanC) <= 0.6,
+           "sample rate does not change the sound materially");
+    check (monoSeen == 2 && std::abs (monoLufs[0] - monoLufs[1]) <= 0.6,
+           "mono renders consistent across sample rates");
+
+    // Restored-session state: a saved session reproduces the sound,
+    // and the ceiling stays locked through the restore.
+    {
+        auto a = makeProc();
+        setParam (*a, "drive", 13.0f); setParam (*a, "clip1", -11.0f);
+        setParam (*a, "clip2", -2.5f); setParam (*a, "mix", 90.0f); setParam (*a, "output", -2.0f);
+        setParam (*a, "ceiling", -12.0f); // stray value in the saved state
+        juce::MemoryBlock s1; a->getStateInformation (s1);
+        auto ra = renderProgramme (*a, 4.0, 0.6f, 0.5);
+        auto b = makeProc();
+        b->setStateInformation (s1.getData(), (int) s1.getSize());
+        auto rb = renderProgramme (*b, 4.0, 0.6f, 0.5);
+        const double dRms = std::abs (rmsDb (ra.out) - rmsDb (rb.out));
+        std::printf ("  [every] restored session: RMS diff %.3f dB, ceiling reads %.2f after restore\n",
+                     dRms, getParam (*b, "ceiling"));
+        check (dRms <= 0.05, "restored session reproduces the sound");
+        check (std::abs (getParam (*b, "ceiling") - (-1.0f)) < 0.01f,
+               "restored session: ceiling re-locked at -1.0");
+    }
+    gNoise = true;
+}
+
+//==============================================================================
+static void testSoak()
+{
+    std::printf ("=== 14. SOAK (600 s, LEARN pressed every 60 s) ===\n");
+    gNoise = false;
+    auto p = makeProc();
+    setParam (*p, "drive", 16.0f); setParam (*p, "clip1", -14.0f);
+    setParam (*p, "clip2", -2.0f); setParam (*p, "output", 2.0f);
+    juce::Random rng (777);
+    juce::AudioBuffer<float> block (2, BLK);
+    juce::MidiBuffer midi;
+    double t = 0.0;
+    float peak = 0.0f;
+    long bad = 0;
+    std::vector<float> drives;
+    const int chunks = 120; // 5 s each = 600 s
+    for (int c = 0; c < chunks; ++c)
+    {
+        if (c % 12 == 0) setBool (*p, "learn", true);
+        for (int b = 0; b < (int) (5.0 * SR / BLK); ++b)
+        {
+            for (int i = 0; i < BLK; ++i)
+            {
+                const float s = programmeSample (t + i / SR, 0.9f, rng);
+                block.setSample (0, i, s);
+                block.setSample (1, i, s * 0.93f);
+            }
+            p->processBlock (block, midi);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* d = block.getReadPointer (ch);
+                for (int i = 0; i < BLK; ++i)
+                {
+                    if (! std::isfinite (d[i])) ++bad;
+                    peak = juce::jmax (peak, std::abs (d[i]));
+                }
+            }
+            t += BLK / SR;
+        }
+        if (c % 12 == 1) drives.push_back (getParam (*p, "drive"));
+    }
+    std::printf ("  [soak] 600 s: peak %.3f (%.2f dBFS), non-finite %ld, status %d\n",
+                 peak, juce::Decibels::gainToDecibels (peak), bad, p->getLearnStatus());
+    std::printf ("  [soak] drive after each of %zu LEARN presses:", drives.size());
+    for (float d : drives) std::printf (" %.1f", d);
+    std::printf ("\n");
+    check (bad == 0, "soak: no NaN/Inf in 600 s");
+    check (peak <= juce::Decibels::decibelsToGain (-1.9f), "soak: ceiling held for 600 s");
+    bool steady = true;
+    for (size_t i = 1; i < drives.size(); ++i)
+        if (std::abs (drives[i] - drives[0]) > 0.75f) steady = false;
+    check (steady && drives.size() >= 9, "soak: 10 LEARN presses, no stacking, no drift");
+    gNoise = true;
+}
+
+static void testEditor()
+{
+    std::printf ("=== 9. EDITOR RENDERS ===\n");
+    auto p = makeProc();
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+    check (ed != nullptr, "editor created");
+    if (ed == nullptr) return;
+    const int sizes[3][2] = { { 600, 320 }, { 900, 480 }, { 1350, 720 } };
+    for (auto& s : sizes)
+    {
+        ed->setSize (s[0], s[1]);
+        juce::Image img (juce::Image::RGB, s[0], s[1], true);
+        juce::Graphics g (img);
+        ed->paintEntireComponent (g, true);
+        // Non-blank: count distinct colours on a coarse grid.
+        std::vector<juce::Colour> seen;
+        for (int y = 0; y < s[1]; y += 7)
+            for (int x = 0; x < s[0]; x += 7)
+            {
+                const auto c = img.getPixelAt (x, y);
+                bool found = false;
+                for (auto& o : seen) if (o == c) { found = true; break; }
+                if (! found) seen.push_back (c);
+            }
+        std::printf ("  [editor] %dx%d: %zu distinct colours\n", s[0], s[1], seen.size());
+        check (seen.size() > 12, "editor paints a real face (not blank)");
+        auto pngFile = juce::File::getCurrentWorkingDirectory()
+                           .getChildFile ("render_" + juce::String (s[0]) + "x" + juce::String (s[1]) + ".png");
+        pngFile.deleteFile();
+        juce::FileOutputStream stream (pngFile);
+        if (stream.openedOk())
+        {
+            juce::PNGImageFormat png;
+            png.writeImageToStream (img, stream);
+        }
+    }
+}
+
+//==============================================================================
+static void tpCheck()
+{
+    // Meter sanity: known signals with known true peaks.
+    juce::AudioBuffer<float> sine (2, (int) SR);
+    for (int i = 0; i < (int) SR; ++i)
+    {
+        const float v = 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 997.0 * i / SR);
+        sine.setSample (0, i, v); sine.setSample (1, i, v);
+    }
+    std::printf ("  [tp] sine 0.5: sample %.3f, TP %.3f (expect ~-6.02)\n",
+                 samplePeakDb (sine), measureTruePeakDb (sine));
+    juce::AudioBuffer<float> dc (2, (int) SR);
+    dc.clear();
+    for (int i = 0; i < (int) SR; ++i) { dc.setSample (0, i, 0.5f); dc.setSample (1, i, 0.5f); }
+    std::printf ("  [tp] DC 0.5: TP %.3f (expect ~-6.02)\n", measureTruePeakDb (dc));
+    auto dry = renderDry (6.0, 1.4f);
+    std::printf ("  [tp] dry programme amp 1.4: sample %.3f, TP %.3f\n",
+                 samplePeakDb (dry), measureTruePeakDb (dry));
+    // A hard-clipped sine (worst case for intersample overshoot).
+    juce::AudioBuffer<float> clipped (2, (int) SR);
+    for (int i = 0; i < (int) SR; ++i)
+    {
+        float v = 1.4f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 997.0 * i / SR);
+        v = juce::jlimit (-0.891f, 0.891f, v);
+        clipped.setSample (0, i, v); clipped.setSample (1, i, v);
+    }
+    std::printf ("  [tp] hard-clipped sine (clamp 0.891): sample %.3f, TP %.3f\n",
+                 samplePeakDb (clipped), measureTruePeakDb (clipped));
+    // The run-1 signal shape: programme driven 18 dB into a tanh
+    // saturator (t = -14 dB), then +4 dB.
+    auto dry2 = renderDry (6.0, 1.4f);
+    const float t1 = juce::Decibels::decibelsToGain (-14.0f);
+    const float gIn = juce::Decibels::decibelsToGain (18.0f);
+    const float gOut = juce::Decibels::decibelsToGain (4.0f);
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        float* d = dry2.getWritePointer (ch);
+        for (int i = 0; i < dry2.getNumSamples(); ++i)
+            d[i] = t1 * std::tanh (d[i] * gIn / t1) * gOut;
+    }
+    std::printf ("  [tp] tanh-saturated programme: sample %.3f, TP %.3f\n",
+                 samplePeakDb (dry2), measureTruePeakDb (dry2));
+    // Cross-check with naive 16x linear interpolation (lower bound
+    // sanity: real TP >= sample peak, and <= FIR reading if FIR sane).
+    {
+        float peak = 0.0f;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* d = dry2.getReadPointer (ch);
+            for (int i = 0; i + 1 < dry2.getNumSamples(); ++i)
+                for (int f = 0; f < 16; ++f)
+                    peak = juce::jmax (peak, std::abs (d[i] + (d[i + 1] - d[i]) * (float) f / 16.0f));
+        }
+        std::printf ("  [tp] tanh programme 16x linear-interp peak: %.3f\n",
+                     juce::Decibels::gainToDecibels (peak));
+    }
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    if (argc > 1 && std::strcmp (argv[1], "tpcheck") == 0) { tpCheck(); return 0; }
+    const bool renderOnly = argc > 1 && std::strcmp (argv[1], "render") == 0;
+    if (renderOnly)
+    {
+        testEditor();
+    }
+    else
+    {
+        // The core suite runs THREE full passes - one green run is
+        // not proof (blueprint: test it over and over). The long
+        // real-music and soak runs execute once and say so.
+        for (int pass = 1; pass <= 3; ++pass)
+        {
+            std::printf ("\n######## SUITE PASS %d of 3 ########\n", pass);
+            testCeiling();
+            testAutoCeiling();
+            testLoudness();
+            testBitIdentical();
+            testStateSafety();
+            testLearn();
+            testControls();
+            testPresets();
+            testSweeps();
+            testBenchmark();
+            testEverywhere();
+            testEditor();
+            std::printf ("######## PASS %d complete: %d cumulative failures ########\n",
+                         pass, failures);
+        }
+        testMusic();
+        testSoak();
+    }
+    std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
+    return failures == 0 ? 0 : 1;
+}

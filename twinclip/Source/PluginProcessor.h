@@ -1,0 +1,297 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+
+#include <atomic>
+#include <vector>
+
+//==============================================================================
+/**
+    DGUTTA Gutta Twin Clip - a dual clipper for the mix / master bus.
+
+    Two clipping stages in series, then a locked ceiling:
+
+        input
+        -> DRIVE (0..+24 dB of input gain into the clippers)
+        -> CLIP 1 SOFT (soft clipper, threshold in dB: identity
+           below the threshold, the excess rounds off through tanh
+           toward 0 dBFS; at its maximum (0 dB) the stage is fully
+           bypassed so the all-off state is bit-identical)
+        -> CLIP 2 HARD (hard clipper, threshold in dB; catches what
+           the soft stage leaves, right under the ceiling)
+        -> MIX (dry / wet)
+        -> OUTPUT trim
+        -> CEILING safety soft clamp: identity up to 3.0 dB under
+           the locked ceiling (-1.0 dBFS), then a tanh rounding
+           whose asymptote sits 1.0 dB under it. A hard clamp was
+           measured first and overshot its own ceiling by up to
+           +1.29 dB of true peak. A NaN firewall sits in front.
+        -> TRUE-PEAK CATCHER: the soft clamp alone still cannot
+           hold true peak on dense masters (measured +2.35 dBTP of
+           reconstruction overshoot on a real track) - no
+           memoryless stage can fix 1-sample transitions. The
+           catcher looks 48 samples ahead, estimates the
+           band-limited peak at 4x polyphase positions around each
+           output sample, and rides a stereo-linked gain down just
+           enough to hold the locked ceiling. When no peak
+           threatens, its gain is exactly 1.0 and the stage is
+           bit-transparent. Latency: 48 samples, reported honestly.
+
+    LEARN (the crown): press it, play the track for ~3 s, and it
+    sets DRIVE / CLIP 1 / CLIP 2 / OUTPUT to land near -14 LUFS
+    integrated with the peaks at the ceiling. While it listens it
+    also runs the dry input through two shadow copies of the clip
+    chain (at the target thresholds, baseline drive and +8 dB) and
+    K-weights those, so the landing is computed from what the
+    chain ACTUALLY does to the real programme - an earlier
+    sine-probe estimate under-predicted dense material by 4-5 LU
+    and overshot every landing on music and voices. Moves are capped
+    ABSOLUTE from the pre-LEARN baseline (the values held when
+    LEARN was first pressed): the four knobs +/-20 in their own
+    units, OUTPUT +/-5 dB. The baseline re-anchors only when the
+    knobs no longer hold the last LEARN result, so repeated presses
+    refine inside one fixed window and can never stack (the family
+    law, blueprint section 3 clarification 2026-12-03). 10 s of
+    no-signal while listening aborts with nothing applied.
+
+    A-B: two full parameter snapshots are kept; one tap flips
+    between the user's sound (A) and the other set (B - seeded from
+    the LEARN result when one exists). Snapshots persist in the
+    session state and are sanitised on restore.
+
+    BYPASS is bit-identical to the input. The all-off state
+    (DRIVE 0, CLIP 1 / CLIP 2 at max, MIX 100, OUTPUT 0, programme
+    under the ceiling) is bit-identical apart from the catcher's
+    48-sample delay, which the host compensates. No allocations
+    on the audio thread, no shared state between instances.
+*/
+class TwinClipProcessor final : public juce::AudioProcessor
+{
+public:
+    TwinClipProcessor();
+    ~TwinClipProcessor() override = default;
+
+    //==========================================================================
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    //==========================================================================
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    //==========================================================================
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    // Latency is the true-peak catcher's 48-sample lookahead,
+    // set via setLatencySamples in the constructor / prepare.
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    //==========================================================================
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    //==========================================================================
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    //==========================================================================
+    juce::AudioProcessorValueTreeState& getValueTreeState() { return apvts; }
+
+    // Meters / readouts for the editor and the harness.
+    float getInputLevel (int channel) const noexcept;
+    float getOutputLevel (int channel) const noexcept;
+    float getInputLufs() const noexcept { return inLufsDb.load (std::memory_order_relaxed); }
+    float getOutputLufs() const noexcept { return outLufsDb.load (std::memory_order_relaxed); }
+    float getOutputPeakDb() const noexcept { return outPeakDb.load (std::memory_order_relaxed); }
+    float getClipReductionDb() const noexcept { return clipReductionDb.load (std::memory_order_relaxed); }
+
+    // Learn readouts. Status: 0 = idle, 1 = learning, 2 = applied
+    // ("READY - LEARNED! FINISHED"), 3 = nothing heard.
+    int getLearnStatus() const noexcept { return learnStatus.load (std::memory_order_relaxed); }
+    float getLearnMeasuredLufs() const noexcept { return learnMeasuredLufs.load (std::memory_order_relaxed); }
+    float getLearnElapsedSeconds() const noexcept { return learnElapsedSeconds.load (std::memory_order_relaxed); }
+    bool consumeLearnAutoFinalized() noexcept
+    {
+        return learnAutoFinalized.exchange (false, std::memory_order_relaxed);
+    }
+
+    // Presets. applyPreset writes through the APVTS parameter route
+    // (the way a host drives the parameters).
+    static constexpr int numPresets = 5;
+    static const char* presetName (int index) noexcept;
+    void applyPreset (int index);
+    int getCurrentPreset() const noexcept { return currentPreset; }
+
+    // A-B compare.
+    void toggleAB();
+    bool isShowingB() const noexcept { return abShowingB; }
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    // The parameters LEARN sets, in chain order, and the full set
+    // A-B snapshots (every continuous control).
+    static constexpr int numLearnKnobs = 4;
+    static constexpr const char* learnKnobIds[numLearnKnobs] = { "drive", "clip1", "clip2", "output" };
+    static constexpr int numSnapshotParams = 6;
+    static constexpr const char* snapshotIds[numSnapshotParams] =
+        { "drive", "clip1", "clip2", "mix", "output", "ceiling" };
+
+    // The ceiling parameter's hard maximum: -1.0 dBFS, by range.
+    static constexpr float ceilingMaxDb = -1.0f;
+    static constexpr float ceilingDefaultDb = -1.0f;
+
+    // AUTO CEILING (Gutta's order, 2026-12-07): the ceiling is
+    // LOCKED at -1.0 dBFS true peak. The user never dials it:
+    // LEARN sets it, and even with LEARN never pressed the final
+    // safety stage always enforces it, no matter how the knobs are
+    // set. The "ceiling" parameter stays in the layout for state
+    // compatibility but is pinned to this value (on prepare, on
+    // state restore, and by LEARN) and the DSP reads the constant,
+    // never the dial.
+    static constexpr float lockedCeilingDb = -1.0f;
+
+private:
+    //==========================================================================
+    // ITU-R BS.1770 K-weighting (shelf + RLB high-pass), one stereo
+    // pair of biquad chains per measurement path. Coefficients are
+    // computed from the published filter definitions at prepare.
+    struct KWeight
+    {
+        void prepare (double sampleRate);
+        void reset();
+        // Process one sample for one channel, return weighted sample.
+        float process (int channel, float x) noexcept
+        {
+            const int ch = juce::jlimit (0, 1, channel);
+            // Shelf then high-pass, Direct Form I.
+            const float y1 = b0s * x + b1s * x1[ch] + b2s * x2[ch]
+                           - a1s * y1a[ch] - a2s * y2a[ch];
+            x2[ch] = x1[ch]; x1[ch] = x;
+            y2a[ch] = y1a[ch]; y1a[ch] = y1;
+            const float y = b0h * y1 + b1h * y1b[ch] + b2h * y2b[ch]
+                          - a1h * y1c[ch] - a2h * y2c[ch];
+            y2b[ch] = y1b[ch]; y1b[ch] = y1;
+            y2c[ch] = y1c[ch]; y1c[ch] = y;
+            return y;
+        }
+        float b0s=1, b1s=0, b2s=0, a1s=0, a2s=0;
+        float b0h=1, b1h=0, b2h=0, a1h=0, a2h=0;
+        float x1[2]{}, x2[2]{}, y1a[2]{}, y2a[2]{}, y1b[2]{}, y2b[2]{}, y1c[2]{}, y2c[2]{};
+    };
+
+    void pinCeiling();
+    static float shadowChainSample (float x, float driveGain, float t1, float t2);
+    void buildCatcherKernel();
+    float catcherRingAt (int ch, long idx) const;
+    void updateLearn (const juce::AudioBuffer<float>& buffer, int numChannels, int numSamples);
+    void finalizeLearn (bool applyResults);
+    void resetLearnAccumulators();
+    void captureLearnBaselineIfNeeded();
+    void turnLearnToggleOff();
+
+    // LEARN glide: learned values glide over 24 blocks (~0.5 s,
+    // smoothstepped); a user grab mid-glide wins. Audio-thread only.
+    struct LearnGlide { const char* id; float from01; float to01; float last01; };
+    static constexpr int kLearnGlideSteps = 24;
+    LearnGlide learnGlides[numLearnKnobs];
+    int learnGlideCount = 0;
+    int learnGlideStepsLeft = 0;
+    void startLearnGlide (const char* id, float to01);
+    void stepLearnGlide();
+    void cancelLearnGlide();
+
+    void snapshotCurrent (float* dest) const;
+    void applySnapshot (const float* src);
+    static bool snapshotSane (const float* v) noexcept;
+
+    juce::AudioProcessorValueTreeState apvts;
+
+    std::atomic<float>* driveParam = nullptr;
+    std::atomic<float>* clip1Param = nullptr;
+    std::atomic<float>* clip2Param = nullptr;
+    std::atomic<float>* mixParam = nullptr;
+    std::atomic<float>* outputParam = nullptr;
+    std::atomic<float>* ceilingParam = nullptr;
+    std::atomic<float>* learnParam = nullptr;
+    std::atomic<float>* bypassParam = nullptr;
+
+    juce::SmoothedValue<float> driveGainSmooth, outputGainSmooth;
+
+    // Display metering (always-on K-weighted block measurement).
+    KWeight inK, outK;
+    std::atomic<float> inputLevel[2] { 0.0f, 0.0f };
+    std::atomic<float> outputLevel[2] { 0.0f, 0.0f };
+    std::atomic<float> inLufsDb { -70.0f };
+    std::atomic<float> outLufsDb { -70.0f };
+    std::atomic<float> outPeakDb { -70.0f };
+    std::atomic<float> clipReductionDb { 0.0f };
+
+    // Preset + A-B state (persisted, sanitised on restore).
+    int currentPreset = 0;
+    bool abShowingB = false;
+    bool abInitialised = false;
+    float abSlotA[numSnapshotParams] {};
+    float abSlotB[numSnapshotParams] {};
+
+    // Learned values + the fixed pre-LEARN baseline they were
+    // computed from (persisted so a restored session keeps the same
+    // anchor and repeat presses can never stack).
+    float learnedValues[numLearnKnobs] {};
+    float learnBaseline[numLearnKnobs] {};
+    bool hasLearnedValues = false;
+    bool hasLearnBaseline = false;
+
+    // Learn state (audio thread, except the published readouts).
+    KWeight learnK;
+    // Shadow measurement state (see finalizeLearn). Three probes:
+    // baseline drive, +8 dB, -8 dB - the LUFS slope is measured in
+    // BOTH directions, because backing drive out of heavy clipping
+    // falls faster than pushing into it (an upward-only probe
+    // over-cut loud masters by ~4 LU, measured on real songs).
+    KWeight learnKShadowA, learnKShadowB, learnKShadowC;
+    double learnShadowSumA = 0.0, learnShadowSumB = 0.0, learnShadowSumC = 0.0;
+    float shadowDriveRefDb = 0.0f, shadowT1Gain = 1.0f, shadowT2Gain = 1.0f;
+
+    // True-peak catcher state (audio thread). The kernel spans
+    // +-32 samples - the same support as the validated harness
+    // meter; a +-16 kernel was measured under-reading square-ish
+    // overshoot and under-correcting on real masters.
+    static constexpr int catcherLookahead = 48;
+    static constexpr int catcherKernelHalf = 32;
+    static constexpr int catcherMaxCh = 8;
+    static constexpr float catcherTargetDb = lockedCeilingDb - 0.30f;
+    float catcherKernel[4][2 * catcherKernelHalf] {};
+    std::vector<float> catcherRing[catcherMaxCh];
+    int catcherRingMask = 0;
+    std::vector<float> catcherIntervalGain;
+    long catcherInCount = 0, catcherBlockStart = 0;
+    float catcherEnv = 1.0f;
+    float catcherAttackCoeff = 0.0f, catcherReleaseCoeff = 0.0f;
+
+    bool learnArmed = false;
+    bool learnPrevParam = false;
+    double learnWeightedSum = 0.0;   // sum of K-weighted squares, all channels
+    double learnSampleCount = 0.0;   // samples per channel
+    double learnPeak = 0.0;
+    double learnSignalSeconds = 0.0; // time with signal above -60 dBFS
+    double learnElapsedTotal = 0.0;  // wall time since the press
+    float learnBaseAtPress[numLearnKnobs] {}; // baseline chosen at the press
+
+    std::atomic<int> learnStatus { 0 };
+    std::atomic<float> learnMeasuredLufs { 0.0f };
+    std::atomic<float> learnElapsedSeconds { 0.0f };
+    std::atomic<bool> learnAutoFinalized { false };
+
+    bool prepared = false;
+    double currentSampleRate = 44100.0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TwinClipProcessor)
+};
