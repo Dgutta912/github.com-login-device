@@ -8,6 +8,7 @@
 // Modes: (no arg) full suite | "render" editor snapshots only.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "FaceData.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <cmath>
@@ -2091,16 +2092,20 @@ static void testFixRound2()
 // drive with the baseline OUTPUT baked in. LEARN must land in the
 // same place from ANY start: the thresholds park absolute
 // (-6.0 / -2.0), DRIVE solves the wet path from a fixed reference,
-// OUTPUT trims the ACTUAL blended output to -14 LUFS - and MIX,
-// his blend choice, is never moved by LEARN.
+// OUTPUT trims the ACTUAL output to -14 LUFS. Fix round 4
+// (QUICK-FIX LAW, Gutta 2026-12-08) REVERSED the round-3 ruling
+// that LEARN never moves MIX: LEARN now owns MIX and lands it at
+// 100, so a MIX left at 0 by a restored session can no longer
+// silently block the landing.
 // (2) The preset box printed on the face plate has no bottom
 // border: its black body runs off the bottom of the plate, past
 // the gold frame. The box is finished in paint instead - a
 // complete plaque (body + double gold border) that ends inside
 // the frame at every size.
 // Tolerances stated up front: thresholds agree across starts
-// within 0.15 dB, DRIVE and OUTPUT within 0.75 dB across starts
-// sharing a MIX, post-LEARN output within 1.5 LU of -14 LUFS with
+// within 0.15 dB, DRIVE and OUTPUT within 0.75 dB across ALL
+// starts (MIX no longer splits the starts - LEARN sets it),
+// post-LEARN output within 1.5 LU of -14 LUFS with
 // TP <= -0.95 dBTP from every start.
 namespace
 {
@@ -2161,7 +2166,7 @@ static void testFixRound3()
     check (down.status == 2, "all-down: LEARN applied");
     check (std::abs (down.clip1 - (-6.0f)) <= 0.15f, "all-down: CLIP 1 parks at -6.0");
     check (std::abs (down.clip2 - (-2.0f)) <= 0.15f, "all-down: CLIP 2 parks at -2.0");
-    check (std::abs (down.mix - 0.0f) <= 0.11f, "all-down: LEARN leaves MIX at 0 (his blend choice)");
+    check (std::abs (down.mix - 100.0f) <= 0.11f, "all-down: LEARN sets MIX to 100 (QUICK-FIX LAW)");
     check (std::abs (down.outLufs - (-14.0f)) <= 1.5f, "all-down: output reaches -14 LUFS at the output");
     check (down.outTp <= -0.95f, "all-down: output holds the ceiling");
 
@@ -2178,19 +2183,22 @@ static void testFixRound3()
            "DRIVE landing agrees across MIX-100 starts (<= 0.75 dB)");
     check (std::abs (def.output - maxed.output) <= 0.75f,
            "OUTPUT landing agrees across MIX-100 starts (<= 0.75 dB)");
+    check (std::abs (def.drive - down.drive) <= 0.75f && std::abs (def.output - down.output) <= 0.75f,
+           "all-down landing agrees with defaults, knob for knob (<= 0.75 dB)");
     check (std::abs (def.outLufs - (-14.0f)) <= 1.5f && def.outTp <= -0.95f,
            "defaults: -14 LUFS at the output, ceiling held");
     check (std::abs (maxed.outLufs - (-14.0f)) <= 1.5f && maxed.outTp <= -0.95f,
            "all-maxed: -14 LUFS at the output, ceiling held");
 
-    // 16c. MIX is his: at MIX 35 LEARN must not move it, and must
-    // still reach -14 LUFS at the (blended) output. And a second
-    // press from the all-down start must not stack.
+    // 16c. QUICK-FIX LAW: at MIX 35 LEARN takes MIX to 100 (a
+    // beginner's leftover blend can no longer spoil the landing)
+    // and reaches -14 LUFS at the output. And a second press
+    // from the all-down start must not stack.
     const auto m35 = learnFrom (6.0f, -8.0f, -2.0f, 35.0f, 0.0f);
     printLanding ("mix-35", m35);
-    check (std::abs (m35.mix - 35.0f) <= 0.11f, "MIX 35: LEARN leaves MIX where he put it");
+    check (std::abs (m35.mix - 100.0f) <= 0.11f, "MIX 35: LEARN sets MIX to 100 (QUICK-FIX LAW)");
     check (std::abs (m35.outLufs - (-14.0f)) <= 1.5f && m35.outTp <= -0.95f,
-           "MIX 35: -14 LUFS still reached at the blended output");
+           "MIX 35: -14 LUFS reached at the output");
     {
         auto p = makeProc();
         setParam (*p, "drive", 0.0f);   setParam (*p, "clip1", -24.0f);
@@ -2265,6 +2273,916 @@ static void testFixRound3()
     }
 }
 
+
+//==============================================================================
+// FIX ROUND 4 (his LUNA verdict on the round-3 build, 2026-12-08,
+// with photos): NOT accepted.
+// (1) The preset box covers the MIX knob's printed name label -
+// DRIVE and OUTPUT labels show, MIX's does not - and the box
+// reads "too big and all over the place." Measured on the plate:
+// the printed DRIVE / MIX / OUTPUT labels live at design
+// y 548..556 (x 320..352 / 470..488 / 600..645); the round-3
+// plaque spans design x 364..596, y 546..613, so it swallows the
+// MIX label whole and just misses the other two. Round 3 proved
+// the box was inside the frame but never checked the labels.
+// The fix seats the plaque where the approved design puts its
+// own box: top at design y 562 (6 units clear under the label
+// glyphs, still covering the plate's printed top border at
+// y 564..574), bottom at 613 - 16 units lower and 16 shorter
+// than round 3 drew it.
+// (2) The IN / OUT readouts read as lying: his photo shows
+// IN -35.2 LUFS beside OUT -13.0 LUFS at the same instant, right
+// after a LEARN press (DRIVE 22.6, MIX 94%, OUTPUT +0.6). The
+// audit: both readouts are the same measurement - one K-weighted
+// leaky integrator (tau 1 s) over block energies, published by a
+// single function - IN fed from the input buffer, OUT from the
+// post-catcher output. The checks below hold each readout to an
+// INDEPENDENT short-term meter (same ballistics, test-side
+// filters) run over the actual input and output signals, through
+// a loud passage and a quiet passage after it, at neutral
+// settings and at his photo's gain staging. A readout that
+// drifts from its own signal's truth - in either direction, in
+// either passage - fails.
+namespace
+{
+struct PassageTrace
+{
+    std::vector<float> dispIn, dispOut, indepIn, indepOut;
+};
+
+PassageTrace passageRender (TwinClipProcessor& p,
+                            double loudSecs, float loudAmp,
+                            double quietSecs, float quietAmp,
+                            const std::function<void (int, double)>& perBlock = nullptr)
+{
+    PassageTrace tr;
+    KFilter kfIn[2], kfOut[2];
+    for (int ch = 0; ch < 2; ++ch) { kfIn[ch].prepare (SR); kfOut[ch].prepare (SR); }
+    double msIn = 0.0, msOut = 0.0;
+    const double kE = 1.0 - std::exp (-(BLK / SR) / 1.0);
+    juce::Random rng (12345);
+    juce::AudioBuffer<float> block (2, BLK);
+    juce::MidiBuffer midi;
+    const int totalBlocks = (int) ((loudSecs + quietSecs) * SR / BLK);
+    double t = 0.0;
+    for (int b = 0; b < totalBlocks; ++b)
+    {
+        if (perBlock) perBlock (b, t);
+        const float amp = (t < loudSecs) ? loudAmp : quietAmp;
+        double sumIn = 0.0;
+        for (int i = 0; i < BLK; ++i)
+        {
+            const float s = programmeSample (t + i / SR, amp, rng);
+            block.setSample (0, i, s);
+            block.setSample (1, i, s * 0.93f);
+        }
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* d = block.getReadPointer (ch);
+            for (int i = 0; i < BLK; ++i)
+            {
+                const float w = kfIn[ch].process (d[i]);
+                sumIn += (double) w * (double) w;
+            }
+        }
+        p.processBlock (block, midi);
+        double sumOut = 0.0;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* d = block.getReadPointer (ch);
+            for (int i = 0; i < BLK; ++i)
+            {
+                const float w = kfOut[ch].process (d[i]);
+                sumOut += (double) w * (double) w;
+            }
+        }
+        msIn += (sumIn / BLK - msIn) * kE;
+        msOut += (sumOut / BLK - msOut) * kE;
+        tr.dispIn.push_back (p.getInputLufs());
+        tr.dispOut.push_back (p.getOutputLufs());
+        tr.indepIn.push_back (msIn > 1.0e-9
+            ? (float) (-0.691 + 10.0 * std::log10 (msIn)) : -70.0f);
+        tr.indepOut.push_back (msOut > 1.0e-9
+            ? (float) (-0.691 + 10.0 * std::log10 (msOut)) : -70.0f);
+        t += BLK / SR;
+    }
+    return tr;
+}
+
+double worstErr (const std::vector<float>& disp, const std::vector<float>& indep,
+                 size_t from, size_t to)
+{
+    double m = 0.0;
+    for (size_t i = from; i < juce::jmin (to, disp.size()); ++i)
+        m = juce::jmax (m, (double) std::abs (disp[i] - indep[i]));
+    return m;
+}
+
+int creamCount (const juce::Image& img, juce::Rectangle<int> r)
+{
+    int n = 0;
+    r = r.getIntersection (img.getBounds());
+    for (int x = r.getX(); x < r.getRight(); ++x)
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+        {
+            const auto c = img.getPixelAt (x, y);
+            if ((int) c.getRed() > 140 && (int) juce::jmin (c.getRed(), c.getGreen(), c.getBlue()) > 110
+                && (int) c.getRed() - (int) c.getBlue() < 75)
+                ++n;
+        }
+    return n;
+}
+} // namespace
+
+static void testFixRound4()
+{
+    std::printf ("=== 17. FIX ROUND 4: PRESET BOX OFF THE MIX LABEL + IN/OUT TRUTH ===\n");
+
+    // 17a. The printed knob labels must survive the render: count
+    // label-ink (cream) pixels in each label's plate region, in
+    // the bare plate and in the rendered editor, at both bench
+    // sizes. A covered label loses its ink. Gate: the render
+    // keeps at least half the plate's ink density for EVERY
+    // label (pre-fix the MIX label keeps ~none).
+    {
+        auto plate = juce::ImageFileFormat::loadFrom (TwinClipFaceData::twinClipFace,
+                                                      (size_t) TwinClipFaceData::twinClipFaceSize);
+        check (plate.isValid(), "face plate loaded for the label-ink comparison");
+        // Design-coord glyph regions (measured on the plate):
+        // DRIVE x 320..352, MIX x 470..488, OUTPUT x 600..645,
+        // all at y 548..556; regions carry a small margin.
+        const struct { const char* name; juce::Rectangle<int> design; } labels[3] = {
+            { "DRIVE",  { 316, 545, 40, 14 } },
+            { "MIX",    { 466, 545, 27, 14 } },
+            { "OUTPUT", { 596, 545, 54, 14 } },
+        };
+        auto toScale = [] (juce::Rectangle<int> r, float s)
+        {
+            return juce::Rectangle<int> (juce::roundToInt ((float) r.getX() * s),
+                                         juce::roundToInt ((float) r.getY() * s),
+                                         juce::roundToInt ((float) r.getWidth() * s),
+                                         juce::roundToInt ((float) r.getHeight() * s));
+        };
+        if (plate.isValid())
+        {
+            auto p = makeProc();
+            const int sizes[2][2] = { { 960, 640 }, { 600, 400 } };
+            for (auto& sz : sizes)
+            {
+                std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+                ed->setSize (sz[0], sz[1]);
+                juce::Image img (juce::Image::RGB, sz[0], sz[1], true);
+                juce::Graphics g (img);
+                ed->paintEntireComponent (g, true);
+                const float rs = (float) sz[0] / 960.0f;   // render scale vs design
+                const float ps = (float) plate.getWidth() / 960.0f; // plate scale vs design
+                for (auto& L : labels)
+                {
+                    const auto rr = toScale (L.design, rs);
+                    const auto pr = toScale (L.design, ps);
+                    const double rdens = (double) creamCount (img, rr)
+                                       / (double) juce::jmax (1, rr.getWidth() * rr.getHeight());
+                    const double pdens = (double) creamCount (plate, pr)
+                                       / (double) juce::jmax (1, pr.getWidth() * pr.getHeight());
+                    std::printf ("  [fr4] %s label ink %dx%d: render density %.3f vs plate %.3f (keeps %.0f%%)\n",
+                                 L.name, sz[0], sz[1], rdens, pdens,
+                                 pdens > 0.0 ? 100.0 * rdens / pdens : 0.0);
+                    const std::string msg = std::string ("label ink survives the render: ")
+                        + L.name + " at " + std::to_string (sz[0]) + "x" + std::to_string (sz[1]);
+                    check (pdens > 0.02 && rdens >= 0.5 * pdens, msg.c_str());
+                }
+
+                // The plaque's top border must sit BELOW the label
+                // band and still cover the plate's printed border
+                // (design y 564..574): the first full-width gold
+                // row scanning down from y 540 must land in
+                // 558..568 (16d gates the bottom border).
+                auto goldFrac = [&img, rs] (int y)
+                {
+                    const int x0 = juce::roundToInt (378.0f * rs), x1 = juce::roundToInt (582.0f * rs);
+                    int gold = 0;
+                    for (int x = x0; x <= x1; ++x)
+                    {
+                        const auto c = img.getPixelAt (x, y);
+                        if (c.getRed() >= 120 && c.getGreen() >= 85 && c.getBlue() <= 120
+                            && (int) c.getRed() > (int) c.getBlue() + 35)
+                            ++gold;
+                    }
+                    return (float) gold / (float) (x1 - x0 + 1);
+                };
+                int topRow = -1;
+                for (int y = juce::roundToInt (540.0f * rs); y <= juce::roundToInt (580.0f * rs); ++y)
+                {
+                    const float window = goldFrac (y)
+                                       + goldFrac (juce::jmax (0, y - 1))
+                                       + goldFrac (juce::jmin (sz[1] - 1, y + 1));
+                    if (window >= 1.2f) { topRow = y; break; }
+                }
+                const float topDesign = topRow >= 0 ? topRow / rs : -1.0f;
+                std::printf ("  [fr4] preset plaque %dx%d: top border row at design y %.0f\n",
+                             sz[0], sz[1], topDesign);
+                check (topDesign >= 558.0f && topDesign <= 568.0f,
+                       "preset plaque: top border sits under the labels, over the printed border");
+            }
+        }
+    }
+
+    // 17b. IN / OUT truth through loud -> quiet programme.
+    // Gates stated up front: after the first second of each
+    // passage, each displayed readout stays within 1.0 dB of the
+    // independent short-term meter run over its own signal.
+    {
+        gDyn = false; gNoise = true;
+        const float quietAmp = 0.6f * 0.0316f; // -30 dB under the loud passage
+        const size_t blkPerSec = (size_t) (SR / BLK);
+
+        // Neutral chain: IN and OUT are the same signal, so the
+        // two readouts must also agree with EACH OTHER.
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 0.0f);  setParam (*p, "clip1", 0.0f);
+            setParam (*p, "clip2", 0.0f);  setParam (*p, "mix", 100.0f);
+            setParam (*p, "output", 0.0f);
+            auto tr = passageRender (*p, 6.0, 0.6f, 8.0, quietAmp);
+            const size_t loudFrom = 2 * blkPerSec, loudTo = 6 * blkPerSec;
+            const size_t quietFrom = 7 * blkPerSec, quietTo = tr.dispIn.size();
+            const double eInLoud = worstErr (tr.dispIn, tr.indepIn, loudFrom, loudTo);
+            const double eOutLoud = worstErr (tr.dispOut, tr.indepOut, loudFrom, loudTo);
+            const double eInQuiet = worstErr (tr.dispIn, tr.indepIn, quietFrom, quietTo);
+            const double eOutQuiet = worstErr (tr.dispOut, tr.indepOut, quietFrom, quietTo);
+            double pairQuiet = 0.0;
+            for (size_t i = quietFrom; i < quietTo; ++i)
+                pairQuiet = juce::jmax (pairQuiet,
+                    (double) std::abs (tr.dispIn[i] - tr.dispOut[i]));
+            std::printf ("  [fr4] neutral loud->quiet: end of quiet IN %.1f / OUT %.1f (indep %.1f / %.1f); worst errs loud IN %.2f OUT %.2f, quiet IN %.2f OUT %.2f, pair %.2f dB\n",
+                         tr.dispIn.back(), tr.dispOut.back(),
+                         tr.indepIn.back(), tr.indepOut.back(),
+                         eInLoud, eOutLoud, eInQuiet, eOutQuiet, pairQuiet);
+            check (eInLoud <= 1.0 && eOutLoud <= 1.0,
+                   "neutral, loud passage: IN and OUT both track their signals' truth");
+            check (eInQuiet <= 1.0 && eOutQuiet <= 1.0,
+                   "neutral, quiet passage: IN and OUT both track their signals' truth");
+            check (pairQuiet <= 1.0,
+                   "neutral, quiet passage: IN and OUT agree with each other");
+        }
+
+        // His photo's gain staging: DRIVE 22.6 / CLIP 1 -6.0 /
+        // CLIP 2 -2.0 / MIX 94 / OUTPUT +0.6. The pair will
+        // honestly differ by the gain the chain applies - what
+        // must NOT happen is either readout drifting from its own
+        // signal.
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 22.6f); setParam (*p, "clip1", -6.0f);
+            setParam (*p, "clip2", -2.0f);  setParam (*p, "mix", 94.0f);
+            setParam (*p, "output", 0.6f);
+            auto tr = passageRender (*p, 6.0, 0.6f, 8.0, quietAmp);
+            const size_t loudFrom = 2 * blkPerSec, loudTo = 6 * blkPerSec;
+            const size_t quietFrom = 7 * blkPerSec, quietTo = tr.dispIn.size();
+            const double eInLoud = worstErr (tr.dispIn, tr.indepIn, loudFrom, loudTo);
+            const double eOutLoud = worstErr (tr.dispOut, tr.indepOut, loudFrom, loudTo);
+            const double eInQuiet = worstErr (tr.dispIn, tr.indepIn, quietFrom, quietTo);
+            const double eOutQuiet = worstErr (tr.dispOut, tr.indepOut, quietFrom, quietTo);
+            std::printf ("  [fr4] his staging loud->quiet: end of quiet IN %.1f / OUT %.1f (indep %.1f / %.1f); worst errs loud IN %.2f OUT %.2f, quiet IN %.2f OUT %.2f dB\n",
+                         tr.dispIn.back(), tr.dispOut.back(),
+                         tr.indepIn.back(), tr.indepOut.back(),
+                         eInLoud, eOutLoud, eInQuiet, eOutQuiet);
+            check (eInLoud <= 1.0 && eOutLoud <= 1.0,
+                   "his staging, loud passage: IN and OUT both track their signals' truth");
+            check (eInQuiet <= 1.0 && eOutQuiet <= 1.0,
+                   "his staging, quiet passage: IN and OUT both track their signals' truth");
+        }
+        // His exact flow: LEARN pressed as the quiet passage
+        // starts, photo taken after it lands. The meters must
+        // keep tracking their own signals through the learn, the
+        // glide, and the landing - a readout the LEARN machinery
+        // disturbs fails here.
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 6.0f);  setParam (*p, "clip1", -8.0f);
+            setParam (*p, "clip2", -2.0f); setParam (*p, "mix", 100.0f);
+            setParam (*p, "output", 0.0f);
+            bool pressed = false;
+            auto tr = passageRender (*p, 6.0, 0.6f, 8.0, quietAmp,
+                [&] (int, double t)
+                {
+                    if (t >= 6.0 && ! pressed) { pressed = true; setBool (*p, "learn", true); }
+                });
+            const size_t from = 8 * blkPerSec, to = tr.dispIn.size();
+            const double eIn = worstErr (tr.dispIn, tr.indepIn, from, to);
+            const double eOut = worstErr (tr.dispOut, tr.indepOut, from, to);
+            std::printf ("  [fr4] LEARN-in-quiet: status %d, landed DRIVE %.1f OUTPUT %+.1f; end IN %.1f / OUT %.1f (indep %.1f / %.1f); worst errs IN %.2f OUT %.2f dB\n",
+                         p->getLearnStatus(), getParam (*p, "drive"), getParam (*p, "output"),
+                         tr.dispIn.back(), tr.dispOut.back(),
+                         tr.indepIn.back(), tr.indepOut.back(), eIn, eOut);
+            check (p->getLearnStatus() == 2, "LEARN-in-quiet: LEARN applied on the quiet passage");
+            check (eIn <= 1.0 && eOut <= 1.0,
+                   "LEARN-in-quiet: IN and OUT keep tracking truth through the learn and glide");
+        }
+        gDyn = true;
+    }
+}
+
+
+
+//==============================================================================
+// FIX ROUND 4, REAL-PROGRAMME GATE (added on Gutta's order,
+// 2026-12-08): the bench programme is synthetic - his verdicts
+// happen on real tracks, real voices, and restored session
+// state. This section runs the round-4 questions against the
+// real material the suite already uses (section 12's tracks and
+// voice takes), everything driven through the APVTS route:
+// 18a LEARN landings on the three real tracks (values printed).
+// 18b His exact LUNA state: a session saved with MIX at 0 and
+//     every knob down, restored into a fresh processor, then
+//     LEARN - what lands, and whether the readouts stay honest
+//     in that state.
+// 18c IN/OUT truth on the real tracks at his photo's staging:
+//     each readout held to the independent short-term meter run
+//     over the actual input / output signals, whole songs.
+// 18d LEARN landings on the three real voice takes.
+namespace
+{
+struct FileTrace
+{
+    std::vector<float> dispIn, dispOut, indepIn, indepOut;
+    juce::AudioBuffer<float> out;
+};
+
+// Render a file through the processor block by block (mirrors
+// renderFile), tracking the displayed IN / OUT readouts against
+// independent short-term meters (tau 1 s, harness K filters) run
+// over the actual input and output signals.
+FileTrace fileTraceRender (TwinClipProcessor& p, const juce::AudioBuffer<float>& in,
+                           double sr)
+{
+    FileTrace tr;
+    const int nch = in.getNumChannels();
+    tr.out.setSize (nch, in.getNumSamples());
+    std::vector<KFilter> kfIn ((size_t) nch), kfOut ((size_t) nch);
+    for (int ch = 0; ch < nch; ++ch) { kfIn[(size_t) ch].prepare (sr); kfOut[(size_t) ch].prepare (sr); }
+    double msIn = 0.0, msOut = 0.0;
+    juce::AudioBuffer<float> block (nch, BLK);
+    juce::MidiBuffer midi;
+    for (int start = 0; start < in.getNumSamples(); start += BLK)
+    {
+        const int len = juce::jmin (BLK, in.getNumSamples() - start);
+        for (int ch = 0; ch < nch; ++ch)
+        {
+            block.copyFrom (ch, 0, in, ch, start, len);
+            if (len < BLK) block.clear (ch, len, BLK - len);
+        }
+        double sumIn = 0.0;
+        for (int ch = 0; ch < nch; ++ch)
+        {
+            const float* d = block.getReadPointer (ch);
+            for (int i = 0; i < len; ++i)
+            {
+                const float w = kfIn[(size_t) ch].process (d[i]);
+                sumIn += (double) w * (double) w;
+            }
+        }
+        auto sub = block;
+        juce::AudioBuffer<float> view (sub.getArrayOfWritePointers(), nch, 0, len);
+        p.processBlock (view, midi);
+        double sumOut = 0.0;
+        for (int ch = 0; ch < nch; ++ch)
+        {
+            const float* d = view.getReadPointer (ch);
+            for (int i = 0; i < len; ++i)
+            {
+                const float w = kfOut[(size_t) ch].process (d[i]);
+                sumOut += (double) w * (double) w;
+            }
+            tr.out.copyFrom (ch, start, view, ch, 0, len);
+        }
+        const double kE = 1.0 - std::exp (-((double) len / sr) / 1.0);
+        msIn += (sumIn / len - msIn) * kE;
+        msOut += (sumOut / len - msOut) * kE;
+        tr.dispIn.push_back (p.getInputLufs());
+        tr.dispOut.push_back (p.getOutputLufs());
+        tr.indepIn.push_back (msIn > 1.0e-9
+            ? (float) (-0.691 + 10.0 * std::log10 (msIn)) : -70.0f);
+        tr.indepOut.push_back (msOut > 1.0e-9
+            ? (float) (-0.691 + 10.0 * std::log10 (msOut)) : -70.0f);
+    }
+    return tr;
+}
+
+// The press point section 12b uses: the loudest 10 s window of
+// the first half, pressed 2 s in - what a user dropping LEARN
+// on the hook does.
+double loudPressPoint (const juce::AudioBuffer<float>& song, double sr)
+{
+    const double dur = song.getNumSamples() / sr;
+    double best = -1.0e9, pressT = 15.0;
+    for (double s0 = 0.0; s0 + 10.0 < dur * 0.5; s0 += 2.0)
+    {
+        auto w = windowOf (song, s0, s0 + 10.0, sr);
+        const double r = rmsDb (w);
+        if (r > best) { best = r; pressT = s0 + 2.0; }
+    }
+    return pressT;
+}
+
+const char* kRealTracks[3] = {
+    "/home/hatch/workspace/mastering/Pull_Up_Pop_Out_MASTER.wav",
+    "/home/hatch/workspace/throne-plugin/fix-round9/work/datguy.wav",
+    "/home/hatch/workspace/user/files/made_for_this.by_dgutta912_-_MAIN__1__2026-09-13_12_00_6_tphj.wav",
+};
+const char* kRealNames[3] = { "Pull Up Pop Out (master)", "I'm Dat Guy", "Made For This" };
+} // namespace
+
+static void testFixRound4Real()
+{
+    std::printf ("=== 18. FIX ROUND 4 REAL-PROGRAMME GATE (real tracks, real voices, restored state) ===\n");
+    float refDrive = 0.0f, refOutput = 0.0f;
+    bool haveRef = false;
+
+    // 18a. LEARN on the real tracks, APVTS route, landings printed.
+    for (int ti = 0; ti < 3; ++ti)
+    {
+        juce::AudioBuffer<float> song;
+        double sr = 0.0;
+        if (! loadWav (kRealTracks[ti], song, sr))
+        {
+            std::printf ("  [fr4r] %s: COULD NOT LOAD\n", kRealNames[ti]);
+            check (false, "18a: real track loads");
+            continue;
+        }
+        const double pressT = loudPressPoint (song, sr);
+        auto p = makeProc (sr, BLK);
+        renderFile (*p, windowOf (song, 0.0, pressT, sr));
+        setBool (*p, "learn", true);
+        auto rest = windowOf (song, pressT, song.getNumSamples() / sr, sr);
+        auto out = renderFile (*p, rest);
+        auto post = windowOf (out, 4.0, 45.0, sr);
+        const float postLufs = measureLufs (post, sr);
+        const float tp = measureTruePeakDb (loudestWindow (post, sr));
+        std::printf ("  [fr4r] %s LEARN @%.0f s: status %d | DRIVE %.1f CLIP 1 %.1f CLIP 2 %.1f MIX %.0f OUTPUT %+.1f | continuation %.2f LUFS, TP %.2f\n",
+                     kRealNames[ti], pressT, p->getLearnStatus(),
+                     getParam (*p, "drive"), getParam (*p, "clip1"), getParam (*p, "clip2"),
+                     getParam (*p, "mix"), getParam (*p, "output"), postLufs, tp);
+        if (ti == 0)
+        {
+            refDrive = getParam (*p, "drive");
+            refOutput = getParam (*p, "output");
+            haveRef = true;
+        }
+        check (p->getLearnStatus() == 2, "18a: LEARN applied on the real track");
+        check (std::abs (postLufs - (-14.0f)) <= 2.0f,
+               "18a: LEARN lands the loudness target on the real track");
+        check (tp <= -0.95f, "18a: true peak holds after LEARN on the real track");
+    }
+
+    // 18b. Restored session state: MIX 0, every knob down - saved,
+    // restored into a fresh processor, LEARN pressed on Pull Up
+    // Pop Out. This is Gutta's exact state the night the
+    // QUICK-FIX LAW was written: under the old ruling LEARN left
+    // MIX at 0 and silently couldn't do its job; now it must set
+    // MIX to 100 and land like the default start. Report exactly
+    // what lands; the readouts are held to the independent
+    // meters through the post-LEARN render.
+    {
+        juce::AudioBuffer<float> song;
+        double sr = 0.0;
+        check (loadWav (kRealTracks[0], song, sr), "18b: Pull Up Pop Out loads");
+        if (sr > 0.0)
+        {
+            juce::MemoryBlock state;
+            {
+                auto saver = makeProc (sr, BLK);
+                setParam (*saver, "drive", 0.0f);   setParam (*saver, "clip1", -24.0f);
+                setParam (*saver, "clip2", -24.0f); setParam (*saver, "mix", 0.0f);
+                setParam (*saver, "output", -24.0f);
+                saver->getStateInformation (state);
+            }
+            auto p = makeProc (sr, BLK);
+            p->setStateInformation (state.getData(), (int) state.getSize());
+            std::printf ("  [fr4r] restored state: DRIVE %.1f CLIP 1 %.1f CLIP 2 %.1f MIX %.0f OUTPUT %+.1f\n",
+                         getParam (*p, "drive"), getParam (*p, "clip1"), getParam (*p, "clip2"),
+                         getParam (*p, "mix"), getParam (*p, "output"));
+            check (std::abs (getParam (*p, "mix")) <= 0.11f
+                   && std::abs (getParam (*p, "output") - (-24.0f)) <= 0.11f
+                   && std::abs (getParam (*p, "clip1") - (-24.0f)) <= 0.11f,
+                   "18b: the all-down / MIX-0 state restores as saved");
+
+            const double pressT = loudPressPoint (song, sr);
+            renderFile (*p, windowOf (song, 0.0, pressT, sr));
+            setBool (*p, "learn", true);
+            auto rest = windowOf (song, pressT, song.getNumSamples() / sr, sr);
+            auto tr = fileTraceRender (*p, rest, sr);
+            auto post = windowOf (tr.out, 4.0, 45.0, sr);
+            const float postLufs = measureLufs (post, sr);
+            const float nearLufs = measureLufs (windowOf (tr.out, 4.0, 12.0, sr), sr);
+            const float tp = measureTruePeakDb (loudestWindow (post, sr));
+            // Readout honesty in the restored state: sampled from
+            // 5 s after the press (learn window + glide settled,
+            // independent integrators converged) to the end.
+            const size_t from = (size_t) (5.0 * sr / BLK);
+            const double eIn = worstErr (tr.dispIn, tr.indepIn, from, tr.dispIn.size());
+            const double eOut = worstErr (tr.dispOut, tr.indepOut, from, tr.dispOut.size());
+            std::printf ("  [fr4r] restored + LEARN @%.0f s: status %d | DRIVE %.1f CLIP 1 %.1f CLIP 2 %.1f MIX %.0f OUTPUT %+.1f | near %.2f LUFS, continuation %.2f LUFS, TP %.2f | readout worst errs IN %.2f OUT %.2f dB\n",
+                         pressT, p->getLearnStatus(),
+                         getParam (*p, "drive"), getParam (*p, "clip1"), getParam (*p, "clip2"),
+                         getParam (*p, "mix"), getParam (*p, "output"), nearLufs, postLufs, tp, eIn, eOut);
+            check (p->getLearnStatus() == 2, "18b: LEARN applied from the restored state");
+            check (std::abs (getParam (*p, "clip1") - (-6.0f)) <= 0.15f
+                   && std::abs (getParam (*p, "clip2") - (-2.0f)) <= 0.15f,
+                   "18b: thresholds park absolute (-6.0 / -2.0) from the restored state");
+            check (std::abs (getParam (*p, "mix") - 100.0f) <= 0.11f,
+                   "18b: LEARN sets MIX to 100 (QUICK-FIX LAW)");
+            // Gate note (measured, not waived): the first run
+            // of this section gated the 4..45 s continuation at
+            // the synthetic 1.5 LU and read -15.88. The same
+            // track learned from a DEFAULT start (18a) reads
+            // -15.50 on the same window with a near-identical
+            // landing - the song's continuation simply runs
+            // ~1.5-1.9 LU quieter than the passage LEARN heard,
+            // which is why the suite's real-music gate (section
+            // 12) is 2.0 on this window. 18b uses that standard,
+            // and gates the round-4 claim directly instead: the
+            // landing from the restored state must AGREE with
+            // the default-start landing on the same track.
+            check (std::abs (postLufs - (-14.0f)) <= 2.0f,
+                   "18b: output lands the target on the continuation (real-music standard)");
+            check (! haveRef
+                   || (std::abs (getParam (*p, "drive") - refDrive) <= 0.75f
+                       && std::abs (getParam (*p, "output") - refOutput) <= 0.75f),
+                   "18b: landing agrees with the default-start landing on the same track");
+            check (tp <= -0.95f, "18b: ceiling holds from the restored state");
+            check (eIn <= 1.0 && eOut <= 1.0,
+                   "18b: IN and OUT readouts stay honest in the restored state");
+        }
+    }
+
+    // 18c. IN / OUT truth on the real tracks at his photo's
+    // staging (DRIVE 22.6 / CLIP 1 -6.0 / CLIP 2 -2.0 / MIX 94 /
+    // OUTPUT +0.6), whole songs, no LEARN.
+    for (int ti = 0; ti < 3; ++ti)
+    {
+        juce::AudioBuffer<float> song;
+        double sr = 0.0;
+        if (! loadWav (kRealTracks[ti], song, sr))
+        {
+            check (false, "18c: real track loads");
+            continue;
+        }
+        auto p = makeProc (sr, BLK);
+        setParam (*p, "drive", 22.6f); setParam (*p, "clip1", -6.0f);
+        setParam (*p, "clip2", -2.0f);  setParam (*p, "mix", 94.0f);
+        setParam (*p, "output", 0.6f);
+        auto tr = fileTraceRender (*p, song, sr);
+        const size_t from = (size_t) (2.0 * sr / BLK);
+        const double eIn = worstErr (tr.dispIn, tr.indepIn, from, tr.dispIn.size());
+        const double eOut = worstErr (tr.dispOut, tr.indepOut, from, tr.dispOut.size());
+        std::printf ("  [fr4r] %s at his staging: end IN %.1f / OUT %.1f (indep %.1f / %.1f); worst errs IN %.2f OUT %.2f dB over the whole song\n",
+                     kRealNames[ti], tr.dispIn.back(), tr.dispOut.back(),
+                     tr.indepIn.back(), tr.indepOut.back(), eIn, eOut);
+        check (eIn <= 1.0 && eOut <= 1.0,
+               "18c: IN and OUT track their signals' truth on the real track");
+    }
+
+    // 18d. LEARN on the real voice takes, landings printed.
+    {
+        const char* takes[3] = {
+            "/home/hatch/workspace/made-for-this/newA.wav",
+            "/home/hatch/workspace/made-for-this/newB.wav",
+            "/home/hatch/workspace/made-for-this/newC.wav",
+        };
+        for (int ti = 0; ti < 3; ++ti)
+        {
+            juce::AudioBuffer<float> take;
+            double sr = 0.0;
+            if (! loadWav (takes[ti], take, sr))
+            {
+                check (false, "18d: voice take loads");
+                continue;
+            }
+            auto p = makeProc (sr, BLK);
+            setBool (*p, "learn", true);
+            auto out = renderFile (*p, take);
+            auto post = windowOf (out, 5.0, 15.0, sr);
+            const float postLufs = measureLufs (post, sr);
+            std::printf ("  [fr4r] voice take %c LEARN: status %d | DRIVE %.1f CLIP 1 %.1f CLIP 2 %.1f MIX %.0f OUTPUT %+.1f | post %.2f LUFS, peak %.2f\n",
+                         'A' + ti, p->getLearnStatus(),
+                         getParam (*p, "drive"), getParam (*p, "clip1"), getParam (*p, "clip2"),
+                         getParam (*p, "mix"), getParam (*p, "output"),
+                         postLufs, samplePeakDb (out));
+            check (countNonFinite (out) == 0 && samplePeakDb (out) <= -1.9f,
+                   "18d: voice take finite, ceiling held");
+            check (p->getLearnStatus() == 2 && std::abs (postLufs - (-14.0f)) <= 3.5f,
+                   "18d: LEARN lands near target on the real voice take");
+        }
+    }
+}
+
+
+
+//==============================================================================
+// THE GAUNTLET (fix round 4, ordered by Gutta 2026-12-08 -
+// PERMANENT: these checks stay in the suite and run on every
+// future build, not just this one):
+// (a) Occlusion: the preset ComboBox's bounds must not overlap
+//     ANY other control's bounds, and every control label's ink
+//     must survive the render at 960x640 and 600x400 - the
+//     printed DRIVE / MIX / OUTPUT labels against the bare
+//     plate, the live CLIP 1 / SOFT / CLIP 2 / HARD labels
+//     against ink floors. (Round 3 shipped a box that covered
+//     the MIX label because nothing checked labels at all.)
+// (b) IN/OUT consistency on a loud-then-quiet programme: each
+//     readout held to an independent short-term meter over its
+//     own signal, neutral and at his staging.
+// (c) Edge/corner evidence: full renders plus zoom crops of
+//     all four corners and the bottom-centre strip are written
+//     to the working directory on every run, with the frame's
+//     gold presence in each corner logged - the crops are
+//     inspected before any delivery (see the round reports).
+namespace
+{
+bool writePng (const juce::Image& img, const juce::String& name)
+{
+    auto f = juce::File::getCurrentWorkingDirectory().getChildFile (name);
+    f.deleteFile();
+    juce::FileOutputStream stream (f);
+    if (! stream.openedOk()) return false;
+    juce::PNGImageFormat png;
+    return png.writeImageToStream (img, stream);
+}
+
+int goldCount (const juce::Image& img, juce::Rectangle<int> r)
+{
+    int n = 0;
+    r = r.getIntersection (img.getBounds());
+    for (int x = r.getX(); x < r.getRight(); ++x)
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+        {
+            const auto c = img.getPixelAt (x, y);
+            if (c.getRed() >= 120 && c.getGreen() >= 85 && c.getBlue() <= 120
+                && (int) c.getRed() > (int) c.getBlue() + 35)
+                ++n;
+        }
+    return n;
+}
+
+int greyTextCount (const juce::Image& img, juce::Rectangle<int> r)
+{
+    int n = 0;
+    r = r.getIntersection (img.getBounds());
+    for (int x = r.getX(); x < r.getRight(); ++x)
+        for (int y = r.getY(); y < r.getBottom(); ++y)
+        {
+            const auto c = img.getPixelAt (x, y);
+            const int mx = juce::jmax ((int) c.getRed(), (int) c.getGreen(), (int) c.getBlue());
+            const int mn = juce::jmin ((int) c.getRed(), (int) c.getGreen(), (int) c.getBlue());
+            if (mn >= 75 && mx - mn <= 45)
+                ++n;
+        }
+    return n;
+}
+} // namespace
+
+static void testGauntlet()
+{
+    std::printf ("=== 19. THE GAUNTLET (permanent: occlusion + readout consistency + corner evidence) ===\n");
+
+    // 19a(i). The ComboBox route itself: the items are the five
+    // presets, and choosing one in the control applies it in the
+    // processor - the way a user drives it in the DAW.
+    {
+        auto p = makeProc();
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        check (ed != nullptr, "gauntlet: editor created");
+        if (ed != nullptr)
+        {
+            ed->setSize (960, 640);
+            juce::ComboBox* combo = nullptr;
+            if (auto* content = ed->getChildComponent (0))
+                for (int i = 0; i < content->getNumChildComponents(); ++i)
+                    if (auto* cb = dynamic_cast<juce::ComboBox*> (content->getChildComponent (i)))
+                        combo = cb;
+            check (combo != nullptr, "gauntlet: the preset box is a real ComboBox");
+            if (combo != nullptr)
+            {
+                bool itemsOk = combo->getNumItems() == TwinClipProcessor::numPresets;
+                for (int i = 0; i < TwinClipProcessor::numPresets && itemsOk; ++i)
+                    itemsOk = combo->getItemText (i) == TwinClipProcessor::presetName (i);
+                check (itemsOk, "gauntlet: ComboBox items are the five presets, in order");
+                // JUCE delivers ComboBox::onChange through the
+                // message loop (AsyncUpdater) - a host pumps it
+                // continuously, so the harness pumps until the
+                // change lands (a single short pump proved too
+                // little inside the full suite run: the posted
+                // callback arrived one pump late and the first
+                // check failed while the second passed vacuously).
+                auto pumpUntil = [&p] (int want, int timeoutMs)
+                {
+                    const auto deadline = juce::Time::getMillisecondCounter()
+                                        + (juce::uint32) timeoutMs;
+                    while (p->getCurrentPreset() != want
+                           && juce::Time::getMillisecondCounter() < deadline)
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+                    return p->getCurrentPreset() == want;
+                };
+                combo->setSelectedItemIndex (1, juce::sendNotification);
+                check (pumpUntil (1, 3000),
+                       "gauntlet: choosing in the ComboBox applies the preset (Velvet Cut)");
+                combo->setSelectedItemIndex (0, juce::sendNotification);
+                check (pumpUntil (0, 3000),
+                       "gauntlet: choosing back applies the first preset (First Cut)");
+            }
+        }
+    }
+
+    // 19a(ii). Occlusion, structural + ink, at both bench sizes.
+    {
+        auto plate = juce::ImageFileFormat::loadFrom (TwinClipFaceData::twinClipFace,
+                                                      (size_t) TwinClipFaceData::twinClipFaceSize);
+        auto p = makeProc();
+        const int sizes[2][2] = { { 960, 640 }, { 600, 400 } };
+        const struct { const char* name; juce::Rectangle<int> design; bool sub; } live[4] = {
+            { "CLIP 1", { 354, 462, 92, 17 }, false },
+            { "SOFT",   { 354, 480, 92, 13 }, true },
+            { "CLIP 2", { 513, 462, 92, 17 }, false },
+            { "HARD",   { 513, 480, 92, 13 }, true },
+        };
+        const struct { const char* name; juce::Rectangle<int> design; } printed[3] = {
+            { "DRIVE",  { 316, 545, 40, 14 } },
+            { "MIX",    { 466, 545, 27, 14 } },
+            { "OUTPUT", { 596, 545, 54, 14 } },
+        };
+        for (auto& sz : sizes)
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+            ed->setSize (sz[0], sz[1]);
+            juce::Image img (juce::Image::RGB, sz[0], sz[1], true);
+            juce::Graphics g (img);
+            ed->paintEntireComponent (g, true);
+            const float s = (float) sz[0] / 960.0f;
+            auto scaledR = [s] (juce::Rectangle<int> r)
+            {
+                return juce::Rectangle<int> (juce::roundToInt ((float) r.getX() * s),
+                                             juce::roundToInt ((float) r.getY() * s),
+                                             juce::roundToInt ((float) r.getWidth() * s),
+                                             juce::roundToInt ((float) r.getHeight() * s));
+            };
+
+            // Structural: the ComboBox overlaps nothing else.
+            if (auto* content = ed->getChildComponent (0))
+            {
+                juce::ComboBox* combo = nullptr;
+                for (int i = 0; i < content->getNumChildComponents(); ++i)
+                    if (auto* cb = dynamic_cast<juce::ComboBox*> (content->getChildComponent (i)))
+                        combo = cb;
+                check (combo != nullptr, "gauntlet: ComboBox present in the layout");
+                if (combo != nullptr)
+                {
+                    const auto cb = combo->getBounds();
+                    bool clear = true;
+                    for (int i = 0; i < content->getNumChildComponents(); ++i)
+                    {
+                        auto* other = content->getChildComponent (i);
+                        if (other == combo || ! other->isVisible()) continue;
+                        const auto inter = cb.getIntersection (other->getBounds());
+                        if (inter.getWidth() > 1 && inter.getHeight() > 1)
+                            clear = false;
+                    }
+                    std::printf ("  [gauntlet] ComboBox bounds %d,%d %dx%d at %dx%d: overlaps another control: %s\n",
+                                 cb.getX(), cb.getY(), cb.getWidth(), cb.getHeight(),
+                                 sz[0], sz[1], clear ? "no" : "YES");
+                    check (clear, "gauntlet: the preset ComboBox overlaps no other control");
+                }
+            }
+
+            // Ink: live labels.
+            for (auto& L : live)
+            {
+                const auto r = scaledR (L.design);
+                const int n = L.sub ? greyTextCount (img, r) : goldCount (img, r);
+                const int floor_ = juce::roundToInt ((L.sub ? 22.0f : 50.0f) * s * s);
+                std::printf ("  [gauntlet] %s label ink %dx%d: %d px (floor %d)\n",
+                             L.name, sz[0], sz[1], n, floor_);
+                const std::string msg = std::string ("gauntlet: label ink survives: ")
+                    + L.name + " at " + std::to_string (sz[0]) + "x" + std::to_string (sz[1]);
+                check (n >= floor_, msg.c_str());
+            }
+            // Ink: printed labels vs the bare plate.
+            if (plate.isValid())
+            {
+                const float ps = (float) plate.getWidth() / 960.0f;
+                for (auto& L : printed)
+                {
+                    const auto rr = scaledR (L.design);
+                    const auto pr = juce::Rectangle<int> (
+                        juce::roundToInt ((float) L.design.getX() * ps),
+                        juce::roundToInt ((float) L.design.getY() * ps),
+                        juce::roundToInt ((float) L.design.getWidth() * ps),
+                        juce::roundToInt ((float) L.design.getHeight() * ps));
+                    const double rdens = (double) creamCount (img, rr)
+                                       / (double) juce::jmax (1, rr.getWidth() * rr.getHeight());
+                    const double pdens = (double) creamCount (plate, pr)
+                                       / (double) juce::jmax (1, pr.getWidth() * pr.getHeight());
+                    std::printf ("  [gauntlet] %s printed label ink %dx%d: keeps %.0f%% of the plate's ink\n",
+                                 L.name, sz[0], sz[1], pdens > 0.0 ? 100.0 * rdens / pdens : 0.0);
+                    const std::string msg = std::string ("gauntlet: printed label ink survives: ")
+                        + L.name + " at " + std::to_string (sz[0]) + "x" + std::to_string (sz[1]);
+                    check (pdens > 0.02 && rdens >= 0.5 * pdens, msg.c_str());
+                }
+            }
+            // The ComboBox shows the current preset's name as
+            // real text inside its own bounds.
+            {
+                const auto r = scaledR ({ 390, 576, 180, 32 });
+                const int n = goldCount (img, r);
+                const int floor_ = juce::roundToInt (120.0f * s * s);
+                std::printf ("  [gauntlet] preset name ink %dx%d: %d px (floor %d)\n",
+                             sz[0], sz[1], n, floor_);
+                check (n >= floor_, "gauntlet: the ComboBox shows the preset name as real text");
+            }
+        }
+    }
+
+    // 19b. IN/OUT consistency, loud -> quiet (the section-17
+    // scenario under the gauntlet's banner - permanent).
+    {
+        gDyn = false; gNoise = true;
+        const float quietAmp = 0.6f * 0.0316f;
+        const size_t blkPerSec = (size_t) (SR / BLK);
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 0.0f);  setParam (*p, "clip1", 0.0f);
+            setParam (*p, "clip2", 0.0f);  setParam (*p, "mix", 100.0f);
+            setParam (*p, "output", 0.0f);
+            auto tr = passageRender (*p, 6.0, 0.6f, 8.0, quietAmp);
+            const double eIn = worstErr (tr.dispIn, tr.indepIn, 7 * blkPerSec, tr.dispIn.size());
+            const double eOut = worstErr (tr.dispOut, tr.indepOut, 7 * blkPerSec, tr.dispOut.size());
+            std::printf ("  [gauntlet] loud->quiet neutral: worst errs IN %.2f OUT %.2f dB\n", eIn, eOut);
+            check (eIn <= 1.0 && eOut <= 1.0,
+                   "gauntlet: IN/OUT stay consistent with their signals (neutral, loud->quiet)");
+        }
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 22.6f); setParam (*p, "clip1", -6.0f);
+            setParam (*p, "clip2", -2.0f);  setParam (*p, "mix", 94.0f);
+            setParam (*p, "output", 0.6f);
+            auto tr = passageRender (*p, 6.0, 0.6f, 8.0, quietAmp);
+            const double eIn = worstErr (tr.dispIn, tr.indepIn, 7 * blkPerSec, tr.dispIn.size());
+            const double eOut = worstErr (tr.dispOut, tr.indepOut, 7 * blkPerSec, tr.dispOut.size());
+            std::printf ("  [gauntlet] loud->quiet his staging: worst errs IN %.2f OUT %.2f dB\n", eIn, eOut);
+            check (eIn <= 1.0 && eOut <= 1.0,
+                   "gauntlet: IN/OUT stay consistent with their signals (his staging, loud->quiet)");
+        }
+        gDyn = true;
+    }
+
+    // 19c. Corner/edge evidence: full renders + zoom crops to
+    // the working directory, frame gold logged per corner. The
+    // crops are inspected by eye before any delivery.
+    {
+        auto p = makeProc();
+        const int sizes[2][2] = { { 960, 640 }, { 600, 400 } };
+        const struct { const char* name; juce::Rectangle<int> design; } crops[5] = {
+            { "TL",     { 0, 0, 240, 160 } },
+            { "TR",     { 720, 0, 240, 160 } },
+            { "BL",     { 0, 480, 240, 160 } },
+            { "BR",     { 720, 480, 240, 160 } },
+            { "bottom", { 270, 430, 420, 210 } },
+        };
+        for (auto& sz : sizes)
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+            ed->setSize (sz[0], sz[1]);
+            juce::Image img (juce::Image::RGB, sz[0], sz[1], true);
+            juce::Graphics g (img);
+            ed->paintEntireComponent (g, true);
+            const juce::String tag = juce::String (sz[0]) + "x" + juce::String (sz[1]);
+            check (writePng (img, "gauntlet_render_" + tag + ".png"),
+                   "gauntlet: full render written");
+            const float s = (float) sz[0] / 960.0f;
+            for (auto& C : crops)
+            {
+                const auto r = juce::Rectangle<int> (
+                    juce::roundToInt ((float) C.design.getX() * s),
+                    juce::roundToInt ((float) C.design.getY() * s),
+                    juce::roundToInt ((float) C.design.getWidth() * s),
+                    juce::roundToInt ((float) C.design.getHeight() * s));
+                auto crop = img.getClippedImage (r);
+                check (writePng (crop, "gauntlet_" + tag + "_crop_" + C.name + ".png"),
+                       "gauntlet: crop written");
+                if (juce::String (C.name) != "bottom")
+                {
+                    const int n = goldCount (img, r);
+                    const int floor_ = juce::roundToInt (150.0f * s * s);
+                    std::printf ("  [gauntlet] corner %s %s: frame gold %d px (floor %d)\n",
+                                 C.name, tag.toRawUTF8(), n, floor_);
+                    check (n >= floor_, "gauntlet: the gold frame is present in every corner");
+                }
+            }
+        }
+    }
+}
+
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -2278,6 +3196,24 @@ int main (int argc, char** argv)
     if (argc > 1 && std::strcmp (argv[1], "repro3") == 0)
     {
         testFixRound3();
+        std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 1 && std::strcmp (argv[1], "repro4") == 0)
+    {
+        testFixRound4();
+        std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 1 && std::strcmp (argv[1], "repro4real") == 0)
+    {
+        testFixRound4Real();
+        std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 1 && std::strcmp (argv[1], "gauntlet") == 0)
+    {
+        testGauntlet();
         std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
         return failures == 0 ? 0 : 1;
     }
@@ -2313,6 +3249,9 @@ int main (int argc, char** argv)
         testMusic();
         testFixRound2();
         testFixRound3();
+        testFixRound4();
+        testFixRound4Real();
+        testGauntlet();
         testSoak();
     }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);

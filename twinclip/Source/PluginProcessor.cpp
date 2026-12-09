@@ -27,8 +27,8 @@ constexpr float snapshotMin[TwinClipProcessor::numSnapshotParams] =
     { 0.0f, -24.0f, -24.0f, 0.0f, -24.0f };
 constexpr float snapshotMax[TwinClipProcessor::numSnapshotParams] =
     { 24.0f, 0.0f, 0.0f, 100.0f, 12.0f };
-constexpr float learnMin[TwinClipProcessor::numLearnKnobs] = { 0.0f, -24.0f, -24.0f, -24.0f };
-constexpr float learnMax[TwinClipProcessor::numLearnKnobs] = { 24.0f, 0.0f, 0.0f, 12.0f };
+constexpr float learnMin[TwinClipProcessor::numLearnKnobs] = { 0.0f, -24.0f, -24.0f, 0.0f, -24.0f };
+constexpr float learnMax[TwinClipProcessor::numLearnKnobs] = { 24.0f, 0.0f, 0.0f, 100.0f, 12.0f };
 
 float sanitiseTo (double raw, float fallback, float lo, float hi) noexcept
 {
@@ -248,15 +248,18 @@ void TwinClipProcessor::resetLearnAccumulators()
     shadowT2Gain = juce::Decibels::decibelsToGain (t2db);
 
     // Blended probes (fix round 3): the wet probes mixed with the
-    // dry signal at the MIX the user has set right now - the
-    // loudness that actually leaves the plugin.
+    // dry signal at the MIX the landing will use - the loudness
+    // that actually leaves the plugin. Fix round 4 (QUICK-FIX
+    // LAW): LEARN sets MIX to 100 as part of the landing, so the
+    // probes blend at 100% and predict the post-landing output,
+    // not whatever blend a restored session happened to leave.
     learnKShadowMixA.reset();
     learnKShadowMixB.reset();
     learnKShadowMixC.reset();
     learnShadowMixSumA = 0.0;
     learnShadowMixSumB = 0.0;
     learnShadowMixSumC = 0.0;
-    shadowMixFrac = mixParam->load() * 0.01f;
+    shadowMixFrac = 1.0f;
 }
 
 void TwinClipProcessor::captureLearnBaselineIfNeeded()
@@ -389,8 +392,9 @@ void TwinClipProcessor::updateLearn (const juce::AudioBuffer<float>& buffer,
             const float wC = learnKShadowC.process (ch, yC);
             learnShadowSumC += (double) wC * (double) wC;
             // The same probes blended with the dry sample at the
-            // user's MIX (the live chain's own blend law) - the
-            // output OUTPUT will have to trim in finalizeLearn.
+            // landing MIX, 100% (the live chain's own blend law,
+            // and the blend LEARN is about to set) - the output
+            // OUTPUT will have to trim in finalizeLearn.
             const float mA = d[i] + (yA - d[i]) * shadowMixFrac;
             const float wMA = learnKShadowMixA.process (ch, mA);
             learnShadowMixSumA += (double) wMA * (double) wMA;
@@ -481,18 +485,26 @@ void TwinClipProcessor::finalizeLearn (bool applyResults)
     target[0] = juce::jlimit (learnMin[0], learnMax[0],
                               shadowDriveRefDb + wetNeeded / slope);
 
-    // Step 2: OUTPUT trims the ACTUAL output - the wet path
-    // blended with the dry signal at the user's MIX, which LEARN
-    // never moves (MIX is his blend choice, not a loudness
-    // control). The blended probes measured that output at the
-    // reference drive and +/-8 dB around it; the prediction walks
-    // from the reference probe at the blended slope in the
-    // direction DRIVE is travelling, and OUTPUT takes the whole
-    // remaining distance to -14, over its full range. At MIX 0
-    // the blend IS the dry signal (blended slope 0), so the whole
-    // correction honestly lands on OUTPUT - the only lever that
-    // can move a dry output - instead of the old +/-5 residue cap
-    // that stranded the all-down landing ~28 LU short.
+    // MIX (QUICK-FIX LAW, Gutta 2026-12-08 - this REVERSES the
+    // fix-round-3 ruling that LEARN never moves MIX): LEARN owns
+    // MIX and lands it at 100, full wet. The law: a plugin is a
+    // one-press quick fix for people who don't know music - if a
+    // knob a beginner could plausibly leave behind (like MIX at
+    // 0 in a restored session) can block LEARN's result, LEARN
+    // owns that knob. Under the old ruling his own restored
+    // all-down session left MIX at 0 and LEARN silently couldn't
+    // do its job - the exact failure the law forbids.
+    target[3] = 100.0f;
+
+    // Step 2: OUTPUT trims the ACTUAL output at the landing -
+    // which, with MIX set to 100, is the wet path itself. The
+    // blended probes measured that output (blended at the
+    // landing MIX) at the reference drive and +/-8 dB around
+    // it; the prediction walks from the reference probe at the
+    // blended slope in the direction DRIVE is travelling, and
+    // OUTPUT takes the whole remaining distance to -14, over
+    // its full range - so a landing from MIX 0 now agrees with
+    // a landing from defaults, knob for knob.
     const float blendA = (float) (-0.691 + 10.0 * std::log10 (
         juce::jmax (learnShadowMixSumA / learnSampleCount, 1.0e-12)));
     const float blendB = (float) (-0.691 + 10.0 * std::log10 (
@@ -503,7 +515,7 @@ void TwinClipProcessor::finalizeLearn (bool applyResults)
         ? juce::jlimit (0.0f, 1.0f, (blendB - blendA) / 8.0f)
         : juce::jlimit (0.0f, 1.0f, (blendA - blendC) / 8.0f);
     const float predictedBlend = blendA + blendSlope * (target[0] - shadowDriveRefDb);
-    target[3] = juce::jlimit (learnMin[3], learnMax[3], -14.0f - predictedBlend);
+    target[4] = juce::jlimit (learnMin[4], learnMax[4], -14.0f - predictedBlend);
 
     for (int i = 0; i < numLearnKnobs; ++i)
         learnedValues[i] = target[i];

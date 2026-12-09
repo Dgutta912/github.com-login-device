@@ -19,7 +19,9 @@ after your EQ and glue, where a limiter would sit.
    and locks the ceiling at **-1.0** by itself.
 
 Press LEARN on a LOUD section (a hook, not a quiet verse) — it sets itself
-for what it hears.
+for what it hears. LEARN sets every knob it needs, MIX included: if MIX
+was left down, LEARN brings it to 100 by itself. You never have to know
+which knob was blocking it — one press is the whole fix.
 
 ## The ceiling is AUTOMATIC
 

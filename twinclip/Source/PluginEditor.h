@@ -20,6 +20,19 @@ public:
     void drawLinearSlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPos, float minSliderPos, float maxSliderPos,
                            juce::Slider::SliderStyle, juce::Slider&) override;
+
+    // The preset box is a REAL ComboBox (fix round 4, method
+    // change ordered by Gutta: "try different stuff"). These
+    // overrides dress it as the approved gold plaque - warm-black
+    // body, double gold border, PRESET caption, gold name - but
+    // it is a standard control in its own bounds, so it can
+    // never paint over a neighbouring label again.
+    void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown,
+                       int buttonX, int buttonY, int buttonW, int buttonH,
+                       juce::ComboBox&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override;
+    void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
+    void drawPopupMenuBackground (juce::Graphics&, int width, int height) override;
 };
 
 //==============================================================================
@@ -42,20 +55,14 @@ private:
 };
 
 //==============================================================================
-/** The preset box: the plate carries the ornate gold box; this
-    component paints ONLY the live text inside it (PRESET + the
-    current preset name in gold). Click the left third for the
-    previous preset, the rest for the next. */
-class PresetBox final : public juce::Component
-{
-public:
-    explicit PresetBox (TwinClipProcessor& p) : proc (p) {}
-    void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-
-private:
-    TwinClipProcessor& proc;
-};
+/** The preset box: a real juce::ComboBox (fix round 4 method
+    change), dressed by TwinClipLookAndFeel as the approved gold
+    plaque and seated at design x 364..596, y 562..613 - its own
+    bounds, clear under the printed DRIVE / MIX / OUTPUT labels
+    (glyphs at design y 548..556) and over the plate's unfinished
+    printed box. Selecting an item applies the preset through
+    the processor; the editor's timer keeps the selection in
+    sync when a preset changes any other way (state restore). */
 
 //==============================================================================
 /** BYPASS plate: transparent over the printed plate; paints a hot
@@ -123,7 +130,7 @@ private:
     juce::Image faceImage;
 
     CrownButton crownButton;
-    PresetBox presetBox;
+    juce::ComboBox presetCombo;
     BypassPlate bypassPlate;
     ABPlate abPlate;
     MeterBar lufsMeter, peakMeter;

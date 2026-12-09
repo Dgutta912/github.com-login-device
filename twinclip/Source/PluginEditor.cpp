@@ -21,6 +21,13 @@ juce::String fmtDb (float v, const char* unit = " dB")
 TwinClipLookAndFeel::TwinClipLookAndFeel()
 {
     setColour (juce::Label::textColourId, kText);
+    // The preset ComboBox's drop-down menu, in the plaque's
+    // colours (the menu itself is drawn by drawPopupMenuBackground).
+    setColour (juce::PopupMenu::backgroundColourId, juce::Colour (14, 5, 1));
+    setColour (juce::PopupMenu::textColourId, kText);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xff4a3510));
+    setColour (juce::PopupMenu::highlightedTextColourId, kGold.brighter (0.3f));
+    setColour (juce::PopupMenu::headerTextColourId, kGold);
 }
 
 void TwinClipLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
@@ -133,76 +140,99 @@ void CrownButton::mouseDown (const juce::MouseEvent&)
 }
 
 //==============================================================================
-void PresetBox::paint (juce::Graphics& g)
+//==============================================================================
+// The preset box as a REAL ComboBox (fix round 4, method change
+// ordered by Gutta: "try different stuff cause this isn't
+// working"). Rounds 1-3 painted the plaque by hand - round 1/2
+// left the plate's unfinished printed box showing, round 3's
+// hand-drawn plaque sat on the printed MIX label. A ComboBox is
+// a standard control in its own bounds (design x 364..596,
+// y 562..613): it paints only inside them, so covering a
+// neighbour is impossible by construction. The drawing below
+// reproduces the approved plaque inside those bounds: the
+// plate's own warm black, the double gold border, the top
+// highlight, the PRESET caption, and a small gold chevron in
+// the drop-down button zone - the one honest difference from
+// the painting, because a real control has to show it opens.
+// The preset name itself is drawn by the ComboBox's own label
+// (real text, centred, gold - see getComboBoxFont and
+// positionComboBoxText, which reserves the caption zone at the
+// top and equal side padding so the name stays centred).
+void TwinClipLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height,
+                                        bool isButtonDown,
+                                        int buttonX, int, int buttonW, int,
+                                        juce::ComboBox&)
 {
-    // Fix round 3 (the ONLY visual change this round, ordered by
-    // Gutta): the preset box printed on the face plate has NO
-    // bottom border - measured on the baked plate, its black body
-    // (RGB ~13,4,1) runs from under the top border (design y ~575)
-    // all the way to the plate's bottom edge, straight past the
-    // gold frame's bottom (~624) - in LUNA the box visibly hangs
-    // out of the frame. This component used to paint only the
-    // text, in bounds that themselves ended at the window edge.
-    // It now paints the complete plaque over the printed partial
-    // box: warm-black body in the plate's own black, a double
-    // gold border, a soft top glow - at design x 364..596,
-    // y 546..613, fully inside the frame at every size, the same
-    // seat and look as the approved design's plaque (whose bottom
-    // edge sits at ~615). The printed top border (design
-    // x 366..594, y 548..574) is covered by the plaque; the text
-    // layout is the old one, re-seated inside the plaque.
-    const float u = (float) getWidth() / 244.0f; // design units -> px
-    const juce::Rectangle<float> plaque (6.0f * u, 6.0f * u, 232.0f * u, 67.0f * u);
-    const float corner = 5.0f * u;
-
-    // Soft outer glow, kept inside the component - and off the
-    // MIX knob, whose pointer's lowest pixel sits ~2 design units
-    // above the plaque's top edge (the knobs also paint after
-    // this component, so they win any overlap).
-    g.setColour (kGold.withAlpha (0.07f));
-    g.fillRoundedRectangle (plaque.expanded (1.5f * u), corner + 1.5f * u);
+    const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height);
+    const float corner = juce::jmax (2.0f, (float) height * 0.10f);
 
     // Body: the plate's own warm black.
     g.setColour (juce::Colour (14, 5, 1));
-    g.fillRoundedRectangle (plaque, corner);
+    g.fillRoundedRectangle (bounds.reduced (0.5f), corner);
 
     // Double gold border: dim outer line, bright core inside it.
     g.setColour (kGoldDim);
-    g.drawRoundedRectangle (plaque.reduced (0.75f * u), corner,
-                            juce::jmax (1.0f, 1.5f * u));
+    g.drawRoundedRectangle (bounds.reduced (1.0f), corner,
+                            juce::jmax (1.0f, (float) height * 0.03f));
     g.setColour (kGold);
-    g.drawRoundedRectangle (plaque.reduced (2.75f * u), corner * 0.8f,
-                            juce::jmax (1.2f, 2.0f * u));
+    g.drawRoundedRectangle (bounds.reduced (3.0f), corner * 0.8f,
+                            juce::jmax (1.2f, (float) height * 0.04f));
 
     // Top inner highlight.
     g.setColour (juce::Colour (0xfffff3cf).withAlpha (0.28f));
-    const float hy = plaque.getY() + 5.25f * u;
-    g.drawLine (plaque.getX() + 8.0f * u, hy, plaque.getRight() - 8.0f * u, hy,
-                juce::jmax (1.0f, 1.2f * u));
+    const float hy = 4.5f * ((float) height / 51.0f);
+    g.drawLine (8.0f, hy, (float) width - 8.0f, hy, juce::jmax (1.0f, (float) height * 0.024f));
 
+    // PRESET caption, in the zone the border size reserves.
     g.setColour (kTextDim);
-    g.setFont (juce::Font (juce::FontOptions (11.5f * u, juce::Font::bold)));
-    g.drawText ("PRESET", juce::Rectangle<float> (plaque.getX(), plaque.getY() + 7.0f * u,
-                                                 plaque.getWidth(), 14.0f * u),
+    g.setFont (juce::Font (juce::FontOptions ((float) height * 0.205f, juce::Font::bold)));
+    g.drawText ("PRESET", juce::Rectangle<float> (0.0f, (float) height * 0.06f,
+                                                  (float) width, (float) height * 0.24f),
                 juce::Justification::centred, false);
 
-    g.setColour (kGold);
-    g.setFont (juce::Font (juce::FontOptions (21.0f * u, juce::Font::bold)));
-    g.drawText (TwinClipProcessor::presetName (proc.getCurrentPreset()),
-                juce::Rectangle<float> (plaque.getX(), plaque.getY() + 24.0f * u,
-                                        plaque.getWidth(), 34.0f * u),
-                juce::Justification::centred, false);
+    // Chevron in the drop-down button zone, at the name line's
+    // height - small, gold, dimmer while the button is pressed.
+    const float cx = (float) buttonX + (float) buttonW * 0.5f;
+    const float cy = (float) height * 0.64f;
+    const float s = (float) height * 0.09f;
+    g.setColour (kGold.withAlpha (isButtonDown ? 0.55f : 0.9f));
+    juce::Path chevron;
+    chevron.startNewSubPath (cx - s, cy - s * 0.55f);
+    chevron.lineTo (cx, cy + s * 0.55f);
+    chevron.lineTo (cx + s, cy - s * 0.55f);
+    g.strokePath (chevron, juce::PathStrokeType (juce::jmax (1.2f, (float) height * 0.035f),
+                                                 juce::PathStrokeType::curved,
+                                                 juce::PathStrokeType::rounded));
 }
 
-void PresetBox::mouseDown (const juce::MouseEvent& e)
+juce::Font TwinClipLookAndFeel::getComboBoxFont (juce::ComboBox& box)
 {
-    const int current = proc.getCurrentPreset();
-    const int n = TwinClipProcessor::numPresets;
-    if (e.position.x < (float) getWidth() / 3.0f)
-        proc.applyPreset ((current + n - 1) % n);
-    else
-        proc.applyPreset ((current + 1) % n);
-    repaint();
+    return juce::Font (juce::FontOptions ((float) box.getHeight() * 0.36f,
+                                          juce::Font::bold));
+}
+
+void TwinClipLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
+{
+    const int h = box.getHeight();
+    // Top reserves the caption zone; left/right are equal so the
+    // name centres on the plaque (the chevron paints over the
+    // right padding, clear of the longest preset name).
+    const int top = juce::roundToInt ((float) h * 0.33f);
+    const int side = juce::roundToInt ((float) h * 0.51f);
+    label.setBounds (side, top, box.getWidth() - 2 * side,
+                     h - top - juce::roundToInt ((float) h * 0.06f));
+    label.setFont (getComboBoxFont (box));
+    label.setJustificationType (juce::Justification::centred);
+}
+
+void TwinClipLookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int width, int height)
+{
+    g.setColour (juce::Colour (14, 5, 1));
+    g.fillRect (0, 0, width, height);
+    g.setColour (kGoldDim);
+    g.drawRect (0, 0, width, height, 1);
+    g.setColour (kGold);
+    g.drawRect (1, 1, width - 2, height - 2, 1);
 }
 
 //==============================================================================
@@ -330,7 +360,7 @@ void MeterBar::paint (juce::Graphics& g)
 
 //==============================================================================
 TwinClipContent::TwinClipContent (TwinClipProcessor& p)
-    : proc (p), crownButton (p), presetBox (p), bypassPlate (p), abPlate (p),
+    : proc (p), crownButton (p), bypassPlate (p), abPlate (p),
       lufsMeter (p, MeterBar::Kind::lufs), peakMeter (p, MeterBar::Kind::peak)
 {
     setLookAndFeel (&lookAndFeel);
@@ -339,7 +369,27 @@ TwinClipContent::TwinClipContent (TwinClipProcessor& p)
                                                  (size_t) TwinClipFaceData::twinClipFaceSize);
 
     addAndMakeVisible (crownButton);
-    addAndMakeVisible (presetBox);
+    // The preset box: a real ComboBox (fix round 4). Items are
+    // the five presets; choosing one applies it through the
+    // processor. The timer keeps the selection in sync when the
+    // preset changes any other way (e.g. a state restore).
+    addAndMakeVisible (presetCombo);
+    for (int i = 0; i < TwinClipProcessor::numPresets; ++i)
+        presetCombo.addItem (TwinClipProcessor::presetName (i), i + 1);
+    presetCombo.setSelectedItemIndex (proc.getCurrentPreset(),
+                                      juce::dontSendNotification);
+    presetCombo.setJustificationType (juce::Justification::centred);
+    presetCombo.setColour (juce::ComboBox::textColourId, kGold);
+    presetCombo.setTextWhenNothingSelected (
+        TwinClipProcessor::presetName (proc.getCurrentPreset()));
+    presetCombo.setTextWhenNoChoicesAvailable (
+        TwinClipProcessor::presetName (proc.getCurrentPreset()));
+    presetCombo.onChange = [this]
+    {
+        const int idx = presetCombo.getSelectedItemIndex();
+        if (idx >= 0)
+            proc.applyPreset (idx);
+    };
     addAndMakeVisible (bypassPlate);
     addAndMakeVisible (abPlate);
     addAndMakeVisible (lufsMeter);
@@ -494,10 +544,14 @@ void TwinClipContent::resized()
 
     bypassPlate.setBounds (scaled ({ 87, 500, 173, 80 }));
     abPlate.setBounds (scaled ({ 750, 500, 143, 80 }));
-    // Fix round 3: the preset component now carries the whole
-    // plaque (see PresetBox::paint) - its seat covers the printed
-    // partial box and ends at design y 618, inside the frame.
-    presetBox.setBounds (scaled ({ 358, 540, 244, 78 }));
+    // The preset ComboBox's own bounds ARE the plaque (fix
+    // round 4): design x 364..596, y 562..613 - clear under the
+    // printed DRIVE / MIX / OUTPUT labels (glyphs at y 548..556),
+    // covering the plate's unfinished printed box (its top
+    // border at y 564..574), bottom edge inside the frame. A
+    // real control paints only inside its bounds, so no label
+    // can be covered again.
+    presetCombo.setBounds (scaled ({ 364, 562, 232, 51 }));
 
     // Value + readout fonts scale with the window.
     const float s = scale();
@@ -570,7 +624,7 @@ void TwinClipContent::timerCallback()
     if (preset != lastPreset)
     {
         lastPreset = preset;
-        presetBox.repaint();
+        presetCombo.setSelectedItemIndex (preset, juce::dontSendNotification);
     }
     const bool showingB = proc.isShowingB();
     if (showingB != lastShowingB)

@@ -39,21 +39,21 @@
            bit-transparent. Latency: 48 samples, reported honestly.
 
     LEARN (the crown): press it, play the track for ~3 s, and it
-    sets DRIVE / CLIP 1 / CLIP 2 / OUTPUT to land near -14 LUFS
+    sets DRIVE / CLIP 1 / CLIP 2 / MIX / OUTPUT to land near -14 LUFS
     integrated with the peaks at the ceiling. While it listens it
     also runs the dry input through two shadow copies of the clip
     chain (at the target thresholds, baseline drive and +8 dB) and
     K-weights those, so the landing is computed from what the
     chain ACTUALLY does to the real programme - an earlier
     sine-probe estimate under-predicted dense material by 4-5 LU
-    and overshot every landing on music and voices. Moves are capped
-    ABSOLUTE from the pre-LEARN baseline (the values held when
-    LEARN was first pressed): the four knobs +/-20 in their own
-    units, OUTPUT +/-5 dB. The baseline re-anchors only when the
-    knobs no longer hold the last LEARN result, so repeated presses
-    refine inside one fixed window and can never stack (the family
-    law, blueprint section 3 clarification 2026-12-03). 10 s of
-    no-signal while listening aborts with nothing applied.
+    and overshot every landing on music and voices. Since fix
+    round 3 the targets are ABSOLUTE - computed from the
+    programme alone, identical from any starting knob state, so
+    repeated presses land on the same values and can never
+    stack (the family law, blueprint section 3 clarification
+    2026-12-03). Since fix round 4 (QUICK-FIX LAW) the five
+    LEARN knobs include MIX, landed at 100. 10 s of no-signal
+    while listening aborts with nothing applied.
 
     A-B: two full parameter snapshots are kept; one tap flips
     between the user's sound (A) and the other set (B - seeded from
@@ -138,8 +138,8 @@ public:
 
     // The parameters LEARN sets, in chain order, and the full set
     // A-B snapshots (every continuous control).
-    static constexpr int numLearnKnobs = 4;
-    static constexpr const char* learnKnobIds[numLearnKnobs] = { "drive", "clip1", "clip2", "output" };
+    static constexpr int numLearnKnobs = 5;
+    static constexpr const char* learnKnobIds[numLearnKnobs] = { "drive", "clip1", "clip2", "mix", "output" };
     static constexpr int numSnapshotParams = 5;
     static constexpr const char* snapshotIds[numSnapshotParams] =
         { "drive", "clip1", "clip2", "mix", "output" };
@@ -286,10 +286,13 @@ private:
     double learnShadowSumA = 0.0, learnShadowSumB = 0.0, learnShadowSumC = 0.0;
     float shadowDriveRefDb = 0.0f, shadowT1Gain = 1.0f, shadowT2Gain = 1.0f;
     // Fix round 3: the same three probes BLENDED with the dry
-    // signal at the user's current MIX - what actually leaves the
-    // plugin - so OUTPUT can trim the real output to the target.
-    // MIX itself is never written by LEARN (it is his blend
-    // choice, not a loudness control).
+    // signal - what actually leaves the plugin - so OUTPUT can
+    // trim the real output to the target. Fix round 4 (QUICK-FIX
+    // LAW): the blend is at the LANDING MIX, which is 100% -
+    // LEARN owns MIX now and sets it as part of the landing, so
+    // the blended probes and the wet probes measure the same
+    // thing, and the trim is solved for the sound that will
+    // actually play.
     KWeight learnKShadowMixA, learnKShadowMixB, learnKShadowMixC;
     double learnShadowMixSumA = 0.0, learnShadowMixSumB = 0.0, learnShadowMixSumC = 0.0;
     float shadowMixFrac = 1.0f;
