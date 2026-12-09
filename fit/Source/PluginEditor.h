@@ -27,6 +27,11 @@ public:
     void drawButtonText (juce::Graphics&, juce::TextButton&,
                          bool shouldDrawButtonAsHighlighted,
                          bool shouldDrawButtonAsDown) override;
+    // Fix round 3 (edge audit): JUCE's stock corner grip paints
+    // grey diagonal stripes over the poster's bottom-right corner.
+    // The grip component stays alive and draggable - it just
+    // paints nothing, so the corner of the face stays clean.
+    void drawCornerResizer (juce::Graphics&, int, int, bool, bool) override {}
 };
 
 //==============================================================================
@@ -131,10 +136,17 @@ class FitEditor final : public juce::AudioProcessorEditor
 {
 public:
     explicit FitEditor (FitProcessor& p);
+    ~FitEditor() override;
     void paint (juce::Graphics&) override {}
     void resized() override;
 
 private:
+    // The editor-level look and feel exists for ONE reason (fix
+    // round 3): the bottom-right corner resizer is a child of the
+    // EDITOR, not of FitContent, so it paints with the editor's
+    // look and feel. Setting FitLookAndFeel here is what makes
+    // the invisible-grip rule in drawCornerResizer reach it.
+    FitLookAndFeel lookAndFeel;
     FitContent content;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FitEditor)
 };

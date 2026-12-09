@@ -41,8 +41,12 @@ guess: if it can't hear the voice, it won't touch the beat.
 - **LOW MID** — the mud zone (~400 Hz). This is where a 2-track
   usually buries a voice. LEARN cuts here when your vocal lives here.
 - **PRESENCE** — the clarity zone (~3 kHz) where words cut through.
-  LEARN cuts the beat here when your vocal is strong here.
+  LEARN cuts the beat here when your vocal is strong here — and
+  also when your vocal sits low or buried here, so your words
+  still come out on top either way.
 - **AIR** — the top shelf (~9 kHz up). Brightness and breath.
+  Same rule: if your voice has real top end but the beat is
+  sitting on it, LEARN makes room.
 - **FIT** — how much of the fit you hear. **100%** = the full carve
   LEARN found. Back it off to **50%** and you hear half the carve.
   **0%** = the beat passes through untouched, exactly as it came in.

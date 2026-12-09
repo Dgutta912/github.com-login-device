@@ -17,9 +17,12 @@
     beat (main input) and the vocal (sidechain) for ~3 s, works out
     where the vocal lives in the spectrum, and sets a complementary
     EQ on the beat - cutting the beat where the vocal is strong
-    (masking zones), a gentle fill where the beat has a hole and no
-    vocal to protect, plus a level trim so the vocal sits at a good
-    level against the beat.
+    (masking zones), opening the top bands where a low or quiet
+    vocal is genuinely present but buried (the buried branch,
+    fix round 4 - the quick-fix law: LEARN makes the whole
+    decision for ANY voice), a gentle fill where the beat has a
+    hole and no vocal to protect, plus a level trim so the vocal
+    sits at a good level against the beat.
 
     The EQ is four biquad bands: LOW (low shelf 120 Hz), LOW MID
     (peaking 400 Hz), PRESENCE (peaking 3000 Hz), AIR (high shelf

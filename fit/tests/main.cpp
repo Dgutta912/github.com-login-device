@@ -10,7 +10,10 @@
 // 2-track master + a real vocal take, dropped in dry vs dropped in
 // through FIT, with the masking measured both ways.
 // Modes: (no arg) full suite | "render" editor snapshots only |
-// "dropin" the real-world drop-in test only.
+// "dropin" the real-world drop-in test only | "edgeprobe"
+// learned-state editor renders | "gauntlet" the fix-round-3
+// gauntlet only (restored state, pixel occlusion, 2nd real voice)
+// | "round4" the fix-round-4 quick-fix-law proof only.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -1337,15 +1340,658 @@ static void testFixRound2()
     }
 }
 
+//==============================================================================
+// THE GAUNTLET (fix round 3, Gutta's method change 2026-12-08:
+// "try different stuff cause this isn't working"). Permanent
+// checks, run on every full suite:
+//  A. RESTORED-STATE editor: mid-settings dialled through the
+//     APVTS route, LEARN pressed, state saved, restored into a
+//     fresh processor, LEARN pressed AGAIN - and the edge-audit
+//     renders come from THAT editor, because LUNA opens restored
+//     sessions, not fresh ones.
+//  B. PIXEL OCCLUSION / CLIPPING checks on those renders at
+//     960x600 and 640x400: every label and readout must be whole,
+//     inside its surface, and clear of the frame - the class of
+//     defect the bench kept missing and Gutta's eye kept finding
+//     (preset glow past its plate, hint text crowding the frame,
+//     JUCE's corner grip striped over the poster's corner).
+//  C. Edge/corner zoom crops of the restored renders, saved to
+//     gauntlet-crops/ and logged on every run for the human eye.
+//  D. A SECOND REAL VOICE (newB.wav, a different take) against
+//     the real Pull Up Pop Out two-track, LEARN through the APVTS
+//     route - the drop-in test's one voice is not every voice.
+static void testGauntlet()
+{
+    std::printf ("=== 13. THE GAUNTLET (restored state, pixel occlusion, 2nd real voice) ===\n");
+    const auto cwd = juce::File::getCurrentWorkingDirectory();
+
+    //==================================================================
+    // A. Restored state.
+    auto beat = makeSynthBeat (SR, 10.0);
+    auto vocal = makeSineCluster (SR, 10.0, 2800.0, -20.0, 1);
+    auto p = makeProc();
+    setParam (*p, "low", -3.0f); setParam (*p, "lowmid", -2.0f);
+    setParam (*p, "presence", -4.0f); setParam (*p, "air", 1.0f);
+    setParam (*p, "fit", 70.0f); setParam (*p, "trim", -2.0f);
+    p->toggleAB(); // showing B, as a saved session might
+    pressLearn (*p, beat, vocal, 8.0);
+    check (p->getLearnStatus() == 2, "gauntlet: LEARN applied pre-save");
+    juce::MemoryBlock st;
+    p->getStateInformation (st);
+    auto q = makeProc();
+    q->setStateInformation (st.getData(), (int) st.getSize());
+    check (std::abs (getParam (*q, "presence") - getParam (*p, "presence")) < 0.11f
+               && std::abs (getParam (*q, "fit") - getParam (*p, "fit")) < 0.11f,
+           "gauntlet: learned settings survive save/restore");
+    check (q->isShowingB() == p->isShowingB(),
+           "gauntlet: A-B side survives save/restore");
+    pressLearn (*q, beat, vocal, 8.0);
+    check (q->getLearnStatus() == 2, "gauntlet: LEARN applies again from restored state");
+
+    //==================================================================
+    // B + C. Pixel checks and crops on the RESTORED editor.
+    juce::Image face = juce::ImageFileFormat::loadFrom (
+        juce::File ("/home/hatch/workspace/fit-plugin/Artwork/face.jpg"));
+    check (face.isValid(), "gauntlet: face artwork loads for pixel reference");
+    std::unique_ptr<juce::AudioProcessorEditor> ed (q->createEditor());
+    check (ed != nullptr, "gauntlet: restored editor created");
+    if (ed != nullptr && face.isValid())
+    {
+        ed->setSize (960, 600);
+        // Let the 20 Hz timer run so the status label picks up the
+        // learned text exactly as it does on screen in the DAW.
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+
+        auto cropDir = cwd.getChildFile ("gauntlet-crops");
+        cropDir.createDirectory();
+        auto savePng = [] (const juce::Image& im, juce::File f)
+        {
+            f.deleteFile();
+            juce::FileOutputStream stream (f);
+            if (stream.openedOk())
+            {
+                juce::PNGImageFormat png;
+                png.writeImageToStream (im, stream);
+            }
+        };
+        auto greyish = [] (juce::Colour c)
+        {
+            const int mx = juce::jmax ((int) c.getRed(), (int) c.getGreen(), (int) c.getBlue());
+            const int mn = juce::jmin ((int) c.getRed(), (int) c.getGreen(), (int) c.getBlue());
+            return mx >= 80 && mx <= 220 && (mx - mn) < 32;
+        };
+        auto goldish = [] (juce::Colour c)
+        {
+            return (int) c.getRed() > 140 && (int) c.getGreen() > 100
+                && (int) c.getBlue() < 120 && (int) c.getRed() > (int) c.getBlue() + 40;
+        };
+        auto reddish = [] (juce::Colour c)
+        {
+            return (int) c.getRed() > 70 && (int) c.getGreen() < 60 && (int) c.getBlue() < 60;
+        };
+        auto diffBig = [] (juce::Colour a, juce::Colour b)
+        {
+            return juce::jmax (std::abs ((int) a.getRed() - (int) b.getRed()),
+                               std::abs ((int) a.getGreen() - (int) b.getGreen()),
+                               std::abs ((int) a.getBlue() - (int) b.getBlue())) > 45;
+        };
+
+        const int sizes[2][2] = { { 960, 600 }, { 640, 400 } };
+        for (auto& sz : sizes)
+        {
+            const int W = sz[0], H = sz[1];
+            const double s = (double) W / 960.0;
+            auto D = [s] (double designPx) { return (int) std::lround (designPx * s); };
+            ed->setSize (W, H);
+            juce::Image img (juce::Image::RGB, W, H, true);
+            {
+                juce::Graphics g (img);
+                ed->paintEntireComponent (g, true);
+            }
+            const auto tag = juce::String (W) + "x" + juce::String (H);
+            savePng (img, cwd.getChildFile ("render_restored_" + tag + ".png"));
+            juce::Image faceS = face.rescaled (W, H);
+
+            //-- B1. Hint text: whole, and clear of the frame edge.
+            {
+                int maxX = -1, count = 0;
+                for (int y = D (50); y < D (76); ++y)
+                    for (int x = D (545); x < D (816); ++x)
+                        if (diffBig (img.getPixelAt (x, y), faceS.getPixelAt (x, y))
+                            && greyish (img.getPixelAt (x, y)))
+                        {
+                            maxX = juce::jmax (maxX, x);
+                            ++count;
+                        }
+                // Where the artwork's corner ornament itself starts
+                // at the label's rows - the text must keep a real
+                // gap from it, not just miss it.
+                int ornX = W;
+                for (int y = D (54); y < D (70) && ornX == W; ++y)
+                    for (int x = D (810); x < W; ++x)
+                    {
+                        const auto c = faceS.getPixelAt (x, y);
+                        if ((int) c.getRed() + (int) c.getGreen() + (int) c.getBlue() > 150)
+                        {
+                            ornX = x;
+                            break;
+                        }
+                    }
+                std::printf ("  [gauntlet] %s hint text: %d glyph px, right edge %d, ornament at %d (gap %d)\n",
+                             tag.toRawUTF8(), count, maxX, ornX, ornX - maxX);
+                check (count > 40 && maxX > 0 && maxX <= D (802)
+                           && maxX <= ornX - D (10),
+                       "gauntlet: hint text whole and clear of the right frame edge");
+            }
+            //-- B2. Status text (learned): whole, stops before the crown.
+            {
+                int maxX = -1, count = 0;
+                for (int y = D (50); y < D (76); ++y)
+                    for (int x = D (140); x < D (397); ++x)
+                        if (diffBig (img.getPixelAt (x, y), faceS.getPixelAt (x, y))
+                            && goldish (img.getPixelAt (x, y)))
+                        {
+                            maxX = juce::jmax (maxX, x);
+                            ++count;
+                        }
+                std::printf ("  [gauntlet] %s status text: %d glyph px, right edge %d (fence %d)\n",
+                             tag.toRawUTF8(), count, maxX, D (392));
+                check (count > 100 && maxX > 0 && maxX <= D (392),
+                       "gauntlet: learned status text whole, not running into the crown");
+            }
+            //-- B3. Graph axis labels: present and not clipped by
+            //       the glass's left edge (edge found from the fill).
+            {
+                int glassX = -1;
+                for (int x = 0; x < W && glassX < 0; ++x)
+                {
+                    const auto c = img.getPixelAt (x, D (280));
+                    if (std::abs ((int) c.getRed() - 0x12) <= 3
+                        && std::abs ((int) c.getGreen() - 0x04) <= 3
+                        && std::abs ((int) c.getBlue() - 0x0a) <= 3)
+                        glassX = x;
+                }
+                int minPlus = W, cntPlus = 0, minMinus = W, cntMinus = 0;
+                for (int y = D (176); y < D (198); ++y)
+                    for (int x = glassX; x < glassX + D (36); ++x)
+                        if (greyish (img.getPixelAt (x, y)))
+                        {
+                            minPlus = juce::jmin (minPlus, x);
+                            ++cntPlus;
+                        }
+                for (int y = D (336); y < D (362); ++y)
+                    for (int x = glassX; x < glassX + D (36); ++x)
+                        if (greyish (img.getPixelAt (x, y)))
+                        {
+                            minMinus = juce::jmin (minMinus, x);
+                            ++cntMinus;
+                        }
+                std::printf ("  [gauntlet] %s axis labels: glass x %d, +6 starts %d (%d px), -12 starts %d (%d px)\n",
+                             tag.toRawUTF8(), glassX, minPlus, cntPlus, minMinus, cntMinus);
+                check (glassX > 0 && cntPlus > 8 && minPlus >= glassX + 2
+                           && cntMinus > 8 && minMinus >= glassX + 2,
+                       "gauntlet: graph axis labels whole inside the glass edge");
+            }
+            //-- B4. Preset box: the live paint's red extent must
+            //       not run past the PRINTED plate's own red
+            //       extent (measured on the artwork at this size)
+            //       by more than 2 px on any side.
+            {
+                auto redExtent = [&] (const juce::Image& im, int& mnY, int& mxY,
+                                      int& mnX, int& mxX)
+                {
+                    mnY = H; mxY = -1; mnX = W; mxX = -1;
+                    for (int y = D (505); y < D (592); ++y)
+                        for (int x = D (398); x < D (542); ++x)
+                            if (reddish (im.getPixelAt (x, y)))
+                            {
+                                mxY = juce::jmax (mxY, y);
+                                mnY = juce::jmin (mnY, y);
+                            }
+                    for (int y = D (528); y < D (562); ++y)
+                        for (int x = D (338); x < D (600); ++x)
+                            if (reddish (im.getPixelAt (x, y)))
+                            {
+                                mnX = juce::jmin (mnX, x);
+                                mxX = juce::jmax (mxX, x);
+                            }
+                };
+                int mnY, mxY, mnX, mxX, fmnY, fmxY, fmnX, fmxX;
+                redExtent (img, mnY, mxY, mnX, mxX);
+                redExtent (faceS, fmnY, fmxY, fmnX, fmxX);
+                std::printf ("  [gauntlet] %s preset red extent: render y %d..%d x %d..%d | artwork y %d..%d x %d..%d\n",
+                             tag.toRawUTF8(), mnY, mxY, mnX, mxX, fmnY, fmxY, fmnX, fmxX);
+                check (mxY > 0 && fmxY > 0 && mxY <= fmxY + 2 && mnY >= fmnY - 2
+                           && mnX >= fmnX - 2 && mxX <= fmxX + 2,
+                       "gauntlet: preset glow/border stays on the printed plate");
+            }
+            //-- B5. Preset name text stays on the plate.
+            {
+                int minx = W, maxx = -1, miny = H, maxy = -1, count = 0;
+                for (int y = D (512); y < D (590); ++y)
+                    for (int x = D (345); x < D (595); ++x)
+                        if (goldish (img.getPixelAt (x, y)))
+                        {
+                            minx = juce::jmin (minx, x); maxx = juce::jmax (maxx, x);
+                            miny = juce::jmin (miny, y); maxy = juce::jmax (maxy, y);
+                            ++count;
+                        }
+                check (count > 100 && minx >= D (351) && maxx <= D (590)
+                           && miny >= D (516) && maxy <= D (579),
+                       "gauntlet: preset name text whole on the plate");
+            }
+            //-- B6. Bottom-right corner: no grip stripes (or any
+            //       overlay) over the poster's corner.
+            {
+                int diffs = 0;
+                for (int y = H - 12; y < H; ++y)
+                    for (int x = W - 12; x < W; ++x)
+                        if (diffBig (img.getPixelAt (x, y), faceS.getPixelAt (x, y)))
+                            ++diffs;
+                std::printf ("  [gauntlet] %s corner grip zone: %d/144 px differ from the artwork\n",
+                             tag.toRawUTF8(), diffs);
+                check (diffs <= 10, "gauntlet: bottom-right corner clean (no grip stripes)");
+            }
+            //-- C. Edge/corner crops, saved + logged every run.
+            {
+                auto crop = [&] (juce::Rectangle<int> r, const char* name)
+                {
+                    auto c = img.getClippedImage (r);
+                    auto big = c.rescaled (r.getWidth() * 2, r.getHeight() * 2,
+                                           juce::Graphics::ResamplingQuality::lowResamplingQuality);
+                    savePng (big, cropDir.getChildFile (tag + "_" + name + ".png"));
+                    std::printf ("  [gauntlet] crop saved: gauntlet-crops/%s_%s.png\n",
+                                 tag.toRawUTF8(), name);
+                };
+                const int cw = D (340), chh = D (240);
+                crop ({ 0, 0, cw, chh }, "corner_TL");
+                crop ({ W - cw, 0, cw, chh }, "corner_TR");
+                crop ({ 0, H - chh, cw, chh }, "corner_BL");
+                crop ({ W - cw, H - chh, cw, chh }, "corner_BR");
+                crop ({ D (300), 0, D (360), D (175) }, "edge_top_crown");
+                crop ({ D (300), D (495), D (360), D (105) }, "edge_bottom_preset");
+            }
+        }
+    }
+
+    //==================================================================
+    // D. Second real voice (real programme, APVTS route).
+    {
+        juce::AudioBuffer<float> beatFile, vocalFile;
+        double beatSr = 0.0, vocalSr = 0.0;
+        const juce::String beatPath = "/home/hatch/workspace/mastering/Pull_Up_Pop_Out_MASTER.wav";
+        const juce::String vocalPath = "/home/hatch/workspace/made-for-this/newB.wav";
+        if (! loadWav (beatPath, beatFile, beatSr) || ! loadWav (vocalPath, vocalFile, vocalSr))
+        {
+            check (false, "gauntlet 2nd voice: assets load (master + newB take)");
+        }
+        else
+        {
+            check (true, "gauntlet 2nd voice: assets load (master + newB take)");
+            const double sr = beatSr;
+            auto beat2 = windowOf (beatFile, 20.0, 50.0, sr);
+            auto vocal2 = resample (vocalFile, vocalSr, sr);
+            auto lp = makeProc();
+            auto lr = pressLearn (*lp, beat2, vocal2, 12.0, sr, BLK);
+            check (lr.nonFinite == 0, "gauntlet 2nd voice: LEARN render clean");
+            check (lp->getLearnStatus() == 2, "gauntlet 2nd voice: LEARN applied (APVTS route)");
+            float g[5];
+            readFit (*lp, g);
+            const float fitLanded = getParam (*lp, "fit");
+            std::printf ("  [gauntlet] 2nd voice LEARN chose: low %.1f, lowmid %.1f, presence %.1f, air %.1f, fit %.1f, trim %.1f\n",
+                         g[0], g[1], g[2], g[3], fitLanded, g[4]);
+            check (fitLanded <= 85.01f, "gauntlet 2nd voice: FIT at or under the 85 cap");
+
+            auto sil = silentSource (sr, 30.0);
+            auto renderWith = [&] (float trim)
+            {
+                auto w = makeProc();
+                setParam (*w, "low", g[0]); setParam (*w, "lowmid", g[1]);
+                setParam (*w, "presence", g[2]); setParam (*w, "air", g[3]);
+                setParam (*w, "fit", fitLanded); setParam (*w, "trim", trim);
+                return renderDual (*w, beat2, sil, 12.0, sr, BLK).out;
+            };
+            auto wet = renderWith (g[4]);
+            check (countNonFinite (wet) == 0, "gauntlet 2nd voice: processed beat finite");
+
+            // The checks below test LEARN's own written laws on
+            // this voice - NOT the drop-in voice's expectations.
+            // (First gauntlet run imported the drop-in criteria -
+            // "a key band must clear" - and failed a take LEARN
+            // had answered correctly by its own law: newB is a hot,
+            // low-heavy vocal, louder than the beat where it lives,
+            // so LEARN carved nothing at home and spent its move
+            // on trim. The laws, from PluginProcessor's
+            // finalizeLearn:)
+            //  TRIM: land the beat 2 dB under the vocal, effective
+            //        trim capped at +3 - so after FIT the beat must
+            //        sit CLOSER to (vocal - 2) than it did dry.
+            //  CARVE: any band LEARN chose to cut must really lose
+            //        energy in the audio (measured trim-zeroed, so
+            //        the level move cannot masquerade as a carve),
+            //        and the EQ alone must not bury any band.
+            //  BURIED (fix round 4, the quick-fix law): this
+            //        voice's presence is genuine but buried -
+            //        selective -25.6 rel its own peak, the beat
+            //        +9.5 over it - so LEARN must now OPEN
+            //        presence for it too, not answer with level
+            //        alone. Section 14 carries the full
+            //        before/after proof; the assertion here is
+            //        the permanent fence.
+            auto broadDb = [] (const juce::AudioBuffer<float>& buf,
+                               double fromSec, double toSec, double s)
+            {
+                const int from = (int) (fromSec * s);
+                const int to = juce::jmin (buf.getNumSamples(), (int) (toSec * s));
+                if (to <= from) return -120.0;
+                double sum = 0.0;
+                long count = 0;
+                for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                    for (int i = from; i < to; ++i)
+                    {
+                        const double v = buf.getSample (ch, i);
+                        sum += v * v;
+                        ++count;
+                    }
+                return 10.0 * std::log10 (juce::jmax (1.0e-12, sum / (double) count));
+            };
+            const double vBroad = broadDb (vocal2, 1.0, 9.0, sr);
+            const double bDry = broadDb (beat2, 1.0, 9.0, sr);
+            const double bFit = broadDb (wet, 1.0, 9.0, sr);
+            const double target = vBroad - 2.0;
+            std::printf ("  [gauntlet] 2nd voice broadband: vocal %.2f, beat dry %.2f, beat fit %.2f (trim law target %.2f)\n",
+                         vBroad, bDry, bFit, target);
+            check (std::abs (bFit - target) <= std::abs (bDry - target) + 0.35,
+                   "gauntlet 2nd voice: trim moves the beat toward 2 dB under the vocal");
+
+            auto wet0 = renderWith (0.0f);
+            bool carveReal = true;
+            double worstEq = 100.0;
+            double presEqEffect = 0.0;
+            for (int band = 0; band < 4; ++band)
+            {
+                const double dB = bandDbOf (beat2, band, 1.0, 9.0, sr);
+                const double wB = bandDbOf (wet0, band, 1.0, 9.0, sr);
+                const double eqEffect = dB - wB;
+                std::printf ("  [gauntlet] 2nd voice %s: EQ-only effect %+.2f dB (param %.1f)\n",
+                             bandLabel[band], eqEffect, g[band]);
+                if (g[band] <= -1.0f && eqEffect < 0.5) carveReal = false;
+                if (band == 2) presEqEffect = eqEffect;
+                worstEq = juce::jmin (worstEq, eqEffect);
+            }
+            check (carveReal, "gauntlet 2nd voice: every band LEARN cut really loses energy");
+            check (worstEq >= -2.0, "gauntlet 2nd voice: the EQ alone buries no band");
+            check (g[2] <= -2.5f && presEqEffect >= 1.5,
+                   "gauntlet 2nd voice: LEARN opens PRESENCE for the buried voice (fix round 4)");
+        }
+    }
+}
+
+//==============================================================================
+// EDGE PROBE (fix round 3 audit): render the editor in the LEARNED
+// state - LEARN pressed through the APVTS route on synthetic
+// programme, then the editor's own 20 Hz timer allowed to run so
+// the status label and crown glow paint exactly as they do in the
+// DAW. The plain "render" mode only ever shows the fresh READY
+// state, which is not the state Gutta judges in LUNA.
+static void testEdgeProbe()
+{
+    std::printf ("=== EDGE PROBE (learned-state editor renders) ===\n");
+    auto beat = makeSynthBeat (SR, 10.0);
+    auto vocal = makeSineCluster (SR, 10.0, 2800.0, -20.0, 1);
+    auto p = makeProc();
+    pressLearn (*p, beat, vocal, 8.0);
+    std::printf ("  [edgeprobe] learn status = %d (2 = learned)\n", p->getLearnStatus());
+    check (p->getLearnStatus() == 2, "edge probe: LEARN applied");
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+    check (ed != nullptr, "edge probe: editor created");
+    if (ed == nullptr) return;
+    ed->setSize (960, 600);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+    const int sizes[2][2] = { { 960, 600 }, { 640, 400 } };
+    for (auto& s : sizes)
+    {
+        ed->setSize (s[0], s[1]);
+        juce::Image img (juce::Image::RGB, s[0], s[1], true);
+        juce::Graphics g (img);
+        ed->paintEntireComponent (g, true);
+        auto f = juce::File::getCurrentWorkingDirectory()
+                     .getChildFile ("render_learned_" + juce::String (s[0]) + "x"
+                                    + juce::String (s[1]) + ".png");
+        f.deleteFile();
+        juce::FileOutputStream stream (f);
+        if (stream.openedOk())
+        {
+            juce::PNGImageFormat png;
+            png.writeImageToStream (img, stream);
+        }
+        std::printf ("  [edgeprobe] wrote %s\n", f.getFileName().toRawUTF8());
+    }
+}
+
+//==============================================================================
+// FIX ROUND 4 — THE QUICK-FIX LAW (Gutta, 2026-12-08: every
+// plugin is a one-press quick fix for people who don't know
+// music; LEARN must make the WHOLE right decision for ANY
+// voice). Round 3's gauntlet flagged the gap: the second real
+// voice (newB, hot and low-heavy) got level help and NO presence
+// opening, because the carve law only carved where a voice is
+// strong. The buried branch in finalizeLearn closes it: a
+// PRESENCE/AIR band with genuine content that the beat sits on
+// top of gets the same carve, through the same caps. Proof, in
+// the drop-in test's own measurement style:
+//  A. newB re-run - presence must be HELPED (before/after in
+//     dB), and the EQ alone must bury no band. (The total column
+//     also carries the trim law's broadband level move, which
+//     round 3 already verified as its own written law.)
+//  B. The original drop-in voice is re-proven by section 10
+//     itself (the test unchanged) in the same suite run - its
+//     headline holds or improves under the extended law.
+//  C. A bright/thin voice that is ALREADY on top in presence
+//     and air must NOT be carved there - the law helps voices
+//     that need it, not all voices equally.
+//  D. LEARN from a restored state and from all-knobs-down must
+//     land the same buried-voice answer.
+static void testFixRound4()
+{
+    std::printf ("=== 14. FIX ROUND 4: THE QUICK-FIX LAW (any voice, whole decision) ===\n");
+    juce::AudioBuffer<float> beatFile;
+    double beatSr = 0.0;
+    if (! loadWav ("/home/hatch/workspace/mastering/Pull_Up_Pop_Out_MASTER.wav", beatFile, beatSr))
+    {
+        check (false, "round 4: real 2-track loads");
+        return;
+    }
+    check (true, "round 4: real 2-track loads");
+    const double sr = beatSr;
+    auto beat = windowOf (beatFile, 20.0, 50.0, sr);
+
+    // The drop-in measurement, shared by the voices below:
+    // LEARN on the pair, then the beat re-rendered with the
+    // learned setting (total) and with trim zeroed (EQ only),
+    // band by band against the dry beat.
+    struct VoiceResult
+    {
+        float g[5] {};        // low, lowmid, presence, air, trim (params)
+        float fit = 0.0f;
+        double impEq[4] {};   // vocal-to-beat improvement, EQ only
+        double impTot[4] {};  // ... and with trim (the full fit)
+        double vbrDryPres = 0.0, vbrFitPres = 0.0;
+        bool applied = false;
+    };
+    auto runVoice = [&] (const juce::AudioBuffer<float>& vocal)
+    {
+        VoiceResult r;
+        auto p = makeProc (sr, BLK, 2, 2);
+        setBool (*p, "learn", true);
+        auto lr = renderDual (*p, beat, vocal, 12.0, sr, BLK);
+        setBool (*p, "learn", false);
+        r.applied = p->getLearnStatus() == 2 && lr.nonFinite == 0;
+        readFit (*p, r.g);
+        r.fit = getParam (*p, "fit");
+        auto renderProcessed = [&] (bool withTrim)
+        {
+            auto q = makeProc (sr, BLK, 2, 2);
+            setParam (*q, "low", r.g[0]); setParam (*q, "lowmid", r.g[1]);
+            setParam (*q, "presence", r.g[2]); setParam (*q, "air", r.g[3]);
+            setParam (*q, "trim", withTrim ? r.g[4] : 0.0f);
+            setParam (*q, "fit", r.fit);
+            return renderDual (*q, beat, silentSource (sr, 30.0), 30.0, sr, BLK).out;
+        };
+        auto beatFitEq = renderProcessed (false);
+        auto beatFitTot = renderProcessed (true);
+        for (int band = 0; band < 4; ++band)
+        {
+            const double dry = bandDbOf (beat, band, 2.0, 28.0, sr);
+            const double vB = bandDbOf (vocal, band, 2.0, 24.0, sr);
+            const double eq = bandDbOf (beatFitEq, band, 2.0, 28.0, sr);
+            const double tot = bandDbOf (beatFitTot, band, 2.0, 28.0, sr);
+            r.impEq[band] = (vB - eq) - (vB - dry);
+            r.impTot[band] = (vB - tot) - (vB - dry);
+            if (band == 2) { r.vbrDryPres = vB - dry; r.vbrFitPres = vB - tot; }
+        }
+        return r;
+    };
+    auto printTable = [&] (const char* label, const VoiceResult& r)
+    {
+        std::printf ("  [round4] %s: LEARN chose low %.1f, lowmid %.1f, presence %.1f, air %.1f, fit %.1f, trim %.1f\n",
+                     label, r.g[0], r.g[1], r.g[2], r.g[3], r.fit, r.g[4]);
+        for (int band = 0; band < 4; ++band)
+            std::printf ("    %-9s improvement: EQ-only %+0.2f dB, total %+0.2f dB\n",
+                         bandLabel[band], r.impEq[band], r.impTot[band]);
+        std::printf ("  [round4] %s PRESENCE vocal-to-beat: dry %+0.2f dB -> FIT %+0.2f dB\n",
+                     label, r.vbrDryPres, r.vbrFitPres);
+    };
+
+    //==================================================================
+    // A. newB - the buried voice.
+    {
+        juce::AudioBuffer<float> vf;
+        double vsr = 0.0;
+        if (! loadWav ("/home/hatch/workspace/made-for-this/newB.wav", vf, vsr))
+        {
+            check (false, "round 4: newB take loads");
+        }
+        else
+        {
+            auto vocal = resample (vf, vsr, sr);
+            auto r = runVoice (vocal);
+            printTable ("newB (buried voice)", r);
+            check (r.applied, "round 4 newB: LEARN applied on the real pair");
+            check (r.g[2] <= -2.5f, "round 4 newB: LEARN now chooses a real PRESENCE carve");
+            check (r.impEq[2] >= 2.5, "round 4 newB: PRESENCE opens up (EQ-only improvement >= 2.5 dB)");
+            check (r.impTot[2] >= 0.5, "round 4 newB: PRESENCE still better off after trim (total improvement >= 0.5 dB)");
+            double worstEq = 100.0;
+            for (int band = 0; band < 4; ++band) worstEq = juce::jmin (worstEq, r.impEq[band]);
+            check (worstEq >= -0.3, "round 4 newB: the EQ buries no band deeper (round-2 guard)");
+            check (r.fit <= 85.01f, "round 4 newB: FIT at or under the 85 cap");
+        }
+    }
+
+    //==================================================================
+    // C. The bright/thin voice - already on top where it lives.
+    {
+        auto bright = mixSources ({
+            makeCluster (SR, 30.0, 90.0, 0.7, -28.0, 501),
+            makeCluster (SR, 30.0, 400.0, 0.7, -24.0, 502),
+            makeCluster (SR, 30.0, 2800.0, 0.7, -14.0, 503),
+            makeCluster (SR, 30.0, 10000.0, 0.7, -18.0, 504) });
+        const double vPres = bandDbOf (bright, 2, 2.0, 24.0, SR);
+        const double bPres = bandDbOf (beat, 2, 2.0, 28.0, sr);
+        std::printf ("  [round4] bright voice premise: vocal presence %.2f vs beat presence %.2f (vocal %+0.2f on top)\n",
+                     vPres, bPres, vPres - bPres);
+        check (vPres > bPres + 3.0, "round 4 bright: premise holds (voice already on top in presence)");
+        auto r = runVoice (bright);
+        printTable ("bright voice", r);
+        check (r.applied, "round 4 bright: LEARN applied");
+        check (r.g[2] >= -0.6f && r.g[3] >= -0.6f,
+               "round 4 bright: LEARN does NOT carve PRESENCE or AIR (voice already on top there)");
+        check (std::abs (r.impEq[2]) <= 0.75 && std::abs (r.impEq[3]) <= 0.75,
+               "round 4 bright: the beat's top bands are not shaved (EQ-only effect ~0)");
+        // The no-bury guard reads the EQ-only column, as in
+        // case A: the total column also carries the trim law's
+        // broadband level move (here +3 effective - this voice
+        // is loud, so the beat is raised toward 2 dB under it),
+        // which is a separate written law, not a carve.
+        double worstEq = 100.0;
+        for (int band = 0; band < 4; ++band) worstEq = juce::jmin (worstEq, r.impEq[band]);
+        check (worstEq >= -0.3, "round 4 bright: the EQ buries no band deeper (round-2 guard)");
+    }
+
+    //==================================================================
+    // D. Restored state + all-knobs-down, same buried voice.
+    {
+        juce::AudioBuffer<float> vf;
+        double vsr = 0.0;
+        if (! loadWav ("/home/hatch/workspace/made-for-this/newB.wav", vf, vsr))
+        {
+            check (false, "round 4 state runs: newB take loads");
+        }
+        else
+        {
+            auto vocal = resample (vf, vsr, sr);
+            // Direct landing (the reference).
+            auto p = makeProc (sr, BLK, 2, 2);
+            pressLearn (*p, beat, vocal, 12.0, sr, BLK);
+            float ref[6];
+            const char* ids[6] = { "low", "lowmid", "presence", "air", "fit", "trim" };
+            for (int i = 0; i < 6; ++i) ref[i] = getParam (*p, ids[i]);
+            check (p->getLearnStatus() == 2, "round 4 state: direct LEARN applied");
+
+            // All knobs down: bands floored, FIT at 0, trim floored.
+            auto d = makeProc (sr, BLK, 2, 2);
+            setParam (*d, "low", -15.0f); setParam (*d, "lowmid", -15.0f);
+            setParam (*d, "presence", -15.0f); setParam (*d, "air", -15.0f);
+            setParam (*d, "fit", 0.0f); setParam (*d, "trim", -12.0f);
+            pressLearn (*d, beat, vocal, 12.0, sr, BLK);
+            std::printf ("  [round4] all-down LEARN chose: presence %.1f, fit %.1f, trim %.1f\n",
+                         getParam (*d, "presence"), getParam (*d, "fit"), getParam (*d, "trim"));
+            check (d->getLearnStatus() == 2, "round 4 state: LEARN applies from all-knobs-down");
+            check (getParam (*d, "presence") <= -2.5f,
+                   "round 4 state: the buried-voice PRESENCE opening survives an all-down start");
+            check (getParam (*d, "fit") <= 85.01f, "round 4 state: FIT cap holds from all-knobs-down");
+
+            // Restored: save the direct landing, restore into a
+            // fresh processor, press LEARN again - same answer.
+            juce::MemoryBlock st;
+            p->getStateInformation (st);
+            auto q = makeProc (sr, BLK, 2, 2);
+            q->setStateInformation (st.getData(), (int) st.getSize());
+            pressLearn (*q, beat, vocal, 12.0, sr, BLK);
+            bool same = q->getLearnStatus() == 2;
+            for (int i = 0; i < 6; ++i)
+                if (std::abs (getParam (*q, ids[i]) - ref[i]) > 0.75f) same = false;
+            check (same, "round 4 state: restored LEARN lands the same buried-voice answer");
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     const bool renderOnly = argc > 1 && std::strcmp (argv[1], "render") == 0;
+    const bool edgeOnly = argc > 1 && std::strcmp (argv[1], "edgeprobe") == 0;
+    const bool gauntletOnly = argc > 1 && std::strcmp (argv[1], "gauntlet") == 0;
     const bool dropinOnly = argc > 1 && std::strcmp (argv[1], "dropin") == 0;
     const bool reproOnly = argc > 1 && std::strcmp (argv[1], "repro") == 0;
+    const bool round4Only = argc > 1 && std::strcmp (argv[1], "round4") == 0;
+    if (round4Only)
+    {
+        testFixRound4();
+        std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
+        return failures == 0 ? 0 : 1;
+    }
     if (renderOnly)
     {
         testEditor();
+    }
+    else if (edgeOnly)
+    {
+        testEdgeProbe();
+    }
+    else if (gauntletOnly)
+    {
+        testGauntlet();
     }
     else if (dropinOnly)
     {
@@ -1376,7 +2022,9 @@ int main (int argc, char** argv)
                          pass, failures);
         }
         testFixRound2();
+        testGauntlet();
         testDropIn();
+        testFixRound4();
         testSoak();
     }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);

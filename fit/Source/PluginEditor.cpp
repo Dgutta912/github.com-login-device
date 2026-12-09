@@ -442,24 +442,40 @@ void PresetBox::paint (juce::Graphics& g)
     // Over the poster's red-glowing preset plate: a translucent
     // dark fill so the live name owns the box, the glow border
     // redrawn live, the name in gold.
-    auto bounds = getLocalBounds().toFloat().reduced (2.0f);
+    //
+    // Fix round 3 (edge audit): every painted pixel stays INSIDE
+    // the printed plate. Measured on the face artwork, the plate
+    // spans design x 353..588, y 518..577; this component sits at
+    // design (350, 518) sized 239x64, so in local units the plate
+    // is (3, 0, 235, 59). The old paint drew the glow stroke on a
+    // rect expanded past the fill, which ran the red halo ~5 px
+    // below the plate's bottom edge and ~3 px past its left edge -
+    // the spill Gutta saw at the bottom edge. The component seat
+    // is unchanged; only the paint geometry moved.
+    const float sx = (float) getWidth() / 239.0f;
+    const float sy = (float) getHeight() / 64.0f;
+    const auto plate = juce::Rectangle<float> (3.0f * sx, 0.0f,
+                                               235.0f * sx, 59.0f * sy);
+    auto bounds = plate.reduced (1.0f * sx, 1.0f * sy);
     g.setColour (juce::Colour (0xd90b0b0e));
-    g.fillRoundedRectangle (bounds, 8.0f);
+    g.fillRoundedRectangle (bounds, 8.0f * sx);
     g.setColour (juce::Colour (0x59ff2020));
-    g.drawRoundedRectangle (bounds.expanded (1.5f), 9.0f, 3.5f);
+    g.drawRoundedRectangle (plate.reduced (1.75f * sx, 1.75f * sy),
+                            8.0f * sx, 3.5f * sx);
     g.setColour (kRed);
-    g.drawRoundedRectangle (bounds, 8.0f, 1.6f);
+    g.drawRoundedRectangle (bounds, 8.0f * sx, 1.6f * sx);
 
+    auto textArea = bounds;
     g.setColour (kGoldDim);
     g.setFont (juce::Font (juce::FontOptions (
-        juce::jmin (9.0f, bounds.getHeight() * 0.16f), juce::Font::bold)));
-    g.drawText ("<   PRESET   >", bounds.removeFromTop (15.0f),
+        juce::jmin (9.0f, textArea.getHeight() * 0.16f), juce::Font::bold)));
+    g.drawText ("<   PRESET   >", textArea.removeFromTop (15.0f * sy),
                 juce::Justification::centred, false);
     g.setColour (kGold);
     g.setFont (juce::Font (juce::FontOptions (
-        juce::jmin (19.0f, bounds.getHeight() * 0.34f), juce::Font::bold)));
+        juce::jmin (19.0f, textArea.getHeight() * 0.36f), juce::Font::bold)));
     g.drawText (FitProcessor::presetName (proc.getCurrentPreset()),
-                bounds, juce::Justification::centred, false);
+                textArea, juce::Justification::centred, false);
 }
 
 void PresetBox::mouseDown (const juce::MouseEvent& e)
@@ -569,7 +585,14 @@ void FitContent::resized()
     // on the seat the poster printed for it, at a real usable size.
     // Design space 960x600; the face plate is drawn behind them.
     statusLabel.setBounds (scaled ({ 146, 52, 252, 20 }));
-    hintLabel.setBounds (scaled ({ 562, 52, 252, 20 }));
+    // Fix round 3 (edge audit): the right-justified hint text
+    // ended ~6 design px from the frame's top-right corner
+    // ornament (text to x 814, ornament reaching x 818 at the
+    // label's rows) - it read as crowding the frame edge, worse
+    // at 640x400 where the font does not shrink with the face.
+    // Same label, same wording, same row: the box moves 18 px
+    // left so the text ends at 796 with real clearance.
+    hintLabel.setBounds (scaled ({ 544, 52, 252, 20 }));
     crownButton.setBounds (scaled ({ 398, 28, 146, 102 }));
 
     spectrum.setBounds (scaled ({ 173, 168, 595, 222 }));
@@ -644,6 +667,7 @@ void FitContent::timerCallback()
 FitEditor::FitEditor (FitProcessor& p)
     : AudioProcessorEditor (p), content (p)
 {
+    setLookAndFeel (&lookAndFeel);
     addAndMakeVisible (content);
     setResizable (true, true);
     // Design size 960x600 fits a 1280x800 screen with DAW chrome to
@@ -654,6 +678,11 @@ FitEditor::FitEditor (FitProcessor& p)
         c->setSizeLimits (640, 400, 1200, 750);
     }
     setSize (960, 600);
+}
+
+FitEditor::~FitEditor()
+{
+    setLookAndFeel (nullptr);
 }
 
 void FitEditor::resized()

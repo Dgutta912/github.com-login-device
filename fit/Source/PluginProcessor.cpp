@@ -443,6 +443,11 @@ void FitProcessor::finalizeLearn (bool applyResults)
     // vocal, plus a 4 dB margin so the vocal ends up on top -
     // capped at 6 dB. If the vocal is absent and the beat has a
     // hole there, a gentle +1.5 dB fill. Otherwise leave it alone.
+    // Fix round 4 adds the middle case the quick-fix law demands:
+    // a top band (presence/air) where the vocal is genuinely
+    // present but BURIED - too tilted to pass the home gates -
+    // gets the same carve (the buried branch, spelled out at its
+    // gate below).
     //
     // "Genuinely lives there" is gated against the vocal's OWN
     // peak band, not just an absolute floor: a narrowband vocal
@@ -460,12 +465,24 @@ void FitProcessor::finalizeLearn (bool applyResults)
     double vPeak = -120.0;
     for (int band = 0; band < numBands; ++band)
         vPeak = juce::jmax (vPeak, msToDb (learnBandSumSc[band] / scDenom));
+    // The vocal's WIDE-tap peak band: the buried branch (below)
+    // judges a band's wide reading against the voice's own wide
+    // spectrum, the same way the home gates judge the selective
+    // reading against vPeak.
+    double vWidePeak = -120.0;
+    for (int band = 0; band < numBands; ++band)
+        vWidePeak = juce::jmax (vWidePeak, msToDb (learnBandWideSc[band] / scDenom));
 
     float effTarget[numBands];
     float maxCut = 0.0f;
+    // The selective readings, kept whole: the buried branch's
+    // neighbour-step gate (below) reads the band next door.
+    double vSel[numBands];
+    for (int band = 0; band < numBands; ++band)
+        vSel[band] = msToDb (learnBandSumSc[band] / scDenom);
     for (int band = 0; band < numBands; ++band)
     {
-        const double vBand = msToDb (learnBandSumSc[band] / scDenom);
+        const double vBand = vSel[band];
         const double vWide = msToDb (learnBandWideSc[band] / scDenom);
         const double bWide = msToDb (learnBandWideMain[band] / mainDenom);
         const double vRel = vBand - vocalBroad;
@@ -488,8 +505,68 @@ void FitProcessor::finalizeLearn (bool applyResults)
         const bool maskedHome = vBand >= vPeak - 20.0
                              && (bWide - vWide) >= 0.0
                              && (vWide - vocalBroad) > -18.0;
+        // The buried branch (QUICK-FIX LAW, fix round 4): the
+        // home gates above only carve where the vocal is STRONG.
+        // A low-heavy or quiet voice can be genuinely buried in
+        // PRESENCE or AIR - real content there, just tilted far
+        // under its own low peak - and the old law answered it
+        // with level alone and no opening at all (gauntlet voice
+        // newB: presence selective -25.6 rel its peak, so both
+        // home gates failed, while the beat sat +9.5 dB on top
+        // of what presence it had). The quick-fix law says LEARN
+        // makes the WHOLE decision for any voice, so a buried
+        // top band gets the same carve the home bands get,
+        // through the same caps.
+        // The gates, each one earned against a measured case:
+        //  - top bands only (2 = PRESENCE, 3 = AIR): the low
+        //    bands are where voices live and the home gates
+        //    already speak for them;
+        //  - vBand > -58: the SELECTIVE reading proves genuine
+        //    content. The wide tap alone cannot prove it - one
+        //    section's skirt leaks a pure 400 Hz sine to only
+        //    -18.6 dB under the voice's wide peak at 2.8 kHz,
+        //    while its selective reading is -59.4, under the
+        //    floor. newB's real presence reads -43.1 selective:
+        //    weak, tilted, but THERE.
+        //  - the neighbour step: the band's selective reading
+        //    sits within 24 dB of the band NEXT DOOR (presence
+        //    judged against low mid, air against presence).
+        //    The floor alone cannot separate genuine weak
+        //    content from a loud narrowband neighbour's skirt:
+        //    a pure 2.8 kHz sine reads -49.7 selective at
+        //    10 kHz - above the floor - but that reading falls
+        //    -29.7 dB in one step from its presence reading,
+        //    because it IS the presence band's skirt. A real
+        //    spectrum steps gradually: newB's presence is
+        //    -10.4 from its low mid, the drop-in voice's air
+        //    -17.9 from its presence.
+        //  - vWide within 24 dB of the voice's wide peak: the
+        //    band is a real part of this voice's spectrum
+        //    (newB presence -20.9; the drop-in voice's air
+        //    -19.6, selective -52.3 - genuine breath content
+        //    the beat sat +12.3 over, so the branch opens air
+        //    for it too and the drop-in's air improvement
+        //    grows), not a trace (newB's own air -53.6
+        //    selective, -29.9 wide, stays out);
+        //  - the beat is at least 3 dB above the voice in the
+        //    band (newB presence mask +9.5): there is a burial
+        //    to undo. A voice already on top in the band (mask
+        //    at or under 0) gets nothing here, and the home
+        //    carve's own cut formula already returns 0 for it -
+        //    the law helps voices that need it, not all voices
+        //    equally.
+        const bool buriedHome = band >= 2
+                             && vBand > -58.0
+                             && vBand >= vSel[band - 1] - 24.0
+                             && vWide >= vWidePeak - 24.0
+                             && (bWide - vWide) >= 3.0;
         float gain = 0.0f;
         if (vBand > -58.0 && vRel > -24.0 && (primaryHome || maskedHome))
+        {
+            const double cut = juce::jlimit (0.0, 6.0, bWide - vWide + 4.0);
+            gain = (float) -cut;
+        }
+        else if (buriedHome)
         {
             const double cut = juce::jlimit (0.0, 6.0, bWide - vWide + 4.0);
             gain = (float) -cut;
