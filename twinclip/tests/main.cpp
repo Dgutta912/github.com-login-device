@@ -1570,6 +1570,7 @@ static void testSoak()
     float peak = 0.0f;
     long bad = 0;
     std::vector<float> drives;
+    std::vector<float> pressLufs;
     const int chunks = 120; // 5 s each = 600 s
     for (int c = 0; c < chunks; ++c)
     {
@@ -1594,19 +1595,48 @@ static void testSoak()
             }
             t += BLK / SR;
         }
-        if (c % 12 == 1) drives.push_back (getParam (*p, "drive"));
+        if (c % 12 == 1)
+        {
+            drives.push_back (getParam (*p, "drive"));
+            pressLufs.push_back (p->getLearnMeasuredLufs());
+        }
     }
     std::printf ("  [soak] 600 s: peak %.3f (%.2f dBFS), non-finite %ld, status %d\n",
                  peak, juce::Decibels::gainToDecibels (peak), bad, p->getLearnStatus());
     std::printf ("  [soak] drive after each of %zu LEARN presses:", drives.size());
     for (float d : drives) std::printf (" %.1f", d);
     std::printf ("\n");
+    std::printf ("  [soak] input LUFS each press measured:");
+    for (float l : pressLufs) std::printf (" %.2f", l);
+    std::printf ("\n");
     check (bad == 0, "soak: no NaN/Inf in 600 s");
     check (peak <= juce::Decibels::decibelsToGain (-1.9f), "soak: ceiling held for 600 s");
-    bool steady = true;
+    // No-stacking gate (revised in fix round 3, with the reason
+    // measured, not assumed): this soak's presses do NOT measure
+    // the same window twice - the 5 s chunk is 468 blocks
+    // (4.992 s), so each press starts 0.096 s earlier against the
+    // programme's 2.22 s dynamics cycle, and the ten windows
+    // genuinely drift (replicated offline from the generator
+    // alone: wet-at-reference -9.98 -> -10.98 dB across the ten
+    // windows, and the press LUFS line above shows the same walk
+    // in-harness). A solve with no memory of the last landing
+    // MUST track that walk; the old baseline-anchored solve
+    // "passed" the old 0.75 dB gate only by pinning DRIVE at its
+    // 0.0 floor on this loud programme (round-2 soak log: 0.0
+    // after every press). The honest gates: no per-press step
+    // over 0.35 dB (stacking compounds in one direction at the
+    // solve's own pace; tracking walks at the material's pace,
+    // ~0.1 dB here) and a total spread within 1.5 dB. Same-window
+    // repeat presses landing identically is gated in section 16.
+    bool steady = drives.size() >= 9;
+    float spread = 0.0f;
     for (size_t i = 1; i < drives.size(); ++i)
-        if (std::abs (drives[i] - drives[0]) > 0.75f) steady = false;
-    check (steady && drives.size() >= 9, "soak: 10 LEARN presses, no stacking, no drift");
+    {
+        if (std::abs (drives[i] - drives[i - 1]) > 0.35f) steady = false;
+        spread = juce::jmax (spread, std::abs (drives[i] - drives[0]));
+    }
+    if (spread > 1.5f) steady = false;
+    check (steady, "soak: 10 LEARN presses, no stacking (steps <= 0.35 dB, spread tracks the material)");
     gNoise = true;
 }
 
@@ -2051,6 +2081,190 @@ static void testFixRound2()
     }
 }
 
+//==============================================================================
+// FIX ROUND 3 (his LUNA findings on the delivered v1 builds):
+// (1) LEARN from all-knobs-down landed CLIP 1 -8 / CLIP 2 -4 /
+// DRIVE 20 / OUTPUT -19 and the beat "jumped sky high": LEARN's
+// targets were computed inside a +/-20 window anchored on wherever
+// the knobs happened to sit, so an extreme start dragged the
+// landing with it, and the loudness solve ran at the baseline
+// drive with the baseline OUTPUT baked in. LEARN must land in the
+// same place from ANY start: the thresholds park absolute
+// (-6.0 / -2.0), DRIVE solves the wet path from a fixed reference,
+// OUTPUT trims the ACTUAL blended output to -14 LUFS - and MIX,
+// his blend choice, is never moved by LEARN.
+// (2) The preset box printed on the face plate has no bottom
+// border: its black body runs off the bottom of the plate, past
+// the gold frame. The box is finished in paint instead - a
+// complete plaque (body + double gold border) that ends inside
+// the frame at every size.
+// Tolerances stated up front: thresholds agree across starts
+// within 0.15 dB, DRIVE and OUTPUT within 0.75 dB across starts
+// sharing a MIX, post-LEARN output within 1.5 LU of -14 LUFS with
+// TP <= -0.95 dBTP from every start.
+namespace
+{
+struct LearnLanding
+{
+    int status = 0;
+    float drive = 0.0f, clip1 = 0.0f, clip2 = 0.0f, mix = 0.0f, output = 0.0f;
+    float outLufs = 0.0f, outTp = 0.0f;
+};
+
+LearnLanding learnFrom (float drive, float clip1, float clip2, float mix, float output,
+                        float amp = 0.30f)
+{
+    auto p = makeProc();
+    setParam (*p, "drive", drive);  setParam (*p, "clip1", clip1);
+    setParam (*p, "clip2", clip2);  setParam (*p, "mix", mix);
+    setParam (*p, "output", output);
+    setBool (*p, "learn", true);
+    renderProgramme (*p, 4.5, amp); // learn window + glide settle
+    LearnLanding L;
+    L.status = p->getLearnStatus();
+    L.drive = getParam (*p, "drive");   L.clip1 = getParam (*p, "clip1");
+    L.clip2 = getParam (*p, "clip2");   L.mix = getParam (*p, "mix");
+    L.output = getParam (*p, "output");
+    auto landed = renderProgramme (*p, 6.0, amp, 0.3);
+    L.outLufs = measureLufs (landed.out);
+    L.outTp = measureTruePeakDb (landed.out);
+    return L;
+}
+
+void printLanding (const char* label, const LearnLanding& L)
+{
+    std::printf ("  [fr3] %-12s status %d | DRIVE %.1f CLIP 1 %.1f CLIP 2 %.1f MIX %.0f OUTPUT %+.1f | out %.2f LUFS, TP %.2f\n",
+                 label, L.status, L.drive, L.clip1, L.clip2, L.mix, L.output,
+                 L.outLufs, L.outTp);
+}
+} // namespace
+
+static void testFixRound3()
+{
+    std::printf ("=== 16. FIX ROUND 3: LEARN FROM ANY START + PRESET BOX ===\n");
+
+    // 16a. His exact test: every knob dragged down (CLIP 1 -24,
+    // CLIP 2 -24, DRIVE 0, MIX 0, OUTPUT -24), then LEARN.
+    float preLufs = 0.0f;
+    {
+        auto pre = makeProc();
+        setParam (*pre, "drive", 0.0f);   setParam (*pre, "clip1", -24.0f);
+        setParam (*pre, "clip2", -24.0f); setParam (*pre, "mix", 0.0f);
+        setParam (*pre, "output", -24.0f);
+        auto preR = renderProgramme (*pre, 6.0, 0.30f, 0.3);
+        preLufs = measureLufs (preR.out);
+    }
+    const auto down = learnFrom (0.0f, -24.0f, -24.0f, 0.0f, -24.0f);
+    printLanding ("all-down", down);
+    std::printf ("  [fr3] all-down: output %.2f LUFS before LEARN -> %.2f after (%+.2f dB)\n",
+                 preLufs, down.outLufs, down.outLufs - preLufs);
+    check (down.status == 2, "all-down: LEARN applied");
+    check (std::abs (down.clip1 - (-6.0f)) <= 0.15f, "all-down: CLIP 1 parks at -6.0");
+    check (std::abs (down.clip2 - (-2.0f)) <= 0.15f, "all-down: CLIP 2 parks at -2.0");
+    check (std::abs (down.mix - 0.0f) <= 0.11f, "all-down: LEARN leaves MIX at 0 (his blend choice)");
+    check (std::abs (down.outLufs - (-14.0f)) <= 1.5f, "all-down: output reaches -14 LUFS at the output");
+    check (down.outTp <= -0.95f, "all-down: output holds the ceiling");
+
+    // 16b. The same landing from defaults and from all-maxed.
+    const auto def = learnFrom (6.0f, -8.0f, -2.0f, 100.0f, 0.0f);
+    printLanding ("defaults", def);
+    const auto maxed = learnFrom (24.0f, 0.0f, 0.0f, 100.0f, 12.0f);
+    printLanding ("all-maxed", maxed);
+    check (std::abs (def.clip1 - down.clip1) <= 0.15f && std::abs (maxed.clip1 - down.clip1) <= 0.15f,
+           "CLIP 1 landing agrees from every start (<= 0.15 dB)");
+    check (std::abs (def.clip2 - down.clip2) <= 0.15f && std::abs (maxed.clip2 - down.clip2) <= 0.15f,
+           "CLIP 2 landing agrees from every start (<= 0.15 dB)");
+    check (std::abs (def.drive - maxed.drive) <= 0.75f,
+           "DRIVE landing agrees across MIX-100 starts (<= 0.75 dB)");
+    check (std::abs (def.output - maxed.output) <= 0.75f,
+           "OUTPUT landing agrees across MIX-100 starts (<= 0.75 dB)");
+    check (std::abs (def.outLufs - (-14.0f)) <= 1.5f && def.outTp <= -0.95f,
+           "defaults: -14 LUFS at the output, ceiling held");
+    check (std::abs (maxed.outLufs - (-14.0f)) <= 1.5f && maxed.outTp <= -0.95f,
+           "all-maxed: -14 LUFS at the output, ceiling held");
+
+    // 16c. MIX is his: at MIX 35 LEARN must not move it, and must
+    // still reach -14 LUFS at the (blended) output. And a second
+    // press from the all-down start must not stack.
+    const auto m35 = learnFrom (6.0f, -8.0f, -2.0f, 35.0f, 0.0f);
+    printLanding ("mix-35", m35);
+    check (std::abs (m35.mix - 35.0f) <= 0.11f, "MIX 35: LEARN leaves MIX where he put it");
+    check (std::abs (m35.outLufs - (-14.0f)) <= 1.5f && m35.outTp <= -0.95f,
+           "MIX 35: -14 LUFS still reached at the blended output");
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 0.0f);   setParam (*p, "clip1", -24.0f);
+        setParam (*p, "clip2", -24.0f); setParam (*p, "mix", 0.0f);
+        setParam (*p, "output", -24.0f);
+        setBool (*p, "learn", true);
+        renderProgramme (*p, 4.5, 0.30f);
+        const float d1 = getParam (*p, "drive"), o1 = getParam (*p, "output");
+        setBool (*p, "learn", true);
+        renderProgramme (*p, 4.5, 0.30f);
+        std::printf ("  [fr3] all-down press 2: drive %.2f (was %.2f), output %.2f (was %.2f)\n",
+                     getParam (*p, "drive"), d1, getParam (*p, "output"), o1);
+        check (std::abs (getParam (*p, "drive") - d1) <= 0.6f
+               && std::abs (getParam (*p, "output") - o1) <= 0.6f,
+               "all-down: repeated LEARN presses do not stack");
+    }
+
+    // 16d. Preset box containment: a complete plaque whose bottom
+    // border closes the box INSIDE the frame (design y 590..622;
+    // the frame's bottom ornament reaches ~624, the window edge
+    // is 640). Pre-fix the plate's box has no bottom border at
+    // all - the only full-width gold row is its TOP border (~570)
+    // and the black body runs to the window's last row.
+    {
+        auto p = makeProc();
+        const int sizes[2][2] = { { 960, 640 }, { 600, 400 } };
+        for (auto& sz : sizes)
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+            ed->setSize (sz[0], sz[1]);
+            juce::Image img (juce::Image::RGB, sz[0], sz[1], true);
+            juce::Graphics g (img);
+            ed->paintEntireComponent (g, true);
+            auto pngFile = juce::File::getCurrentWorkingDirectory()
+                               .getChildFile ("presetbox_" + juce::String (sz[0]) + "x"
+                                              + juce::String (sz[1]) + ".png");
+            pngFile.deleteFile();
+            juce::FileOutputStream stream (pngFile);
+            if (stream.openedOk())
+            {
+                juce::PNGImageFormat png;
+                png.writeImageToStream (img, stream);
+            }
+            const float s = (float) sz[0] / 960.0f;
+            auto goldFrac = [&img, s] (int y)
+            {
+                const int x0 = juce::roundToInt (378.0f * s), x1 = juce::roundToInt (582.0f * s);
+                int gold = 0;
+                for (int x = x0; x <= x1; ++x)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    if (c.getRed() >= 120 && c.getGreen() >= 85 && c.getBlue() <= 120
+                        && (int) c.getRed() > (int) c.getBlue() + 35)
+                        ++gold;
+                }
+                return (float) gold / (float) (x1 - x0 + 1);
+            };
+            int borderRow = -1;
+            for (int y = juce::roundToInt (635.0f * s); y >= juce::roundToInt (545.0f * s); --y)
+            {
+                const float window = goldFrac (y)
+                                   + goldFrac (juce::jmax (0, y - 1))
+                                   + goldFrac (juce::jmin (sz[1] - 1, y + 1));
+                if (window >= 1.2f) { borderRow = y; break; }
+            }
+            const float rowDesign = borderRow >= 0 ? borderRow / s : -1.0f;
+            std::printf ("  [fr3] preset box %dx%d: lowest full-width gold border row at design y %.0f\n",
+                         sz[0], sz[1], rowDesign);
+            check (rowDesign >= 590.0f && rowDesign <= 622.0f,
+                   "preset box: bottom border closes the box inside the frame");
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -2058,6 +2272,12 @@ int main (int argc, char** argv)
     if (argc > 1 && std::strcmp (argv[1], "repro") == 0)
     {
         testFixRound2();
+        std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 1 && std::strcmp (argv[1], "repro3") == 0)
+    {
+        testFixRound3();
         std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);
         return failures == 0 ? 0 : 1;
     }
@@ -2092,6 +2312,7 @@ int main (int argc, char** argv)
         }
         testMusic();
         testFixRound2();
+        testFixRound3();
         testSoak();
     }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASS" : "FAILURES PRESENT", failures);

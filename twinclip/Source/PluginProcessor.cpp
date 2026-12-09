@@ -229,26 +229,34 @@ void TwinClipProcessor::resetLearnAccumulators()
     learnSignalSeconds = 0.0;
     learnElapsedTotal = 0.0;
 
-    // Shadow setup: reference drive = the baseline drive; the
-    // shadow thresholds are the ones finalizeLearn will park at
-    // (same formula), so the shadow measures the exact chain the
-    // press is about to land on.
+    // Shadow setup (fix round 3): the reference drive is FIXED at
+    // the factory default (6 dB) and the shadow thresholds are the
+    // ABSOLUTE park (-2 / -6) finalizeLearn will land on - neither
+    // depends on where the knobs happen to sit, so a press
+    // measures the same target chain from every starting point.
     learnKShadowA.reset();
     learnKShadowB.reset();
     learnKShadowC.reset();
     learnShadowSumA = 0.0;
     learnShadowSumB = 0.0;
     learnShadowSumC = 0.0;
-    shadowDriveRefDb = learnBaseAtPress[0];
-    float t2db = juce::jlimit (learnBaseAtPress[2] - 20.0f, learnBaseAtPress[2] + 20.0f,
-                               lockedCeilingDb - 1.0f);
-    t2db = juce::jlimit (learnMin[2], learnMax[2], t2db);
-    float t1db = juce::jlimit (learnBaseAtPress[1] - 20.0f, learnBaseAtPress[1] + 20.0f,
-                               t2db - 4.0f);
-    t1db = juce::jlimit (learnMin[1], learnMax[1], t1db);
+    shadowDriveRefDb = 6.0f;
+    const float t2db = juce::jlimit (learnMin[2], learnMax[2], lockedCeilingDb - 1.0f);
+    float t1db = juce::jlimit (learnMin[1], learnMax[1], t2db - 4.0f);
     t1db = juce::jmin (t1db, t2db);
     shadowT1Gain = juce::Decibels::decibelsToGain (t1db);
     shadowT2Gain = juce::Decibels::decibelsToGain (t2db);
+
+    // Blended probes (fix round 3): the wet probes mixed with the
+    // dry signal at the MIX the user has set right now - the
+    // loudness that actually leaves the plugin.
+    learnKShadowMixA.reset();
+    learnKShadowMixB.reset();
+    learnKShadowMixC.reset();
+    learnShadowMixSumA = 0.0;
+    learnShadowMixSumB = 0.0;
+    learnShadowMixSumC = 0.0;
+    shadowMixFrac = mixParam->load() * 0.01f;
 }
 
 void TwinClipProcessor::captureLearnBaselineIfNeeded()
@@ -380,6 +388,18 @@ void TwinClipProcessor::updateLearn (const juce::AudioBuffer<float>& buffer,
             const float yC = shadowChainSample (d[i], shadowGainC, shadowT1Gain, shadowT2Gain);
             const float wC = learnKShadowC.process (ch, yC);
             learnShadowSumC += (double) wC * (double) wC;
+            // The same probes blended with the dry sample at the
+            // user's MIX (the live chain's own blend law) - the
+            // output OUTPUT will have to trim in finalizeLearn.
+            const float mA = d[i] + (yA - d[i]) * shadowMixFrac;
+            const float wMA = learnKShadowMixA.process (ch, mA);
+            learnShadowMixSumA += (double) wMA * (double) wMA;
+            const float mB = d[i] + (yB - d[i]) * shadowMixFrac;
+            const float wMB = learnKShadowMixB.process (ch, mB);
+            learnShadowMixSumB += (double) wMB * (double) wMB;
+            const float mC = d[i] + (yC - d[i]) * shadowMixFrac;
+            const float wMC = learnKShadowMixC.process (ch, mC);
+            learnShadowMixSumC += (double) wMC * (double) wMC;
         }
     }
     learnSampleCount += numSamples;
@@ -410,61 +430,80 @@ void TwinClipProcessor::finalizeLearn (bool applyResults)
     const float inputLufs = (float) (-0.691 + 10.0 * std::log10 (juce::jmax (meanSquare, 1.0e-12)));
     learnMeasuredLufs.store (inputLufs, std::memory_order_relaxed);
 
-    const float* base = learnBaseAtPress;
+    // Fix round 3: every target is ABSOLUTE - nothing is computed
+    // relative to where the knobs happened to sit when LEARN was
+    // pressed. (The first builds parked the thresholds inside a
+    // +/-20 window anchored on the current knob positions, ran the
+    // loudness solve at the baseline drive, and baked the baseline
+    // OUTPUT into the target; from all-knobs-down that landed
+    // CLIP 1 -8 / CLIP 2 -4 / DRIVE 20 / OUTPUT -19 and missed the
+    // -14 target by ~28 LU - his exact LUNA report, reproduced
+    // digit-for-digit in the harness.) Absolute targets are also
+    // the strongest form of the blueprint's anti-stacking rule: a
+    // repeat press measures the same programme and lands on the
+    // same values, full stop - so the old 0.3 dB deadband, whose
+    // whole job was faking that stability, is gone too.
     float target[numLearnKnobs];
 
     // The thresholds park relative to the locked ceiling (the
     // constant - there is no ceiling parameter to set): the hard
-    // stage 1 dB under it, the soft stage 4 dB below that - both
-    // still inside the +/-20 absolute window from the baseline.
-    target[2] = juce::jlimit (base[2] - 20.0f, base[2] + 20.0f, lockedCeilingDb - 1.0f);
-    target[2] = juce::jlimit (learnMin[2], learnMax[2], target[2]);
-    target[1] = juce::jlimit (base[1] - 20.0f, base[1] + 20.0f, target[2] - 4.0f);
-    target[1] = juce::jlimit (learnMin[1], learnMax[1], target[1]);
+    // stage 1 dB under it, the soft stage 4 dB below that.
+    target[2] = juce::jlimit (learnMin[2], learnMax[2], lockedCeilingDb - 1.0f);
+    target[1] = juce::jlimit (learnMin[1], learnMax[1], target[2] - 4.0f);
     target[1] = juce::jmin (target[1], target[2]);
 
     // DRIVE and OUTPUT come from the SHADOW measurement: the
     // loudness the clip chain itself produces on this programme at
-    // the target thresholds. Shadow A ran at the baseline drive,
-    // shadow B 8 dB hotter; their difference is the programme's
-    // real LUFS-per-dB-of-drive slope (clipping eats some of every
-    // added dB, dense material more than sparse). The first build
-    // assumed slope 1.0 from the dry LUFS alone and overshot
-    // every landing on music and voices by 4-5 LU.
+    // the target thresholds. Shadow A ran at the fixed reference
+    // drive (6 dB), shadow B 8 dB hotter, shadow C 8 dB under;
+    // their differences are the programme's real LUFS-per-dB-of-
+    // drive slopes (clipping eats some of every added dB, dense
+    // material more than sparse). The first build assumed slope
+    // 1.0 from the dry LUFS alone and overshot every landing on
+    // music and voices by 4-5 LU.
     const float shadowA = (float) (-0.691 + 10.0 * std::log10 (
         juce::jmax (learnShadowSumA / learnSampleCount, 1.0e-12)));
     const float shadowB = (float) (-0.691 + 10.0 * std::log10 (
         juce::jmax (learnShadowSumB / learnSampleCount, 1.0e-12)));
     const float shadowC = (float) (-0.691 + 10.0 * std::log10 (
         juce::jmax (learnShadowSumC / learnSampleCount, 1.0e-12)));
-    // The shadow chain has no OUTPUT stage, so the baseline output
-    // trim (which carries through the landing) is added back here.
-    const float totalNeeded = -14.0f - (shadowA + base[3]);
     // Slope in the direction LEARN is about to move: pushing up
     // into the clippers is eaten by them; backing out of heavy
     // clipping falls faster. Both are measured, not assumed.
     const float slopeUp = juce::jlimit (0.25f, 1.0f, (shadowB - shadowA) / 8.0f);
     const float slopeDown = juce::jlimit (0.25f, 1.0f, (shadowA - shadowC) / 8.0f);
-    const float slope = totalNeeded >= 0.0f ? slopeUp : slopeDown;
-    if (std::abs (totalNeeded) < 0.3f)
-    {
-        // Already landing: hold DRIVE/OUTPUT exactly (this
-        // deadband is what stops repeated presses creeping).
-        target[0] = base[0];
-        target[3] = base[3];
-    }
-    else
-    {
-        // DRIVE does the heavy lifting, capped ABSOLUTE at +/-20
-        // from the baseline; OUTPUT takes only the residue, +/-5.
-        target[0] = juce::jlimit (base[0] - 20.0f, base[0] + 20.0f,
-                                  base[0] + totalNeeded / slope);
-        target[0] = juce::jlimit (learnMin[0], learnMax[0], target[0]);
-        const float predicted = shadowA + slope * (target[0] - base[0]) + base[3];
-        const float residual = -14.0f - predicted;
-        target[3] = juce::jlimit (base[3] - 5.0f, base[3] + 5.0f, base[3] + residual);
-        target[3] = juce::jlimit (learnMin[3], learnMax[3], target[3]);
-    }
+
+    // Step 1: DRIVE solves the WET path to -14 LUFS from the
+    // fixed reference drive, over the parameter's own range -
+    // the same answer from every starting point.
+    const float wetNeeded = -14.0f - shadowA;
+    const float slope = wetNeeded >= 0.0f ? slopeUp : slopeDown;
+    target[0] = juce::jlimit (learnMin[0], learnMax[0],
+                              shadowDriveRefDb + wetNeeded / slope);
+
+    // Step 2: OUTPUT trims the ACTUAL output - the wet path
+    // blended with the dry signal at the user's MIX, which LEARN
+    // never moves (MIX is his blend choice, not a loudness
+    // control). The blended probes measured that output at the
+    // reference drive and +/-8 dB around it; the prediction walks
+    // from the reference probe at the blended slope in the
+    // direction DRIVE is travelling, and OUTPUT takes the whole
+    // remaining distance to -14, over its full range. At MIX 0
+    // the blend IS the dry signal (blended slope 0), so the whole
+    // correction honestly lands on OUTPUT - the only lever that
+    // can move a dry output - instead of the old +/-5 residue cap
+    // that stranded the all-down landing ~28 LU short.
+    const float blendA = (float) (-0.691 + 10.0 * std::log10 (
+        juce::jmax (learnShadowMixSumA / learnSampleCount, 1.0e-12)));
+    const float blendB = (float) (-0.691 + 10.0 * std::log10 (
+        juce::jmax (learnShadowMixSumB / learnSampleCount, 1.0e-12)));
+    const float blendC = (float) (-0.691 + 10.0 * std::log10 (
+        juce::jmax (learnShadowMixSumC / learnSampleCount, 1.0e-12)));
+    const float blendSlope = target[0] >= shadowDriveRefDb
+        ? juce::jlimit (0.0f, 1.0f, (blendB - blendA) / 8.0f)
+        : juce::jlimit (0.0f, 1.0f, (blendA - blendC) / 8.0f);
+    const float predictedBlend = blendA + blendSlope * (target[0] - shadowDriveRefDb);
+    target[3] = juce::jlimit (learnMin[3], learnMax[3], -14.0f - predictedBlend);
 
     for (int i = 0; i < numLearnKnobs; ++i)
         learnedValues[i] = target[i];
@@ -559,6 +598,9 @@ void TwinClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     learnKShadowA.prepare (sampleRate);
     learnKShadowB.prepare (sampleRate);
     learnKShadowC.prepare (sampleRate);
+    learnKShadowMixA.prepare (sampleRate);
+    learnKShadowMixB.prepare (sampleRate);
+    learnKShadowMixC.prepare (sampleRate);
 
     // True-peak catcher setup.
     setLatencySamples (catcherLookahead);

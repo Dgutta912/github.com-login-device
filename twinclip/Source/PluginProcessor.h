@@ -261,9 +261,12 @@ private:
     float abSlotA[numSnapshotParams] {};
     float abSlotB[numSnapshotParams] {};
 
-    // Learned values + the fixed pre-LEARN baseline they were
-    // computed from (persisted so a restored session keeps the same
-    // anchor and repeat presses can never stack).
+    // Learned values + the fixed pre-LEARN baseline (persisted
+    // for state compatibility; since fix round 3 the LEARN targets
+    // are ABSOLUTE - parked thresholds, a fixed reference drive,
+    // an output trim solved from the blended measurement - and no
+    // longer derive from the baseline, so repeat presses land on
+    // the same values from any starting point and cannot stack).
     float learnedValues[numLearnKnobs] {};
     float learnBaseline[numLearnKnobs] {};
     bool hasLearnedValues = false;
@@ -272,13 +275,24 @@ private:
     // Learn state (audio thread, except the published readouts).
     KWeight learnK;
     // Shadow measurement state (see finalizeLearn). Three probes:
-    // baseline drive, +8 dB, -8 dB - the LUFS slope is measured in
-    // BOTH directions, because backing drive out of heavy clipping
-    // falls faster than pushing into it (an upward-only probe
-    // over-cut loud masters by ~4 LU, measured on real songs).
+    // a FIXED reference drive (6 dB, the factory default - fix
+    // round 3; it was the baseline drive, which dragged the solve
+    // with the starting knob positions), +8 dB, -8 dB - the LUFS
+    // slope is measured in BOTH directions, because backing drive
+    // out of heavy clipping falls faster than pushing into it (an
+    // upward-only probe over-cut loud masters by ~4 LU, measured
+    // on real songs).
     KWeight learnKShadowA, learnKShadowB, learnKShadowC;
     double learnShadowSumA = 0.0, learnShadowSumB = 0.0, learnShadowSumC = 0.0;
     float shadowDriveRefDb = 0.0f, shadowT1Gain = 1.0f, shadowT2Gain = 1.0f;
+    // Fix round 3: the same three probes BLENDED with the dry
+    // signal at the user's current MIX - what actually leaves the
+    // plugin - so OUTPUT can trim the real output to the target.
+    // MIX itself is never written by LEARN (it is his blend
+    // choice, not a loudness control).
+    KWeight learnKShadowMixA, learnKShadowMixB, learnKShadowMixC;
+    double learnShadowMixSumA = 0.0, learnShadowMixSumB = 0.0, learnShadowMixSumC = 0.0;
+    float shadowMixFrac = 1.0f;
 
     // True-peak catcher state (audio thread). The kernel spans
     // +-32 samples - the same support as the validated harness

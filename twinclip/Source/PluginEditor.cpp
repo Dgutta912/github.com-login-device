@@ -135,18 +135,62 @@ void CrownButton::mouseDown (const juce::MouseEvent&)
 //==============================================================================
 void PresetBox::paint (juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat();
-    const float h = bounds.getHeight();
+    // Fix round 3 (the ONLY visual change this round, ordered by
+    // Gutta): the preset box printed on the face plate has NO
+    // bottom border - measured on the baked plate, its black body
+    // (RGB ~13,4,1) runs from under the top border (design y ~575)
+    // all the way to the plate's bottom edge, straight past the
+    // gold frame's bottom (~624) - in LUNA the box visibly hangs
+    // out of the frame. This component used to paint only the
+    // text, in bounds that themselves ended at the window edge.
+    // It now paints the complete plaque over the printed partial
+    // box: warm-black body in the plate's own black, a double
+    // gold border, a soft top glow - at design x 364..596,
+    // y 546..613, fully inside the frame at every size, the same
+    // seat and look as the approved design's plaque (whose bottom
+    // edge sits at ~615). The printed top border (design
+    // x 366..594, y 548..574) is covered by the plaque; the text
+    // layout is the old one, re-seated inside the plaque.
+    const float u = (float) getWidth() / 244.0f; // design units -> px
+    const juce::Rectangle<float> plaque (6.0f * u, 6.0f * u, 232.0f * u, 67.0f * u);
+    const float corner = 5.0f * u;
+
+    // Soft outer glow, kept inside the component - and off the
+    // MIX knob, whose pointer's lowest pixel sits ~2 design units
+    // above the plaque's top edge (the knobs also paint after
+    // this component, so they win any overlap).
+    g.setColour (kGold.withAlpha (0.07f));
+    g.fillRoundedRectangle (plaque.expanded (1.5f * u), corner + 1.5f * u);
+
+    // Body: the plate's own warm black.
+    g.setColour (juce::Colour (14, 5, 1));
+    g.fillRoundedRectangle (plaque, corner);
+
+    // Double gold border: dim outer line, bright core inside it.
+    g.setColour (kGoldDim);
+    g.drawRoundedRectangle (plaque.reduced (0.75f * u), corner,
+                            juce::jmax (1.0f, 1.5f * u));
+    g.setColour (kGold);
+    g.drawRoundedRectangle (plaque.reduced (2.75f * u), corner * 0.8f,
+                            juce::jmax (1.2f, 2.0f * u));
+
+    // Top inner highlight.
+    g.setColour (juce::Colour (0xfffff3cf).withAlpha (0.28f));
+    const float hy = plaque.getY() + 5.25f * u;
+    g.drawLine (plaque.getX() + 8.0f * u, hy, plaque.getRight() - 8.0f * u, hy,
+                juce::jmax (1.0f, 1.2f * u));
 
     g.setColour (kTextDim);
-    g.setFont (juce::Font (juce::FontOptions (h * 0.16f, juce::Font::bold)));
-    g.drawText ("PRESET", juce::Rectangle<float> (0.0f, h * 0.10f, bounds.getWidth(), h * 0.22f),
+    g.setFont (juce::Font (juce::FontOptions (11.5f * u, juce::Font::bold)));
+    g.drawText ("PRESET", juce::Rectangle<float> (plaque.getX(), plaque.getY() + 7.0f * u,
+                                                 plaque.getWidth(), 14.0f * u),
                 juce::Justification::centred, false);
 
     g.setColour (kGold);
-    g.setFont (juce::Font (juce::FontOptions (h * 0.30f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions (21.0f * u, juce::Font::bold)));
     g.drawText (TwinClipProcessor::presetName (proc.getCurrentPreset()),
-                juce::Rectangle<float> (0.0f, h * 0.34f, bounds.getWidth(), h * 0.55f),
+                juce::Rectangle<float> (plaque.getX(), plaque.getY() + 24.0f * u,
+                                        plaque.getWidth(), 34.0f * u),
                 juce::Justification::centred, false);
 }
 
@@ -450,7 +494,10 @@ void TwinClipContent::resized()
 
     bypassPlate.setBounds (scaled ({ 87, 500, 173, 80 }));
     abPlate.setBounds (scaled ({ 750, 500, 143, 80 }));
-    presetBox.setBounds (scaled ({ 375, 561, 243, 79 }));
+    // Fix round 3: the preset component now carries the whole
+    // plaque (see PresetBox::paint) - its seat covers the printed
+    // partial box and ends at design y 618, inside the frame.
+    presetBox.setBounds (scaled ({ 358, 540, 244, 78 }));
 
     // Value + readout fonts scale with the window.
     const float s = scale();
