@@ -1,0 +1,33 @@
+workflows:
+  golden-ears-mac:
+    name: Golden Ears Mac
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Configure Golden Ears
+        script: |
+          cmake -S goldenears -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build Golden Ears
+        script: |
+          cmake --build build --config Release
+      - name: Collect and ad-hoc sign
+        script: |
+          mkdir -p dist
+          find build -name "*.component" -maxdepth 6 -exec cp -R {} dist/ \;
+          find build -name "*.vst3" -maxdepth 6 -exec cp -R {} dist/ \;
+          ls -la dist
+          codesign --force --deep --sign - "dist/Gutta Golden Ears.component"
+          codesign --force --deep --sign - "dist/Gutta Golden Ears.vst3"
+      - name: Validate with auval
+        script: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3
+          cp -R "dist/Gutta Golden Ears.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "dist/Gutta Golden Ears.vst3" ~/Library/Audio/Plug-Ins/VST3/
+          auval -v aufx Dgg1 Dgt9
+      - name: Zip artifact
+        script: |
+          cd dist && zip -r ../DGUTTA-GoldenEars-Mac.zip "Gutta Golden Ears.component" "Gutta Golden Ears.vst3"
+    artifacts:
+      - DGUTTA-GoldenEars-Mac.zip
