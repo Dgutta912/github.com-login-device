@@ -9,8 +9,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS" FORCE)
 include(FetchContent)
 FetchContent_Declare(
     JUCE
-    URL https://github.com/juce-framework/JUCE/releases/download/8.0.4/JUCE-8.0.4.zip
-    URL_HASH SHA256=06fcb69141fe359861099e3a1973a6fff1f3ecf63c40a81a41b8f641d59d298a
+    URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.4.zip
 )
 FetchContent_MakeAvailable(JUCE)
 
