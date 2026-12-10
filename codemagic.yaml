@@ -1,49 +1,108 @@
 workflows:
-  goldenears-mac:
-    name: Build Golden Ears Mac
-    instance_type: mac_mini_m1
-    max_build_duration: 30
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
-          source: true
-    scripts:
-      - name: Configure Golden Ears
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR"
-          cmake -S goldenears -B build-goldenears -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-      - name: Build Golden Ears
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR"
-          cmake --build build-goldenears --config Release -j 3
-      - name: Collect and ad-hoc sign
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR"
-          rm -rf dist-goldenears && mkdir -p dist-goldenears
-          cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/AU/Gutta Golden Ears.component" dist-goldenears/
-          cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/VST3/Gutta Golden Ears.vst3" dist-goldenears/
-          codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.component" || true
-          codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.vst3" || true
-          ls -R dist-goldenears
-      - name: Validate with auval
-        script: |
-          set -e
-          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
-          cp -R "$CM_BUILD_DIR/dist-goldenears/Gutta Golden Ears.component" "$HOME/Library/Audio/Plug-Ins/Components/"
-          rm -rf "$HOME/Library/Caches/AudioUnitCache"
-          killall -9 AudioComponentRegistrar 2>/dev/null || true
-          sleep 3
-          auval -v aufx Dgg1 Dgt9 || (killall -9 AudioComponentRegistrar 2>/dev/null || true; sleep 3; auval -v aufx Dgg1 Dgt9)
-      - name: Zip artifact
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR/dist-goldenears"
-          zip -r "$CM_BUILD_DIR/DGUTTA-GoldenEars-Mac.zip" "Gutta Golden Ears.component" "Gutta Golden Ears.vst3"
-    artifacts:
-      - DGUTTA-GoldenEars-Mac.zip
+ goldenears-mac:
+  name: Build Golden Ears Mac
+  instance_type: mac_mini_m1
+  max_build_duration: 30
+  triggering:
+   events:
+    - push
+   branch_patterns:
+    - pattern: main
+     include: true
+     source: true
+  scripts:
+   - name: Configure Golden Ears
+    script: |
+     set -e
+     cd "$CM_BUILD_DIR"
+     cmake -S goldenears -B build-goldenears -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+   - name: Build Golden Ears
+    script: |
+     set -e
+     cd "$CM_BUILD_DIR"
+     cmake --build build-goldenears --config Release -j 3
+   - name: Collect and ad-hoc sign
+    script: |
+     set -e
+     cd "$CM_BUILD_DIR"
+     rm -rf dist-goldenears && mkdir -p dist-goldenears
+     cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/AU/Gutta Golden Ears.component" dist-goldenears/
+     cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/VST3/Gutta Golden Ears.vst3" dist-goldenears/
+     codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.component" || true
+     codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.vst3" || true
+     ls -R dist-goldenears
+   - name: Validate with auval
+    script: |
+     set -e
+     sudo mkdir -p /Library/Audio/Plug-Ins/Components
+     sudo cp -R "$CM_BUILD_DIR/dist-goldenears/Gutta Golden Ears.component" /Library/Audio/Plug-Ins/Components/
+     ls -la /Library/Audio/Plug-Ins/Components/
+     rm -rf "$HOME/Library/Caches/AudioUnitCache" "$HOME/Library/Caches/com.apple.audio.AudioComponentCache"
+     killall -9 AudioComponentRegistrar 2>/dev/null || true
+     sleep 3
+     for i in 1 2 3; do
+       if auval -v aufx Dgg1 Dgt9; then exit 0; fi
+       if [ "$i" -lt 3 ]; then killall -9 AudioComponentRegistrar 2>/dev/null || true; sleep 5; fi
+     done
+     exit 1
+   - name: Zip artifact
+    script: |
+     set -e
+     cd "$CM_BUILD_DIR/dist-goldenears"
+     zip -r "$CM_BUILD_DIR/DGUTTA-GoldenEars-Mac.zip" "Gutta Golden Ears.component" "Gutta Golden Ears.vst3"
+  artifacts:
+   - DGUTTA-GoldenEars-Mac.zip
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
