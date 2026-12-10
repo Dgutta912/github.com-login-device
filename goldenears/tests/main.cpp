@@ -1911,6 +1911,411 @@ static void testFixRoundLuna()
 }
 
 //==============================================================================
+// FIX ROUND 2 (LUNA) - "it only worked once lol then stop big
+// A B don't work": round 1 ran perfectly in LUNA (verdict
+// CORRECT 1k, SCORE 100%, XP +100), then no second round would
+// start and the trainer COMPARE A / B plaques did nothing.
+// Sections [12]/[16] drive the trainer by raw parameter writes
+// with no editor alive; a DAW session is the opposite - a real
+// editor on screen, its 30 Hz timer running, presses landing
+// as mouse events on the real components, LEARN pressed
+// between rounds, stray compare/answer pokes in between. This
+// section drives THAT route and fences it permanently.
+static void pressComponent (juce::Component* c)
+{
+    if (c == nullptr) return;
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto centre = juce::Point<float> ((float) c->getWidth() / 2.0f, (float) c->getHeight() / 2.0f);
+    const juce::MouseEvent e (src, centre, juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                              c, c, juce::Time::getCurrentTime(), centre,
+                              juce::Time::getCurrentTime(), 1, false);
+    c->mouseDown (e);
+}
+
+struct GeControls
+{
+    juce::Component* start = nullptr;
+    juce::Component* listenA = nullptr;
+    juce::Component* listenB = nullptr;
+    juce::Component* crown = nullptr;
+    juce::Component* answers[4] = { nullptr, nullptr, nullptr, nullptr };
+};
+
+static GeControls findControls (juce::AudioProcessorEditor* ed)
+{
+    GeControls out;
+    if (ed == nullptr || ed->getChildComponent (0) == nullptr) return out;
+    juce::Array<juce::Component*> all;
+    collectInteractive (ed->getChildComponent (0), all);
+    for (auto* c : all)
+    {
+        const auto b = c->getBounds();
+        if (dynamic_cast<CrownButton*> (c) != nullptr) out.crown = c;
+        else if (dynamic_cast<PlaqueButton*> (c) != nullptr)
+        {
+            if (b == juce::Rectangle<int> (522, 164, 336, 46)) out.start = c;
+            else if (b == juce::Rectangle<int> (540, 420, 150, 52)) out.listenA = c;
+            else if (b == juce::Rectangle<int> (698, 420, 150, 52)) out.listenB = c;
+        }
+        else if (dynamic_cast<AnswerButton*> (c) != nullptr)
+        {
+            if (b.getX() == 530 && b.getY() == 230) out.answers[0] = c;
+            else if (b.getX() == 698 && b.getY() == 230) out.answers[1] = c;
+            else if (b.getX() == 530 && b.getY() == 313) out.answers[2] = c;
+            else if (b.getX() == 698 && b.getY() == 313) out.answers[3] = c;
+        }
+    }
+    return out;
+}
+
+struct GeRig
+{
+    std::unique_ptr<GoldenEarsProcessor> p;
+    std::unique_ptr<juce::AudioProcessorEditor> ed;
+    juce::AudioBuffer<float> prog;
+    juce::MidiBuffer midi;
+    int pos = 0;
+    GeRig() { p = makeProc(); genProgramme (prog, 48000.0, 3.0); }
+    static void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+    void openEditor() { ed.reset (p->createEditor()); ed->setSize (960, 640); pump (40); }
+    void closeEditor() { ed.reset(); pump (5); }
+    GeControls controls() { return findControls (ed.get()); }
+    void runBlocks (int n, int blockSize = 512)
+    {
+        juce::AudioBuffer<float> chunk (2, blockSize);
+        for (int b = 0; b < n; ++b)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                int src = pos, dst = 0, remaining = blockSize;
+                while (remaining > 0)
+                {
+                    const int take = juce::jmin (remaining, prog.getNumSamples() - src);
+                    chunk.copyFrom (ch, dst, prog, ch, src, take);
+                    dst += take; src += take; remaining -= take;
+                    if (src >= prog.getNumSamples()) src = 0;
+                }
+            }
+            pos += blockSize;
+            if (pos >= prog.getNumSamples()) pos -= prog.getNumSamples();
+            p->processBlock (chunk, midi);
+            pump (2);
+        }
+    }
+};
+
+static void testFixRound2Luna()
+{
+    std::printf ("[17] FIX ROUND 2 (LUNA): trainer must run round after round, driven like a DAW drives it\n");
+    juce::AudioBuffer<float> tiny (2, 256);
+    tiny.clear();
+    juce::MidiBuffer midi;
+
+    // ---- R: the exact LUNA sequence, through the real editor.
+    // Round 1 (with a mid-round start press mixed in), LEARN
+    // between rounds, compare pokes with no round live, then
+    // rounds 2 and 3 back-to-back.
+    {
+        GeRig rig;
+        rig.openEditor();
+        auto ctl = rig.controls();
+        check (ctl.start != nullptr && ctl.listenA != nullptr && ctl.listenB != nullptr
+               && ctl.crown != nullptr && ctl.answers[0] != nullptr && ctl.answers[1] != nullptr
+               && ctl.answers[2] != nullptr && ctl.answers[3] != nullptr,
+               "R: every trainer control is findable on the real editor");
+        // Round 1.
+        pressComponent (ctl.start);
+        rig.runBlocks (6);
+        GeRig::pump (60); // let the 30 Hz timer publish the prompt
+        check (rig.p->getTrainActive() && rig.p->getTrainRound() == 1,
+               "R: display press starts round 1");
+        check (feedbackTextOf (rig.ed.get()).startsWith ("A IS YOUR TRACK"),
+               "R: display shows the live round prompt");
+        pressComponent (ctl.start); // poke the display mid-round
+        rig.runBlocks (3);
+        check (rig.p->getTrainActive(), "R: mid-round display press does not end the round");
+        pressComponent (ctl.listenB);
+        rig.runBlocks (2);
+        check (rig.p->getTrainListeningB(), "R: COMPARE B press listens to B mid-round");
+        pressComponent (ctl.listenA);
+        rig.runBlocks (2);
+        check (! rig.p->getTrainListeningB(), "R: COMPARE A press listens back to A");
+        pressComponent (ctl.answers[rig.p->getTrainBand()]);
+        rig.runBlocks (3);
+        check (! rig.p->getTrainActive() && rig.p->getTrainVerdict() == 1
+               && rig.p->getTrainXp() == 100 && rig.p->getScorePercent() == 100,
+               "R: round 1 answered correctly: verdict, +100 XP, SCORE 100%");
+        // LEARN between rounds (his photo 2 state).
+        pressComponent (ctl.crown);
+        for (int i = 0; i < 500 && rig.p->getLearnStatus() != 2; ++i) rig.runBlocks (10);
+        check (rig.p->getLearnStatus() == 2, "R: LEARN lands between rounds");
+        check (rig.p->getTrainVerdict() == 0, "R: LEARN cleared the round 1 verdict");
+        // Compare pokes with NO round live (his "big A B").
+        pressComponent (ctl.listenB);
+        rig.runBlocks (3);
+        check (getParam (*rig.p, "trainab") > 0.5f && ! rig.p->getTrainActive()
+               && rig.p->getTrainXp() == 100,
+               "R: COMPARE B with no round registers but starts nothing, corrupts nothing");
+        pressComponent (ctl.listenA);
+        rig.runBlocks (2);
+        // Round 2 - the press that died in LUNA.
+        pressComponent (ctl.start);
+        rig.runBlocks (6);
+        check (rig.p->getTrainActive() && rig.p->getTrainRound() == 2,
+               "R: display press starts round 2 after LEARN + compare pokes");
+        check (! rig.p->getTrainListeningB(),
+               "R: round 2 starts on A even though B was poked between rounds");
+        pressComponent (ctl.answers[rig.p->getTrainBand()]);
+        rig.runBlocks (3);
+        check (! rig.p->getTrainActive() && rig.p->getTrainXp() == 200
+               && rig.p->getScorePercent() == 100 && rig.p->getTrainAnswered() == 2,
+               "R: round 2 answered: XP 200, SCORE still 100%");
+        // Round 3, answered wrong on purpose.
+        pressComponent (ctl.start);
+        rig.runBlocks (6);
+        check (rig.p->getTrainActive() && rig.p->getTrainRound() == 3,
+               "R: display press starts round 3 back-to-back");
+        pressComponent (ctl.answers[(rig.p->getTrainBand() + 1) % 4]);
+        rig.runBlocks (3);
+        check (! rig.p->getTrainActive() && rig.p->getTrainVerdict() == 2
+               && rig.p->getTrainAnswered() == 3 && rig.p->getTrainCorrect() == 2
+               && rig.p->getScorePercent() == 66 && rig.p->getTrainXp() == 200,
+               "R: round 3 wrong: SCORE 66%, XP stays 200, verdict recorded");
+    }
+    // ---- C: COMPARE A/B measured on the audio, pressed
+    // through the editor mid-round. A is bit-identical to no
+    // round at all; B carries the boost at the secret band.
+    {
+        juce::AudioBuffer<float> loop (2, 48000);
+        const double freqs[9] = { 100, 250, 400, 1000, 2000, 4000, 6000, 8000, 12000 };
+        for (int i = 0; i < loop.getNumSamples(); ++i)
+        {
+            double v = 0.0;
+            for (double f : freqs) v += std::sin (2.0 * M_PI * f * i / 48000.0) * 0.055;
+            loop.setSample (0, i, (float) v);
+            loop.setSample (1, i, (float) (v * 0.96));
+        }
+        GeRig rig;
+        rig.openEditor();
+        auto ctl = rig.controls();
+        pressComponent (ctl.start);
+        rig.p->processBlock (tiny, midi); // arm the round
+        check (rig.p->getTrainActive(), "C: round live for the compare measurement");
+        const int band = rig.p->getTrainBand();
+        const double hz = GoldenEarsProcessor::trainBandHz[band];
+        renderInto (*rig.p, loop, 512); // settle
+        auto outA = renderInto (*rig.p, loop, 512);
+        pressComponent (ctl.listenB);
+        GeRig::pump (5);
+        renderInto (*rig.p, loop, 512); // crossfade settles
+        auto outB = renderInto (*rig.p, loop, 512);
+        const float aDb = bandRmsDb (outA, 48000.0, hz), bDb = bandRmsDb (outB, 48000.0, hz);
+        std::printf ("    C: band %s: A %.1f dB, B %.1f dB (boost %+0.2f dB)\n",
+                     GoldenEarsProcessor::trainBandName (band), aDb, bDb, bDb - aDb);
+        check (std::abs ((bDb - aDb) - GoldenEarsProcessor::trainBoostDb) < 1.5f,
+               "C: COMPARE B (editor press) puts the boost on the audio");
+        pressComponent (ctl.listenA);
+        GeRig::pump (5);
+        renderInto (*rig.p, loop, 512);
+        auto outA2 = renderInto (*rig.p, loop, 512);
+        check (std::abs (bandRmsDb (outA2, 48000.0, hz) - aDb) < 0.5f,
+               "C: COMPARE A (editor press) returns the honest track");
+        // A-listen bit-identity, round started via the editor:
+        // twin fresh processors, all-off strips, identical
+        // histories - the only difference is the live round.
+        auto pRound = makeProc();
+        setAllOff (*pRound);
+        pRound->prepareToPlay (48000.0, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> edR (pRound->createEditor());
+        edR->setSize (960, 640);
+        GeRig::pump (40);
+        auto ctlR = findControls (edR.get());
+        pressComponent (ctlR.start);
+        pRound->processBlock (tiny, midi);
+        check (pRound->getTrainActive(), "C: editor-started round is live for the identity check");
+        pressComponent (ctlR.listenA);
+        pRound->processBlock (tiny, midi);
+        auto pPlain = makeProc();
+        setAllOff (*pPlain);
+        pPlain->prepareToPlay (48000.0, 512);
+        pPlain->processBlock (tiny, midi);
+        pPlain->processBlock (tiny, midi);
+        auto outRound = renderInto (*pRound, loop, 512);
+        auto outPlain = renderInto (*pPlain, loop, 512);
+        bool same = true;
+        for (int ch = 0; ch < 2; ++ch)
+            if (std::memcmp (outRound.getReadPointer (ch), outPlain.getReadPointer (ch),
+                             (size_t) loop.getNumSamples() * sizeof (float)) != 0)
+                same = false;
+        check (same, "C: listening to A mid-round is bit-identical to no round");
+    }
+    // ---- Q1: the guess poison. A guess value written while
+    // NO round is live (a stray answer poke / host write) must
+    // be eaten - if it merely parks in the edge detector, the
+    // SAME answer in the next round produces no edge and the
+    // round can never be answered.
+    {
+        int hits = 0;
+        for (int attempt = 0; attempt < 40 && hits < 3; ++attempt)
+        {
+            auto p = makeProc();
+            setParam (*p, "trainguess", 3.0f); // stray "4k" with no round live
+            p->processBlock (tiny, midi);
+            check (getParam (*p, "trainguess") < 0.5f,
+                   "Q1: stray guess with no round live is eaten, not parked");
+            setBool (*p, "trainstart", true);
+            p->processBlock (tiny, midi);
+            if (! p->getTrainActive() || p->getTrainBand() != 2) continue;
+            ++hits;
+            setParam (*p, "trainguess", 3.0f); // answer 4k - the poisoned value
+            p->processBlock (tiny, midi);
+            check (! p->getTrainActive() && p->getTrainVerdict() == 1,
+                   "Q1: answering with the previously-strayed value still ends the round");
+        }
+        check (hits >= 1, "Q1: the poison case was exercised (the strayed band came up)");
+    }
+    // ---- Q2: start press and answer landing in the SAME
+    // inter-block gap (a fast user, or host writes batched).
+    {
+        auto p = makeProc();
+        setBool (*p, "trainstart", true);
+        setParam (*p, "trainguess", 2.0f);
+        p->processBlock (tiny, midi);
+        check (p->getTrainAnswered() == 1 && ! p->getTrainActive(),
+               "Q2: start+answer in one gap still runs and ends the round");
+        setBool (*p, "trainstart", true);
+        p->processBlock (tiny, midi);
+        check (p->getTrainActive() && p->getTrainRound() == 2,
+               "Q2: the next start works after a same-gap round");
+    }
+    // ---- Q3: double display press inside one gap (editor).
+    {
+        GeRig rig;
+        rig.openEditor();
+        auto ctl = rig.controls();
+        pressComponent (ctl.start);
+        pressComponent (ctl.start);
+        rig.runBlocks (4);
+        check (rig.p->getTrainActive() && rig.p->getTrainRound() == 1,
+               "Q3: double press in one gap starts exactly one round");
+        pressComponent (ctl.answers[rig.p->getTrainBand()]);
+        rig.runBlocks (3);
+        pressComponent (ctl.start);
+        rig.runBlocks (4);
+        check (rig.p->getTrainActive() && rig.p->getTrainRound() == 2,
+               "Q3: start still works after the double-pressed round");
+    }
+    // ---- Q5: editor closed and reopened between rounds.
+    {
+        GeRig rig;
+        rig.openEditor();
+        auto ctl = rig.controls();
+        pressComponent (ctl.start);
+        rig.runBlocks (4);
+        pressComponent (ctl.answers[rig.p->getTrainBand()]);
+        rig.runBlocks (3);
+        check (rig.p->getTrainXp() == 100, "Q5: round 1 done before the reopen");
+        rig.closeEditor();
+        rig.openEditor();
+        auto ctl2 = rig.controls();
+        check (rig.p->getTrainVerdict() == 0 && rig.p->getTrainXp() == 100,
+               "Q5: reopen shows a clean trainer, history kept");
+        pressComponent (ctl2.start);
+        rig.runBlocks (4);
+        check (rig.p->getTrainActive() && rig.p->getTrainRound() == 2,
+               "Q5: round 2 starts from the reopened editor");
+        pressComponent (ctl2.answers[rig.p->getTrainBand()]);
+        rig.runBlocks (3);
+        check (rig.p->getTrainXp() == 200, "Q5: round 2 answers from the reopened editor");
+    }
+    // ---- Q6: a start press while BYPASSED. Bypass returns
+    // before the trainer section, so an uneaten press would
+    // sit at 1 and fire late on unbypass. Law: momentary
+    // commands made in bypass are eaten, never parked.
+    {
+        GeRig rig;
+        rig.openEditor();
+        auto ctl = rig.controls();
+        setBool (*rig.p, "bypass", true);
+        pressComponent (ctl.start);
+        rig.runBlocks (4);
+        check (! rig.p->getTrainActive(), "Q6: no round starts while bypassed");
+        setBool (*rig.p, "bypass", false);
+        rig.runBlocks (4);
+        check (! rig.p->getTrainActive(),
+               "Q6: the bypassed press does not fire late on unbypass");
+        check (getParam (*rig.p, "trainstart") < 0.5f,
+               "Q6: the start command was eaten in bypass, not left pending");
+        pressComponent (ctl.start);
+        rig.runBlocks (4);
+        check (rig.p->getTrainActive(), "Q6: a fresh press after unbypass starts a round");
+    }
+    // ---- Q7: answer plaques poked with no round live (the
+    // editor buttons guard themselves; nothing may move).
+    {
+        GeRig rig;
+        rig.openEditor();
+        auto ctl = rig.controls();
+        for (int i = 0; i < 4; ++i) pressComponent (ctl.answers[i]);
+        rig.runBlocks (3);
+        check (rig.p->getTrainAnswered() == 0 && ! rig.p->getTrainActive()
+               && rig.p->getTrainVerdict() == 0,
+               "Q7: answer pokes with no round live change nothing");
+        pressComponent (ctl.start);
+        rig.runBlocks (4);
+        check (rig.p->getTrainActive(), "Q7: a round still starts after idle answer pokes");
+    }
+    // ---- V: renders in the exact state his round 2 should
+    // have been in - round 1 completed, round 2 live - at all
+    // three fenced sizes.
+    {
+        GeRig rig;
+        rig.openEditor();
+        auto ctl = rig.controls();
+        pressComponent (ctl.start);
+        rig.runBlocks (4);
+        pressComponent (ctl.answers[rig.p->getTrainBand()]);
+        rig.runBlocks (3);
+        pressComponent (ctl.start);
+        rig.runBlocks (4);
+        check (rig.p->getTrainActive() && rig.p->getTrainRound() == 2,
+               "V: round 2 live for the renders");
+        const juce::String dir = "/home/hatch/workspace/golden-ears-plugin/test-results";
+        const int sizes[3][2] = { { 960, 640 }, { 800, 533 }, { 600, 400 } };
+        for (auto& sz : sizes)
+        {
+            const int w = sz[0], h = sz[1];
+            rig.ed->setSize (w, h);
+            GeRig::pump (60);
+            const auto tag = juce::String (w) + "x" + juce::String (h);
+            juce::Image img (juce::Image::ARGB, w, h, true);
+            { juce::Graphics g (img); rig.ed->paintEntireComponent (g, true); }
+            juce::File f (dir + "/editor-fr2-" + tag + ".png");
+            f.getParentDirectory().createDirectory();
+            juce::FileOutputStream stream (f);
+            if (stream.openedOk())
+            {
+                stream.setPosition (0); stream.truncate();
+                juce::PNGImageFormat png;
+                png.writeImageToStream (img, stream);
+            }
+            const float s = (float) w / 960.0f;
+            auto R = [s] (int x, int y, int rw, int rh)
+            {
+                return juce::Rectangle<int> (juce::roundToInt (x * s), juce::roundToInt (y * s),
+                                             juce::roundToInt (rw * s), juce::roundToInt (rh * s));
+            };
+            saveCrop (img, R (505, 145, 370, 385), dir + "/crop-fr2-" + tag + "-training.png");
+            check (findLabelText (rig.ed.get(), [] (const juce::String& t)
+                                  { return t.startsWith ("ROUND 2"); }).startsWith ("ROUND 2"),
+                   "V: display reads ROUND 2 at " + tag);
+            check (feedbackTextOf (rig.ed.get()).startsWith ("A IS YOUR TRACK"),
+                   "V: round 2 prompt is live at " + tag);
+        }
+    }
+}
+
+//==============================================================================
 static void testRealProgramme()
 {
     std::printf ("[15] Real programme: his tracks + real voice takes\n");
@@ -2017,6 +2422,7 @@ int main (int argc, char** argv)
     {
         testTrainerSpecLock();
         testFixRoundLuna();
+        testFixRound2Luna();
         testStability();
     }
     else
@@ -2039,6 +2445,7 @@ int main (int argc, char** argv)
                 testState();
                 testTrainerSpecLock();
                 testFixRoundLuna();
+                testFixRound2Luna();
             }
         }
         testStability();

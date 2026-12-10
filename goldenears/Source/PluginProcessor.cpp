@@ -676,6 +676,13 @@ void GoldenEarsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
     if (bypassed)
     {
+        // Trainer commands are momentary: service and EAT
+        // them even in bypass (fix round 2, defect Q6). Left
+        // unserviced behind this early return, a display
+        // press made while bypassed sat at 1 and fired a
+        // round the moment bypass lifted - a command from a
+        // moment that had already passed.
+        eatTrainCommands();
         // Bit-identical: the buffer is the output. Publish the
         // input as the output reading and leave.
         updateDisplayMeters (inMsSum / juce::jmax (numSamples, 1), inMsSum / juce::jmax (numSamples, 1),
@@ -721,15 +728,37 @@ void GoldenEarsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const bool startNow = trainStartParam->load() > 0.5f;
     if (startNow && ! trainPrevStart && ! trainActive.load (std::memory_order_relaxed))
         startTrainRound();
-    else if (startNow && trainActive.load (std::memory_order_relaxed))
-        consumeTrainStartParam(); // a press during a live round is eaten - it must never latch (fix round A)
+    else if (startNow)
+        consumeTrainStartParam(); // ANY press that does not start a round is
+                                  // eaten in the block that sees it: mid-round
+                                  // (fix round A) or with its edge already
+                                  // spent (fix round 2). The old code left
+                                  // the spent-edge case unconsumed - the
+                                  // parameter sat at 1 with the edge
+                                  // detector tripped, and no later press
+                                  // could ever start a round again.
     trainPrevStart = trainStartParam->load() > 0.5f;
     const int guessNow = (int) trainGuessParam->load();
     if (guessNow != trainPrevGuess)
     {
         if (guessNow >= 1 && trainActive.load (std::memory_order_relaxed))
-            consumeTrainGuess (guessNow - 1);
-        trainPrevGuess = guessNow;
+            consumeTrainGuess (guessNow - 1); // resets the value; edge memory rests at 0
+        else
+        {
+            if (guessNow >= 1)
+            {
+                // A guess with no live round (a stray answer
+                // poke, a host automation write) is a spent
+                // command: eat the VALUE, not just the edge
+                // memory. Parked at band+1 it makes no edge
+                // when the user answers the next round with
+                // that same band - the round could never be
+                // answered (fix round 2, defect Q1).
+                if (auto* gp = apvts.getParameter ("trainguess"))
+                    gp->setValueNotifyingHost (0.0f);
+            }
+            trainPrevGuess = 0;
+        }
     }
 
     // Strip target settings from the live parameters. The EQ
@@ -1116,6 +1145,21 @@ void GoldenEarsProcessor::consumeTrainStartParam()
     // trainer after one mid-round press).
     if (auto* p = apvts.getParameter ("trainstart"))
         if (p->getValue() > 0.5f) p->setValueNotifyingHost (0.0f);
+}
+
+void GoldenEarsProcessor::eatTrainCommands()
+{
+    // The bypass path's trainer service (fix round 2): the
+    // momentary commands are consumed WITHOUT starting or
+    // answering anything, and the edge memory is left at
+    // rest, so a press made while bypassed neither pends
+    // (fires late on unbypass) nor poisons the next round.
+    consumeTrainStartParam();
+    trainPrevStart = false;
+    if ((int) trainGuessParam->load() >= 1)
+        if (auto* gp = apvts.getParameter ("trainguess"))
+            gp->setValueNotifyingHost (0.0f);
+    trainPrevGuess = 0;
 }
 
 void GoldenEarsProcessor::startTrainRound()

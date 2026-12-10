@@ -401,6 +401,7 @@ private:
     void startTrainRound();
     void consumeTrainGuess (int guessBand);
     void consumeTrainStartParam();
+    void eatTrainCommands(); // bypass path: consume the momentary trainer commands without acting (fix round 2)
 
     juce::AudioProcessorValueTreeState apvts;
 
