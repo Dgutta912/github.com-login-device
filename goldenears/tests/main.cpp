@@ -15,6 +15,7 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "FaceData.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -1360,7 +1361,8 @@ static void testEditor()
     std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
     check (ed != nullptr, "editor created");
     const juce::String dir = "/home/hatch/workspace/golden-ears-plugin/test-results";
-    for (auto size : { std::pair<int, int> { 960, 640 }, std::pair<int, int> { 600, 400 } })
+    for (auto size : { std::pair<int, int> { 960, 640 }, std::pair<int, int> { 800, 533 },
+                       std::pair<int, int> { 600, 400 } })
     {
         ed->setSize (size.first, size.second);
         juce::Image img (juce::Image::ARGB, size.first, size.second, true);
@@ -1388,6 +1390,7 @@ static void testEditor()
         saveCrop (img, R (700, 470, 260, 170), dir + "/crop-" + tag + "-br.png");
         saveCrop (img, R (380, 45, 205, 135), dir + "/crop-" + tag + "-crown.png");
         saveCrop (img, R (100, 555, 295, 85), dir + "/crop-" + tag + "-preset.png");
+        saveCrop (img, R (400, 545, 180, 95), dir + "/crop-" + tag + "-abplate.png");
         saveCrop (img, R (505, 145, 370, 385), dir + "/crop-" + tag + "-training.png");
         saveCrop (img, R (55, 145, 425, 380), dir + "/crop-" + tag + "-strip.png");
         if (size.first == 960)
@@ -1535,8 +1538,8 @@ static void testEditor()
                 check (bx->getBounds() == juce::Rectangle<int> (100, 576, 272, 40),
                        "preset ComboBox sits exactly on the design's preset plaque");
             if (auto* ab = dynamic_cast<ABPlate*> (c))
-                check (ab->getBounds() == juce::Rectangle<int> (415, 584, 108, 32),
-                       "A-B plate sits exactly on the design's A-B switch");
+                check (ab->getBounds() == juce::Rectangle<int> (443, 579, 86, 28),
+                       "A-B plate sits exactly on the design's printed switch frame (fix round B)");
             if (auto* bp = dynamic_cast<BypassPlate*> (c))
                 check (bp->getBounds() == juce::Rectangle<int> (622, 575, 230, 42),
                        "bypass sits exactly on the design's BYPASS plaque");
@@ -1549,6 +1552,361 @@ static void testEditor()
         check (knobsSeated == 5, "all five knobs centred on the design's printed knobs");
         check (answersSeated == 4, "all four answers centred on the design's gold plaques");
         check (plaqueBtnsSeated == 3, "display-start + COMPARE A/B centred on their design seats");
+    }
+}
+
+//==============================================================================
+// FIX ROUND (LUNA 2026-12-09) - defects Gutta caught on the
+// DELIVERED build, from his photos (Vocals bus, Insert 1):
+//   A: trainer verdict state never clears (stuck red/green
+//      plaques + frozen verdict text); a press on the display
+//      during a live round latches the start command and the
+//      start button is dead for the rest of the session.
+//   B: A-B COMPARE halves spill out of the design's printed
+//      switch (measured frame: design 443,579,86,28; segments
+//      A 450..471, B 499..528, interior y 582..602) - the old
+//      control sat at 415,584,108,32 and painted halves over
+//      the middle segment, 7 px below the frame's bottom edge.
+//   C: LEARN headline showed the -120.7 LUFS floor artifact
+//      while the IN meter read -68.7, and LEARN hung on
+//      LISTENING forever when the host stopped feeding blocks
+//      (transport stopped) - no visible no-signal end state.
+//   D: the editor had no working resize in LUNA - the
+//      constructor set a custom constrainer and then called
+//      setResizeLimits, which JUCE silently ignores with a
+//      custom constrainer attached (the size limits never
+//      existed), and setResizable was never called, so the
+//      editor carried no corner grip - the in-host resize
+//      path. "no size" in his words.
+static juce::Array<juce::Label*> collectLabels (juce::Component* root)
+{
+    juce::Array<juce::Label*> out;
+    std::function<void (juce::Component*)> walk = [&] (juce::Component* c)
+    {
+        for (auto* child : c->getChildren())
+        {
+            if (auto* l = dynamic_cast<juce::Label*> (child)) out.add (l);
+            walk (child);
+        }
+    };
+    walk (root);
+    return out;
+}
+
+static juce::String findLabelText (juce::AudioProcessorEditor* ed,
+                                   std::function<bool (const juce::String&)> pred)
+{
+    for (auto* l : collectLabels (ed->getChildComponent (0)))
+        if (pred (l->getText())) return l->getText();
+    return {};
+}
+
+static juce::String statusTextOf (juce::AudioProcessorEditor* ed)
+{
+    return findLabelText (ed, [] (const juce::String& t)
+    {
+        return t.startsWith ("LISTENING") || t.startsWith ("PRESS LEARN")
+            || t.startsWith ("READY -") || t.startsWith ("NOTHING HEARD")
+            || t.startsWith ("NO SIGNAL");
+    });
+}
+
+static juce::String feedbackTextOf (juce::AudioProcessorEditor* ed)
+{
+    return findLabelText (ed, [] (const juce::String& t)
+    {
+        return t.startsWith ("CORRECT") || t.startsWith ("NOT QUITE")
+            || t.startsWith ("PRESS THE DISPLAY") || t.startsWith ("A IS YOUR TRACK");
+    });
+}
+
+static float parseLufs (const juce::String& text)
+{
+    // "... -72.8 LUFS" -> -72.8
+    const int i = text.indexOf ("LUFS");
+    if (i < 0) return 0.0f;
+    auto head = text.substring (0, i).trim();
+    const int sp = head.lastIndexOfChar (' ');
+    return (float) head.substring (sp + 1).getDoubleValue();
+}
+
+static void testFixRoundLuna()
+{
+    std::printf ("[16] FIX ROUND (LUNA): stuck verdict, A-B seating, LEARN honesty, resize\n");
+    juce::AudioBuffer<float> tiny (2, 256);
+    tiny.clear();
+    juce::MidiBuffer midi;
+
+    // ---- A1: the start latch. A press on the display DURING a
+    // live round must not kill the start button: after the round
+    // is answered, the next press must start a new round.
+    {
+        auto p = makeProc();
+        setBool (*p, "trainstart", true);
+        p->processBlock (tiny, midi);
+        check (p->getTrainActive(), "A1: round 1 starts");
+        p->processBlock (tiny, midi); // settle the consumed command
+        setBool (*p, "trainstart", true); // press DURING the live round
+        p->processBlock (tiny, midi);
+        check (p->getTrainActive(), "A1: press during a round does not end it");
+        setParam (*p, "trainguess", (float) (p->getTrainBand() + 1));
+        p->processBlock (tiny, midi);
+        check (! p->getTrainActive() && p->getTrainVerdict() == 1, "A1: round 1 answered");
+        const int roundsBefore = p->getTrainRound();
+        setBool (*p, "trainstart", true); // the next press
+        p->processBlock (tiny, midi);
+        check (p->getTrainActive() && p->getTrainRound() == roundsBefore + 1,
+               "A1: press after a mid-round press still starts a new round (no latch)");
+    }
+    // ---- A2: a new round fully resets the verdict state -
+    // verdict, last guess and last answer all back to rest, so
+    // the plaques paint neutral and the display shows the new
+    // round prompt, not the old verdict.
+    {
+        auto p = makeProc();
+        playRound (*p, false); // wrong answer: verdict 2, guess/answer set
+        check (p->getTrainVerdict() == 2 && p->getTrainLastGuess() >= 0
+               && p->getTrainLastAnswer() >= 0, "A2: verdict state recorded after a round");
+        setBool (*p, "trainstart", true);
+        p->processBlock (tiny, midi);
+        check (p->getTrainActive(), "A2: new round is live");
+        check (p->getTrainVerdict() == 0 && p->getTrainLastGuess() == -1
+               && p->getTrainLastAnswer() == -1,
+               "A2: new round resets verdict + last guess + last answer");
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setSize (960, 640);
+        check (feedbackTextOf (ed.get()).startsWith ("A IS YOUR TRACK"),
+               "A2: display shows the new round prompt, not the old verdict");
+    }
+    // ---- A3: pressing LEARN clears a stale verdict.
+    {
+        auto p = makeProc();
+        playRound (*p, true);
+        check (p->getTrainVerdict() == 1, "A3: verdict showing before LEARN");
+        juce::AudioBuffer<float> prog;
+        genProgramme (prog, 48000.0, 1.0);
+        juce::AudioBuffer<float> chunk (2, 512);
+        for (int ch = 0; ch < 2; ++ch) chunk.copyFrom (ch, 0, prog, ch, 0, 512);
+        setBool (*p, "learn", true);
+        p->processBlock (chunk, midi);
+        check (p->getTrainVerdict() == 0 && p->getTrainLastGuess() == -1
+               && p->getTrainLastAnswer() == -1,
+               "A3: LEARN press resets the verdict state");
+    }
+    // ---- A4: closing and reopening the editor mid-verdict
+    // shows a clean trainer: idle feedback text, and no red /
+    // green verdict wash on any answer plaque.
+    {
+        auto p = makeProc();
+        playRound (*p, false); // wrong: one plaque red, the answer green
+        check (p->getTrainVerdict() == 2, "A4: verdict live before reopen");
+        { std::unique_ptr<juce::AudioProcessorEditor> ed1 (p->createEditor()); ed1->setSize (960, 640); }
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setSize (960, 640);
+        check (feedbackTextOf (ed.get()).startsWith ("PRESS THE DISPLAY"),
+               "A4: reopened editor shows the idle prompt, not the verdict");
+        juce::Image img (juce::Image::ARGB, 960, 640, true);
+        juce::Graphics g (img);
+        ed->paintEntireComponent (g, true);
+        const juce::Rectangle<int> plaques[4] = { { 530, 230, 167, 74 }, { 698, 230, 167, 74 },
+                                                  { 530, 313, 167, 74 }, { 698, 313, 167, 74 } };
+        auto pFresh = makeProc();
+        std::unique_ptr<juce::AudioProcessorEditor> edFresh (pFresh->createEditor());
+        edFresh->setSize (960, 640);
+        juce::Image imgFresh (juce::Image::ARGB, 960, 640, true);
+        juce::Graphics gf (imgFresh);
+        edFresh->paintEntireComponent (gf, true);
+        auto washCount = [] (const juce::Image& im, juce::Rectangle<int> r, bool red)
+        {
+            int n = 0;
+            for (int y = r.getY() + 6; y < r.getBottom() - 6; ++y)
+                for (int x = r.getX() + 8; x < r.getRight() - 8; ++x)
+                {
+                    auto px = im.getPixelAt (x, y);
+                    if (red  && px.getRed() > 120 && (int) px.getRed() - px.getGreen() > 60
+                             && (int) px.getRed() - px.getBlue() > 40) ++n;
+                    if (! red && px.getGreen() > 100 && (int) px.getGreen() - px.getRed() > 30) ++n;
+                }
+            return n;
+        };
+        for (int i = 0; i < 4; ++i)
+        {
+            const int redWash = washCount (img, plaques[i], true) - washCount (imgFresh, plaques[i], true);
+            const int grnWash = washCount (img, plaques[i], false) - washCount (imgFresh, plaques[i], false);
+            std::printf ("    A4 plaque %d: verdict wash over fresh baseline: red %+d, green %+d\n",
+                         i, redWash, grnWash);
+            check (redWash < 200 && grnWash < 200,
+                   "A4: plaque " + juce::String (i) + " is neutral after reopen (no verdict wash)");
+        }
+    }
+    // ---- B: A-B seating. The control must sit exactly on the
+    // design's printed switch frame (measured from the artwork:
+    // frame 443,579,86,28), and toggling A<->B may only change
+    // pixels inside that frame.
+    {
+        auto p = makeProc();
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setSize (960, 640);
+        ABPlate* ab = nullptr;
+        juce::Array<juce::Component*> controls;
+        collectInteractive (ed->getChildComponent (0), controls);
+        for (auto* c : controls)
+            if (auto* a = dynamic_cast<ABPlate*> (c)) ab = a;
+        check (ab != nullptr, "B: A-B control exists");
+        if (ab != nullptr)
+        {
+            std::printf ("    B: A-B bounds %s (printed frame is 443 579 86 28)\n",
+                         ab->getBounds().toString().toRawUTF8());
+            check (ab->getBounds() == juce::Rectangle<int> (443, 579, 86, 28),
+                   "B: A-B control sits exactly on the printed switch frame");
+        }
+        juce::Image imgA (juce::Image::ARGB, 960, 640, true);
+        { juce::Graphics g (imgA); ed->paintEntireComponent (g, true); }
+        p->toggleAB();
+        juce::Image imgB (juce::Image::ARGB, 960, 640, true);
+        { juce::Graphics g (imgB); ed->paintEntireComponent (g, true); }
+        p->toggleAB();
+        int diffCount = 0;
+        juce::Rectangle<int> diffBox;
+        for (int y = 0; y < 640; ++y)
+            for (int x = 0; x < 960; ++x)
+            {
+                auto a = imgA.getPixelAt (x, y), b = imgB.getPixelAt (x, y);
+                if (std::abs ((int) a.getRed() - b.getRed()) > 8
+                    || std::abs ((int) a.getGreen() - b.getGreen()) > 8
+                    || std::abs ((int) a.getBlue() - b.getBlue()) > 8)
+                {
+                    ++diffCount;
+                    if (diffBox.isEmpty()) diffBox = { x, y, 1, 1 };
+                    else diffBox = diffBox.getUnion ({ x, y, 1, 1 });
+                }
+            }
+        std::printf ("    B: A<->B diff: %d px, bbox %s (frame 443 579 86 28)\n",
+                     diffCount, diffBox.toString().toRawUTF8());
+        check (diffCount > 200, "B: toggling A-B visibly paints (the lit state is real)");
+        check (diffBox.getX() >= 443 && diffBox.getY() >= 579
+               && diffBox.getRight() <= 529 && diffBox.getBottom() <= 607,
+               "B: A-B paint stays inside the printed switch frame at 960x640");
+    }
+    // ---- C1: LEARN armed on silence must never headline a
+    // floor LUFS artifact. (His photo: "LISTENING... -120.7
+    // LUFS" - the 1e-12 clamp of an empty accumulator.)
+    {
+        auto p = makeProc();
+        juce::AudioBuffer<float> silence (2, 48000);
+        silence.clear();
+        setBool (*p, "learn", true);
+        renderInto (*p, silence, 512);
+        check (p->getLearnStatus() == 1, "C1: LEARN is listening on silence");
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setSize (960, 640);
+        const auto text = statusTextOf (ed.get());
+        std::printf ("    C1: headline on silence: '%s' (learn measured %.1f LUFS)\n",
+                     text.toRawUTF8(), p->getLearnMeasuredLufs());
+        check (text == "LISTENING... NO SIGNAL",
+               "C1: headline on silence says NO SIGNAL, not a floor LUFS number");
+    }
+    // ---- C2: headline and IN meter must agree on quiet
+    // programme, even when LEARN was pressed during a silent
+    // gap first (his photo: headline -120.7 vs IN -68.7).
+    {
+        auto p = makeProc();
+        juce::AudioBuffer<float> silence (2, 48000 * 2);
+        silence.clear();
+        juce::AudioBuffer<float> quiet;
+        genProgramme (quiet, 48000.0, 2.0);
+        quiet.applyGain (0.004f); // ~-68 LUFS region
+        setBool (*p, "learn", true);
+        renderInto (*p, silence, 512);          // armed into a silent gap
+        renderInto (*p, quiet, 512);            // then the quiet vocal arrives
+        check (p->getLearnStatus() == 1, "C2: still listening (only ~1 s of signal)");
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setSize (960, 640);
+        const auto headline = statusTextOf (ed.get());
+        const auto inText = findLabelText (ed.get(), [] (const juce::String& t) { return t.startsWith ("IN "); });
+        const float hLufs = parseLufs (headline), iLufs = parseLufs (inText);
+        std::printf ("    C2: headline '%s' vs IN '%s'\n", headline.toRawUTF8(), inText.toRawUTF8());
+        check (headline.startsWith ("LISTENING") && std::abs (hLufs - iLufs) < 0.5f,
+               "C2: headline loudness agrees with the IN meter on quiet programme");
+    }
+    // ---- C3: the no-signal end state, reached two ways.
+    // (a) blocks keep coming (silence): the audio-side 10 s
+    // timeout lands on status 3 and the editor speaks the
+    // truthful end state.
+    {
+        auto p = makeProc();
+        juce::AudioBuffer<float> silence (2, 48000 * 11);
+        silence.clear();
+        setBool (*p, "learn", true);
+        renderInto (*p, silence, 512);
+        check (p->getLearnStatus() == 3, "C3a: silence timeout reaches the no-signal state");
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setSize (960, 640);
+        check (statusTextOf (ed.get()) == "NO SIGNAL - PLAY THE TRACK",
+               "C3a: editor shows the truthful end state after the timeout");
+    }
+    // (b) blocks STOP (transport stopped, his LUNA photo): the
+    // editor's own clock must notice the stall, show the same
+    // end state, and the next block that ever arrives must
+    // settle the processor into the no-signal state.
+    {
+        auto p = makeProc();
+        juce::AudioBuffer<float> blip (2, 4800); // 0.1 s of silence
+        blip.clear();
+        setBool (*p, "learn", true);
+        p->processBlock (blip, midi);
+        check (p->getLearnStatus() == 1, "C3b: LEARN armed and listening");
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setSize (960, 640);
+        // No more blocks. Pump the message loop so the editor's
+        // 30 Hz timer runs on wall-clock time past the 10 s
+        // no-signal window.
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10600);
+        const auto text = statusTextOf (ed.get());
+        std::printf ("    C3b: headline after 10.6 s with no blocks: '%s'\n", text.toRawUTF8());
+        check (text == "NO SIGNAL - PLAY THE TRACK",
+               "C3b: stalled LEARN (host stopped feeding blocks) shows the no-signal end state");
+        p->processBlock (blip, midi); // the host wakes up once
+        check (p->getLearnStatus() == 3,
+               "C3b: the next block after a stall settles LEARN into the no-signal state");
+    }
+    // ---- D: the editor must be resizable (his screen is
+    // 1280x800; the default 960x640 fits it with margin).
+    {
+        auto p = makeProc();
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        check (ed->isResizable(), "D: editor reports resizable (LUNA can size it)");
+        check (ed->getWidth() == 960 && ed->getHeight() == 640,
+               "D: default size 960x640 fits a 1280x800 screen with margin");
+        // The in-view corner grip is the resize path inside a
+        // host window - every sibling carries one. It must
+        // exist, and (FIT round-3 law) it must not paint its
+        // grey stripes over the artwork's corner.
+        juce::ResizableCornerComponent* grip = nullptr;
+        for (auto* child : ed->getChildren())
+            if (auto* rc = dynamic_cast<juce::ResizableCornerComponent*> (child)) grip = rc;
+        check (grip != nullptr, "D: editor carries the corner resize grip (the in-host resize path)");
+        juce::Image face = juce::ImageFileFormat::loadFrom (
+            GoldenEarsFaceData::goldenEarsFace, (size_t) GoldenEarsFaceData::goldenEarsFaceSize);
+        check (face.isValid(), "D: face artwork loads for the corner reference");
+        juce::Image ref (juce::Image::ARGB, 960, 640, true);
+        { juce::Graphics gr (ref); gr.drawImage (face, ref.getBounds().toFloat(),
+                                                 juce::RectanglePlacement::stretchToFit); }
+        ed->setSize (960, 640);
+        juce::Image got (juce::Image::ARGB, 960, 640, true);
+        { juce::Graphics gg (got); ed->paintEntireComponent (gg, true); }
+        int cornerDiff = 0;
+        for (int y = 640 - 18; y < 640; ++y)
+            for (int x = 960 - 18; x < 960; ++x)
+            {
+                auto a = ref.getPixelAt (x, y), b = got.getPixelAt (x, y);
+                if (std::abs ((int) a.getRed() - b.getRed()) > 16
+                    || std::abs ((int) a.getGreen() - b.getGreen()) > 16
+                    || std::abs ((int) a.getBlue() - b.getBlue()) > 16)
+                    ++cornerDiff;
+            }
+        std::printf ("    D: corner grip region differs from the bare artwork in %d px\n", cornerDiff);
+        check (cornerDiff == 0, "D: corner grip paints nothing over the artwork (FIT round-3 law)");
     }
 }
 
@@ -1658,6 +2016,7 @@ int main (int argc, char** argv)
     else if (mode == "gauntlet")
     {
         testTrainerSpecLock();
+        testFixRoundLuna();
         testStability();
     }
     else
@@ -1679,6 +2038,7 @@ int main (int argc, char** argv)
                 testLearn();
                 testState();
                 testTrainerSpecLock();
+                testFixRoundLuna();
             }
         }
         testStability();

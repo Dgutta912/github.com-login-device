@@ -319,24 +319,38 @@ void GraphView::paint (juce::Graphics& g)
 //==============================================================================
 void ABPlate::paint (juce::Graphics& g)
 {
-    // Over the design's A-B switch: the inactive half paints
-    // nothing (the design's letter shows through); the active
-    // half lights gold with its letter dark, like the design's
-    // own lit A.
-    auto bounds = getLocalBounds().toFloat();
-    const bool showB = proc.isShowingB();
-    auto half = bounds.withWidth (bounds.getWidth() * 0.5f);
-    for (int i = 0; i < 2; ++i)
-    {
-        auto r = half.translated (i * half.getWidth(), 0.0f);
-        const bool active = (i == 1) == showB;
-        if (! active) continue;
-        g.setColour (gold.withAlpha (0.95f));
-        g.fillRoundedRectangle (r.reduced (2.0f), 4.0f);
-        g.setColour (inkDark);
-        g.setFont (juce::Font (juce::FontOptions (bounds.getHeight() * 0.58f, juce::Font::bold)));
-        g.drawText (i == 0 ? "A" : "B", r, juce::Justification::centred, false);
-    }
+    // Seated exactly on the design's printed A-B switch (fix
+    // round B): the frame holds three segments - A | blank |
+    // B. Showing A paints nothing at all: the design's own lit
+    // A and dark B already read as that state. Showing B
+    // covers A with the inactive dress (dark segment, gold
+    // letter - the design's own language, mirrored from its
+    // printed B) and lights B gold with a dark letter, like
+    // the design's lit A. Nothing ever paints outside the two
+    // segments, and the blank middle segment is never touched.
+    if (! proc.isShowingB()) return;
+    auto b = getLocalBounds().toFloat();
+    // Segment interiors as fractions of the frame (design px:
+    // A 450..471, B 499..528 of frame 443..529; y 582..602 of
+    // 579..607) so the dress scales with the window.
+    auto segA = juce::Rectangle<float> (b.getX() + b.getWidth() * (7.0f / 86.0f),
+                                        b.getY() + b.getHeight() * (3.0f / 28.0f),
+                                        b.getWidth() * (21.0f / 86.0f),
+                                        b.getHeight() * (20.0f / 28.0f));
+    auto segB = juce::Rectangle<float> (b.getX() + b.getWidth() * (56.0f / 86.0f),
+                                        b.getY() + b.getHeight() * (3.0f / 28.0f),
+                                        b.getWidth() * (29.0f / 86.0f),
+                                        b.getHeight() * (20.0f / 28.0f));
+    g.setColour (juce::Colour (0xff17110a));
+    g.fillRoundedRectangle (segA, 3.0f);
+    g.setColour (gold);
+    g.setFont (juce::Font (juce::FontOptions (segA.getHeight() * 0.72f, juce::Font::bold)));
+    g.drawText ("A", segA, juce::Justification::centred, false);
+    g.setColour (gold.withAlpha (0.95f));
+    g.fillRoundedRectangle (segB, 3.0f);
+    g.setColour (inkDark);
+    g.setFont (juce::Font (juce::FontOptions (segB.getHeight() * 0.72f, juce::Font::bold)));
+    g.drawText ("B", segB, juce::Justification::centred, false);
 }
 
 void ABPlate::mouseDown (const juce::MouseEvent&) { proc.toggleAB(); repaint(); }
@@ -545,6 +559,12 @@ GoldenEarsContent::GoldenEarsContent (GoldenEarsProcessor& p) : proc (p)
     for (auto* l : { &statusLabel, &inLabel, &outLabel, &grNumLabel, &questionLabel, &feedbackLabel })
         addAndMakeVisible (*l);
 
+    // A fresh editor open shows a clean trainer (fix round
+    // A): a verdict left over from a previous window must
+    // never greet him. Score/XP/history are the processor's
+    // and are untouched.
+    proc.clearTrainVerdict();
+
     startTimerHz (30);
     timerCallback();
 }
@@ -607,7 +627,7 @@ void GoldenEarsContent::resized()
     xpLabel.setBounds (ds (606, 480, 94, 28));
     rankLabel.setBounds (ds (732, 487, 140, 22));
     presetBox.setBounds (ds (100, 576, 272, 40));
-    abPlate.setBounds (ds (415, 584, 108, 32));
+    abPlate.setBounds (ds (443, 579, 86, 28)); // the design's printed switch frame (fix round B)
     bypassPlate.setBounds (ds (622, 575, 230, 42));
 }
 
@@ -622,12 +642,52 @@ void GoldenEarsContent::timerCallback()
     clipVal.setText (juce::String (juce::roundToInt (raw ("clip"))), juce::dontSendNotification);
     airVal.setText (fmtDb (raw ("air")), juce::dontSendNotification);
 
+    // LEARN stall watch (fix round C): if LEARN's elapsed
+    // listen time stops advancing while the wall clock runs
+    // (the host stopped feeding blocks), say so plainly and
+    // ask the processor to settle into the no-signal end
+    // state on the next block that ever arrives.
+    if (proc.getLearnStatus() == 1)
+    {
+        const float el = proc.getLearnElapsedSeconds();
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+        if (learnAdvanceWallMs < 0.0 || el != lastLearnElapsedSeen)
+        {
+            lastLearnElapsedSeen = el;
+            learnAdvanceWallMs = nowMs;
+            learnStalledOut = false;
+        }
+        else if (! learnStalledOut && nowMs - learnAdvanceWallMs >= learnStallMs)
+        {
+            learnStalledOut = true;
+            proc.requestLearnAbort();
+        }
+    }
+    else
+    {
+        lastLearnElapsedSeen = -1.0f;
+        learnAdvanceWallMs = -1.0;
+        learnStalledOut = false;
+    }
+
     switch (proc.getLearnStatus())
     {
-        case 1: statusLabel.setText ("LISTENING... " + juce::String (proc.getLearnMeasuredLufs(), 1) + " LUFS",
-                                     juce::dontSendNotification); break;
+        case 1:
+            // The headline tells the same truth as the IN
+            // meter (fix round C): the live input loudness
+            // while there is signal, a plain NO SIGNAL when
+            // there is not - never the accumulator's floor
+            // value dressed up as a measurement.
+            if (learnStalledOut)
+                statusLabel.setText ("NO SIGNAL - PLAY THE TRACK", juce::dontSendNotification);
+            else if (proc.getInputPeakDb() < -59.9f)
+                statusLabel.setText ("LISTENING... NO SIGNAL", juce::dontSendNotification);
+            else
+                statusLabel.setText ("LISTENING... " + juce::String (proc.getInputLufs(), 1) + " LUFS",
+                                     juce::dontSendNotification);
+            break;
         case 2: statusLabel.setText ("READY - LEARNED! FINISHED", juce::dontSendNotification); break;
-        case 3: statusLabel.setText ("NOTHING HEARD - PLAY THE TRACK, PRESS LEARN AGAIN",
+        case 3: statusLabel.setText ("NO SIGNAL - PLAY THE TRACK",
                                      juce::dontSendNotification); break;
         default: statusLabel.setText ("PRESS LEARN - PLAY THE TRACK", juce::dontSendNotification); break;
     }
@@ -674,11 +734,26 @@ void GoldenEarsContent::timerCallback()
 GoldenEarsEditor::GoldenEarsEditor (GoldenEarsProcessor& p)
     : AudioProcessorEditor (p), content (p)
 {
+    // Fix round D: the family resize recipe (Twin Clip / FIT).
+    // The old code set a custom constrainer and then called
+    // setResizeLimits - which JUCE silently ignores when a
+    // custom constrainer is attached (its own comment: "these
+    // settings won't have any effect"), so the limits never
+    // existed, and setResizable was never called, so the
+    // editor carried no corner grip - the in-host resize path.
+    // In LUNA the window simply had no way to size.
+    setLookAndFeel (&editorLaf);
     constrainer.setFixedAspectRatio ((double) GoldenEarsContent::designW / (double) GoldenEarsContent::designH);
+    constrainer.setSizeLimits (600, 400, 1140, 760); // max fits his 1280x800 screen with margin
     setConstrainer (&constrainer);
-    setResizeLimits (600, 400, 1440, 960);
+    setResizable (true, true);
     addAndMakeVisible (content);
     setSize (GoldenEarsContent::designW, GoldenEarsContent::designH);
+}
+
+GoldenEarsEditor::~GoldenEarsEditor()
+{
+    setLookAndFeel (nullptr);
 }
 
 void GoldenEarsEditor::resized()

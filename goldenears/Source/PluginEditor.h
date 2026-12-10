@@ -22,6 +22,10 @@ public:
     void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown,
                        int buttonX, int buttonY, int buttonW, int buttonH,
                        juce::ComboBox&) override;
+    // The resize grip stays draggable but paints nothing -
+    // FIT round 3 caught the stock grip striping a poster's
+    // corner; the same law applies here (fix round D).
+    void drawCornerResizer (juce::Graphics&, int, int, bool, bool) override {}
     juce::Font getComboBoxFont (juce::ComboBox&) override;
     void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
     void drawPopupMenuBackground (juce::Graphics&, int width, int height) override;
@@ -177,12 +181,12 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void timerCallback() override; // public: the harness pumps it directly
 
     static constexpr int designW = 960;
     static constexpr int designH = 640;
 
 private:
-    void timerCallback() override;
     float scale() const noexcept { return (float) getWidth() / (float) designW; }
     juce::Rectangle<int> ds (int x, int y, int w, int h) const noexcept
     {
@@ -225,6 +229,19 @@ private:
     juce::Label questionLabel, feedbackLabel;
     juce::Label scoreLabel, xpLabel, rankLabel;
 
+    // LEARN stall watch (fix round C): LEARN's own clock only
+    // advances inside processBlock, so a host that stops
+    // feeding blocks mid-listen (transport stopped, editor
+    // left open) would hang on LISTENING forever. The editor
+    // watches its wall clock: if the processor's elapsed
+    // listen time has not advanced for this long, the headline
+    // tells the truth and the processor is asked to settle
+    // into the no-signal end state.
+    static constexpr double learnStallMs = 10000.0;
+    float lastLearnElapsedSeen = -1.0f;
+    double learnAdvanceWallMs = -1.0;
+    bool learnStalledOut = false;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GoldenEarsContent)
 };
 
@@ -233,8 +250,10 @@ class GoldenEarsEditor final : public juce::AudioProcessorEditor
 {
 public:
     explicit GoldenEarsEditor (GoldenEarsProcessor&);
+    ~GoldenEarsEditor() override;
     void resized() override;
 private:
+    GoldenLookAndFeel editorLaf; // styles the corner grip (paints nothing)
     GoldenEarsContent content;
     juce::ComponentBoundsConstrainer constrainer;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GoldenEarsEditor)

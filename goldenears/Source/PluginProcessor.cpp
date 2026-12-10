@@ -666,6 +666,14 @@ void GoldenEarsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
+    // Input peak-hold for the editor's signal gate (fix round
+    // C): same 9 dB/s release family as the output peak readout.
+    {
+        const float inPeakDbNow = juce::Decibels::gainToDecibels (juce::jmax (inPeak, 1.0e-7f));
+        dispInPeakDbF = juce::jmax (inPeakDbNow, dispInPeakDbF - (float) (9.0 * blockDur));
+        inPeakDb.store (dispInPeakDbF, std::memory_order_relaxed);
+    }
+
     if (bypassed)
     {
         // Bit-identical: the buffer is the output. Publish the
@@ -673,6 +681,18 @@ void GoldenEarsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         updateDisplayMeters (inMsSum / juce::jmax (numSamples, 1), inMsSum / juce::jmax (numSamples, 1),
                              inPeak, numSamples, blockDur);
         return;
+    }
+
+    // LEARN stall settle (fix round C): the editor's wall
+    // clock saw the listen freeze (host stopped feeding blocks
+    // past the no-signal window) - land in the truthful
+    // no-signal end state on this block.
+    if (learnAbortRequested.exchange (false, std::memory_order_relaxed) && learnArmed)
+    {
+        learnArmed = false;
+        shadowRunning = false;
+        learnStatus.store (3, std::memory_order_relaxed);
+        turnLearnToggleOff();
     }
 
     // LEARN edge + analysis (dry input, before anything touches it).
@@ -683,6 +703,7 @@ void GoldenEarsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         resetLearnAccumulators();
         learnStatus.store (1, std::memory_order_relaxed);
         cancelLearnGlide();
+        clearTrainVerdict(); // a LEARN press wipes a stale verdict (fix round A)
     }
     learnPrevParam = learnNow;
     if (! learnNow && learnArmed)
@@ -700,7 +721,9 @@ void GoldenEarsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const bool startNow = trainStartParam->load() > 0.5f;
     if (startNow && ! trainPrevStart && ! trainActive.load (std::memory_order_relaxed))
         startTrainRound();
-    trainPrevStart = startNow;
+    else if (startNow && trainActive.load (std::memory_order_relaxed))
+        consumeTrainStartParam(); // a press during a live round is eaten - it must never latch (fix round A)
+    trainPrevStart = trainStartParam->load() > 0.5f;
     const int guessNow = (int) trainGuessParam->load();
     if (guessNow != trainPrevGuess)
     {
@@ -1069,6 +1092,32 @@ bool GoldenEarsProcessor::getTrainListeningB() const noexcept
     return trainActive.load (std::memory_order_relaxed) && trainAbParam->load() > 0.5f;
 }
 
+void GoldenEarsProcessor::clearTrainVerdict()
+{
+    // Fix round A: a finished round's verdict (the display
+    // text and the red/green plaque washes read these) must
+    // never outlive the round. Score, XP, rounds answered and
+    // rounds correct are history - they stay.
+    trainVerdict.store (0, std::memory_order_relaxed);
+    trainLastGuess.store (-1, std::memory_order_relaxed);
+    trainLastAnswer.store (-1, std::memory_order_relaxed);
+}
+
+void GoldenEarsProcessor::requestLearnAbort()
+{
+    learnAbortRequested.store (true, std::memory_order_relaxed);
+}
+
+void GoldenEarsProcessor::consumeTrainStartParam()
+{
+    // The start command is momentary: eat it wherever it is
+    // seen so a press can never sit at 1 and wedge the edge
+    // detector (fix round A - the latch that froze the
+    // trainer after one mid-round press).
+    if (auto* p = apvts.getParameter ("trainstart"))
+        if (p->getValue() > 0.5f) p->setValueNotifyingHost (0.0f);
+}
+
 void GoldenEarsProcessor::startTrainRound()
 {
     const int band = trainRng.nextInt (numTrainBands);
@@ -1076,14 +1125,13 @@ void GoldenEarsProcessor::startTrainRound()
     trainActive.store (true, std::memory_order_relaxed);
     trainRoundsStarted.store (trainRoundsStarted.load (std::memory_order_relaxed) + 1,
                               std::memory_order_relaxed);
-    trainVerdict.store (0, std::memory_order_relaxed);
+    clearTrainVerdict(); // a new round starts from a clean board (fix round A)
     // Default the user's ear to A (the honest track) first; the
     // user flips to B when ready.
     if (auto* p = apvts.getParameter ("trainab"))
         if (p->getValue() > 0.5f) p->setValueNotifyingHost (0.0f);
     // Consume the start command so the button is momentary.
-    if (auto* p = apvts.getParameter ("trainstart"))
-        if (p->getValue() > 0.5f) p->setValueNotifyingHost (0.0f);
+    consumeTrainStartParam();
     trainPrevStart = false;
 }
 

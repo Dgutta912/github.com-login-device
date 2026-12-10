@@ -143,6 +143,18 @@ public:
     // 2 = applied ("READY - LEARNED! FINISHED"), 3 = nothing heard.
     int getLearnStatus() const noexcept { return learnStatus.load (std::memory_order_relaxed); }
     float getLearnMeasuredLufs() const noexcept { return learnMeasuredLufs.load (std::memory_order_relaxed); }
+    // Peak-hold input level (9 dB/s release, same family as
+    // the output peak readout) - the editor's honest "is
+    // anything coming in?" gate for the LEARN headline and the
+    // stall watch (fix round C).
+    float getInputPeakDb() const noexcept { return inPeakDb.load (std::memory_order_relaxed); }
+    float getLearnElapsedSeconds() const noexcept { return learnElapsedSeconds.load (std::memory_order_relaxed); }
+    // The editor's wall clock asks LEARN to settle when the
+    // host stops feeding blocks mid-listen (fix round C).
+    void requestLearnAbort();
+    // Wipe a finished round's verdict (display state + plaque
+    // colours) without touching score/XP/history (fix round A).
+    void clearTrainVerdict();
     bool consumeLearnAutoFinalized() noexcept
     { return learnAutoFinalized.exchange (false, std::memory_order_relaxed); }
 
@@ -388,6 +400,7 @@ private:
     static bool snapshotSane (const float* v) noexcept;
     void startTrainRound();
     void consumeTrainGuess (int guessBand);
+    void consumeTrainStartParam();
 
     juce::AudioProcessorValueTreeState apvts;
 
@@ -425,10 +438,14 @@ private:
     std::atomic<float> inLufsDb { -70.0f };
     std::atomic<float> outLufsDb { -70.0f };
     std::atomic<float> outPeakDb { -70.0f };
+    std::atomic<float> inPeakDb { -70.0f };
+    // Set by the editor when LEARN stalls (fix round C).
+    std::atomic<bool> learnAbortRequested { false };
     std::atomic<float> grDb { 0.0f };
     std::atomic<float> specDb[numSpecBands] {};
     double dispInMs = 0.0, dispOutMs = 0.0;
     float dispPeakDbF = -70.0f;
+    float dispInPeakDbF = -70.0f;
     float specSmooth[numSpecBands] {};
     void updateDisplayMeters (double inBlockMs, double outBlockMs, float blockPeakLin,
                               int numSamples, double blockDurSec);
