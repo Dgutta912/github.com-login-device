@@ -125,7 +125,9 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     face = juce::ImageFileFormat::loadFrom (heatClipFace, (size_t) heatClipFaceSize);
     sprites = juce::ImageFileFormat::loadFrom (heatClipSprites, (size_t) heatClipSpritesSize);
 
-    setSize (faceW, faceH);
+    // Auto-size on open: whole face inside his 1280x800 screen with
+    // LUNA chrome + dock - never cut off, no corner-dragging owed.
+    setSize (820, 601);
     setResizable (true, true);
     if (auto* cc = getConstrainer())
         cc->setFixedAspectRatio ((double) faceW / (double) faceH);
@@ -173,6 +175,9 @@ GuttaHeatClipEditor::~GuttaHeatClipEditor()
 void GuttaHeatClipEditor::timerCallback()
 {
     updateTags();
+    // Live-dot envelope: instant attack, ~250 ms release.
+    liveIn  = juce::jmax (proc.getInLevel(),  liveIn  * 0.87f);
+    liveOut = juce::jmax (proc.getOutLevel(), liveOut * 0.87f);
     repaint();
 }
 
@@ -278,6 +283,39 @@ void GuttaHeatClipEditor::drawScope (juce::Graphics& g)
         g.drawLine (x, ceilY, x + 5.0f, ceilY, 1.2f);
 
 
+    // THRESHOLD line: where the driven signal hits the clamp
+    // (input amp = ceiling / effective input gain). Vertical dash,
+    // pepper-graph style - you see the signal cross it.
+    {
+        const float driveLin = juce::Decibels::decibelsToGain (
+            GuttaHeatClipProcessor::effectiveDriveDb (driveDb));
+        const float thrAmp = juce::jlimit (0.0f, 1.0f, ceilingLin / juce::jmax (0.001f, driveLin));
+        const float pad = 8.0f * (float) (W / (double) faceW);
+        const float tx = plot.getX() + pad + thrAmp * (plot.getWidth() - 2.0f * pad);
+        g.setColour (juce::Colour (0x99f5c66a));
+        for (float y = plot.getY() + 4.0f; y < plot.getBottom() - 8.0f; y += 10.0f)
+            g.drawLine (tx, y, tx, y + 5.0f, 1.2f);
+    }
+
+    // LIVE DOT: where the signal is right now on the curve
+    // (in peak -> out peak, decayed in the timer). Real-time
+    // graph, pepper style: watch it hit the threshold and bend.
+    if (liveIn > 0.001f)
+    {
+        const float pad = 8.0f * (float) (W / (double) faceW);
+        const float dx = plot.getX() + pad
+            + juce::jlimit (0.0f, 1.0f, liveIn) * (plot.getWidth() - 2.0f * pad);
+        const float dy = plot.getBottom() - pad
+            - juce::jlimit (0.0f, 1.0f, liveOut) * (plot.getHeight() - 2.0f * pad);
+        const float r = 5.0f * (float) (W / (double) faceW);
+        g.setColour (juce::Colour (0x66ff5a24));
+        g.fillEllipse (dx - r * 1.9f, dy - r * 1.9f, r * 3.8f, r * 3.8f);
+        g.setColour (juce::Colour (0xffffe2b0));
+        g.fillEllipse (dx - r, dy - r, r * 2.0f, r * 2.0f);
+        g.setColour (juce::Colour (0xffc22414));
+        g.drawEllipse (dx - r, dy - r, r * 2.0f, r * 2.0f, 1.4f);
+    }
+
     // Labels in their printed spots (the art's TRIM top-right, KNEE
     // low on the bend), warm red-gold like the art.
     const float labelH = (float) (16.0 / 720.0 * H);
@@ -304,7 +342,33 @@ void GuttaHeatClipEditor::paint (juce::Graphics& g)
         g.drawImage (face, getLocalBounds().toFloat(),
                      juce::RectanglePlacement::stretchToFit);
     drawMascot (g);
-    drawScope (g);
+    { juce::Graphics::ScopedSaveState ss (g); drawScope (g); } // scope clip must not eat the pills
+    drawNamePills (g);
+}
+
+// Pepper blueprint knob names (INPUT GAIN / THRESHOLD / POST) drawn
+// as cream pills over the artwork's printed DRIVE/CEILING/OUTPUT
+// pills - same pill style, wider for the longer names. Parameter
+// IDs unchanged (drive/ceiling/output) so sessions restore.
+void GuttaHeatClipEditor::drawNamePills (juce::Graphics& g)
+{
+    const double W = (double) getWidth(), H = (double) getHeight();
+    const float sx = (float) (W / (double) faceW), sy = (float) (H / (double) faceH);
+    static const char* names[3] = { "INPUT GAIN", "THRESHOLD", "POST" };
+    const double cxs[3] = { seats::driveCx, seats::ceilCx, seats::outCx };
+    for (int k = 0; k < 3; ++k)
+    {
+        const float pw = 122.0f * sx, ph = 36.0f * sy;
+        const juce::Rectangle<float> pill ((float) (cxs[k] * W) - pw * 0.5f,
+                                           646.0f * sy, pw, ph);
+        g.setColour (juce::Colour (0xfff4dfc0));
+        g.fillRoundedRectangle (pill, ph * 0.5f);
+        g.setColour (juce::Colour (0xffc9503a));
+        g.drawRoundedRectangle (pill.reduced (0.75f), ph * 0.5f, 1.2f);
+        g.setColour (juce::Colour (0xff261b10));
+        g.setFont (juce::FontOptions (ph * 0.46f, juce::Font::bold));
+        g.drawText (names[k], pill, juce::Justification::centred, false);
+    }
 }
 
 void GuttaHeatClipEditor::resized()

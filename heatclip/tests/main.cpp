@@ -670,25 +670,19 @@ static void testEditor()
         check (dark > area / 40 && dark < area / 2, "value tag at cx=" + juce::String (knobCx[k]) + " shows dark value text");
     }
 
-    // GAUNTLET - name-pill ink survival: the artwork's printed
-    // DRIVE / CEILING / OUTPUT pills must read exactly as printed;
-    // nothing the editor draws may cover them.
+    // PEPPER BLUEPRINT name pills: INPUT GAIN / THRESHOLD / POST
+    // drawn as cream pills over the printed DRIVE/CEILING/OUTPUT.
+    // Cream pill present, dark name ink present, wider than print.
+    for (int k = 0; k < 3; ++k)
     {
-        juce::Image faceRef = juce::ImageFileFormat::loadFrom (
-            juce::File ("/home/hatch/workspace/heat-clip-plugin/artwork/face.jpg"));
-        check (faceRef.isValid(), "reference artwork loaded for ink check");
-        if (faceRef.isValid())
-            for (int k = 0; k < 3; ++k)
-            {
-                juce::Rectangle<int> pill (knobCx[k] - 44, 657, 88, 24);
-                auto darkInk = [] (juce::Colour c) { return c.getBrightness() < 0.35f; };
-                const int inkArt = countPixels (faceRef, pill, darkInk);
-                const int inkRen = countPixels (img, pill, darkInk);
-                check (inkArt > 100, "artwork pill " + juce::String (k) + " has name ink to protect");
-                check (inkRen > inkArt * 3 / 4, "name pill " + juce::String (k) + " ink survives in the render ("
-                       + juce::String (inkRen) + " vs artwork " + juce::String (inkArt) + ")");
-                check (meanAbsDiff (img, faceRef, pill) < 2.0, "name pill " + juce::String (k) + " pixels match the artwork");
-            }
+        juce::Rectangle<int> pill (knobCx[k] - 61, 646, 122, 36);
+        const int area = pill.getWidth() * pill.getHeight();
+        const int cream = countPixels (img, pill, [] (juce::Colour c)
+            { return c.getRed() > 225 && c.getGreen() > 195 && c.getBlue() > 155; });
+        const int ink = countPixels (img, pill, [] (juce::Colour c)
+            { return c.getBrightness() < 0.35f; });
+        check (cream > area / 3, "pepper name pill " + juce::String (k) + " is a cream pill");
+        check (ink > 150, "pepper name pill " + juce::String (k) + " shows name ink (" + juce::String (ink) + ")");
     }
 
     // Bypass pill: drawn over the artwork (differs from the raw face)
@@ -1062,7 +1056,7 @@ static void testMascot()
     setParam (*p, "bypass", 1.0f);
     const int sByp = settledState (24.0f, sine, 2.0);
     std::printf ("    bypassed at drive 24 -> zone %d sprite %d\n", p->getFireZone(), sByp);
-    check (p->getFireZone() == 1 && sByp == 2, "fire: bypass falls back to RIGHT (nothing clipping)");
+    check (p->getFireZone() == 0 && sByp == 0, "fire: OFF when bypassed (pepper blueprint)");
     setParam (*p, "bypass", 0.0f);
     const int idle1 = settledState (24.0f, silence, 1.0);
     check (idle1 == 0, "mascot: silence after bypass returns to IDLE");
@@ -1720,6 +1714,206 @@ static void testBehaviour()
 }
 
 
+// [16] GUTTA'S 22:20 HEAD-TO-HEAD PHOTO SETTINGS (2026-12-10):
+// DRIVE 0.0 / CEILING -4.1 / OUTPUT -2.0, KNEE read 12% and preset
+// buttons + a ghost knob were on his face. Current build: KNEE
+// floor is 30% (12% is impossible), panel blank, one knob per
+// control. This section renders HIS exact settings and proves the
+// transfer reads diagonal, not squashed, at them.
+static void testGuttaPhotoSettings()
+{
+    std::printf ("[16] GUTTA PHOTO SETTINGS 0/-4.1/-2 (diagonal + render)\n");
+    const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
+    auto p = makeProc();
+    setParam (*p, "drive", 0.0f); setParam (*p, "ceiling", -4.1f); setParam (*p, "output", -2.0f);
+    auto img = renderEditor (*p, GuttaHeatClipEditor::faceW, GuttaHeatClipEditor::faceH);
+    savePng (img, dir + "editor-gutta-photo-settings.png");
+    savePng (img.getClippedImage (juce::Rectangle<int> (590, 194, 393, 360)), dir + "crop-scope-gutta-photo.png");
+    savePng (img.getClippedImage (juce::Rectangle<int> (180, 440, 640, 280)), dir + "crop-knobs-gutta-photo.png");
+
+    check (GuttaHeatClipEditor::kneePercent (0.0f) == 30,
+           "KNEE floor is 30% at DRIVE 0 (photo's 12% = stale build)");
+    check (GuttaHeatClipEditor::kneePercent (24.0f) == 75, "KNEE ceiling 75% at DRIVE 24");
+
+    // Transfer at his settings: diagonal through the working range.
+    auto outDb = [] (float inDb) {
+        const float x = juce::Decibels::decibelsToGain (inDb);
+        const float y = GuttaHeatClipProcessor::transferSampleDb (x, 0.0f, -4.1f, -2.0f);
+        return juce::Decibels::gainToDecibels (juce::jmax (y, 1.0e-6f));
+    };
+    const float ins[5] = { -20.0f, -12.0f, -6.0f, -3.0f, 0.0f };
+    float outs[5];
+    for (int i = 0; i < 5; ++i) { outs[i] = outDb (ins[i]);
+        std::printf ("    photo transfer %5.1f -> %6.2f dB\n", (double) ins[i], (double) outs[i]); }
+    bool mono = true;
+    for (int i = 1; i < 5; ++i) mono = mono && outs[i] > outs[i-1];
+    check (mono, "photo-settings transfer strictly rising (not a flat wall)");
+    const float slopeLow = (outs[2] - outs[0]) / 14.0f;   // -20..-6
+    std::printf ("    photo transfer slope -20..-6: %.2f dB/dB\n", (double) slopeLow);
+    check (slopeLow > 0.65f, "photo-settings curve diagonal in working range (slope > 0.65)");
+    check (outs[4] <= -4.1f - 2.0f + 0.5f, "photo-settings top respects ceiling+output");
+}
+
+
+//==============================================================================
+// [17] PEPPER BLUEPRINT (2026-12-10, Gutta pasted the Chili Clipper
+// page: "I just gave you a blueprint. Your way hasn't worked.").
+// Three knobs INPUT GAIN / THRESHOLD / POST, real-time graph,
+// transient shave 1.5-2 dB before a limiter, opens level-matched.
+static void genDrumProgramme (juce::AudioBuffer<float>& buf, double sr, double seconds)
+{
+    const int n = (int) (sr * seconds);
+    buf.setSize (2, n); buf.clear();
+    juce::Random rng (777);
+    const double beat = 60.0 / 120.0; // 120 BPM
+    auto addKick = [&] (double t0, double amp) {
+        const int s0 = (int) (t0 * sr);
+        double phase = 0.0;
+        for (int i = 0; i < (int) (0.35 * sr) && s0 + i < n; ++i)
+        {
+            const double t = i / sr;
+            const double f = 45.0 + 95.0 * std::exp (-t * 55.0);
+            phase += juce::MathConstants<double>::twoPi * f / sr;
+            const double v = amp * std::sin (phase) * std::exp (-t * 11.0);
+            buf.addSample (0, s0 + i, (float) v);
+            buf.addSample (1, s0 + i, (float) v);
+        }
+    };
+    auto add808 = [&] (double t0, double amp) {
+        const int s0 = (int) (t0 * sr);
+        for (int i = 0; i < (int) (0.9 * sr) && s0 + i < n; ++i)
+        {
+            const double t = i / sr;
+            const double v = amp * std::sin (juce::MathConstants<double>::twoPi * 55.0 * t)
+                             * std::exp (-t * 3.2);
+            buf.addSample (0, s0 + i, (float) v);
+            buf.addSample (1, s0 + i, (float) v);
+        }
+    };
+    auto addSnare = [&] (double t0, double amp) {
+        const int s0 = (int) (t0 * sr);
+        double lp = 0.0;
+        for (int i = 0; i < (int) (0.22 * sr) && s0 + i < n; ++i)
+        {
+            const double t = i / sr;
+            const double noise = rng.nextDouble() * 2.0 - 1.0;
+            lp += 0.35 * (noise - lp);
+            const double v = amp * (0.75 * (noise - lp) + 0.45 * std::sin (juce::MathConstants<double>::twoPi * 190.0 * t))
+                             * std::exp (-t * 26.0);
+            buf.addSample (0, s0 + i, (float) v);
+            buf.addSample (1, s0 + i, (float) (v * 0.96));
+        }
+    };
+    for (double bar = 0.0; bar + 4 * beat < seconds; bar += 4 * beat)
+    {
+        addKick (bar, 0.92); add808 (bar, 0.55);
+        addSnare (bar + beat, 0.80);
+        addKick (bar + 2 * beat, 0.92); add808 (bar + 2 * beat, 0.50);
+        addSnare (bar + 3 * beat, 0.80);
+        addKick (bar + 3.5 * beat, 0.70);
+    }
+    const float pk = peakOf (buf);
+    buf.applyGain (juce::Decibels::decibelsToGain (-0.3f) / pk); // peaks -0.3 dBFS
+}
+
+static double rmsDb (const juce::AudioBuffer<float>& b)
+{
+    double s2 = 0.0; long cnt = 0;
+    for (int ch = 0; ch < b.getNumChannels(); ++ch)
+        for (int i = 0; i < b.getNumSamples(); ++i)
+        { const double v = b.getSample (ch, i); s2 += v * v; ++cnt; }
+    return 10.0 * std::log10 (juce::jmax (s2 / (double) cnt, 1.0e-12));
+}
+
+static void testPepperBlueprint()
+{
+    std::printf ("[17] PEPPER BLUEPRINT (3 knobs, graph, drum shave)\n");
+    const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
+
+    // Parameter names are the pepper's; IDs unchanged for sessions.
+    {
+        auto p = makeProc();
+        check (p->apvts.getParameter ("drive")->getName (64) == "INPUT GAIN", "knob 1 named INPUT GAIN");
+        check (p->apvts.getParameter ("ceiling")->getName (64) == "THRESHOLD", "knob 2 named THRESHOLD");
+        check (p->apvts.getParameter ("output")->getName (64) == "POST", "knob 3 named POST");
+        // Auto-size: default editor fits 1280x800 with chrome/dock.
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        std::printf ("    default editor size %dx%d\n", ed->getWidth(), ed->getHeight());
+        check (ed->getWidth() <= 900 && ed->getHeight() <= 640,
+               "auto-size on open: whole face fits 1280x800");
+    }
+
+    // Drum-bus transient shave (the page's pro tip): find the
+    // INPUT GAIN that shaves 1.5-2 dB of peak at THRESHOLD -1,
+    // POST 0; loudness must stay, true peak under threshold.
+    juce::AudioBuffer<float> drums;
+    genDrumProgramme (drums, 48000.0, 8.0);
+    const float inPeakDb = toDb (peakOf (drums));
+    const double inRms = rmsDb (drums);
+    std::printf ("    drums in: peak %.2f dBFS rms %.2f dB crest %.2f dB\n",
+                 (double) inPeakDb, inRms, (double) inPeakDb - inRms);
+    float bestDrive = -1.0f, bestShave = 0.0f; double bestRmsDelta = 0.0;
+    float bestTp = 0.0f;
+    for (float d = 0.0f; d <= 18.01f; d += 1.5f)
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", d); setParam (*p, "ceiling", -1.0f); setParam (*p, "output", 0.0f);
+        auto out = renderInto (*p, drums, 512);
+        const float shave = inPeakDb - toDb (peakOf (out));
+        const double rd = rmsDb (out) - inRms;
+        std::printf ("    INPUT GAIN %4.1f: peak shave %5.2f dB, rms delta %+5.2f dB\n",
+                     (double) d, (double) shave, rd);
+        if (bestDrive < 0.0f || std::abs (shave - 1.75f) < std::abs (bestShave - 1.75f))
+        { bestDrive = d; bestShave = shave; bestRmsDelta = rd; bestTp = toDb (truePeakOf (out)); }
+    }
+    std::printf ("    shave point: INPUT GAIN %.1f shaves %.2f dB, rms %+.2f dB, TP %.2f\n",
+                 (double) bestDrive, (double) bestShave, bestRmsDelta, (double) bestTp);
+    check (bestShave >= 1.3f && bestShave <= 2.3f, "drum shave lands 1.5-2 dB class");
+    check (std::abs (bestRmsDelta) <= 0.8, "shave preserves loudness (rms within 0.8 dB)");
+    check (bestTp <= -0.9f, "shave true peak under THRESHOLD -1");
+
+    // Opens level-matched on drums too (factory 6/-1/0).
+    {
+        auto p = makeProc();
+        auto out = renderInto (*p, drums, 512);
+        const double rd = rmsDb (out) - inRms;
+        std::printf ("    factory open on drums: rms delta %+.2f dB, peak %.2f dBFS\n",
+                     rd, (double) toDb (peakOf (out)));
+        check (std::abs (rd) <= 0.6, "opens level-matched on drum programme (no jump)");
+    }
+
+    // Live graph levels publish + fire off in bypass.
+    {
+        auto p = makeProc();
+        setParam (*p, "drive", 24.0f);
+        juce::AudioBuffer<float> loud (2, 512); juce::MidiBuffer m2;
+        for (int ch = 0; ch < 2; ++ch) loud.copyFrom (ch, 0, drums, ch, 1000, 512);
+        p->processBlock (loud, m2);
+        check (p->getInLevel() > 0.01f && p->getOutLevel() > 0.01f,
+               "live graph in/out levels publish");
+        setParam (*p, "bypass", 1.0f);
+        juce::AudioBuffer<float> block (2, 512); juce::MidiBuffer midi;
+        for (int ch = 0; ch < 2; ++ch) block.copyFrom (ch, 0, drums, ch, 0, 512);
+        p->processBlock (block, midi);
+        check (p->getFireZone() == 0 && p->getMascotState() == 0
+               && p->getClipActivity() == 0.0f, "fire OFF the instant bypass engages");
+    }
+
+    // Renders: default size + native, blueprint face.
+    {
+        auto p = makeProc();
+        auto img = renderEditor (*p, 820, 601);
+        savePng (img, dir + "editor-blueprint-820x601.png");
+        auto imgN = renderEditor (*p, GuttaHeatClipEditor::faceW, GuttaHeatClipEditor::faceH);
+        savePng (imgN, dir + "editor-blueprint-983x720.png");
+        savePng (imgN.getClippedImage (juce::Rectangle<int> (180, 440, 640, 280)),
+                 dir + "crop-knobs-blueprint.png");
+        savePng (imgN.getClippedImage (juce::Rectangle<int> (590, 194, 393, 360)),
+                 dir + "crop-scope-blueprint.png");
+    }
+}
+
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -1737,6 +1931,8 @@ int main (int argc, char** argv)
         testAntiSmudge();
         testNumbersAudit();
         testBehaviour();
+        testGuttaPhotoSettings();
+        testPepperBlueprint();
     }
     else
     {
@@ -1758,6 +1954,8 @@ int main (int argc, char** argv)
         testAntiSmudge();
         testNumbersAudit();
         testBehaviour();
+        testGuttaPhotoSettings();
+        testPepperBlueprint();
     }
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);

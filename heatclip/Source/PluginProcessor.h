@@ -117,6 +117,10 @@ public:
     int getFireZone() const { return fireZone.load(); }
 
     std::atomic<float> clipActivity { 0.0f };
+    // Live graph dot: last block in/out peaks (linear).
+    std::atomic<float> inLevel { 0.0f }, outLevel { 0.0f };
+    float getInLevel() const { return inLevel.load(); }
+    float getOutLevel() const { return outLevel.load(); }
     std::atomic<int> mascotState { 0 };
     std::atomic<int> fireZone { 0 };
 

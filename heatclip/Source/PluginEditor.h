@@ -76,6 +76,8 @@ private:
     void timerCallback() override;
     void drawScope (juce::Graphics& g);
     void drawMascot (juce::Graphics& g);
+    void drawNamePills (juce::Graphics& g);
+    float liveIn = 0.0f, liveOut = 0.0f; // live graph dot envelope
     void updateTags();
 
     GuttaHeatClipProcessor& proc;

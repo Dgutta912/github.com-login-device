@@ -16,9 +16,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuttaHeatClipProcessor::crea
     // Factory state: DRIVE 6 / CEILING -1 / OUTPUT 0 - a gentle
     // opening the face can teach from (presets were killed by Gutta
     // 2026-12-10: "I want the face to do the teaching").
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",   juce::NormalisableRange<float> (0.0f, 24.0f, 0.1f), 6.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("ceiling", "CEILING", juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), -1.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUTPUT",  juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "INPUT GAIN",   juce::NormalisableRange<float> (0.0f, 24.0f, 0.1f), 6.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("ceiling", "THRESHOLD", juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), -1.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "POST",  juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("bypass",  "BYPASS",  false));
     // PRESET stays in the layout ONLY so sessions saved by the
     // preset-row build restore without a parameter mismatch. It is
@@ -198,7 +198,11 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     // decays and the state falls back toward CLEAN / IDLE on its own.
     if (apvts.getRawParameterValue ("bypass")->load() > 0.5f)
     {
-        updateMeter (0.0f, inputPeak, buffer.getNumSamples());
+        // Pepper blueprint: fire OFF when bypassed - nothing is
+        // clipping, the cassette sits idle, no reading at all.
+        meterEnv = 0.0f; meterZone = 0; meterState = 0;
+        clipActivity.store (0.0f); fireZone.store (0); mascotState.store (0);
+        inLevel.store (inputPeak); outLevel.store (inputPeak);
         return;
     }
 
@@ -338,6 +342,13 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     const double ratio2 = (meterSig2  > 1.0e-12 ? meterErr2  / meterSig2  : 0.0)
                         + (meterSig2B > 1.0e-12 ? meterErr2B / meterSig2B : 0.0);
     updateMeter ((float) std::sqrt (ratio2), inputPeak, buffer.getNumSamples());
+
+    // Live graph levels: this block's in/out peaks (editor decays).
+    float outPeak = 0.0f;
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        outPeak = juce::jmax (outPeak, buffer.getMagnitude (ch, 0, buffer.getNumSamples()));
+    inLevel.store (inputPeak);
+    outLevel.store (outPeak);
 }
 
 void GuttaHeatClipProcessor::getStateInformation (juce::MemoryBlock& destData)
