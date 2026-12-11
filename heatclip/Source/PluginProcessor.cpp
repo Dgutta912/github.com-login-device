@@ -16,9 +16,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuttaHeatClipProcessor::crea
     // Factory state: DRIVE 6 / CEILING -1 / OUTPUT 0 - a gentle
     // opening the face can teach from (presets were killed by Gutta
     // 2026-12-10: "I want the face to do the teaching").
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "INPUT GAIN",   juce::NormalisableRange<float> (0.0f, 24.0f, 0.1f), 6.0f));
+    // MIXTAPE face knobs: DRIVE (input gain into the clip),
+    // WARMTH (knee/threshold character), OUT (post). IDs/ranges/
+    // defaults of drive/ceiling/output unchanged - sessions
+    // restore; ceiling is the hidden weld ceiling (face shows
+    // no THRESHOLD knob anymore), warmth is the one new param.
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",  juce::NormalisableRange<float> (0.0f, 24.0f, 0.1f), 6.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("ceiling", "THRESHOLD", juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), -1.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "POST",  juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUT",    juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("warmth",  "WARMTH", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 40.0f));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("bypass",  "BYPASS",  false));
     // PRESET stays in the layout ONLY so sessions saved by the
     // preset-row build restore without a parameter mismatch. It is
@@ -45,11 +51,15 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     const double osRate = sampleRate * (double) oversampler.getOversamplingFactor();
     driveSmoothed.reset (osRate, 0.02);
     ceilingSmoothed.reset (osRate, 0.02);
+    threshSmoothed.reset (osRate, 0.02);
     outputSmoothed.reset (osRate, 0.02);
     ceilingBaseSmoothed.reset (sampleRate, 0.02);
 
     driveSmoothed.setCurrentAndTargetValue   (juce::Decibels::decibelsToGain (effectiveDriveDb (apvts.getRawParameterValue ("drive")->load())));
     ceilingSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ceiling")->load()));
+    threshSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (
+        thresholdDb (apvts.getRawParameterValue ("ceiling")->load(),
+                     apvts.getRawParameterValue ("warmth")->load())));
     outputSmoothed.setCurrentAndTargetValue  (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()
                                                                              - compensationDb (apvts.getRawParameterValue ("drive")->load())));
     ceilingBaseSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ceiling")->load()));
@@ -101,17 +111,18 @@ float GuttaHeatClipProcessor::shapeSample (float x, float driveLin, float ceilin
 }
 
 float GuttaHeatClipProcessor::transferSampleDb (float x, float driveDb, float ceilingDb,
-                                                float outputDb)
+                                                float outputDb, float warmthPct)
 {
     const float driveLin   = juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb));
     const float ceilingLin = juce::Decibels::decibelsToGain (ceilingDb);
+    const float threshLin  = juce::Decibels::decibelsToGain (thresholdDb (ceilingDb, warmthPct));
     const float postLin    = juce::Decibels::decibelsToGain (outputDb - compensationDb (driveDb));
-    const float knee       = kneeForDrive (driveDb);
+    const float knee       = kneeForWarmth (warmthPct, driveDb);
     const float safeC  = safetyCeilingLin (ceilingLin);
     const float weldC  = weldCeilingLin (ceilingLin);
     const float finalC = finalCeilingLin (ceilingLin);
 
-    float y = shapeSample (x, driveLin, ceilingLin, knee);
+    float y = shapeSample (x, driveLin, threshLin, knee);
     y *= postLin;
     y = shapeSample (y, 1.0f, safeC, safetyKnee);
     y = juce::jlimit (-safeC, safeC, y);
@@ -211,12 +222,14 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     const float driveDb   = apvts.getRawParameterValue ("drive")->load();
     const float ceilingDb = apvts.getRawParameterValue ("ceiling")->load();
     const float outputDb  = apvts.getRawParameterValue ("output")->load();
+    const float warmthPct = apvts.getRawParameterValue ("warmth")->load();
 
     driveSmoothed.setTargetValue   (juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb)));
     ceilingSmoothed.setTargetValue (juce::Decibels::decibelsToGain (ceilingDb));
+    threshSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (thresholdDb (ceilingDb, warmthPct)));
     outputSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (outputDb - compensationDb (driveDb)));
 
-    const float knee = kneeForDrive (driveDb);
+    const float knee = kneeForWarmth (warmthPct, driveDb);
 
     juce::dsp::AudioBlock<float> block (buffer);
     auto osBlock = oversampler.processSamplesUp (block);
@@ -228,6 +241,7 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     {
         const float d = driveSmoothed.getNextValue();
         const float c = ceilingSmoothed.getNextValue();
+        const float th = threshSmoothed.getNextValue();
         const float o = outputSmoothed.getNextValue();
         const float safeC = safetyCeilingLin (c);
 
@@ -240,7 +254,7 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
             // level); safety shaper error against its own input, so
             // slamming OUTPUT into the safety stage also reads hot.
             const float x = data[i];
-            float y = shapeSample (x, d, c, knee);
+            float y = shapeSample (x, d, th, knee);
             const double err1 = (double) x - (double) (y / d);
             meterErr2 += err1 * err1;
             meterSig2 += (double) x * (double) x;

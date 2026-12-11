@@ -4,12 +4,15 @@
 #include <memory>
 
 //==============================================================================
-// Draws the tick ring + cap + pointer for one knob. The ticks are
-// DRAWN (not the artwork's print) so the ring can hug the cap at
-// every size: Gutta's catch on the last face was "them lines stay
-// got space from the circle" - the ticks floated with a gap. Here
-// the tick ring's inner radius sits ~4.5 px (native) off the cap
-// edge, matching the FINAL artwork's printed rings, which hug.
+// GUTTA HEAT CLIP wearing the MIXTAPE face (Gutta, 2026-12-10:
+// "This is how I want it no more excuses" / "Mixtape is the heat
+// clip"). Transparent red boombox, handle inside the frame,
+// BOUTIQUE AUDIO pill, LED GUTTA MIXTAPE, crowned cassette
+// mascot top-left, cassette window centre (live transfer curve
+// over the reels, SAT/BIAS readouts), speakers, three knobs
+// DRIVE / WARMTH / OUT with screwed name plates. No presets,
+// no menus, no extra words. Boxes first, artwork around them:
+// live knobs/curve/numbers seated on his exact picture.
 class HeatKnobLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
@@ -18,9 +21,8 @@ public:
 };
 
 //==============================================================================
-// Small cream pill with dark text - the live value readout, sitting on
-// each knob cap's lower arc. (NOT over the artwork's name pills: those
-// printed names stay fully visible - see the gauntlet ink check.)
+// Small cream pill with dark text - the live value readout,
+// seated between cap and name plate (plate stays untouched).
 class ValueTag : public juce::Component
 {
 public:
@@ -42,56 +44,54 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    // NO PRESETS (Gutta, 2026-12-10: "I want the face to do the
-    // teaching. I don't need no presets."). The preset row is gone
-    // from the face and the printed buttons are erased from the
-    // plate; the blank panel is clean radio artwork.
-
-    // The exact text a value tag shows for a dB setting (one decimal,
-    // optional leading +, never "-0.0"). Static so the numbers audit
-    // tests the same code the face paints.
+    // The exact text a value tag shows (one decimal dB, optional
+    // leading +, never "-0.0"; warmth as whole %). Static so the
+    // numbers audit tests the same code the face paints.
     static juce::String formatDb (float valueDb, bool showPlus)
     {
         const float v = valueDb == 0.0f ? 0.0f : valueDb; // kill -0.0
         return (showPlus && v >= 0.0f ? "+" : "") + juce::String (v, 1) + " dB";
     }
-
-    // The KNEE % the scope shows for a DRIVE setting.
-    static int kneePercent (float driveDb)
+    static juce::String formatPct (float pct)
     {
-        return juce::roundToInt (GuttaHeatClipProcessor::kneeForDrive (driveDb) * 100.0f);
+        return juce::String (juce::roundToInt (pct)) + "%";
+    }
+
+    // SAT readout in the cassette window: how much of the DRIVE
+    // knob is in play (truthful to the knob, 0..100%).
+    static int satPercent (float driveDb)
+    {
+        return juce::roundToInt (juce::jlimit (0.0f, 24.0f, driveDb) / 24.0f * 100.0f);
     }
 
     juce::String getTagText (int idx) const
     {
-        return idx == 0 ? driveTag.getText() : (idx == 1 ? ceilingTag.getText() : outputTag.getText());
+        return idx == 0 ? driveTag.getText() : (idx == 1 ? warmthTag.getText() : outputTag.getText());
     }
 
-    // Native face size (the FINAL approved artwork, shell + chrome
-    // handle restored on top - 983x720).
-    static constexpr int faceW = 983;
-    static constexpr int faceH = 720;
+    // Native face size (approved MIXTAPE artwork plate).
+    static constexpr int faceW = 1264;
+    static constexpr int faceH = 672;
 
 private:
     void timerCallback() override;
-    void drawScope (juce::Graphics& g);
-    void drawMascot (juce::Graphics& g);
-    void drawNamePills (juce::Graphics& g);
-    float liveIn = 0.0f, liveOut = 0.0f; // live graph dot envelope
+    void drawWindow (juce::Graphics& g);   // live curve in cassette window
+    void drawMascotFire (juce::Graphics& g); // truthful glow over baked mascot
+    float liveIn = 0.0f, liveOut = 0.0f;  // live graph dot envelope
+    float flicker = 0.0f;                  // fire flicker phase
     void updateTags();
 
     GuttaHeatClipProcessor& proc;
     juce::Image face;
-    juce::Image sprites;
     HeatKnobLookAndFeel knobLnf;
 
-    juce::Slider driveKnob, ceilingKnob, outputKnob;
-    ValueTag driveTag, ceilingTag, outputTag;
+    juce::Slider driveKnob, warmthKnob, outputKnob;
+    ValueTag driveTag, warmthTag, outputTag;
     juce::TextButton bypassButton { "BYPASS" };
 
     using SAttach = juce::AudioProcessorValueTreeState::SliderAttachment;
     using BAttach = juce::AudioProcessorValueTreeState::ButtonAttachment;
-    std::unique_ptr<SAttach> driveAtt, ceilingAtt, outputAtt;
+    std::unique_ptr<SAttach> driveAtt, warmthAtt, outputAtt;
     std::unique_ptr<BAttach> bypassAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaHeatClipEditor)

@@ -61,7 +61,7 @@ public:
     // as processBlock computes it once the smoothers settle. The
     // editor draws THIS curve; the tests measure THIS curve.
     static float transferSampleDb (float x, float driveDb, float ceilingDb,
-                                   float outputDb);
+                                   float outputDb, float warmthPct = 40.0f);
 
     // BEHAVIOUR (Chili model, 2026-12-10): the DRIVE knob is tapered
     // like the pro's input gain - the first half of the knob is gentle
@@ -86,12 +86,24 @@ public:
         return 12.0f * eff / (eff + 10.0f);
     }
 
-    // Wider, softer knee than the pasted law (0.12..0.57): the bend
-    // starts earlier and rounds over like the Chili line instead of
-    // hitting a wall. KNEE % on the face is this number.
-    static float kneeForDrive (float driveDb)
+    // MIXTAPE face (Gutta, 2026-12-10: "Mixtape is the heat
+    // clip"): the middle knob is WARMTH - knee/threshold
+    // character. Warmth 0 = hard, late bend at the ceiling;
+    // warmth 100 = wide soft knee, shaper threshold 0.4 dB under
+    // the ceiling, rounds early like tape. The weld/tamer
+    // ceiling (the THRESHOLD promise) never moves with warmth.
+    static float kneeForWarmth (float warmthPct, float driveDb = 6.0f)
     {
-        return juce::jlimit (0.30f, 0.75f, 0.30f + (driveDb / 24.0f) * 0.45f);
+        // Base knee grows with drive (the pepper re-voice law);
+        // WARMTH scales it: 0 = 65% of base (hard), 100 = 145%
+        // (wide soft). Factory warmth 40 sits near the old face.
+        const float base = juce::jlimit (0.30f, 0.75f, 0.30f + (driveDb / 24.0f) * 0.45f);
+        const float scale = 0.65f + 0.80f * juce::jlimit (0.0f, 100.0f, warmthPct) / 100.0f;
+        return juce::jlimit (0.12f, 0.80f, base * scale);
+    }
+    static float thresholdDb (float ceilingDb, float warmthPct)
+    {
+        return ceilingDb - 0.4f * juce::jlimit (0.0f, 100.0f, warmthPct) / 100.0f;
     }
 
     //==========================================================================
@@ -111,7 +123,7 @@ public:
     // Zone edges on the distortion ratio (measured on Gutta's
     // masters + sine THD, see REPORT.md section 11):
     static constexpr float fireRightMax = 0.10f; // RIGHT below this
-    static constexpr float fireHotMax   = 0.45f; // TERRIBLE at/above this
+    static constexpr float fireHotMax   = 0.48f; // recalibrated 2026-12-10 MIXTAPE warmth knee // TERRIBLE at/above this
     float getClipActivity() const { return clipActivity.load(); }
     int getMascotState() const { return mascotState.load(); }
     int getFireZone() const { return fireZone.load(); }
@@ -157,7 +169,7 @@ private:
     // dB past the bound on square/hot programme when it decimates; the
     // FIR equiripple's step response is far tamer (measured, see REPORT).
     juce::dsp::Oversampling<float> oversampler { 2, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple };
-    juce::SmoothedValue<float> driveSmoothed, ceilingSmoothed, outputSmoothed;
+    juce::SmoothedValue<float> driveSmoothed, ceilingSmoothed, outputSmoothed, threshSmoothed;
     juce::SmoothedValue<float> ceilingBaseSmoothed; // baseband rate, sample weld
 
     //--- True-peak tamer (stage D) state -----------------------------------
