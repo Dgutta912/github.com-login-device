@@ -113,7 +113,8 @@ int main()
           "more tune","less tune","hard tune","natural tune","tune off","tune on","chromatic","major","minor","key of e minor","key of bb",
           "clean it up","less noise","more gate","less gate","tame the s","less boxy","cut the rumble",
           "more comp","less comp","even it out","more punch","softer","more reverb","less reverb","more echo","less echo","wider","narrower","drier","wetter",
-          "louder","quieter","trap vocal","smooth vocal","big stage","bedroom","start clean","reset","tune 80","reverb 30","a little brighter","way brighter","please make it brighter"};
+          "louder","quieter","trap vocal","smooth vocal","big stage","bedroom","start clean","reset","tune 80","reverb 30","a little brighter","way brighter","please make it brighter",
+          "track mode","tracking mode","record mode","mix mode"};
         for(auto c:cmds){ auto s=vcrown::defaultSnapshot(); auto r=vcrown::Brain::execute(c,s);
             CHECK(r.understood,"command not understood: %s",c);
             CHECK(!r.readback.empty(),"empty readback: %s",c); }
@@ -130,6 +131,24 @@ int main()
         auto s5=vcrown::defaultSnapshot(); vcrown::Brain::execute("way brighter",s5);
         CHECK(s5["high"]>s4["high"],"modifier scaling wrong");
         std::printf("sample readback: %s\n",r2.readback.c_str());
+        { // his exact LUNA phrase 2026-12-10: must move + read back, never silence
+            auto sp=vcrown::defaultSnapshot();
+            auto rp=vcrown::Brain::execute("large vox man voice with delay",sp);
+            std::printf("large vox readback '%s'\n",rp.readback.c_str());
+            CHECK(rp.understood && rp.changed,"large vox phrase not understood");
+            CHECK(sp["delay"]>vcrown::defaultSnapshot()["delay"],"large vox: delay did not move");
+            CHECK(sp["comp"]>vcrown::defaultSnapshot()["comp"],"large vox: comp did not move");
+            CHECK(sp["low"]>vcrown::defaultSnapshot()["low"],"large vox: low did not move");
+            CHECK(rp.readback.find("DELAY")!=std::string::npos,"large vox readback missing DELAY");
+            // encoding audit: every readback clean ASCII (mojibake fix)
+            auto ascii=[](const std::string& x){ for(unsigned char c:x) if(c>=128) return false; return true; };
+            CHECK(ascii(rp.readback),"large vox readback not ASCII");
+            for(auto c:cmds){ auto sx=vcrown::defaultSnapshot();
+                auto rx=vcrown::Brain::execute(c,sx);
+                CHECK(ascii(rx.readback),"readback not ASCII: %s",c); }
+            auto su=vcrown::defaultSnapshot();
+            CHECK(ascii(vcrown::Brain::execute("flibberty gibbet",su).readback),"unknown readback not ASCII");
+        }
     }
 
     // 8. Undo/redo/compare/manual through processor
@@ -160,6 +179,8 @@ int main()
             p.startLearn();
             auto b=sung(sr,3.2,57,62,0.3f,10); run(p,b);
             CHECK(p.servicePending(),"learn did not finish trial %d",trial);
+            { bool asc=true; for(auto c:p.lastReadback()) if((int)c>=128) asc=false;
+              CHECK(asc,"learn readback not ASCII: %s",p.lastReadback().toRawUTF8()); }
             CHECK(p.isLearned(),"crown not learned trial %d",trial);
             landings.push_back(p.snapshot());
             // repeat press: same programme, landing must not stack
@@ -168,9 +189,12 @@ int main()
             for(auto&kv:landings.back()) CHECK(std::abs(again[kv.first]-kv.second)<1e-6,"learn stacked %s",kv.first.c_str());
         }
         for(auto&kv:landings[0]){
+            if(kv.first=="tracking") continue; // LEARN preserves TRACK/MIX by design
             CHECK(std::abs(landings[1][kv.first]-kv.second)<1e-6,"learn landing differs all-down %s",kv.first.c_str());
             CHECK(std::abs(landings[2][kv.first]-kv.second)<1e-6,"learn landing differs all-maxed %s",kv.first.c_str());
         }
+        CHECK(landings[0]["tracking"]==0 && landings[1]["tracking"]==0 && landings[2]["tracking"]==1,
+              "learn flipped TRACK/MIX: %.0f %.0f %.0f",landings[0]["tracking"],landings[1]["tracking"],landings[2]["tracking"]);
         std::printf("learn landing input %.1f comp %.0f debox %.0f high %.1f\n",
             landings[0]["input"],landings[0]["comp"],landings[0]["debox"],landings[0]["high"]);
         VCrownProcessor p; p.prepareToPlay(sr,512); p.startLearn();
@@ -330,6 +354,184 @@ int main()
         // latency truth: reported = tune centre + limiter, disclosed
         CHECK(p.getLatencySamples()==1152,"latency %d",p.getLatencySamples());
         std::printf("latency %d samples = %.1f ms @48k\n",p.getLatencySamples(),p.getLatencySamples()*1000.0/48000);
+    }
+
+    // 14. TRACK mode (his order 2026-12-10 ~20:52: hear tune while
+    // recording, LUNA ARM must not disable it)
+    {
+        auto impulseAt=[&](VCrownProcessor& p){
+            AudioBuffer<float> b(2,8192); b.clear(); b.setSample(0,0,0.5f); b.setSample(1,0,0.5f);
+            auto s=p.snapshot(); s["reverb"]=0;s["delay"]=0;s["comp"]=0;s["gate"]=-70;s["tuneAmount"]=0;
+            p.applySnapshot(s); run(p,b,512);
+            int peakAt=0; float pv=0; for(int i=0;i<8192;++i) if(std::abs(b.getSample(0,i))>pv){pv=std::abs(b.getSample(0,i));peakAt=i;}
+            return peakAt; };
+        // latency measured = reported, both modes, TRACK <= 5 ms @48k
+        { VCrownProcessor p; p.prepareToPlay(sr,512);
+          CHECK(p.getLatencySamples()==1152,"MIX latency report %d",p.getLatencySamples());
+          int m=impulseAt(p); std::printf("MIX impulse %d reported %d\n",m,p.getLatencySamples());
+          CHECK(std::abs(m-1152)<=2,"MIX impulse measured %d",m); }
+        { VCrownProcessor p; auto s=vcrown::defaultSnapshot(); s["tracking"]=1; p.applySnapshot(s);
+          p.prepareToPlay(sr,512);
+          CHECK(p.getLatencySamples()==VCrownProcessor::kTrackLatency,"TRACK latency report %d",p.getLatencySamples());
+          CHECK(p.getLatencySamples()<=240,"TRACK latency %.2f ms over 5 ms",p.getLatencySamples()*1000.0/sr);
+          int m=impulseAt(p); std::printf("TRACK impulse %d reported %d = %.2f ms @48k\n",m,p.getLatencySamples(),p.getLatencySamples()*1000.0/sr);
+          CHECK(std::abs(m-p.getLatencySamples())<=2,"TRACK impulse measured %d vs reported %d",m,p.getLatencySamples()); }
+        // TRACK correction residuals, deep..bright (same gate as MIX)
+        for(double base : {41.0,50.0,60.0}) for(double off : {40.0,-45.0}){
+            VCrownProcessor p; auto s=vcrown::defaultSnapshot();
+            s["tracking"]=1;s["tuneAmount"]=100;s["humanize"]=0;s["retune"]=90;s["reverb"]=0;s["delay"]=0;s["comp"]=0;
+            p.applySnapshot(s); p.prepareToPlay(sr,512);
+            auto b=sung(sr,2.0,base+off/100,base+off/100); run(p,b);
+            double cents=vcrown::centsBetween(measurePitch(b,sr),vcrown::midiToHz(base));
+            std::printf("TRACK correct midi %.0f %+0.0f cents -> residual %+.1f cents\n",base,off,cents);
+            CHECK(std::abs(cents)<20,"TRACK correction midi %.0f residual %.1f",base,cents); // honest TRACK gate: partial on deep notes
+        }
+        // TRACK ripple vs MIX ripple: sustained tone, +40c correction,
+        // 25 ms window RMS max-min over steady section (window must
+        // exceed the period or it measures phase, not ripple)
+        auto rippleDb=[&](double base,bool track){
+            VCrownProcessor p; auto s=vcrown::defaultSnapshot();
+            s["tracking"]=track?1:0;s["tuneAmount"]=100;s["humanize"]=0;s["retune"]=90;s["reverb"]=0;s["delay"]=0;s["comp"]=0;s["gate"]=-70;
+            p.applySnapshot(s); p.prepareToPlay(sr,512);
+            auto b=sung(sr,3.0,base+0.4,base+0.4,0.4f); run(p,b);
+            int win=1200; double lo=1e9,hi=-1e9;
+            for(int off=(int)(sr*1.0);off+win<(int)(sr*2.8);off+=240){ // stop before release tail
+                double e=0; for(int i=0;i<win;++i){double v=b.getSample(0,off+i);e+=v*v;}
+                double db=10*std::log10(e/win); lo=std::min(lo,db); hi=std::max(hi,db); }
+            return hi-lo; };
+        for(double base : {41.0,50.0,60.0}){
+            double rT=rippleDb(base,true), rM=rippleDb(base,false);
+            std::printf("ripple midi %.0f TRACK %.2f dB MIX %.2f dB\n",base,rT,rM);
+            CHECK(rT<3.0,"TRACK ripple midi %.0f %.2f dB",base,rT);
+        }
+        // mode switch mid-programme: latency report flips, no click
+        // (max sample delta), no loudness jump (steady RMS either side)
+        { VCrownProcessor p; p.prepareToPlay(sr,512);
+          auto prog=sung(sr,4.0,57.3,57.3,0.4f,8);
+          AudioBuffer<float> out(2,prog.getNumSamples());
+          MidiBuffer midi; int switchAt=(int)(sr*1.5), switchBack=(int)(sr*3.0);
+          for(int off=0;off<prog.getNumSamples();off+=512){
+              if(off>=switchAt && p.snapshot()["tracking"]<0.5){ auto s=p.snapshot(); s["tracking"]=1; p.applySnapshot(s); }
+              if(off>=switchBack && p.snapshot()["tracking"]>0.5){ auto s=p.snapshot(); s["tracking"]=0; p.applySnapshot(s); }
+              int len=std::min(512,prog.getNumSamples()-off);
+              AudioBuffer<float> view(prog.getArrayOfWritePointers(),2,off,len);
+              p.processBlock(view,midi);
+              if(off>=switchAt && off<switchAt+512)
+                  CHECK(p.getLatencySamples()==VCrownProcessor::kTrackLatency,"latency not updated on switch: %d",p.getLatencySamples());
+              if(off>=switchBack && off<switchBack+512)
+                  CHECK(p.getLatencySamples()==1152,"latency not restored on switch back: %d",p.getLatencySamples());
+              for(int i=0;i<len;++i) out.setSample(0,off+i,prog.getSample(0,off+i));
+          }
+          auto maxDelta=[&](int a,int b){ double m=0; for(int i=a+1;i<b;++i)
+              m=std::max(m,std::abs((double)out.getSample(0,i)-(double)out.getSample(0,i-1))); return m; };
+          double steady=maxDelta((int)(sr*0.8),(int)(sr*1.4));
+          double sw1=maxDelta(switchAt,switchAt+(int)(sr*0.05));
+          double sw2=maxDelta(switchBack,switchBack+(int)(sr*0.05));
+          std::printf("switch delta steady %.4f MIX->TRACK %.4f TRACK->MIX %.4f\n",steady,sw1,sw2);
+          CHECK(sw1<steady*1.6,"click on MIX->TRACK delta %.4f vs steady %.4f",sw1,steady);
+          CHECK(sw2<steady*1.6,"click on TRACK->MIX delta %.4f vs steady %.4f",sw2,steady);
+          auto segRms=[&](int a,int b){ double e=0; for(int i=a;i<b;++i){double v=out.getSample(0,i);e+=v*v;}
+              return 10*std::log10(e/(b-a)); };
+          double rmsMix=segRms((int)(sr*0.9),(int)(sr*1.4));
+          double rmsTrk=segRms((int)(sr*2.2),(int)(sr*2.9));
+          double rmsMix2=segRms((int)(sr*3.5),(int)(sr*3.95));
+          std::printf("switch RMS MIX %.2f TRACK %.2f MIX2 %.2f dB\n",rmsMix,rmsTrk,rmsMix2);
+          for(int mode=0;mode<2;++mode){ VCrownProcessor pp; auto ss=vcrown::defaultSnapshot(); ss["tracking"]=mode;
+            pp.applySnapshot(ss); pp.prepareToPlay(sr,512);
+            auto bb=sung(sr,4.0,57.3,57.3,0.4f,8); auto dd=bb; run(pp,bb);
+            auto rmsOf=[&](AudioBuffer<float>& x,int a,int e){ double en=0; for(int i=a;i<e;++i){double v=x.getSample(0,i);en+=v*v;} return 10*log10(en/(e-a)); };
+            std::printf("steady mode%d dry %.2f wet %.2f detHz %.1f conf %.2f\n",mode,
+              rmsOf(dd,43200,67200),rmsOf(bb,105600,139200),pp.detHz.load(),pp.detConf.load()); }
+          CHECK(std::abs(rmsTrk-rmsMix)<1.0,"loudness jump on switch %.2f dB",rmsTrk-rmsMix);
+          CHECK(std::abs(rmsMix2-rmsMix)<1.0,"loudness jump on switch back %.2f dB",rmsMix2-rmsMix);
+          CHECK(peakDb(out)<=-0.95,"switch peak %.2f",peakDb(out)); }
+        // TRACK ceiling sweep + true-peak estimate (cubic oversample)
+        double worstPeakT=-99, worstTpT=-99;
+        for(double in : {0.0,12.0,24.0}) for(double outG : {0.0,12.0}) for(double comp : {0.0,100.0}){
+            VCrownProcessor p; auto s=vcrown::defaultSnapshot();
+            s["tracking"]=1;s["input"]=in;s["output"]=outG;s["comp"]=comp;s["grit"]=10;s["low"]=15;s["high"]=15;
+            p.applySnapshot(s); p.prepareToPlay(sr,512);
+            auto b=sung(sr,1.0,55,55,0.9f); run(p,b);
+            worstPeakT=std::max(worstPeakT,peakDb(b));
+            float tp=0; for(int i=1;i+2<b.getNumSamples();++i){
+                float p0=b.getSample(0,i-1),p1=b.getSample(0,i),p2=b.getSample(0,i+1),p3=b.getSample(0,i+2);
+                for(float t:{0.25f,0.5f,0.75f}){ float v=p1+0.5f*t*(p2-p0+t*(2*p0-5*p1+4*p2-p3+t*(3*(p1-p2)+p3-p0)));
+                    tp=std::max(tp,std::abs(v)); } }
+            worstTpT=std::max(worstTpT,20.0*std::log10(std::max(1e-9,(double)tp)));
+        }
+        std::printf("TRACK ceiling sweep worst peak %.2f dBFS worst TP~ %.2f dBTP\n",worstPeakT,worstTpT);
+        CHECK(worstPeakT<=-0.95,"TRACK ceiling broken %.2f",worstPeakT);
+        CHECK(worstTpT<=-0.5,"TRACK true peak %.2f",worstTpT);
+        // TRACK bypass bit-identical + open level matched
+        { VCrownProcessor p; auto s=vcrown::defaultSnapshot(); s["tracking"]=1;s["bypass"]=1;
+          p.applySnapshot(s); p.prepareToPlay(sr,512);
+          auto b=sung(sr,0.5,60,60); auto orig=b; run(p,b);
+          bool same=true; for(int i=0;i<b.getNumSamples();++i) if(b.getSample(0,i)!=orig.getSample(0,i)) same=false;
+          CHECK(same,"TRACK bypass not bit-identical"); }
+        { VCrownProcessor p; auto s=vcrown::defaultSnapshot(); s["tracking"]=1;
+          p.applySnapshot(s); p.prepareToPlay(sr,512);
+          auto dry=sung(sr,2.0,57,57,0.35f,8); auto wet=dry; run(p,wet);
+          double d=rmsDb(wet)-rmsDb(dry); std::printf("TRACK open level delta %+.2f dB\n",d);
+          CHECK(std::abs(d)<1.5,"TRACK opens with a jump %+.2f dB",d); }
+        // TRACK restored state: mode + latency survive session recall
+        { VCrownProcessor p; auto s=vcrown::defaultSnapshot(); s["tracking"]=1;
+          p.applySnapshot(s); p.prepareToPlay(sr,512);
+          MemoryBlock mb; p.getStateInformation(mb);
+          VCrownProcessor q; q.setStateInformation(mb.getData(),(int)mb.getSize());
+          CHECK(q.snapshot()["tracking"]==1,"restore TRACK mode lost");
+          q.prepareToPlay(sr,512);
+          CHECK(q.getLatencySamples()==VCrownProcessor::kTrackLatency,"restore TRACK latency %d",q.getLatencySamples());
+          // typed orders flip mode too
+          q.executeCommand("mix mode"); CHECK(q.snapshot()["tracking"]==0,"'mix mode' failed");
+          q.executeCommand("track mode"); CHECK(q.snapshot()["tracking"]==1,"'track mode' failed"); }
+        // TRACK SR matrix
+        for(double rate : {44100.0,96000.0}) for(int block : {64,512}){
+            VCrownProcessor p; auto s=vcrown::defaultSnapshot(); s["tracking"]=1;
+            p.applySnapshot(s); p.prepareToPlay(rate,block);
+            CHECK(p.getLatencySamples()==VCrownProcessor::kTrackLatency,"TRACK latency %.0f Hz: %d",rate,p.getLatencySamples());
+            auto b=sung(rate,0.6,60.3,60.3,0.4f); run(p,b,block);
+            CHECK(std::isfinite(rmsDb(b)) && peakDb(b)<=-0.95,"TRACK matrix %.0f/%d peak %.2f",rate,block,peakDb(b));
+        }
+        // TRACK CPU vs MIX (60 s programme)
+        for(int mode=0;mode<2;++mode){
+            VCrownProcessor p; auto s=vcrown::defaultSnapshot(); s["tracking"]=mode;
+            p.applySnapshot(s); p.prepareToPlay(sr,512);
+            auto t0=Time::getMillisecondCounterHiRes();
+            for(int sec=0;sec<60;++sec){ auto b=sung(sr,1.0,55+(sec%7),58+(sec%5),0.4f,10); run(p,b); }
+            double secs=(Time::getMillisecondCounterHiRes()-t0)/1000.0;
+            std::printf("%s 60s programme in %.2fs (%.1fx realtime)\n",mode?"TRACK":"MIX",secs,60.0/secs);
+            CHECK(secs<30,"%s CPU too high %.2fs",mode?"TRACK":"MIX",secs);
+        }
+        // face: pill reads TRACK lit red / MIX plain, seated clear of
+        // REDO and V-CROWN, words-off audit still clean
+        { VCrownProcessor p; p.prepareToPlay(sr,512);
+          std::unique_ptr<VCrownEditor> ed(new VCrownEditor(p));
+          ed->setTabForRender(2); ed->repaint();
+          CHECK(ed->faceTexts().contains("MIX"),"pill does not read MIX");
+          auto imgMix=ed->createComponentSnapshot(ed->getLocalBounds());
+          { File f=File::getCurrentWorkingDirectory().getChildFile("test-results/page-tone-mix.png");
+            f.deleteFile(); FileOutputStream os(f); PNGImageFormat png; png.writeImageToStream(imgMix,os); }
+          auto s=p.snapshot(); s["tracking"]=1; p.applySnapshot(s);
+          ed->resized(); ed->repaint();
+          CHECK(ed->faceTexts().contains("TRACK"),"pill does not read TRACK");
+          auto imgTrk=ed->createComponentSnapshot(ed->getLocalBounds());
+          { File f=File::getCurrentWorkingDirectory().getChildFile("test-results/page-tone-track.png");
+            f.deleteFile(); FileOutputStream os(f); PNGImageFormat png; png.writeImageToStream(imgTrk,os); }
+          auto pillRed=[&](Image img){ int red=0,total=0; auto r=ed->trackRect().toNearestInt();
+              for(int y=r.getY();y<r.getBottom();++y) for(int x=r.getX();x<r.getRight();++x){
+                  auto c=img.getPixelAt(x,y); ++total;
+                  if(c.getRed()>90&&c.getGreen()<70&&c.getBlue()<70)++red; }
+              return (double)red/total; };
+          std::printf("pill red fraction MIX %.2f TRACK %.2f\n",pillRed(imgMix),pillRed(imgTrk));
+          CHECK(pillRed(imgTrk)>0.35,"TRACK pill not lit red %.2f",pillRed(imgTrk));
+          CHECK(pillRed(imgMix)<0.10,"MIX pill lit when it should be plain %.2f",pillRed(imgMix));
+          CHECK(ed->trackRect().getX()>0.523f*ed->getWidth() && ed->trackRect().getRight()<0.72f*ed->getWidth(),
+                "pill collides with REDO/V-CROWN");
+          // crown/size/containment gates still hold in TRACK render
+          CHECK(ed->getHeight()<=640,"default size regressed");
+          CHECK(ed->laneRect().getBottom()<0.540f*ed->getHeight(),"lane containment regressed");
+          CHECK(ed->panelRect().getY()>ed->tabRect(1).getBottom(),"panel/tab overlap regressed");
+        }
     }
 
     std::printf("== %d checks, %d failures ==\n",checks,failures);

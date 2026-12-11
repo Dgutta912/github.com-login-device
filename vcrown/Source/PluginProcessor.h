@@ -59,7 +59,9 @@ public:
     std::atomic<int> traceWrite { 0 };
     std::atomic<float> inPeakDb { -90 }, outPeakDb { -90 }, compGrDb { 0 }, deessGrDb { 0 }, gateOpen01 { 1 };
     std::atomic<float> detHz { 0 }, detConf { 0 }, targetMidi { -1 };
-    static constexpr int kLatency = 1024 + 128; // tune centre + limiter lookahead
+    static constexpr int kLatency = 1024 + 128;      // MIX: tune centre + limiter lookahead (24 ms @48k)
+    static constexpr int kTrackLatency = 192 + 32;   // TRACK: tune centre + limiter lookahead (224 = 4.67 ms @48k)
+    bool trackingMode() const { return pv ("tracking") > 0.5f; }
 
 private:
     float pv (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
@@ -77,9 +79,15 @@ private:
 
     double sr = 48000;
     vcrown::YinDetector detector;
-    vcrown::PitchShifter shifter;
-    std::vector<float> monoBuf;
+    // MIX and TRACK tune paths both run always (state warm); output
+    // crossfades 10 ms on mode switch - no click, no loudness jump
+    vcrown::PitchShifter shifter, shifterTrack;
+    std::vector<float> monoBuf, trackBufL, trackBufR, fadeGainMix, fadeGainTrack;
     double smoothRatioLog = 0;
+    double periodSmooth = 0; // detector period wobble must not flip the TRACK splice (AM ripple)
+    double fadePos = 0.0;      // 0 = MIX, 1 = TRACK
+    int fadeTarget = 0;
+    bool fadeInit = false;
 
     Biquad hpL, hpR, deboxL, deboxR, lowL, lowR, midL, midR, highL, highR, airL, airR, dessBpL, dessBpR;
     double lastRumble=-1,lastDebox=-1,lastLow=99,lastMid=99,lastHigh=99,lastAir=99;
@@ -94,11 +102,20 @@ private:
     std::vector<float> delayL, delayR; int delayPos=0;
     float wetLpL=0, wetLpR=0;
 
-    // limiter lookahead
-    std::vector<float> limL, limR; int limPos=0; float limGain=1;
-    // sliding-window max for limiter peak (deque, O(1) per sample)
-    std::deque<std::pair<long,float>> limDeque; long limCount=0;
-    float limHistL[3] = {}, limHistR[3] = {};
+    // limiter lookahead, dual: MIX 128 / TRACK 32, both fed always,
+    // outputs crossfade with the tune paths on mode switch
+    struct Limiter {
+        int lookahead = 128;
+        std::vector<float> bufL, bufR; int pos = 0; float gain = 1;
+        std::deque<std::pair<long,float>> deque; long count = 0;
+        float histL[3] = {}, histR[3] = {};
+        void prepare (int la) { lookahead = la; bufL.assign ((size_t) la, 0); bufR.assign ((size_t) la, 0);
+            pos = 0; gain = 1; deque.clear(); count = 0;
+            histL[0]=histL[1]=histL[2]=histR[0]=histR[1]=histR[2]=0; }
+    };
+    Limiter limMix, limTrack;
+    void processLimiter (Limiter&, float inL, float inR, float ceiling,
+                         float atk, float rel, float& outL, float& outR);
 
     // learn stats
     std::atomic<bool> learnArmed { false };

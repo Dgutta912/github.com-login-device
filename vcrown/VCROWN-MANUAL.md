@@ -46,7 +46,11 @@ move is: `a little brighter`, `way more reverb`. Numbers work too:
 `wider` · `narrower` · `drier` · `wetter`
 
 **Level & history:** `louder` · `quieter` · `undo` · `redo` ·
-`compare` · `bypass`
+`compare` · `bypass` · `track mode` · `mix mode`
+
+Plain talk works too — `large vox man voice with delay` moves comp,
+body and delay and reads back every number. If it truly doesn't know
+an order, it says so instead of going silent.
 
 ## Talking to it — what's real
 Two different things, straight:
@@ -86,22 +90,30 @@ Every page has an ON/OFF. Turning a page off never kills the others.
 - **MANUAL** turns the command bar off. Knobs only until you press it
   again.
 
+## TRACK while you record, MIX after
+The pill at the top says **MIX** or **TRACK**. Tap it to switch.
+- **TRACK (red) — while recording.** Delay drops to **224 samples —
+  4.7 ms at 48 kHz** — fast enough to hear yourself tuned in your
+  headphones while you sing, and LUNA's ARM mode should leave it on.
+  Tuning still works, but the short window means deep notes get
+  corrected a little less perfectly and can warble a touch — that's
+  the trade for hearing it live. Retune also runs twice as fast in
+  TRACK so it keeps up with you.
+- **MIX — after recording.** Full-quality tuning, 1,152 samples /
+  24 ms delay, and your DAW lines everything back up automatically.
+Switching is click-free and the loudness doesn't jump. The mode you
+leave it in is saved with your session. You can also type
+`track mode` or `mix mode`.
+
 ## Honest limits (read this part)
-- **Latency:** V-Crown delays your vocal by **1,152 samples — 24 ms at
-  48 kHz** — because tuning needs to hear the note before it can fix
-  it. Your DAW lines everything back up automatically when mixing.
-  If you record while monitoring through it and it feels late, record
-  dry and turn V-Crown on after.
-- **LUNA ARM mode will disable it — that's LUNA, not a crash.** When a
-  track is record-armed (ARM on), LUNA turns off plugins that add
-  delay, and V-Crown's 24 ms counts. It pops up: "The plug-in was
-  inserted, but it is disabled because LUNA is in ARM mode." The fix
-  is one click: **turn ARM off on that track** and V-Crown switches
-  itself back on. Normal way to work: record the vocal dry with ARM
-  on, then ARM off and mix through V-Crown. The delay can't come
-  down without making the tuning warble on deep voices — every real
-  tune plugin carries delay like this, and LUNA treats them all the
-  same way.
+- **Latency:** MIX mode delays your vocal by **1,152 samples — 24 ms
+  at 48 kHz** — because tuning needs to hear the note before it can
+  fix it. TRACK mode is 224 samples / 4.7 ms for recording.
+- **LUNA ARM mode:** in MIX mode LUNA will disable V-Crown on a
+  record-armed track — that's LUNA, not a crash. Switch the pill to
+  **TRACK** before you arm the track and it should stay on. If LUNA
+  still disables it, record dry with ARM on, then ARM off, pill to
+  MIX, and mix through V-Crown.
 - **Tune is monophonic.** It fixes one lead voice. Stacked doubles and
   ad-libs on the same track will confuse it — put it on the lead.
   Correction tops out at ±6 semitones; past that it stops pulling

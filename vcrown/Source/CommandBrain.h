@@ -19,6 +19,7 @@ inline const std::vector<ParamInfo>& paramInfos()
     static const std::vector<ParamInfo> v = {
         {"input","INPUT",-24,24,0," dB",1},{"output","OUTPUT",-24,12,0," dB",1},
         {"bypass","BYPASS",0,1,0,"",0},
+        {"tracking","TRACK",0,1,0,"",0}, // 1 = TRACK (record live), 0 = MIX (after)
         {"tuneOn","TUNE",0,1,1,"",0},{"tuneAmount","TUNE AMOUNT",0,100,70,"%",0},
         {"retune","RETUNE",0,100,50,"",0},{"humanize","HUMANIZE",0,100,30,"",0},
         {"key","KEY",0,11,0,"",0},{"scale","SCALE",0,2,0,"",0},
@@ -117,6 +118,8 @@ struct Brain {
         if (is({"redo"})) { r.special=Special::redo; r.understood=true; return true; }
         if (is({"compare","a b","flip it"})) { r.special=Special::compare; r.understood=true; return true; }
         if (is({"bypass","turn it off"})) set ("bypass", s["bypass"]>0.5?0:1);
+        else if (is({"track mode","tracking mode","record mode","tracking"})) set ("tracking", 1);
+        else if (is({"mix mode","mixing mode"})) set ("tracking", 0);
         else if (is({"reset","start clean","start over"})) { auto d=defaultSnapshot(); for(auto&p:paramInfos()) set(p.id,d[p.id]); }
         else if (is({"trap vocal","trap"})) { set("tuneOn",1);set("tuneAmount",100);set("retune",90);set("humanize",0);set("comp",55);set("high",3);set("air",5);set("reverb",18);set("delay",14);set("deess",35); }
         else if (is({"smooth vocal","smooth","rnb vocal"})) { set("tuneOn",1);set("tuneAmount",60);set("retune",25);set("humanize",55);set("comp",40);set("mid",1.5);set("high",1.5);set("grit",0);set("reverb",22);set("delay",10); }
@@ -160,6 +163,8 @@ struct Brain {
         else if (is({"narrower"})) add ("width",-20);
         else if (is({"louder","turn me up","up"})) add ("output",2);
         else if (is({"quieter","turn me down","down"})) add ("output",-2);
+        else if (is({"delay","echo"})) add ("delay",15);
+        else if (is({"reverb","verb"})) add ("reverb",15);
         else if (t.rfind ("key of ",0)==0 || t.rfind ("key ",0)==0) {
             std::string k = t.substr (t.find ("key ")+4);
             if (k.rfind("of ",0)==0) k.erase(0,3);
@@ -171,7 +176,26 @@ struct Brain {
             if (it==keys.end()) return false;
             set("key",it->second); if(scale>=0) set("scale",scale); else if(s["scale"]==0) set("scale",2);
         }
-        else return false;
+        else
+        {
+            // Natural-phrase fallback (his LUNA video 2026-12-10:
+            // "large vox man voice with delay" got silence). Keyword
+            // scan composes moves; no keywords = honest refusal.
+            auto has = [&](const char* w){
+                return (" " + t + " ").find (std::string (" ") + w + " ") != std::string::npos; };
+            bool vox = has ("vox") || has ("vocal") || has ("vocals") || has ("voice");
+            bool any = false;
+            if ((has ("large") || has ("big") || has ("huge") || has ("massive")) && vox)
+            { add ("comp",15); add ("low",1.5); add ("mid",1.0); any = true; }
+            if (has ("man") || has ("male") || has ("deep"))
+            { add ("low",2.0); add ("high",-1.0); any = true; }
+            if (has ("delay") || has ("echo")) { add ("delay",15); any = true; }
+            if (has ("reverb") || has ("verb")) { add ("reverb",15); any = true; }
+            if (has ("bright")) { add ("high",2.5); add ("air",1.5); any = true; }
+            if (has ("dark")) { add ("high",-2.5); add ("air",-1.5); any = true; }
+            if (has ("tune") || has ("autotune")) { set ("tuneOn",1); add ("tuneAmount",20); any = true; }
+            if (! any) return false;
+        }
         r.understood = true;
         join (r, notes);
         if (notes.empty()) r.readback = "--";
@@ -179,14 +203,17 @@ struct Brain {
     }
     static void join (CommandResult& r, const std::vector<std::string>& notes)
     {
-        for (size_t i=0;i<notes.size();++i){ if(i) r.readback += "  ·  "; r.readback += notes[i]; }
+        for (size_t i=0;i<notes.size();++i){ if(i) r.readback += "  |  "; r.readback += notes[i]; }
     }
     // Full line: split on " and ", partial success stays honest.
     static CommandResult execute (const std::string& line, Snapshot& s)
     {
         CommandResult total; std::vector<std::string> parts; std::string cur=line;
         size_t pos;
-        while ((pos = cur.find (" and ")) != std::string::npos) { parts.push_back(cur.substr(0,pos)); cur.erase(0,pos+5); }
+        while (true) { size_t a = cur.find (" and "), w = cur.find (" with ");
+                       size_t cut = std::min (a, w);
+                       if (cut == std::string::npos) break;
+                       parts.push_back (cur.substr (0, cut)); cur.erase (0, cut + (cut == a ? 5 : 6)); }
         parts.push_back (cur);
         std::vector<std::string> unknown;
         for (auto& part : parts) {
@@ -194,14 +221,14 @@ struct Brain {
             if (applyOne (part, s, r)) {
                 total.understood = true; total.changed |= r.changed;
                 if (r.special != Special::none) total.special = r.special;
-                if (!r.readback.empty()) { if(!total.readback.empty()) total.readback += "  ·  "; total.readback += r.readback; }
+                if (!r.readback.empty()) { if(!total.readback.empty()) total.readback += "  |  "; total.readback += r.readback; }
             } else unknown.push_back (normalize (part));
         }
         if (!unknown.empty()) {
             std::string u = "don't know '";
             for (size_t i=0;i<unknown.size();++i){ if(i)u+=", "; u+=unknown[i]; }
             u += "'";
-            total.readback = total.readback.empty() ? u : total.readback + "  ·  " + u;
+            total.readback = total.readback.empty() ? u : total.readback + "  |  " + u;
         }
         return total;
     }

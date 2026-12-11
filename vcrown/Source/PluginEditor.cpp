@@ -90,6 +90,14 @@ VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), pro
     topBtn (undoBtn, [this]{ proc.undo(); readback.setText (proc.lastReadback(), dontSendNotification); repaint(); });
     topBtn (redoBtn, [this]{ proc.redo(); readback.setText (proc.lastReadback(), dontSendNotification); repaint(); });
     topBtn (crownBtn, [this]{ proc.startLearn(); readback.setText ("", dontSendNotification); repaint(); });
+    // TRACK/MIX: one tap. TRACK = hear tune while recording (4 ms),
+    // MIX = clean tune after (24 ms). Pill drawn in paint(), label
+    // always reads the current mode - no extra words.
+    trackBtn.setLookAndFeel (&ghostLook);
+    trackBtn.setWantsKeyboardFocus (false);
+    trackBtn.onClick = [this]{ proc.pushUndo(); auto s=proc.snapshot();
+        s["tracking"]=s["tracking"]>0.5?0:1; proc.applySnapshot(s); repaint(); };
+    addAndMakeVisible (trackBtn);
     pageOnBtn.setWantsKeyboardFocus (false);
     pageOnBtn.setColour (TextButton::buttonColourId, Colour (0xcc3a0d0d));
     pageOnBtn.setColour (TextButton::textColourOffId, Colour (0xffffd9a0));
@@ -151,6 +159,8 @@ void VCrownEditor::layoutKnobs()
     place (backBtn, frac(.075f,.076f,.037f,.044f)); place (fwdBtn, frac(.119f,.076f,.038f,.044f));
     place (manualBtn, frac(.169f,.076f,.089f,.044f)); place (compareBtn, frac(.268f,.076f,.097f,.044f));
     place (undoBtn, frac(.375f,.076f,.072f,.044f)); place (redoBtn, frac(.457f,.076f,.066f,.044f));
+    place (trackBtn, trackRect());
+    trackBtn.setButtonText (proc.trackingMode() ? "TRACK" : "MIX");
     place (crownBtn, crownRect());
     for (int i=0;i<5;++i) place (tabs[(size_t)i], tabRect (i));
     place (command, frac(.302f,.556f,.404f,.050f));
@@ -207,6 +217,10 @@ void VCrownEditor::timerCallback()
     }
     static const char* ids[5]={"tuneOn","cleanupOn","toneOn","dynOn","spaceOn"};
     pageOnBtn.setButtonText (snapCache[ids[proc.currentTab]]>0.5 ? "ON" : "OFF");
+    bool trk = snapCache["tracking"] > 0.5;
+    if (trk != trackShown) { trackShown = trk;
+        trackBtn.setButtonText (trk ? "TRACK" : "MIX");
+        repaint (trackRect().toNearestInt().expanded (2)); }
     keyBtn.setButtonText (String (vcrown::fmtVal (*vcrown::findParam("key"), snapCache["key"])));
     scaleBtn.setButtonText (String (vcrown::fmtVal (*vcrown::findParam("scale"), snapCache["scale"])).toUpperCase());
     // dirty rects only - never repaint the whole plate on a timer
@@ -358,6 +372,19 @@ void VCrownEditor::paint (Graphics& g)
     if (proc.compareSide()) wash (frac(.268f,.076f,.097f,.044f), Colour(0x55ff2a2a)); // lit only on B - A reads unlit, truth
     if (!proc.canUndo()) wash (frac(.375f,.076f,.072f,.044f), Colour(0x88000000));
     if (!proc.canRedo()) wash (frac(.457f,.076f,.066f,.044f), Colour(0x88000000));
+    // TRACK/MIX pill, styled as the printed top-row buttons:
+    // TRACK lit red (recording), MIX plain dark. Label = current mode.
+    {
+        auto r = trackRect();
+        bool trk = proc.trackingMode();
+        ColourGradient grad (trk ? Colour(0xff8a1010) : Colour(0xff2e2e30), r.getX(), r.getY(),
+                             trk ? Colour(0xff4a0808) : Colour(0xff171719), r.getX(), r.getBottom(), false);
+        g.setGradientFill (grad); g.fillRoundedRectangle (r, 5);
+        g.setColour (Colour (0xff55504a)); g.drawRoundedRectangle (r, 5, 1.0f);
+        g.setColour (trk ? Colour (0xffffe2b0) : Colour (0xffd8c9a8));
+        g.setFont (Font (jmax (10.0f, getHeight()*0.020f), Font::bold));
+        g.drawText (trk ? "TRACK" : "MIX", r, Justification::centred);
+    }
     // crown LEARN state: the crown artwork itself - gold idle (plate),
     // gold flash learning, red/black learned. NO box/square ever
     // (black square with red outline was the LUNA failure).
@@ -371,7 +398,7 @@ String VCrownEditor::stateReadback() const
 {
     String out;
     if (proc.manualMode) out = "MANUAL";
-    if (proc.compareSide()) out += (out.isEmpty() ? "B" : "  \u00b7  B");
+    if (proc.compareSide()) out += (out.isEmpty() ? "B" : "  |  B");
     return out;
 }
 

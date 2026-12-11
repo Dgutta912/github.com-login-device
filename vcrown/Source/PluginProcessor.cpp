@@ -118,7 +118,7 @@ bool VCrownProcessor::servicePending()
     pushUndo(); applySnapshot (learnLanding); learned = true;
     readback = "LEARNED";
     if (suggestion.valid)
-        readback += "  ·  KEY " + String (vcrown::fmtVal (*vcrown::findParam ("key"), suggestion.keyPc))
+        readback += "  |  KEY " + String (vcrown::fmtVal (*vcrown::findParam ("key"), suggestion.keyPc))
                   + (suggestion.scale == 1 ? " MAJOR" : " MINOR");
     return true;
 }
@@ -143,7 +143,13 @@ void VCrownProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sr = sampleRate;
     detector.prepare (sr); shifter.prepare (sr);
+    shifterTrack.prepare (sr, vcrown::PitchShifter::kTrackWindow,
+                          vcrown::PitchShifter::kTrackCentre, true);
     monoBuf.assign ((size_t) jmax (8192, samplesPerBlock), 0.0f);
+    trackBufL.assign ((size_t) jmax (8192, samplesPerBlock), 0.0f);
+    trackBufR.assign ((size_t) jmax (8192, samplesPerBlock), 0.0f);
+    fadeGainMix.assign ((size_t) jmax (8192, samplesPerBlock), 1.0f);
+    fadeGainTrack.assign ((size_t) jmax (8192, samplesPerBlock), 0.0f);
     for (auto* b : {&hpL,&hpR,&deboxL,&deboxR,&lowL,&lowR,&midL,&midR,&highL,&highR,&airL,&airR,&dessBpL,&dessBpR}) b->reset();
     lastRumble=lastDebox=-1; lastLow=lastMid=lastHigh=lastAir=99;
     makeBP (dessBpL, sr, 7000, 0.9); makeBP (dessBpR, sr, 7000, 0.9);
@@ -152,17 +158,68 @@ void VCrownProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     apsL[0].buf.assign((size_t)(556*sr/44100),0); apsR[0].buf.assign((size_t)(579*sr/44100),0);
     apsL[1].buf.assign((size_t)(441*sr/44100),0); apsR[1].buf.assign((size_t)(464*sr/44100),0);
     delayL.assign ((size_t) sr * 2, 0); delayR.assign ((size_t) sr * 2, 0); delayPos = 0;
-    limL.assign (128, 0); limR.assign (128, 0); limPos = 0; limGain = 1;
-    limDeque.clear(); limCount = 0; limHistL[0]=limHistL[1]=limHistL[2]=limHistR[0]=limHistR[1]=limHistR[2]=0;
+    limMix.prepare (128); limTrack.prepare (32);
     gateEnv=compEnv=rideEnv=fastEnv=slowEnv=dessEnv=0; gateGain=rideGain=1; wetLpL=wetLpR=0;
-    setLatencySamples (kLatency);
+    // mode from restored state: snap fade, report that mode's latency
+    fadeTarget = trackingMode() ? 1 : 0;
+    fadePos = (double) fadeTarget; fadeInit = true;
+    setLatencySamples (fadeTarget ? kTrackLatency : kLatency);
+}
+
+void VCrownProcessor::processLimiter (Limiter& lim, float inL, float inR, float ceiling,
+                                      float atk, float rel, float& outL, float& outR)
+{
+    outL = lim.bufL[(size_t) lim.pos]; outR = lim.bufR[(size_t) lim.pos];
+    lim.bufL[(size_t) lim.pos] = inL; lim.bufR[(size_t) lim.pos] = inR;
+    lim.pos = (lim.pos + 1) % lim.lookahead;
+    // inter-sample peak of the newest interval, once per sample;
+    // sliding-window maximum over the lookahead
+    auto cubicPeak = [] (float p0, float p1, float p2, float p3) {
+        float peak = std::max (std::abs (p1), std::abs (p2));
+        for (float t : { 0.25f, 0.5f, 0.75f })
+        {
+            float v = p1 + 0.5f * t * (p2 - p0 + t * (2*p0 - 5*p1 + 4*p2 - p3
+                      + t * (3*(p1 - p2) + p3 - p0)));
+            peak = std::max (peak, std::abs (v));
+        }
+        return peak;
+    };
+    float pk = jmax (cubicPeak (lim.histL[0], lim.histL[1], lim.histL[2], inL),
+                     cubicPeak (lim.histR[0], lim.histR[1], lim.histR[2], inR)) * 1.20f;
+    lim.histL[0] = lim.histL[1]; lim.histL[1] = lim.histL[2]; lim.histL[2] = inL;
+    lim.histR[0] = lim.histR[1]; lim.histR[1] = lim.histR[2]; lim.histR[2] = inR;
+    while (! lim.deque.empty() && lim.deque.back().second <= pk) lim.deque.pop_back();
+    lim.deque.push_back ({ lim.count, pk });
+    while (! lim.deque.empty() && lim.deque.front().first <= lim.count - lim.lookahead) lim.deque.pop_front();
+    ++lim.count;
+    float futurePeak = lim.deque.empty() ? 0.0f : lim.deque.front().second;
+    float want = futurePeak > ceiling ? ceiling / futurePeak : 1.0f;
+    // attack smoothed across the lookahead (instant gain steps ring
+    // inter-sample peaks past the ceiling - bench suite 2)
+    float coeff = want < lim.gain ? atk : rel;
+    lim.gain += (want - lim.gain) * coeff;
+    if (want < lim.gain && lim.gain - want > 0.002f) lim.gain = want + 0.002f; // never lag far
+    outL *= lim.gain; outR *= lim.gain;
 }
 
 void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 {
     ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
-    if (pv ("bypass") > 0.5f) return; // bit-identical
+    // TRACK/MIX switch: report new latency immediately so the host
+    // realigns (wrappers marshal the notification to the message
+    // thread); audio crossfades 10 ms below - no click
+    {
+        int target = trackingMode() ? 1 : 0;
+        if (! fadeInit) { fadeTarget = target; fadePos = (double) target; fadeInit = true;
+                          setLatencySamples (target ? kTrackLatency : kLatency); }
+        else if (target != fadeTarget)
+        {
+            fadeTarget = target;
+            setLatencySamples (target ? kTrackLatency : kLatency);
+        }
+    }
+    if (pv ("bypass") > 0.5f) { fadePos = (double) fadeTarget; return; } // bit-identical, both modes
     auto* L = buffer.getWritePointer (0);
     auto* R = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : L;
     if ((int) monoBuf.size() < n) monoBuf.assign ((size_t) n, 0.0f);
@@ -278,6 +335,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
                 s["air"] = hiRatio < 0.02 ? 5.0 : 2.0;
                 s["tuneOn"] = 1; s["tuneAmount"] = 70; s["retune"] = 50; s["humanize"] = 30;
                 s["reverb"] = 14; s["delay"] = 10; s["output"] = 0;
+                s["tracking"] = pv ("tracking"); // LEARN never flips TRACK/MIX under him
                 suggestion = vcrown::suggestKey (learnHist);
                 learnLanding = s;
             }
@@ -288,7 +346,10 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     // TUNE: detect, decide, shift (always through the delay line so
     // latency is constant and reported exactly)
     {
-        bool fresh = detector.push (monoBuf.data(), n, 512); // 94 Hz pitch updates; 256 hop doubled detector CPU for no audible gain (retune smoothing >=5 ms)
+        const bool tracking = fadeTarget == 1;
+        // MIX hop 512 (94 Hz updates, CPU); TRACK hop 256 - while
+        // recording the correction must answer twice as fast
+        bool fresh = detector.push (monoBuf.data(), n, tracking ? 256 : 512);
         double targetRatio = 1.0; double detMidi = -1, corrMidi = -1;
         if (detector.voiced())
         {
@@ -309,7 +370,37 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         double retuneMs = 300.0 * std::pow (5.0 / 300.0, pv ("retune") / 100.0);
         shifter.setRetuneMs (retuneMs);
         shifter.setTargetRatio (targetRatio);
+        // TRACK retunes twice as fast (disclosed in manual): monitoring
+        // through a lazy correction feels broken even when it is not
+        shifterTrack.setRetuneMs (retuneMs * 0.5);
+        shifterTrack.setTargetRatio (targetRatio);
+        if (detector.voiced())
+        {
+            double p = sr / detector.hz();
+            periodSmooth = periodSmooth > 0 ? periodSmooth + (p - periodSmooth) * 0.08 : p;
+            shifterTrack.setPeriodSamples (periodSmooth);
+            shifter.setPeriodSamples (periodSmooth);
+        }
+        // both tune paths run always; crossfade 10 ms on mode switch
+        if ((int) trackBufL.size() < n) { trackBufL.assign ((size_t) n, 0.0f); trackBufR.assign ((size_t) n, 0.0f);
+                                          fadeGainMix.assign ((size_t) n, 1.0f); fadeGainTrack.assign ((size_t) n, 0.0f); }
+        std::copy (L, L + n, trackBufL.data());
+        std::copy (R, R + n, trackBufR.data());
         shifter.process (L, R, n);
+        shifterTrack.process (trackBufL.data(), trackBufR.data(), n);
+        const double fadeStep = 1.0 / (0.010 * sr); // 10 ms
+        for (int i = 0; i < n; ++i)
+        {
+            if (fadePos < fadeTarget) fadePos = std::min ((double) fadeTarget, fadePos + fadeStep);
+            else if (fadePos > fadeTarget) fadePos = std::max ((double) fadeTarget, fadePos - fadeStep);
+            float gT = (float) std::sin (fadePos * vcrown::kPi / 2.0);
+            float gM = (float) std::cos (fadePos * vcrown::kPi / 2.0);
+            fadeGainMix[(size_t) i] = gM; fadeGainTrack[(size_t) i] = gT;
+            if (fadePos == 0.0) { /* MIX only, L/R already MIX */ }
+            else if (fadePos == 1.0) { L[i] = trackBufL[(size_t) i]; R[i] = trackBufR[(size_t) i]; }
+            else { L[i] = gM * L[i] + gT * trackBufL[(size_t) i];
+                   R[i] = gM * R[i] + gT * trackBufR[(size_t) i]; }
+        }
         detHz = (float) detector.hz(); detConf = detector.confidence();
         if (fresh || n >= 512)
         {
@@ -381,42 +472,14 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             l += mid + side; r += mid - side;
         }
         l *= outGain; r *= outGain;
-        // lookahead limiter, ceiling -1.0
-        float inL = l, inR = r;
-        float outL = limL[(size_t) limPos], outR = limR[(size_t) limPos];
-        limL[(size_t) limPos] = inL; limR[(size_t) limPos] = inR;
-        limPos = (limPos + 1) % 128;
-        float futurePeak = 0;
-        {
-            // inter-sample peak of the newest interval, once per sample;
-            // sliding-window maximum over the 128-sample lookahead
-            auto cubicPeak = [] (float p0, float p1, float p2, float p3) {
-                float peak = std::max (std::abs (p1), std::abs (p2));
-                for (float t : { 0.25f, 0.5f, 0.75f })
-                {
-                    float v = p1 + 0.5f * t * (p2 - p0 + t * (2*p0 - 5*p1 + 4*p2 - p3
-                              + t * (3*(p1 - p2) + p3 - p0)));
-                    peak = std::max (peak, std::abs (v));
-                }
-                return peak;
-            };
-            float pk = jmax (cubicPeak (limHistL[0], limHistL[1], limHistL[2], inL),
-                             cubicPeak (limHistR[0], limHistR[1], limHistR[2], inR)) * 1.20f;
-            limHistL[0] = limHistL[1]; limHistL[1] = limHistL[2]; limHistL[2] = inL;
-            limHistR[0] = limHistR[1]; limHistR[1] = limHistR[2]; limHistR[2] = inR;
-            while (! limDeque.empty() && limDeque.back().second <= pk) limDeque.pop_back();
-            limDeque.push_back ({ limCount, pk });
-            while (! limDeque.empty() && limDeque.front().first <= limCount - 128) limDeque.pop_front();
-            ++limCount;
-            futurePeak = limDeque.empty() ? 0.0f : limDeque.front().second;
-        }
-        float want = futurePeak > ceiling ? ceiling / futurePeak : 1.0f;
-        // attack smoothed across the lookahead (instant gain steps ring
-        // inter-sample peaks past the ceiling - bench suite 2)
-        float coeff = want < limGain ? limAtk : limRel;
-        limGain += (want - limGain) * coeff;
-        if (want < limGain && limGain - want > 0.002f) limGain = want + 0.002f; // never lag far
-        outL *= limGain; outR *= limGain;
+        // lookahead limiter, ceiling weld -2.0: MIX 128 / TRACK 32
+        // lookahead, both fed always, outputs crossfade on switch
+        float mixL, mixR, trkL, trkR;
+        processLimiter (limMix, l, r, ceiling, limAtk, limRel, mixL, mixR);
+        processLimiter (limTrack, l, r, ceiling, limAtk, limRel, trkL, trkR);
+        float gM = fadeGainMix[(size_t) i], gT = fadeGainTrack[(size_t) i];
+        float outL = gM * mixL + gT * trkL;
+        float outR = gM * mixR + gT * trkR;
         // final weld: soft asymptote at ceiling (hard clamp rings
         // inter-sample peaks past it under abuse settings)
         auto weld = [&] (float x) {

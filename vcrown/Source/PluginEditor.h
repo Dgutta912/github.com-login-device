@@ -13,6 +13,7 @@ public:
     void setTabForRender (int t) { setTab (t); } // bench renders
     // bench geometry (LUNA fix round checks)
     juce::Rectangle<float> crownRect() const { return frac (.840f,.022f,.086f,.098f); }
+    juce::Rectangle<float> trackRect() const { return frac (.560f,.076f,.120f,.044f); } // TRACK/MIX, free panel right of REDO
     juce::Rectangle<float> laneRect()  const { return frac (.215f,.205f,.570f,.320f); }
     juce::Rectangle<float> panelRect() const { return frac (.066f,.764f,.863f,.210f); }
     juce::Rectangle<float> tabRect (int i) const
@@ -23,7 +24,7 @@ public:
     // click in/around the bar grabs focus; typed orders are the real route
     bool focusCommand();
     juce::TextEditor& commandRef() { return command; }
-    void mouseDown (const juce::MouseEvent&) override; // MANUAL / B / MANUAL · B / empty - reads true
+    void mouseDown (const juce::MouseEvent&) override; // MANUAL / B / MANUAL | B / empty - reads true
     // bench: every text string currently on the face (words-off audit)
     juce::StringArray faceTexts() const
     {
@@ -31,6 +32,7 @@ public:
         out.add (command.getTextToShowWhenEmpty());
         out.add (readback.getText());
         out.add (pageOnBtn.getButtonText());
+        out.add (trackBtn.getButtonText());
         if (keyBtn.isVisible()) out.add (keyBtn.getButtonText());
         if (scaleBtn.isVisible()) out.add (scaleBtn.getButtonText());
         for (auto& k : knobs) if (k->slider.isVisible())
@@ -51,7 +53,8 @@ private:
     };
     std::vector<std::unique_ptr<Knob>> knobs;
     std::array<juce::TextButton, 5> tabs;
-    juce::TextButton backBtn, fwdBtn, manualBtn, compareBtn, undoBtn, redoBtn, crownBtn, pageOnBtn, keyBtn, scaleBtn;
+    juce::TextButton backBtn, fwdBtn, manualBtn, compareBtn, undoBtn, redoBtn, crownBtn, pageOnBtn, keyBtn, scaleBtn, trackBtn;
+    bool trackShown = false;
     juce::TextEditor command;
     juce::Label readback;
     std::vector<int> tabHistory; int tabHistPos = -1;
