@@ -25,29 +25,11 @@ class ValueTag : public juce::Component
 {
 public:
     void setText (const juce::String& t) { if (text != t) { text = t; repaint(); } }
+    juce::String getText() const { return text; }
     void paint (juce::Graphics&) override;
 
 private:
     juce::String text;
-};
-
-//==============================================================================
-// One of the FINAL face's four preset buttons (TRAP KING / PIMP TALK /
-// THE KING IS BACK / I'M STILL HERE), seated exactly on the artwork's
-// printed button. The lit state is not stored opinion - the editor
-// computes it from the live knob values (see refreshPresetLights), so
-// the light tells the truth or goes out.
-class PresetButton : public juce::Button
-{
-public:
-    PresetButton (const juce::String& line1, const juce::String& line2);
-    void setLit (bool shouldBeLit) { if (lit != shouldBeLit) { lit = shouldBeLit; repaint(); } }
-    bool isLit() const { return lit; }
-    void paintButton (juce::Graphics&, bool, bool) override;
-
-private:
-    juce::String l1, l2;
-    bool lit = false;
 };
 
 //==============================================================================
@@ -60,21 +42,35 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    // Recall preset idx (1..4): sets DRIVE / CEILING / OUTPUT to the
-    // landing through the APVTS (the host sees the moves) and records
-    // the preset. The knobs stay live afterwards.
-    void recallPreset (int idx);
+    // NO PRESETS (Gutta, 2026-12-10: "I want the face to do the
+    // teaching. I don't need no presets."). The preset row is gone
+    // from the face and the printed buttons are erased from the
+    // plate; the blank panel is clean radio artwork.
 
-    // Recompute which preset (if any) the live knob values match and
-    // light that button; also keeps the stored preset parameter in
-    // step with the truth, so a saved session restores the same light.
-    void refreshPresetLights();
+    // The exact text a value tag shows for a dB setting (one decimal,
+    // optional leading +, never "-0.0"). Static so the numbers audit
+    // tests the same code the face paints.
+    static juce::String formatDb (float valueDb, bool showPlus)
+    {
+        const float v = valueDb == 0.0f ? 0.0f : valueDb; // kill -0.0
+        return (showPlus && v >= 0.0f ? "+" : "") + juce::String (v, 1) + " dB";
+    }
 
-    PresetButton& getPresetButton (int idx) { return *presetButtons[(size_t) (idx - 1)]; }
+    // The KNEE % the scope shows for a DRIVE setting.
+    static int kneePercent (float driveDb)
+    {
+        return juce::roundToInt (GuttaHeatClipProcessor::kneeForDrive (driveDb) * 100.0f);
+    }
 
-    // Native face size (the FINAL approved artwork, cropped to the shell).
+    juce::String getTagText (int idx) const
+    {
+        return idx == 0 ? driveTag.getText() : (idx == 1 ? ceilingTag.getText() : outputTag.getText());
+    }
+
+    // Native face size (the FINAL approved artwork, shell + chrome
+    // handle restored on top - 983x720).
     static constexpr int faceW = 983;
-    static constexpr int faceH = 686;
+    static constexpr int faceH = 720;
 
 private:
     void timerCallback() override;
@@ -90,7 +86,6 @@ private:
     juce::Slider driveKnob, ceilingKnob, outputKnob;
     ValueTag driveTag, ceilingTag, outputTag;
     juce::TextButton bypassButton { "BYPASS" };
-    std::array<std::unique_ptr<PresetButton>, 4> presetButtons;
 
     using SAttach = juce::AudioProcessorValueTreeState::SliderAttachment;
     using BAttach = juce::AudioProcessorValueTreeState::ButtonAttachment;

@@ -10,44 +10,48 @@ crowned cassette in the left window is alive — he IS the meter.
 Watch him and you know exactly how hard you're pushing: chill when
 it's clean, screaming and on fire when you're slamming it.
 
-## The cassette (left window) — your heat meter
+## The cassette (left window) — the fire reads THREE ways
 
-He reacts to the actual clipping the plugin is doing, in real time:
+He reacts to the actual clipping the plugin is doing, in real time,
+and there are only three readings to learn:
 
-- **IDLE** — no signal. He's just standing there.
-- **CLEAN** — signal's in, nothing's clipping. Cool shades, cool face.
-- **WARM** — a little heat. He's got a small flame going.
-- **DRIVE** — you're pushing. He feels it.
-- **CRUNCH** — proper grit now. He's gritting his teeth.
-- **HOT** — heavy. The flames are up around him.
-- **CLIP** — hard clipping. He's yelling.
-- **SLAMMED** — all the way. Fully on fire, shades cracked.
+- **RIGHT** — sitting in the pocket. Cool shades, small hand flame.
+  This is where you want to live.
+- **TOO HOT** — pushing past it. Flames up around him, gritting.
+  Ease the DRIVE back a little.
+- **TERRIBLE** — way too far. Fully on fire, shades cracked.
+  Back the DRIVE way down.
 
-If he's on fire and you didn't mean to cook it that hard, ease the
-DRIVE back. If you bypass the plugin, he calms down on his own —
-because nothing is clipping anymore.
+No signal at all and he just stands there (IDLE). Bypass the plugin
+and he calms back to RIGHT on his own — because nothing is clipping
+anymore.
 
-## The preset buttons (middle row)
+Rough guide on a hot track: DRIVE up to about 9 reads RIGHT,
+around 12 reads TOO HOT, 18 and up heads into TERRIBLE. Your track
+is the judge — watch him, not the knob. He reads the real
+distortion in your music, so on a quiet track he stays cool even
+with DRIVE up, and a constant full-volume tone can make him read
+hotter than your song does.
 
-Four signature chains, one click each. A button sets the three knobs
-for you — after that the knobs are still yours to turn.
+## No presets — the face teaches
 
-- **TRAP KING** — the hottest. DRIVE 18, OUTPUT +2. This is the one
-  lit when the plugin opens.
-- **PIMP TALK** — the smoothest. DRIVE 7, OUTPUT 0. Easy heat.
-- **THE KING IS BACK** — bold and up front. DRIVE 13, OUTPUT +1.
-- **I'M STILL HERE** — the gentlest. DRIVE 4, OUTPUT 0. Just a kiss
-  of warmth.
-
-CEILING stays at -1.0 on all four — the wall doesn't move, only the
-heat does. The lit button always tells the truth: it lights for the
-preset the knobs are actually sitting on, and the moment you turn
-any knob off a preset, the light goes out. No fake lights.
+There are no preset buttons. The numbers on the face tell you where
+things sit: the cream tag on each knob is its exact setting, the
+scope shows the real curve, and the cassette shows the heat. It
+opens at DRIVE 6.0, CEILING -1.0, OUTPUT +0.0 — a gentle start.
+It opens level-matched: putting it on your track does NOT make the
+music jump louder. Turn DRIVE until the cassette is about to leave
+RIGHT, and you're sitting right.
 
 ## The three knobs
 
 - **DRIVE (0 to 24 dB)** — how hard you push the sound INTO the
-  clipper. More drive = louder, thicker, more heat. The little cream
+  clipper. The knob is tapered like the pros': the first half is
+  gentle heat (halfway is about +6 dB of real push, the opening
+  6.0 is about +1.5 dB), the top end slams. DRIVE is level-matched:
+  turning it up makes the sound thicker and denser WITHOUT the
+  whole mix leaping louder — the plugin trims itself back as you
+  push, so you hear the heat, not a volume jump. The little cream
   tag on each knob shows its exact setting, live. The harder you
   drive, the softer the clipper's "knee" gets — that's the KNEE
   number in the scope.
@@ -57,6 +61,7 @@ any knob off a preset, the light goes out. No fake lights.
   checks itself again after the OUTPUT knob, so the ceiling holds no
   matter what.
 - **OUTPUT (-24 to +12 dB)** — make-up volume after the clipping.
+  This is your loudness knob (DRIVE is heat, OUTPUT is volume).
   Push it to get loud — but read the ceiling promise again: OUTPUT
   can make it louder UP TO the ceiling, never through it. If OUTPUT
   sounds like it stops doing anything, you've hit the ceiling and
@@ -71,7 +76,8 @@ drawn from the same maths the sound goes through — not a picture.
   Bent flat at the top = heavy heat.
 - **TRIM** (dashed line) = your CEILING level.
 - **KNEE** = how soft the bend is, as a %. Higher % = gentler,
-  rounder clipping. It follows DRIVE on its own.
+  rounder clipping. It follows DRIVE on its own: 30% at DRIVE 0,
+  41% at DRIVE 6, 75% at DRIVE 24.
 
 ## BYPASS (top right corner)
 
@@ -82,12 +88,13 @@ down while you're bypassed — nothing is clipping.)
 
 ## Quick start
 
-1. Put HEAT CLIP on the track or master you want louder. It opens on
-   TRAP KING — if that's too hot for the track, click PIMP TALK.
+1. Put HEAT CLIP on the track or master you want louder. It opens
+   gentle and level-matched — no volume jump: DRIVE 6.0,
+   CEILING -1.0, OUTPUT +0.0.
 2. Leave CEILING at -1.0.
 3. Turn DRIVE until it sounds fat but not crunchy — or just watch
-   the cassette: WARM to CRUNCH is the sweet shop for most tracks.
-4. If it got quieter than you want, bring OUTPUT up a touch.
+   the cassette: RIGHT is the pocket, TOO HOT means ease back.
+4. Want it louder? That's OUTPUT's job — bring it up a touch.
 5. Done. The ceiling has your back.
 
 ## Honest notes

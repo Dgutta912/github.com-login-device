@@ -13,13 +13,17 @@ GuttaHeatClipProcessor::GuttaHeatClipProcessor()
 juce::AudioProcessorValueTreeState::ParameterLayout GuttaHeatClipProcessor::createParams()
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
-    // Factory state = the TRAP KING landing: the FINAL artwork draws
-    // that button lit, so the plugin must open on it for real.
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",   juce::NormalisableRange<float> (0.0f, 24.0f, 0.1f), 18.0f));
+    // Factory state: DRIVE 6 / CEILING -1 / OUTPUT 0 - a gentle
+    // opening the face can teach from (presets were killed by Gutta
+    // 2026-12-10: "I want the face to do the teaching").
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",   juce::NormalisableRange<float> (0.0f, 24.0f, 0.1f), 6.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("ceiling", "CEILING", juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), -1.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUTPUT",  juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 2.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUTPUT",  juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("bypass",  "BYPASS",  false));
-    p.push_back (std::make_unique<juce::AudioParameterInt>   ("preset",  "PRESET",  0, 4, 1));
+    // PRESET stays in the layout ONLY so sessions saved by the
+    // preset-row build restore without a parameter mismatch. It is
+    // inert: no UI, no effect on the sound, never written.
+    p.push_back (std::make_unique<juce::AudioParameterInt>   ("preset",  "PRESET",  0, 4, 0));
     return { p.begin(), p.end() };
 }
 
@@ -44,9 +48,10 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     outputSmoothed.reset (osRate, 0.02);
     ceilingBaseSmoothed.reset (sampleRate, 0.02);
 
-    driveSmoothed.setCurrentAndTargetValue   (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("drive")->load()));
+    driveSmoothed.setCurrentAndTargetValue   (juce::Decibels::decibelsToGain (effectiveDriveDb (apvts.getRawParameterValue ("drive")->load())));
     ceilingSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ceiling")->load()));
-    outputSmoothed.setCurrentAndTargetValue  (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));
+    outputSmoothed.setCurrentAndTargetValue  (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()
+                                                                             - compensationDb (apvts.getRawParameterValue ("drive")->load())));
     ceilingBaseSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ceiling")->load()));
 
     // True-peak tamer: detector oversampler + ~1 ms lookahead.
@@ -61,9 +66,11 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     tamerGain = 1.0f;
 
     // Mascot meter starts cold: IDLE, no activity.
-    meterBend = 0.0f;
+    meterErr2 = meterSig2 = meterErr2B = meterSig2B = 0.0;
     meterEnv = 0.0f;
     meterState = 0;
+    meterZone = 0;
+    fireZone.store (0);
     meterSilenceSecs = 0.0;
     clipActivity.store (0.0f);
     mascotState.store (0);
@@ -93,15 +100,19 @@ float GuttaHeatClipProcessor::shapeSample (float x, float driveLin, float ceilin
     return shaped * c;
 }
 
-float GuttaHeatClipProcessor::transferSample (float x, float driveLin, float ceilingLin,
-                                              float outputLin, float knee)
+float GuttaHeatClipProcessor::transferSampleDb (float x, float driveDb, float ceilingDb,
+                                                float outputDb)
 {
+    const float driveLin   = juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb));
+    const float ceilingLin = juce::Decibels::decibelsToGain (ceilingDb);
+    const float postLin    = juce::Decibels::decibelsToGain (outputDb - compensationDb (driveDb));
+    const float knee       = kneeForDrive (driveDb);
     const float safeC  = safetyCeilingLin (ceilingLin);
     const float weldC  = weldCeilingLin (ceilingLin);
     const float finalC = finalCeilingLin (ceilingLin);
 
     float y = shapeSample (x, driveLin, ceilingLin, knee);
-    y *= outputLin;
+    y *= postLin;
     y = shapeSample (y, 1.0f, safeC, safetyKnee);
     y = juce::jlimit (-safeC, safeC, y);
     // Baseband sample weld (same stage processBlock runs after
@@ -114,9 +125,10 @@ float GuttaHeatClipProcessor::transferSample (float x, float driveLin, float cei
 }
 
 //==============================================================================
-// Mascot meter. blockActivity is this block's worst normalised bend,
-// already mapped through bend/(bend+k): quiet bends read near 0, hard
-// clipping saturates toward 1. The envelope attacks in ~10 ms and
+// Mascot meter. blockActivity is this block's distortion ratio
+// (RMS error the shapers introduced / RMS signal): clean programme
+// reads near 0, destroyed audio toward 1. The envelope attacks in
+// ~10 ms and
 // releases in ~250 ms (Twin Clip meter law: no wild jumping). The
 // state bands carry 0.05 of downward hysteresis so the cassette
 // doesn't flicker between neighbours, and 0.35 s of true silence
@@ -135,28 +147,37 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
     else
         meterSilenceSecs = 0.0;
 
-    // Band edges for states 1..7 (CLEAN..SLAMMED) on the envelope.
-    static constexpr float edge[7] = { 0.06f, 0.20f, 0.40f, 0.56f, 0.70f, 0.85f, 2.0f };
-    auto bandOf = [] (float a)
+    // THREE FIRE READINGS (Gutta, 2026-12-10: "when the fire go too
+    // far back it shouldn't be nothing but like three things with
+    // the fire. It should be right, too hot or just terrible."):
+    // the envelope maps to exactly three zones, each wearing ONE
+    // cassette face so a glance reads it - RIGHT (WARM sprite, small
+    // hand flame), TOO HOT (HOT sprite, flames up), TERRIBLE
+    // (SLAMMED sprite, fully on fire). Silence is IDLE, off the
+    // scale. Edges are on the measured distortion ratio; falling
+    // past an edge needs 0.02 of hysteresis so boundaries don't
+    // flicker. Cool when cool, like the pepper.
+    static constexpr float zoneEdge[2] = { fireRightMax, fireHotMax };
+    auto zoneOf = [] (float a)
     {
-        int b = 1;
-        while (b < 7 && a >= edge[b - 1])
-            ++b;
-        return b;
+        return a < zoneEdge[0] ? 1 : (a < zoneEdge[1] ? 2 : 3);
     };
+    static constexpr int zoneSprite[4] = { 0, 2, 5, 7 }; // IDLE WARM HOT SLAMMED
 
     if (meterSilenceSecs > 0.35)
     {
-        meterState = 0; // IDLE
+        meterZone = 0; // IDLE
     }
     else
     {
-        const int want = bandOf (meterEnv);
-        if (meterState == 0 || want > meterState)
-            meterState = want;                       // rises at once
-        else if (want < meterState && meterEnv < edge[meterState - 2] - 0.05f)
-            meterState = want;                       // falls only past the hysteresis
+        const int want = zoneOf (meterEnv);
+        if (meterZone == 0 || want > meterZone)
+            meterZone = want;                        // rises at once
+        else if (want < meterZone && meterEnv < zoneEdge[meterZone - 2] - 0.02f)
+            meterZone = want;                        // falls only past the hysteresis
     }
+    meterState = zoneSprite[meterZone];
+    fireZone.store (meterZone);
 
     clipActivity.store (meterEnv);
     mascotState.store (meterState);
@@ -181,15 +202,15 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         return;
     }
 
-    meterBend = 0.0f;
+    meterErr2 = meterSig2 = meterErr2B = meterSig2B = 0.0;
 
     const float driveDb   = apvts.getRawParameterValue ("drive")->load();
     const float ceilingDb = apvts.getRawParameterValue ("ceiling")->load();
     const float outputDb  = apvts.getRawParameterValue ("output")->load();
 
-    driveSmoothed.setTargetValue   (juce::Decibels::decibelsToGain (driveDb));
+    driveSmoothed.setTargetValue   (juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb)));
     ceilingSmoothed.setTargetValue (juce::Decibels::decibelsToGain (ceilingDb));
-    outputSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (outputDb));
+    outputSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (outputDb - compensationDb (driveDb)));
 
     const float knee = kneeForDrive (driveDb);
 
@@ -209,16 +230,21 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         for (size_t ch = 0; ch < numCh; ++ch)
         {
             auto* data = osBlock.getChannelPointer (ch);
-            // Mascot bend: how much the shapers actually bent this
-            // sample, in ceiling-normalised units (0 = passed clean).
-            const float pre1 = (data[i] * d) / c;
-            float y = shapeSample (data[i], d, c, knee);
-            const float bend1 = std::abs (pre1) - std::abs (y / c);
-            const float pre2 = (y * o) / safeC;
-            y *= o;
-            y = shapeSample (y, 1.0f, safeC, safetyKnee);
-            const float bend2 = std::abs (pre2) - std::abs (y / safeC);
-            meterBend = juce::jmax (meterBend, juce::jmax (bend1, bend2));
+            // Mascot distortion ratio: error the shapers introduce,
+            // relative to the signal. Main shaper error is measured
+            // with the pre-gain undone (wet vs dry at the same
+            // level); safety shaper error against its own input, so
+            // slamming OUTPUT into the safety stage also reads hot.
+            const float x = data[i];
+            float y = shapeSample (x, d, c, knee);
+            const double err1 = (double) x - (double) (y / d);
+            meterErr2 += err1 * err1;
+            meterSig2 += (double) x * (double) x;
+            const float z = y * o;
+            y = shapeSample (z, 1.0f, safeC, safetyKnee);
+            const double err2 = (double) z - (double) y;
+            meterErr2B += err2 * err2;
+            meterSig2B += (double) z * (double) z;
             data[i] = juce::jlimit (-safeC, safeC, y);
         }
     }
@@ -236,9 +262,7 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
         {
             auto* data = buffer.getWritePointer (ch);
-            const float pre = data[i] / weldC;
             const float y = shapeSample (data[i], 1.0f, weldC, weldKnee);
-            meterBend = juce::jmax (meterBend, std::abs (pre) - std::abs (y / weldC));
             data[i] = juce::jlimit (-weldC, weldC, y);
         }
     }
@@ -308,13 +332,12 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         }
     }
 
-    // Mascot meter: this block's bend + the tamer's contribution.
-    // The tamer only works when true peaks reach the final ceiling,
-    // so its pull counts as heat too (weighted softer than raw bend).
-    const float bendAct = meterBend / (meterBend + 1.2f);
-    const float tamerDip = 1.0f - tamerGain;
-    const float tamerAct = tamerDip / (tamerDip + 0.5f);
-    updateMeter (juce::jmax (bendAct, tamerAct), inputPeak, buffer.getNumSamples());
+    // Mascot meter: this block's distortion ratio (main + safety
+    // shaper error power over signal power). The tamer is gain
+    // riding, not distortion, so it no longer feeds the fire.
+    const double ratio2 = (meterSig2  > 1.0e-12 ? meterErr2  / meterSig2  : 0.0)
+                        + (meterSig2B > 1.0e-12 ? meterErr2B / meterSig2B : 0.0);
+    updateMeter ((float) std::sqrt (ratio2), inputPeak, buffer.getNumSamples());
 }
 
 void GuttaHeatClipProcessor::getStateInformation (juce::MemoryBlock& destData)

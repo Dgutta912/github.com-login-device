@@ -1,7 +1,7 @@
 // GUTTA HEAT CLIP - workshop test harness.
 // Sections:
 //  [1] Ceiling holds across the full knob sweep (real + synthetic programme)
-//  [2] Transfer honesty: measured DC gain vs transferSample()
+//  [2] Transfer honesty: measured DC gain vs transferSampleDbDb()
 //  [3] Drawn curve vs measured curve (from the rendered editor's pixels)
 //  [4] Bypass bit-identical + mid-stream toggle keeps the chain alive
 //  [5] Sample-rate / block-size matrix, silence, denormal tail
@@ -12,10 +12,16 @@
 //      knob pointer, scope curve, label visibility)
 // [10] Pointer linework + tick rings that hug the cap (the FINAL
 //      artwork's seating: gap ~5 px, ticks ~13 px, measured)
-// [11] Mascot state machine: the cassette IS the meter (8 states,
-//      monotonic with drive, hysteresis, bypass fallback, IDLE)
-// [12] Preset buttons: recall landings, honest light, session
-//      restore, welded ceiling re-proven at each landing
+// [11] Fire reads THREE ways (RIGHT / TOO HOT / TERRIBLE + IDLE):
+//      zone transitions vs measured bend, hysteresis, bypass
+// [12] NO PRESETS: panel blank, preset parameter inert, session
+//      restore keeps knob values, ceiling at former landings
+// [13] Anti-smudge plate texture (former callout zones)
+// [14] NUMBERS AUDIT: every number on the face vs measured reality
+//      (tags, KNEE %, TRIM line, scope curve, ceiling promise)
+// [15] BEHAVIOUR (Chili model, 2026-12-10): no jump on insert,
+//      level-matched drive, gentle diagonal transfer, fire zones
+//      vs measured distortion (programme + sine THD)
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -287,14 +293,10 @@ static void testCeiling()
 //==============================================================================
 static void testTransfer()
 {
-    std::printf ("[2] TRANSFER HONESTY (DC settle vs transferSample)\n");
+    std::printf ("[2] TRANSFER HONESTY (DC settle vs transferSampleDb)\n");
     const float settings[][3] = { { 6, -1, 0 }, { 12, -3, 4 }, { 24, -6, 12 }, { 0, -1, 12 }, { 18, -12, -6 } };
     for (auto& s : settings)
     {
-        const float dLin = juce::Decibels::decibelsToGain (s[0]);
-        const float cLin = juce::Decibels::decibelsToGain (s[1]);
-        const float oLin = juce::Decibels::decibelsToGain (s[2]);
-        const float knee = GuttaHeatClipProcessor::kneeForDrive (s[0]);
         for (float level = -1.0f; level <= 1.001f; level += 0.1f)
         {
             if (std::abs (level) < 0.001f) continue;
@@ -310,7 +312,7 @@ static void testTransfer()
             for (int i = out.getNumSamples() - 1000; i < out.getNumSamples(); ++i)
                 mean += out.getSample (0, i);
             mean /= 1000.0;
-            const float expected = GuttaHeatClipProcessor::transferSample (level, dLin, cLin, oLin, knee);
+            const float expected = GuttaHeatClipProcessor::transferSampleDb (level, s[0], s[1], s[2]);
             check (std::abs ((float) mean - expected) < 0.02f,
                    "DC " + juce::String (level, 1) + " D" + juce::String (s[0], 0)
                    + ": measured " + juce::String ((float) mean, 4)
@@ -559,70 +561,103 @@ static void testEditor()
     std::printf ("[9] EDITOR RENDERS + GAUNTLET PIXEL CHECKS\n");
     const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
     constexpr int FW = GuttaHeatClipEditor::faceW, FH = GuttaHeatClipEditor::faceH;
-    const int knobCx[3] = { 285, 467, 648 };
-    const int knobCy = 552;
+    const int knobCx[3] = { 342, 480, 618 }; // printed knobs' centres (knob fix round)
+    const int knobCy = 586;
 
     auto p = makeProc();
     setParam (*p, "drive", 6.0f); setParam (*p, "ceiling", -1.0f); setParam (*p, "output", 0.0f);
     auto img = renderEditor (*p, FW, FH);
-    savePng (img, dir + "editor-983x686.png");
-    auto imgSmall = renderEditor (*p, 620, 433);
-    savePng (imgSmall, dir + "editor-620x433.png");
+    savePng (img, dir + "editor-983x720.png");
+    auto imgSmall = renderEditor (*p, 620, 454);
+    savePng (imgSmall, dir + "editor-620x454.png");
 
     // Crops for the record
-    savePng (img.getClippedImage (juce::Rectangle<int> (180, 470, 640, 216)), dir + "crop-knobs-tags.png");
-    savePng (img.getClippedImage (juce::Rectangle<int> (590, 160, 393, 360)), dir + "crop-scope.png");
-    savePng (img.getClippedImage (juce::Rectangle<int> (0, 180, 330, 290)), dir + "crop-mascot.png");
-    savePng (img.getClippedImage (juce::Rectangle<int> (280, 420, 480, 140)), dir + "crop-presets.png");
-    savePng (img.getClippedImage (juce::Rectangle<int> (820, 0, 163, 80)), dir + "crop-bypass.png");
+    savePng (img.getClippedImage (juce::Rectangle<int> (180, 504, 640, 216)), dir + "crop-knobs-tags.png");
+    savePng (img.getClippedImage (juce::Rectangle<int> (590, 194, 393, 360)), dir + "crop-scope.png");
+    savePng (img.getClippedImage (juce::Rectangle<int> (0, 214, 330, 290)), dir + "crop-mascot.png");
+    savePng (img.getClippedImage (juce::Rectangle<int> (280, 440, 420, 110)), dir + "crop-panel.png");
+    savePng (img.getClippedImage (juce::Rectangle<int> (820, 34, 163, 80)), dir + "crop-bypass.png");
 
     // Face actually drawn: the mascot window's red frame is strongly
     // red; the top-left shell is dark translucent red-black.
     {
-        juce::Rectangle<int> frame (10, 250, 14, 150);
+        juce::Rectangle<int> frame (10, 284, 14, 150);
         const int redFrame = countPixels (img, frame, [] (juce::Colour c)
             { return c.getRed() > 75 && (int) c.getRed() > (int) c.getBlue() + 35; });
         check (redFrame > frame.getWidth() * frame.getHeight() / 2, "face artwork drawn (window frame red)");
         check (img.getPixelAt (3, 3).getBrightness() < 0.35f, "corner shows shell edge on dark backdrop");
     }
 
-    // Default face: a fresh processor opens on the TRAP KING landing
-    // (the artwork draws that button lit), so button 1 must render
-    // lit and the rest dark.
+    // Default face: a fresh processor opens at DRIVE 6 / CEILING -1 /
+    // OUTPUT 0 (presets killed 2026-12-10 - the face teaches), the
+    // chrome HANDLE is on top of the radio (Gutta caught it missing
+    // in LUNA), and the mid panel is blank artwork - no printed
+    // preset buttons, no ghost lettering.
     {
         auto fresh = makeProc();
+        check (std::abs (getParam (*fresh, "drive") - 6.0f) < 0.06f
+               && std::abs (getParam (*fresh, "ceiling") + 1.0f) < 0.06f
+               && std::abs (getParam (*fresh, "output")) < 0.06f,
+               "factory opening is DRIVE 6 / CEILING -1 / OUTPUT 0");
         auto imgDef = renderEditor (*fresh, FW, FH);
-        savePng (imgDef, dir + "editor-983x686-default.png");
-        const juce::Rectangle<int> b1 (318, 446, 69, 64), b2 (396, 446, 66, 64);
-        auto meanR = [] (const juce::Image& im, juce::Rectangle<int> r)
+        savePng (imgDef, dir + "editor-983x720-default.png");
+        savePng (imgDef.getClippedImage (juce::Rectangle<int> (0, 0, 983, 200)), dir + "crop-handle.png");
+
+        auto chrome = [] (juce::Colour c)
+            { return c.getRed() > 80 && c.getGreen() > 80 && c.getBlue() > 80
+                  && std::abs ((int) c.getRed() - (int) c.getBlue()) < 45; };
+        const int railPx = countPixels (imgDef, juce::Rectangle<int> (320, 16, 320, 16), chrome);
+        const int postLPx = countPixels (imgDef, juce::Rectangle<int> (290, 34, 22, 86), chrome);
+        const int postRPx = countPixels (imgDef, juce::Rectangle<int> (646, 34, 22, 86), chrome);
+        std::printf ("    handle chrome px: grip rail %d, left post %d, right post %d\n",
+                     railPx, postLPx, postRPx);
+        check (railPx > 600, "HANDLE: chrome grip rail present on top of the radio");
+        check (postLPx > 300 && postRPx > 300, "HANDLE: both chrome posts present");
+        const int gripDark = countPixels (imgDef, juce::Rectangle<int> (340, 32, 280, 28),
+            [] (juce::Colour c) { return c.getBrightness() < 0.35f; });
+        check (gripDark > 280 * 28 / 2, "HANDLE: black ribbed grip between the posts");
+
+        // The handle is HIS artwork: render vs the design picture
+        // itself (plate offset 95,78), leader-line column excluded.
+        juce::Image design = juce::ImageFileFormat::loadFrom (
+            juce::File ("/home/hatch/workspace/heat-clip-plugin/DESIGN-V3-redblack-boombox-FINAL-2026-12-10.jpg"));
+        check (design.isValid(), "design artwork loaded for handle match");
+        if (design.isValid())
         {
-            double s = 0; long n = 0;
-            for (int y = r.getY(); y < r.getBottom(); ++y)
-                for (int x = r.getX(); x < r.getRight(); ++x) { s += im.getPixelAt (x, y).getRed(); ++n; }
-            return n > 0 ? s / (double) n : 0.0;
-        };
-        std::printf ("    default preset light: TRAP KING mean R %.1f, PIMP TALK mean R %.1f\n",
-                     meanR (imgDef, b1), meanR (imgDef, b2));
-        check (meanR (imgDef, b1) > 140.0, "default render: TRAP KING button lit (artwork's opening state)");
-        check (meanR (imgDef, b2) < 100.0, "default render: PIMP TALK button dark");
+            auto designCrop = design.getClippedImage (juce::Rectangle<int> (95, 78, 983, 720));
+            const double dL = meanAbsDiff (imgDef, designCrop, juce::Rectangle<int> (285, 10, 185, 120));
+            const double dR = meanAbsDiff (imgDef, designCrop, juce::Rectangle<int> (492, 10, 185, 120));
+            std::printf ("    handle vs design artwork meanAbsDiff: left %.2f right %.2f\n", dL, dR);
+            check (dL < 7.0 && dR < 7.0, "HANDLE: pixels match Gutta's design artwork");
+        }
+
+        // Blank panel: no cream preset lettering, no lit-button red.
+        juce::Rectangle<int> panel (340, 458, 282, 57);
+        const int creamPx = countPixels (imgDef, panel, [] (juce::Colour c)
+            { return c.getRed() > 200 && c.getGreen() > 170 && c.getBlue() > 130; });
+        const int redPx = countPixels (imgDef, panel, [] (juce::Colour c)
+            { return c.getRed() > 150 && (int) c.getRed() > (int) c.getGreen() + 60; });
+        std::printf ("    blank panel: cream lettering px %d, bright red px %d\n", creamPx, redPx);
+        check (creamPx == 0, "NO PRESETS: no ghost lettering on the panel");
+        check (redPx == 0, "NO PRESETS: no printed button bodies on the panel");
     }
 
     // Mascot window: matte is near-black, and the IDLE cassette (red)
     // is sitting in it before any audio runs.
     {
-        juce::Rectangle<int> seat (28, 198, 274, 242);
+        juce::Rectangle<int> seat (28, 232, 274, 242);
         const int cassetteRed = countPixels (img, seat, [] (juce::Colour c)
             { return c.getRed() > 120 && (int) c.getRed() > (int) c.getGreen() + 60 && c.getBlue() < 110; });
         std::printf ("    mascot seat: %d cassette-red px (IDLE state)\n", cassetteRed);
         check (cassetteRed > 1500, "mascot cassette visible in the window (IDLE)");
-        juce::Rectangle<int> corner (30, 200, 12, 12);
+        juce::Rectangle<int> corner (30, 234, 12, 12);
         const int dark = countPixels (img, corner, [] (juce::Colour c) { return c.getBrightness() < 0.12f; });
         check (dark > corner.getWidth() * corner.getHeight() * 3 / 4, "mascot window matte is the sheet's near-black");
     }
 
     // Value tags (on the knob caps' lower arcs): cream pill with dark
     // text pixels inside.
-    const int tagW = 47, tagH = 17, tagDy = 18;
+    const int tagW = 47, tagH = 17, tagDy = 34;
     for (int k = 0; k < 3; ++k)
     {
         juce::Rectangle<int> tag (knobCx[k] - tagW / 2, knobCy + tagDy, tagW, tagH);
@@ -645,7 +680,7 @@ static void testEditor()
         if (faceRef.isValid())
             for (int k = 0; k < 3; ++k)
             {
-                juce::Rectangle<int> pill (knobCx[k] - 44, 623, 88, 24);
+                juce::Rectangle<int> pill (knobCx[k] - 44, 657, 88, 24);
                 auto darkInk = [] (juce::Colour c) { return c.getBrightness() < 0.35f; };
                 const int inkArt = countPixels (faceRef, pill, darkInk);
                 const int inkRen = countPixels (img, pill, darkInk);
@@ -661,11 +696,11 @@ static void testEditor()
     // backdrop strip and covers no artwork.
     juce::Image faceImg = juce::ImageFileFormat::loadFrom (
         juce::File ("/home/hatch/workspace/heat-clip-plugin/artwork/face.jpg"));
-    juce::Rectangle<int> byp (855, 14, 120, 32);
+    juce::Rectangle<int> byp (855, 48, 120, 32);
     check (faceImg.isValid() && meanAbsDiff (img, faceImg, byp) > 2.0, "bypass pill drawn over artwork");
     setParam (*p, "bypass", 1.0f);
     auto imgByp = renderEditor (*p, FW, FH);
-    savePng (imgByp, dir + "editor-983x686-bypassed.png");
+    savePng (imgByp, dir + "editor-983x720-bypassed.png");
     check (meanAbsDiff (img, imgByp, byp) > 2.0, "bypass pill changes when engaged");
     setParam (*p, "bypass", 0.0f);
 
@@ -682,7 +717,7 @@ static void testEditor()
     check (knobDiff > 150, "DRIVE knob pointer visibly moves 0 -> 24");
 
     // Scope: curve pixels present, and the curve moves with DRIVE.
-    juce::Rectangle<int> plot (652, 212, 271, 251);
+    juce::Rectangle<int> plot (652, 246, 271, 251);
     auto amberCore = [] (juce::Colour c)
         { return c.getRed() > 200 && c.getGreen() > 130 && c.getBlue() < 170 && c.getBrightness() > 0.45f; };
     check (countPixels (imgD24, plot, amberCore) > 120, "scope shows the live curve");
@@ -693,7 +728,7 @@ static void testEditor()
     check (plotDiff > 400, "scope curve redraws when DRIVE changes");
 
     // Small size: tags still cream with text, curve still present.
-    const int sTagY = (int) ((knobCy + tagDy) / (double) FH * 433), sTagH = juce::jmax (4, (int) (17.0 / FH * 433));
+    const int sTagY = (int) ((knobCy + tagDy) / (double) FH * 454), sTagH = juce::jmax (4, (int) (17.0 / FH * 454));
     juce::Rectangle<int> sTag ((int) (knobCx[0] / (double) FW * 620) - (int) (tagW / (double) FW * 620) / 2, sTagY,
                                (int) (tagW / (double) FW * 620), sTagH);
     const int sArea = sTag.getWidth() * sTag.getHeight();
@@ -702,7 +737,7 @@ static void testEditor()
     check (sCream > sArea / 5, "small size: value tag still a readable cream pill");
 
     //==========================================================================
-    std::printf ("[10] POINTER LINEWORK + TICK RINGS THAT HUG (Gutta: \"drunk tattoo artist\" / \"them lines\")\n");
+    std::printf ("[10] POINTER LINEWORK + SMALL TICKS WITH SPACE + NO GHOST KNOBS (Gutta: \"drunk tattoo artist\" / \"them lines\")\n");
     // One straight RED pointer (the FINAL art's pointers are red) from
     // centre toward the rim, identical on every knob, angle exactly
     // tracking the value. Pointer pixels live inside the cap (r < 46);
@@ -721,7 +756,7 @@ static void testEditor()
     {
         setParam (*p, "drive", pc.vals[0]); setParam (*p, "ceiling", pc.vals[1]); setParam (*p, "output", pc.vals[2]);
         auto pimg = renderEditor (*p, FW, FH);
-        savePng (pimg, dir + "editor-" + juce::String (pc.name) + "-983x686.png");
+        savePng (pimg, dir + "editor-" + juce::String (pc.name) + "-983x720.png");
         if (pc.pos == 0.5f) midImg = pimg;
         // JUCE 8's real rotary sweep: start 1.2 pi, end 2.8 pi (288
         // degrees) - verified against the JUCE source on disk and
@@ -730,6 +765,7 @@ static void testEditor()
         const double expX = std::sin (theta), expY = -std::cos (theta);
         int counts[3] = { 0, 0, 0 };
         double maxRs[3] = { 0, 0, 0 };
+        double widths[3] = { 0, 0, 0 };
         for (int k = 0; k < 3; ++k)
         {
             const int cx = knobCx[k], cy = knobCy;
@@ -742,7 +778,7 @@ static void testEditor()
                     if (r < 8 || r > 46) continue;
                     // The value tag's red border matches the pointer
                     // colour - keep the tag's rect out of the scan.
-                    if (x >= cx - 25 && x < cx + 25 && y >= cy + 16 && y < cy + 37) continue;
+                    if (x >= cx - 25 && x < cx + 25 && y >= cy + 32 && y < cy + 53) continue;
                     if (! pointerColour (pimg.getPixelAt (x, y))) continue;
                     ++n; maxR = juce::jmax (maxR, r);
                     // Angle from ALL visible pointer pixels: they are
@@ -769,7 +805,7 @@ static void testEditor()
                         const double dx = x - cx, dy = y - cy;
                         const double r = std::sqrt (dx * dx + dy * dy);
                         if (r < 8 || r > 46) continue;
-                        if (x >= cx - 25 && x < cx + 25 && y >= cy + 16 && y < cy + 37) continue;
+                        if (x >= cx - 25 && x < cx + 25 && y >= cy + 32 && y < cy + 53) continue;
                         if (! pointerColour (pimg.getPixelAt (x, y))) continue;
                         const double ex = dx - mx, ey = dy - my;
                         sxx += ex * ex; syy += ey * ey; sxy += ex * ey;
@@ -781,11 +817,16 @@ static void testEditor()
                 const double errDeg = std::acos (juce::jlimit (-1.0, 1.0, dot)) * 180.0 / juce::MathConstants<double>::pi;
                 check (errDeg < 3.0, juce::String (pc.name) + ": knob " + juce::String (k)
                        + " pointer angle tracks the value (err " + juce::String (errDeg, 2) + " deg)");
-                std::printf ("    %s knob %d: pointer px %d, extent %.1f, angle err %.2f deg\n", pc.name, k, n, maxR, errDeg);
+                // Pointer width from the PCA minor axis (rectangle:
+                // variance across the width = w^2/12).
+                const double tr = sxx + syy;
+                const double disc = std::sqrt (juce::jmax (0.0, (sxx - syy) * (sxx - syy) + 4.0 * sxy * sxy));
+                widths[k] = std::sqrt (12.0 * juce::jmax (0.0, (tr - disc) * 0.5) / (double) nA);
+                std::printf ("    %s knob %d: pointer px %d, extent %.1f, width %.2f, angle err %.2f deg\n",
+                             pc.name, k, n, maxR, widths[k], errDeg);
             }
-            // At min/max the pointer dives behind the value tag (the
-            // tag's seat on the cap's lower arc), so the visible
-            // extent is shorter there; at mid it reaches the rim.
+            // Pointer extent r38 by design: short enough that its
+            // lowest reach never crosses the value tag at +34.
             check (maxR > 34.0 && maxR < 50.0, juce::String (pc.name) + ": knob " + juce::String (k)
                    + " pointer reaches toward the rim (extent " + juce::String (maxR, 1) + ")");
         }
@@ -796,42 +837,42 @@ static void testEditor()
         const double rMin = juce::jmin (maxRs[0], maxRs[1], maxRs[2]);
         const double rMax = juce::jmax (maxRs[0], maxRs[1], maxRs[2]);
         check (rMax - rMin < 4.0, juce::String (pc.name) + ": pointer length identical across knobs");
+        const double wMin = juce::jmin (widths[0], juce::jmin (widths[1], widths[2]));
+        const double wMax = juce::jmax (widths[0], juce::jmax (widths[1], widths[2]));
+        check (wMin > 2.5 && wMax < 6.5 && wMax - wMin < 1.2,
+               juce::String (pc.name) + ": pointer width identical across knobs ("
+               + juce::String (wMin, 2) + ".." + juce::String (wMax, 2) + " px)");
     }
     setParam (*p, "drive", 6.0f); setParam (*p, "ceiling", -1.0f); setParam (*p, "output", 0.0f);
 
-    // Tick rings: Gutta's catch, verbatim: "Small but them lines stay
-    // got space from the circle" - corrected: "Still I meant" - the
-    // ticks were too small AND floated with a gap off the cap. The
-    // FINAL artwork's printed rings hug: measured off the plate, the
-    // printed tick inner radius is ~52 against a 47 cap (gap ~5) and
-    // the ticks run ~13 px long. The drawn ring must match that
-    // seating: gap within a few px of the cap, length at least 3/4 of
-    // the art's, same on every knob. (The drawn ring overlays the
-    // printed one at near-identical radii, so the scan reads the
-    // combined visible ring - the thing Gutta's eye judges. A separate
-    // check proves the DRAWN ring exists: its tick phases differ from
-    // the print, so the annulus cannot be pixel-identical to the art.)
+    // Tick rings + ghost knobs (knob fix round, Gutta: "Look at
+    // that pic and those knobs"). Standing spec: tick lines SMALL
+    // with SPACE from the circle. Drawn ring: 25 ticks, inner
+    // r = cap(46) + 7 gap, minors 6 / majors 9 long, outer r62 <
+    // half the 138 px spacing so rings never overlap. The printed
+    // knobs/tick rings are erased from the plate (annulus r44-73),
+    // so the plate annulus must carry ZERO bright-red printed-tick
+    // pixels, and the render beyond the drawn ring (r65-72) too.
     {
         juce::Image faceRef = juce::ImageFileFormat::loadFrom (
             juce::File ("/home/hatch/workspace/heat-clip-plugin/artwork/face.jpg"));
-        check (faceRef.isValid(), "reference artwork loaded for tick-hug check");
+        check (faceRef.isValid(), "reference artwork loaded for tick/ghost check");
         auto tickColour = [] (juce::Colour c)
             { return c.getRed() > 110 && (int) c.getRed() > (int) c.getGreen() + 35
                   && (int) c.getRed() > (int) c.getBlue() + 25; };
-        constexpr double capR = 48.0;             // drawn cap radius at native size
-        constexpr double artGap = 5.0, artLen = 13.0; // measured off the plate
+        constexpr double capR = 46.0;             // drawn cap radius at native size
         if (faceRef.isValid() && midImg.isValid())
         {
-            double medians[3] = { 0, 0, 0 };
+            double medians[3] = { 0, 0, 0 }, medLens[3] = { 0, 0, 0 };
             for (int k = 0; k < 3; ++k)
             {
                 const int cx = knobCx[k], cy = knobCy;
                 std::vector<double> inners, lengths;
-                int tickPx = 0;
-                for (int i = 0; i <= 36; ++i)
+                int tickPx = 0, ghostPlate = 0, ghostRender = 0;
+                for (int i = 0; i <= 24; ++i)
                 {
-                    if (i >= 17 && i <= 19) continue; // the pointer's own tick (mid = straight up)
-                    const double a = (1.2 + 1.6 * (i / 36.0)) * juce::MathConstants<double>::pi;
+                    if (i >= 11 && i <= 13) continue; // the pointer's own tick (mid = straight up)
+                    const double a = (1.2 + 1.6 * (i / 24.0)) * juce::MathConstants<double>::pi;
                     const double dxu = std::sin (a), dyu = -std::cos (a);
                     double first = -1, last = -1;
                     for (double r = capR - 4.0; r <= capR + 30.0; r += 0.5)
@@ -846,12 +887,14 @@ static void testEditor()
                     }
                     if (first > 0 && last > first) { inners.push_back (first); lengths.push_back (last - first); }
                 }
-                for (int y = cy - 72; y <= cy + 72; ++y)
-                    for (int x = cx - 72; x <= cx + 72; ++x)
+                for (int y = cy - 74; y <= cy + 56; ++y)
+                    for (int x = cx - 74; x <= cx + 74; ++x)
                     {
                         const double dx = x - cx, dy = y - cy;
                         const double r = std::sqrt (dx * dx + dy * dy);
-                        if (r >= capR + 2 && r <= capR + 22 && tickColour (midImg.getPixelAt (x, y))) ++tickPx;
+                        if (r >= capR + 2 && r <= capR + 20 && tickColour (midImg.getPixelAt (x, y))) ++tickPx;
+                        if (r >= 50 && r <= 72 && tickColour (faceRef.getPixelAt (x, y))) ++ghostPlate;
+                        if (r >= 65 && r <= 72 && tickColour (midImg.getPixelAt (x, y))) ++ghostRender;
                     }
                 auto median = [] (std::vector<double> v)
                 {
@@ -859,17 +902,27 @@ static void testEditor()
                     return v.empty() ? 0.0 : v[v.size() / 2];
                 };
                 const double medIn = median (inners), medLen = median (lengths);
-                medians[k] = medIn;
-                std::printf ("    knob %d: %d tick rays, inner r %.1f (gap %.1f), tick length %.1f, ring px %d\n",
-                             k, (int) inners.size(), medIn, medIn - capR, medLen, tickPx);
-                check (inners.size() > 25, "tick ring " + juce::String (k) + ": ticks found all around the sweep");
-                check (medIn - capR > 0.5 && medIn - capR < artGap + 4.0,
-                       "tick ring " + juce::String (k) + " HUGS the cap (gap " + juce::String (medIn - capR, 1)
-                       + " px vs the art's " + juce::String (artGap, 0) + ")");
-                check (medLen >= artLen * 0.7, "tick ring " + juce::String (k) + " ticks long enough ("
-                       + juce::String (medLen, 1) + " px vs the art's " + juce::String (artLen, 0) + ")");
-                check (tickPx > 700, "tick ring " + juce::String (k) + " reads as a full ring (" + juce::String (tickPx) + " px)");
-                // The drawn ring exists (not just the print showing through)
+                medians[k] = medIn; medLens[k] = medLen;
+                std::printf ("    knob %d: %d tick rays, inner r %.1f (gap %.1f), tick length %.1f, ring px %d, ghost plate/render %d/%d\n",
+                             k, (int) inners.size(), medIn, medIn - capR, medLen, tickPx, ghostPlate, ghostRender);
+                check (inners.size() > 18, "tick ring " + juce::String (k) + ": ticks found all around the sweep");
+                check (medIn - capR > 5.5 && medIn - capR < 8.5,
+                       "tick ring " + juce::String (k) + " SMALL with SPACE from the circle (gap "
+                       + juce::String (medIn - capR, 1) + " px)");
+                check (medLen >= 5.0 && medLen <= 9.5,
+                       "tick ring " + juce::String (k) + " ticks small ("
+                       + juce::String (medLen, 1) + " px long)");
+                check (medIn + medLen < 69.0,
+                       "tick ring " + juce::String (k) + " never overlaps its neighbour (outer r "
+                       + juce::String (medIn + medLen, 1) + " < 69 half-spacing)");
+                check (tickPx > 180, "tick ring " + juce::String (k) + " reads as a full ring ("
+                       + juce::String (tickPx) + " px)");
+                check (ghostPlate == 0,
+                       "NO GHOST KNOB " + juce::String (k) + ": printed tick ring erased from plate ("
+                       + juce::String (ghostPlate) + " bright-red annulus px)");
+                check (ghostRender < 20,
+                       "NO GHOST KNOB " + juce::String (k) + ": nothing printed beyond the drawn ring ("
+                       + juce::String (ghostRender) + " px at r65-72)");
                 juce::Rectangle<int> annulusBox (cx - 72, cy - 72, 144, 144);
                 check (meanAbsDiff (midImg, faceRef, annulusBox) > 1.0,
                        "tick ring " + juce::String (k) + " is drawn live (annulus differs from the bare print)");
@@ -877,7 +930,30 @@ static void testEditor()
             const double mn = juce::jmin (medians[0], juce::jmin (medians[1], medians[2]));
             const double mx = juce::jmax (medians[0], juce::jmax (medians[1], medians[2]));
             check (mx - mn < 2.5, "tick seating identical across knobs");
+            const double lmn = juce::jmin (medLens[0], juce::jmin (medLens[1], medLens[2]));
+            const double lmx = juce::jmax (medLens[0], juce::jmax (medLens[1], medLens[2]));
+            check (lmx - lmn < 2.5, "tick length identical across knobs");
         }
+    }
+
+    // Pointer never crosses the value tag, at the extremes where it
+    // points down-left / down-right: no pointer-colour pixels inside
+    // the tag rect (inset past its border) in min/max renders.
+    {
+        setParam (*p, "drive", 0.0f); setParam (*p, "ceiling", -24.0f); setParam (*p, "output", -24.0f);
+        auto imgMin = renderEditor (*p, FW, FH);
+        setParam (*p, "drive", 24.0f); setParam (*p, "ceiling", 0.0f); setParam (*p, "output", 12.0f);
+        auto imgMax = renderEditor (*p, FW, FH);
+        for (int k = 0; k < 3; ++k)
+        {
+            juce::Rectangle<int> tagIn (knobCx[k] - tagW / 2 + 6, knobCy + tagDy + 4, tagW - 12, tagH - 8); // inset past the tag border
+            const int crossMin = countPixels (imgMin, tagIn, pointerColour);
+            const int crossMax = countPixels (imgMax, tagIn, pointerColour);
+            check (crossMin == 0 && crossMax == 0,
+                   "pointer " + juce::String (k) + " never crosses the value tag (min "
+                   + juce::String (crossMin) + " / max " + juce::String (crossMax) + " px inside tag)");
+        }
+        setParam (*p, "drive", 6.0f); setParam (*p, "ceiling", -1.0f); setParam (*p, "output", 0.0f);
     }
 }
 
@@ -896,7 +972,7 @@ static void genSine (juce::AudioBuffer<float>& buf, double sr, double seconds, d
 
 static void testMascot()
 {
-    std::printf ("[11] MASCOT STATE MACHINE (the cassette IS the meter)\n");
+    std::printf ("[11] FIRE = THREE READINGS (RIGHT / TOO HOT / TERRIBLE)\n");
     const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
     juce::AudioBuffer<float> silence (2, 48000), sine;
     silence.clear();
@@ -930,24 +1006,40 @@ static void testMascot()
     check (idle0 == 0, "mascot: silence settles at IDLE");
     check (p->getClipActivity() < 0.02f, "mascot: activity near zero in silence");
 
-    const int s0 = settledState (0.0f, sine, 1.5);
-    const int s3 = settledState (3.0f, sine, 1.5);
-    const int s6 = settledState (6.0f, sine, 1.5);
-    const int s12 = settledState (12.0f, sine, 1.5);
-    const int s24 = settledState (24.0f, sine, 1.5);
-    std::printf ("    drive 0 -> %d, 3 -> %d, 6 -> %d, 12 -> %d, 24 -> %d (activity %.3f)\n",
-                 s0, s3, s6, s12, s24, (double) p->getClipActivity());
-    check (s0 >= 1 && s0 <= 2, "mascot: clean programme reads CLEAN/WARM");
-    check (s3 >= 2 && s3 <= 4, "mascot: drive 3 reads WARM..CRUNCH");
-    check (s6 >= 3 && s6 <= 5, "mascot: drive 6 reads DRIVE..HOT");
-    check (s12 >= 5 && s12 <= 6, "mascot: drive 12 reads HOT/CLIP");
-    check (s24 == 7, "mascot: drive 24 reads SLAMMED");
-    check (s0 <= s3 && s3 <= s6 && s6 <= s12 && s12 <= s24, "mascot: state advances monotonically with drive");
+    // Zone sweep: settled fire zone + bend envelope vs DRIVE on a
+    // -1 dBFS sine (ceiling -1, output 0). The face must read RIGHT
+    // at gentle drive, TERRIBLE slammed, and climb monotonically.
+    const float sweepDrives[] = { 0, 3, 6, 9, 12, 15, 18, 21, 24 };
+    int zones[9]; float acts[9];
+    for (int i = 0; i < 9; ++i)
+    {
+        settledState (sweepDrives[i], sine, 1.5);
+        zones[i] = p->getFireZone(); acts[i] = p->getClipActivity();
+        std::printf ("    drive %4.0f -> zone %d sprite %d activity %.3f\n",
+                     (double) sweepDrives[i], zones[i], p->getMascotState(), (double) acts[i]);
+    }
+    bool mono = true;
+    for (int i = 1; i < 9; ++i) mono = mono && zones[i] >= zones[i - 1];
+    check (mono, "fire zone climbs monotonically with drive");
+    check (zones[0] == 1, "fire: drive 0 reads RIGHT");
+    // A constant -1 dBFS sine is hotter than any programme: at the
+    // opening drive 6 its measured THD is ~7.7%, so TOO HOT there is
+    // the honest read. On Gutta's actual masters the opening reads
+    // RIGHT (proven in [15]); the sine gate is "never TERRIBLE".
+    check (zones[1] == 1, "fire: drive 3 on hot sine reads RIGHT");
+    check (zones[2] <= 2, "fire: drive 6 (opening) on hot sine never TERRIBLE");
+    check (zones[8] == 3, "fire: drive 24 reads TERRIBLE");
+    check (zones[4] >= 2, "fire: drive 12 reads TOO HOT or worse");
+    // One face per zone: sprites are exactly WARM / HOT / SLAMMED.
+    settledState (0.0f, sine, 1.5);
+    check (p->getMascotState() == 2, "fire: RIGHT wears the WARM cassette");
+    settledState (24.0f, sine, 1.5);
+    check (p->getMascotState() == 7, "fire: TERRIBLE wears the SLAMMED cassette");
 
     // No flicker: hold drive 24 for 3 more seconds; the state may
     // not jump around once settled.
     {
-        const int before = p->getMascotState();
+        const int before = p->getFireZone();
         int lo = before, hi = before;
         juce::AudioBuffer<float> block (2, 512);
         juce::MidiBuffer midi;
@@ -958,19 +1050,19 @@ static void testMascot()
                 block.copyFrom (ch, 0, sine, ch, srcPos, 512);
             srcPos = (srcPos + 512) % (sine.getNumSamples() - 512);
             p->processBlock (block, midi);
-            lo = juce::jmin (lo, p->getMascotState());
-            hi = juce::jmax (hi, p->getMascotState());
+            lo = juce::jmin (lo, p->getFireZone());
+            hi = juce::jmax (hi, p->getFireZone());
         }
         std::printf ("    hold at drive 24: state range %d..%d over 3 s\n", lo, hi);
-        check (hi - lo <= 1, "mascot: settled state does not flicker (hysteresis holds)");
+        check (hi == lo, "fire: settled zone does not flicker (hysteresis holds)");
     }
 
     // Bypass: no bend happens, so the face falls back toward CLEAN,
     // and with the signal gone it lands on IDLE.
     setParam (*p, "bypass", 1.0f);
     const int sByp = settledState (24.0f, sine, 2.0);
-    std::printf ("    bypassed at drive 24 -> state %d\n", sByp);
-    check (sByp <= 1, "mascot: bypass falls back to CLEAN/IDLE");
+    std::printf ("    bypassed at drive 24 -> zone %d sprite %d\n", p->getFireZone(), sByp);
+    check (p->getFireZone() == 1 && sByp == 2, "fire: bypass falls back to RIGHT (nothing clipping)");
     setParam (*p, "bypass", 0.0f);
     const int idle1 = settledState (24.0f, silence, 1.0);
     check (idle1 == 0, "mascot: silence after bypass returns to IDLE");
@@ -981,161 +1073,120 @@ static void testMascot()
         { return c.getRed() > 180 && c.getGreen() > 80 && c.getGreen() < 175 && c.getBlue() < 80; };
     auto redPred = [] (juce::Colour c)
         { return c.getRed() > 120 && (int) c.getRed() > (int) c.getGreen() + 60 && c.getBlue() < 110; };
-    juce::Rectangle<int> seat (28, 198, 274, 242);
+    juce::Rectangle<int> seat (28, 232, 274, 242);
 
     auto pHot = makeProc();
     setParam (*pHot, "drive", 24.0f); setParam (*pHot, "ceiling", -1.0f); setParam (*pHot, "output", 0.0f);
     renderInto (*pHot, sine, 512);
     check (pHot->getMascotState() == 7, "mascot render setup: hot processor at SLAMMED");
-    auto imgHot = renderEditor (*pHot, 983, 686);
+    auto imgHot = renderEditor (*pHot, 983, 720);
     savePng (imgHot, dir + "editor-mascot-slammed.png");
-    savePng (imgHot.getClippedImage (juce::Rectangle<int> (0, 180, 330, 290)), dir + "crop-mascot-slammed.png");
+    savePng (imgHot.getClippedImage (juce::Rectangle<int> (0, 214, 330, 290)), dir + "crop-mascot-slammed.png");
 
     auto pClean = makeProc();
     setParam (*pClean, "drive", 0.0f); setParam (*pClean, "ceiling", -1.0f); setParam (*pClean, "output", 0.0f);
     renderInto (*pClean, sine, 512);
-    auto imgClean = renderEditor (*pClean, 983, 686);
+    auto imgClean = renderEditor (*pClean, 983, 720);
     savePng (imgClean, dir + "editor-mascot-clean.png");
-    savePng (imgClean.getClippedImage (juce::Rectangle<int> (0, 180, 330, 290)), dir + "crop-mascot-clean.png");
+    savePng (imgClean.getClippedImage (juce::Rectangle<int> (0, 214, 330, 290)), dir + "crop-mascot-clean.png");
 
     const int flamesHot = countPixels (imgHot, seat, flamePred);
     const int flamesClean = countPixels (imgClean, seat, flamePred);
     std::printf ("    flame px: SLAMMED %d vs CLEAN %d; cassette red: %d vs %d\n",
                  flamesHot, flamesClean, countPixels (imgHot, seat, redPred), countPixels (imgClean, seat, redPred));
     check (flamesHot > 150, "mascot render: SLAMMED state shows the fire");
-    check (flamesClean < flamesHot / 3, "mascot render: CLEAN state is not on fire");
-    check (countPixels (imgClean, seat, redPred) > 1500, "mascot render: CLEAN cassette present");
+    check (flamesClean < flamesHot / 3, "mascot render: RIGHT state is not on fire");
+    check (countPixels (imgClean, seat, redPred) > 1500, "mascot render: RIGHT cassette present");
 }
 
 //==============================================================================
-static void testPresets()
+static void testNoPresets()
 {
-    std::printf ("[12] PRESET BUTTONS (recall / honest light / restore / per-preset ceiling)\n");
+    std::printf ("[12] NO PRESETS (panel blank / parameter inert / restore / ceiling)\n");
     const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
 
     auto p = makeProc();
-    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
-    ed->setSize (983, 686);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
-    auto* hed = dynamic_cast<GuttaHeatClipEditor*> (ed.get());
-    check (hed != nullptr, "editor is the Heat Clip editor");
-    if (hed == nullptr) return;
+    // Factory opening, no preset lit because there are no presets.
+    check (std::abs (getParam (*p, "drive") - 6.0f) < 0.06f
+           && std::abs (getParam (*p, "ceiling") + 1.0f) < 0.06f
+           && std::abs (getParam (*p, "output")) < 0.06f,
+           "factory opening DRIVE 6 / CEILING -1 / OUTPUT 0");
+    check ((int) getParam (*p, "preset") == 0, "factory preset parameter = 0 (inert)");
 
-    auto renderNow = [&] ()
-    {
-        juce::Image img (juce::Image::ARGB, 983, 686, true);
-        juce::Graphics g (img);
-        ed->paintEntireComponent (g, true);
-        return img;
-    };
-    auto meanR = [] (const juce::Image& im, juce::Rectangle<int> r)
-    {
-        double s = 0; long n = 0;
-        for (int y = r.getY(); y < r.getBottom(); ++y)
-            for (int x = r.getX(); x < r.getRight(); ++x) { s += im.getPixelAt (x, y).getRed(); ++n; }
-        return n > 0 ? s / (double) n : 0.0;
-    };
-    const juce::Rectangle<int> brect[4] = {
-        { 318, 446, 69, 64 }, { 396, 446, 66, 64 }, { 471, 446, 89, 64 }, { 570, 446, 87, 64 }
-    };
-
-    // Factory state: TRAP KING landing + its light on.
-    check (std::abs (getParam (*p, "drive") - 18.0f) < 0.06f && std::abs (getParam (*p, "output") - 2.0f) < 0.06f,
-           "factory state is the TRAP KING landing");
-    check ((int) getParam (*p, "preset") == 1, "factory preset parameter = TRAP KING");
-    check (hed->getPresetButton (1).isLit() && ! hed->getPresetButton (2).isLit(),
-           "factory light: TRAP KING lit, PIMP TALK dark");
-
-    // Every recall lands exactly and lights exactly one button.
+    // The PRESET parameter is host-compatibility only: writing any
+    // old preset value must not move a knob or change the sound.
+    juce::AudioBuffer<float> prog;
+    genHotProgramme (prog, 48000.0, 1.0);
+    setParam (*p, "drive", 11.0f); setParam (*p, "ceiling", -2.0f); setParam (*p, "output", 1.0f);
+    auto outA = renderInto (*p, prog, 512);
     for (int idx = 1; idx <= 4; ++idx)
     {
-        float d, c, o;
-        GuttaHeatClipProcessor::presetLanding (idx, d, c, o);
-        hed->recallPreset (idx);
-        const juce::String nm = GuttaHeatClipProcessor::presetName (idx);
-        check (std::abs (getParam (*p, "drive") - d) < 0.06f
-               && std::abs (getParam (*p, "ceiling") - c) < 0.06f
-               && std::abs (getParam (*p, "output") - o) < 0.06f,
-               "recall " + nm + " lands DRIVE/CEILING/OUTPUT");
-        check ((int) getParam (*p, "preset") == idx, "recall " + nm + " records the preset");
-        bool lightsOk = true;
-        for (int j = 1; j <= 4; ++j)
-            lightsOk = lightsOk && (hed->getPresetButton (j).isLit() == (j == idx));
-        check (lightsOk, "recall " + nm + " lights only its own button");
-        check (c == -1.0f, nm + " keeps CEILING at -1.0 (the wall does not move)");
+        setParam (*p, "preset", (float) idx);
+        check (std::abs (getParam (*p, "drive") - 11.0f) < 0.06f
+               && std::abs (getParam (*p, "ceiling") + 2.0f) < 0.06f
+               && std::abs (getParam (*p, "output") - 1.0f) < 0.06f,
+               "preset parameter " + juce::String (idx) + " moves no knob (inert)");
     }
-    auto imgPresets = renderNow();
-    savePng (imgPresets, dir + "editor-presets-stillhere.png");
-    savePng (imgPresets.getClippedImage (juce::Rectangle<int> (280, 420, 480, 140)), dir + "crop-presets-lit.png");
-    std::printf ("    button mean R (I'M STILL HERE lit): %.1f %.1f %.1f %.1f\n",
-                 meanR (imgPresets, brect[0]), meanR (imgPresets, brect[1]),
-                 meanR (imgPresets, brect[2]), meanR (imgPresets, brect[3]));
-    check (meanR (imgPresets, brect[3]) > 140.0, "rendered light: I'M STILL HERE button glows");
-    check (meanR (imgPresets, brect[0]) < 100.0, "rendered light: TRAP KING dark after switching away");
+    auto pB = makeProc();
+    setParam (*pB, "drive", 11.0f); setParam (*pB, "ceiling", -2.0f); setParam (*pB, "output", 1.0f);
+    setParam (*pB, "preset", 3.0f);
+    auto outB = renderInto (*pB, prog, 512);
+    bool same = outA.getNumSamples() == outB.getNumSamples();
+    for (int ch = 0; ch < 2 && same; ++ch)
+        same = std::memcmp (outA.getReadPointer (ch), outB.getReadPointer (ch),
+                            sizeof (float) * (size_t) outA.getNumSamples()) == 0;
+    check (same, "preset parameter does not change the sound (bit-identical)");
 
-    // Knobs stay live: turn DRIVE off the landing and the light must
-    // go out on its own (honest light), and the stored preset clears.
-    hed->recallPreset (2);
-    setParam (*p, "drive", 9.0f);
-    hed->refreshPresetLights();
-    bool anyLit = false;
-    for (int j = 1; j <= 4; ++j) anyLit = anyLit || hed->getPresetButton (j).isLit();
-    check (! anyLit, "turning a knob off-preset kills the light");
-    check ((int) getParam (*p, "preset") == 0, "turning a knob off-preset clears the stored preset");
-
-    // Session restore: recall THE KING IS BACK, save, restore into a
-    // fresh processor + editor - landing, parameter and light return.
-    hed->recallPreset (3);
+    // Session restore: knob values saved by any build come back.
     juce::MemoryBlock state;
     p->getStateInformation (state);
     auto p2 = std::make_unique<GuttaHeatClipProcessor>();
     p2->setPlayConfigDetails (2, 2, 48000.0, 512);
     p2->setStateInformation (state.getData(), (int) state.getSize());
     p2->prepareToPlay (48000.0, 512);
-    float d3, c3, o3;
-    GuttaHeatClipProcessor::presetLanding (3, d3, c3, o3);
-    check (std::abs (getParam (*p2, "drive") - d3) < 0.06f && std::abs (getParam (*p2, "output") - o3) < 0.06f,
-           "restored session keeps THE KING IS BACK landing");
-    check ((int) getParam (*p2, "preset") == 3, "restored session keeps the preset");
-    std::unique_ptr<juce::AudioProcessorEditor> ed2 (p2->createEditor());
-    ed2->setSize (983, 686);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
-    auto* hed2 = dynamic_cast<GuttaHeatClipEditor*> (ed2.get());
-    check (hed2 != nullptr && hed2->getPresetButton (3).isLit() && ! hed2->getPresetButton (1).isLit(),
-           "restored editor lights THE KING IS BACK");
+    check (std::abs (getParam (*p2, "drive") - 11.0f) < 0.06f
+           && std::abs (getParam (*p2, "ceiling") + 2.0f) < 0.06f
+           && std::abs (getParam (*p2, "output") - 1.0f) < 0.06f,
+           "restored session keeps DRIVE/CEILING/OUTPUT values");
 
-    // The welded ceiling, re-proven at each preset's exact landing on
-    // the hot synthetic (the [1] sweep grid does not contain these
-    // exact cells - drive 18 / output +2 etc.).
-    juce::AudioBuffer<float> prog;
-    genHotProgramme (prog, 48000.0, 4.0);
+    // Rendered panel is blank artwork (no buttons drawn by editor).
+    auto img = renderEditor (*p, 983, 720);
+    savePng (img, dir + "editor-nopresets.png");
+    juce::Rectangle<int> panel (340, 458, 282, 57);
+    const int creamPx = countPixels (img, panel, [] (juce::Colour c)
+        { return c.getRed() > 200 && c.getGreen() > 170 && c.getBlue() > 130; });
+    const int redPx = countPixels (img, panel, [] (juce::Colour c)
+        { return c.getRed() > 150 && (int) c.getRed() > (int) c.getGreen() + 60; });
+    check (creamPx == 0 && redPx == 0, "rendered panel blank: no buttons, no ghost lettering");
+
+    // Welded ceiling re-proven at the four former preset landings
+    // (the settings still exist as knob positions; the wall holds).
+    const float landings[4][3] = { { 18, -1, 2 }, { 7, -1, 0 }, { 13, -1, 1 }, { 4, -1, 0 } };
+    juce::AudioBuffer<float> hot;
+    genHotProgramme (hot, 48000.0, 4.0);
     juce::AudioBuffer<float> longProg (2, 48000 * 3);
     for (int ch = 0; ch < 2; ++ch)
     {
         int pos = 0;
         while (pos < longProg.getNumSamples())
         {
-            const int n = juce::jmin (prog.getNumSamples(), longProg.getNumSamples() - pos);
-            longProg.copyFrom (ch, pos, prog, ch, 0, n);
+            const int n = juce::jmin (hot.getNumSamples(), longProg.getNumSamples() - pos);
+            longProg.copyFrom (ch, pos, hot, ch, 0, n);
             pos += n;
         }
     }
-    for (int idx = 1; idx <= 4; ++idx)
+    for (auto& L : landings)
     {
-        float d, c, o;
-        GuttaHeatClipProcessor::presetLanding (idx, d, c, o);
         auto pp = makeProc();
-        setParam (*pp, "drive", d); setParam (*pp, "ceiling", c); setParam (*pp, "output", o);
+        setParam (*pp, "drive", L[0]); setParam (*pp, "ceiling", L[1]); setParam (*pp, "output", L[2]);
         auto out = renderInto (*pp, longProg, 512);
         auto meas = excerptOf (out, 48000, 48000 * 2);
         const float sp = toDb (peakOf (meas));
         const float tp = toDb (truePeakOf (meas));
-        const juce::String nm = GuttaHeatClipProcessor::presetName (idx);
-        std::printf ("    %-16s landing D%.1f C%.1f O%+.1f: sample %.2f dB, true %.2f dB\n",
-                     nm.toRawUTF8(), (double) d, (double) c, (double) o, (double) sp, (double) tp);
-        check (countNonFinite (meas) == 0, nm + ": finite at its landing");
-        check (sp <= c + 0.05f, nm + ": sample peak holds the welded ceiling");
-        check (tp <= c + 0.05f, nm + ": true peak holds the welded ceiling");
+        std::printf ("    former landing D%.0f C%.0f O%+.0f: sample %.2f dB, true %.2f dB\n",
+                     (double) L[0], (double) L[1], (double) L[2], (double) sp, (double) tp);
+        check (sp <= L[1] + 0.05f && tp <= L[1] + 0.05f,
+               "ceiling holds at former landing D" + juce::String (L[0], 0));
     }
 }
 
@@ -1147,14 +1198,10 @@ static void testDrawnCurve()
     auto p = makeProc();
     const float dDb = 14.0f, cDb = -4.0f, oDb = 3.0f;
     setParam (*p, "drive", dDb); setParam (*p, "ceiling", cDb); setParam (*p, "output", oDb);
-    auto img = renderEditor (*p, 983, 686);
+    auto img = renderEditor (*p, 983, 720);
 
-    const int plotX = 652, plotY = 212;
+    const int plotX = 652, plotY = 246;
     const int plotW = 271, plotH = 251;
-    const float dLin = juce::Decibels::decibelsToGain (dDb);
-    const float cLin = juce::Decibels::decibelsToGain (cDb);
-    const float oLin = juce::Decibels::decibelsToGain (oDb);
-    const float knee = GuttaHeatClipProcessor::kneeForDrive (dDb);
 
     int sampled = 0, worstOk = 0;
     float worstErr = 0.0f;
@@ -1174,7 +1221,7 @@ static void testDrawnCurve()
         if (bestY < 0 || bestScore < 0.5f) continue;
         const float inAmp = (float) col / (float) plotW;
         const float drawnOut = (float) (plotY + plotH - bestY) / (float) plotH;
-        const float expected = GuttaHeatClipProcessor::transferSample (inAmp, dLin, cLin, oLin, knee);
+        const float expected = GuttaHeatClipProcessor::transferSampleDb (inAmp, dDb, cDb, oDb);
         const float err = std::abs (drawnOut - juce::jlimit (0.0f, 1.0f, expected));
         worstErr = juce::jmax (worstErr, err);
         ++sampled;
@@ -1183,7 +1230,7 @@ static void testDrawnCurve()
     std::printf ("    drawn-curve columns sampled: %d, within 0.035: %d, worst err %.4f\n",
                  sampled, worstOk, worstErr);
     check (sampled > 20, "drawn curve found across the plot");
-    check (worstOk >= sampled - 2, "drawn curve matches transferSample within tolerance");
+    check (worstOk >= sampled - 2, "drawn curve matches transferSampleDb within tolerance");
 }
 
 //==============================================================================
@@ -1284,10 +1331,10 @@ static void testAntiSmudge()
     if (! face.isValid()) return;
 
     struct Zone { const char* name; int x0, y0, x1, y1; };
-    const Zone zones[] = { { "TRIM",    810, 130, 975, 245 },
-                           { "PRESETS", 460, 340, 675, 440 },
-                           { "KNEE",    740, 520, 975, 630 } };
-    for (auto [w, h] : { std::pair<int,int> { 983, 686 }, { 620, 433 } })
+    const Zone zones[] = { { "TRIM",    810, 164, 975, 279 },
+                           { "CENTRE",  460, 374, 675, 452 },
+                           { "KNEE",    740, 554, 975, 664 } };
+    for (auto [w, h] : { std::pair<int,int> { 983, 720 }, { 620, 454 } })
     {
         auto img = face.rescaled (w, h, juce::Graphics::highResamplingQuality);
         auto lum = [&] (int x, int y)
@@ -1299,7 +1346,7 @@ static void testAntiSmudge()
         {
             return std::abs (lum (x + 1, y) - lum (x, y)) + std::abs (lum (x, y + 1) - lum (x, y));
         };
-        const double sx = w / 983.0, sy = h / 686.0;
+        const double sx = w / 983.0, sy = h / 720.0;
         for (auto& z : zones)
         {
             const int x0 = (int) (z.x0 * sx), y0 = (int) (z.y0 * sy);
@@ -1334,6 +1381,328 @@ static void testAntiSmudge()
     }
 }
 
+//==============================================================================
+// [14] NUMBERS AUDIT (Gutta: "make sure them numbers right" / "If
+// they lying to me then they're not working"). Every number the face
+// shows, checked against measured reality:
+//  - value tags: format sweep over the full stepped ranges + live
+//    tags in a real editor vs the APVTS values
+//  - KNEE %: displayed % vs the knee fitted from measured DC bend
+//  - TRIM line: drawn row vs the ceiling it claims
+//  - scope curve: drawn columns vs transferSampleDb at 4 settings
+//    ([2] already proves transferSampleDb vs the audio path)
+//  - ceiling promise: measured true peak vs the CEILING tag number
+static void testNumbersAudit()
+{
+    std::printf ("[14] NUMBERS AUDIT (every number on the face vs measured reality)\n");
+
+    // --- value-tag format sweep (full stepped ranges) ---
+    struct Range { const char* name; float lo, hi; bool plus; };
+    const Range ranges[3] = { { "DRIVE", 0.0f, 24.0f, false },
+                              { "CEILING", -24.0f, 0.0f, false },
+                              { "OUTPUT", -24.0f, 12.0f, true } };
+    for (auto& r : ranges)
+    {
+        float worst = 0.0f; int bad = 0;
+        for (float v = r.lo; v <= r.hi + 0.001f; v += 0.1f)
+        {
+            const juce::String txt = GuttaHeatClipEditor::formatDb (v, r.plus);
+            const float parsed = txt.getFloatValue();
+            worst = juce::jmax (worst, std::abs (parsed - v));
+            if (! txt.endsWith (" dB") || txt.contains ("-0.0")
+                || (r.plus && v >= 0.0f && ! txt.startsWithChar ('+'))
+                || (! r.plus && txt.startsWithChar ('+')))
+                ++bad;
+        }
+        std::printf ("    %s tag sweep %.0f..%+.0f: worst |shown-actual| %.4f dB, format faults %d\n",
+                     r.name, (double) r.lo, (double) r.hi, (double) worst, bad);
+        check (worst < 0.051f, juce::String (r.name) + " tag never lies by more than rounding");
+        check (bad == 0, juce::String (r.name) + " tag format clean (sign, units, no -0.0)");
+    }
+    check (GuttaHeatClipEditor::formatDb (-0.0f, true) == "+0.0 dB",
+           "OUTPUT tag at zero reads +0.0 dB, never +-0.0");
+
+    // --- live tags in a real editor vs APVTS truth ---
+    {
+        auto p = makeProc();
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setSize (983, 720);
+        auto* hed = dynamic_cast<GuttaHeatClipEditor*> (ed.get());
+        check (hed != nullptr, "numbers audit: editor created");
+        const float cases[4][3] = { { 6.0f, -1.0f, 0.0f }, { 0.0f, -24.0f, -24.0f },
+                                    { 24.0f, 0.0f, 12.0f }, { 13.7f, -3.2f, 4.9f } };
+        for (auto& c : cases)
+        {
+            setParam (*p, "drive", c[0]); setParam (*p, "ceiling", c[1]); setParam (*p, "output", c[2]);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (120); // timer refreshes tags
+            const bool ok = hed->getTagText (0) == GuttaHeatClipEditor::formatDb (getParam (*p, "drive"), false)
+                         && hed->getTagText (1) == GuttaHeatClipEditor::formatDb (getParam (*p, "ceiling"), false)
+                         && hed->getTagText (2) == GuttaHeatClipEditor::formatDb (getParam (*p, "output"), true);
+            std::printf ("    live tags D%s C%s O%s\n", hed->getTagText (0).toRawUTF8(),
+                         hed->getTagText (1).toRawUTF8(), hed->getTagText (2).toRawUTF8());
+            check (ok, "live tags match the actual parameter values");
+        }
+    }
+
+    // --- KNEE % vs measured bend ---
+    // At driven = 1 (input = ceiling/effectiveDrive) the shaper law
+    // gives out = ceiling * (1 - knee * (1 - tanh(1))) before the
+    // compensation + OUTPUT gain. With CEILING -12 / OUTPUT -12 the
+    // safety stages stay linear, so the settled DC output fits the
+    // knee the audio really used.
+    for (float driveDb : { 0.0f, 6.0f, 12.0f, 18.0f, 24.0f })
+    {
+        const float ceilDb = -12.0f, outDb = -12.0f;
+        const float cLin = juce::Decibels::decibelsToGain (ceilDb);
+        const float oLin = juce::Decibels::decibelsToGain (outDb - GuttaHeatClipProcessor::compensationDb (driveDb));
+        const float dLin = juce::Decibels::decibelsToGain (GuttaHeatClipProcessor::effectiveDriveDb (driveDb));
+        const float x = cLin / dLin; // driven == 1
+        auto p = makeProc();
+        setParam (*p, "drive", driveDb); setParam (*p, "ceiling", ceilDb); setParam (*p, "output", outDb);
+        juce::AudioBuffer<float> dc (2, 48000);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < dc.getNumSamples(); ++i) dc.setSample (ch, i, x);
+        auto out = renderInto (*p, dc, 512);
+        double mean = 0.0;
+        for (int i = out.getNumSamples() - 1000; i < out.getNumSamples(); ++i)
+            mean += out.getSample (0, i);
+        mean /= 1000.0;
+        const double kneeMeas = (1.0 - mean / ((double) cLin * oLin)) / (1.0 - std::tanh (1.0));
+        const int shown = GuttaHeatClipEditor::kneePercent (driveDb);
+        std::printf ("    KNEE drive %4.0f: face shows %d%%, measured bend fits %.1f%%\n",
+                     (double) driveDb, shown, kneeMeas * 100.0);
+        check (std::abs (shown - kneeMeas * 100.0) < 2.0,
+               "KNEE % at drive " + juce::String (driveDb, 0) + " matches the measured bend");
+    }
+
+    // --- TRIM line row vs the ceiling it claims ---
+    {
+        const int plotX = 652, plotY = 246, plotW = 271, plotH = 251;
+        for (float ceilDb : { -1.0f, -6.0f, -12.0f, -18.0f })
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 6.0f); setParam (*p, "ceiling", ceilDb); setParam (*p, "output", 0.0f);
+            auto img = renderEditor (*p, 983, 720);
+            savePng (img.getClippedImage (juce::Rectangle<int> (630, 220, 330, 300)),
+                     "/home/hatch/workspace/heat-clip-plugin/test-results/crop-scope-trim" + juce::String ((int) -ceilDb) + ".png");
+            // Dashed TRIM line: dash-contrast score (pixels in the
+            // 5-on segments minus the 5-off gaps) so the solid curve
+            // top, which shares the colour family, cannot fake it.
+            // The audit asks: is the dash row AT the claimed ceiling
+            // row (local max within +-6 px, strong score)?
+            auto dashScore = [&] (int y)
+            {
+                int on = 0, gap = 0;
+                for (int x = plotX + 6; x < plotX + plotW - 90; ++x) // left of TRIM/KNEE labels
+                {
+                    auto px = img.getPixelAt (x, y);
+                    if (px.getRed() > 110 && px.getGreen() > 70 && px.getGreen() < 170
+                        && px.getBlue() < 110 && (int) px.getRed() > (int) px.getGreen() + 25)
+                        ((x - plotX) % 10 < 5 ? on : gap)++;
+                }
+                return on - gap;
+            };
+            const float cLin0 = juce::Decibels::decibelsToGain (ceilDb);
+            const int expRow = (int) std::lround (plotY + plotH
+                               - juce::jlimit (0.0f, 1.0f, cLin0) * plotH);
+            int bestRow = expRow, bestScore = -100000;
+            for (int y = expRow - 6; y <= expRow + 6; ++y)
+            {
+                const int sc = dashScore (y);
+                if (sc > bestScore) { bestScore = sc; bestRow = y; }
+            }
+            std::printf ("    TRIM dash score at claimed row: %d\n", bestScore);
+            check (bestScore > 25, "TRIM dashes actually drawn at the claimed row");
+            const float cLin = juce::Decibels::decibelsToGain (ceilDb);
+            const float expectedY = plotY + plotH - juce::jlimit (0.0f, 1.0f, cLin) * plotH;
+            std::printf ("    TRIM ceiling %5.1f dB: line row %d, expected %.1f (err %.1f px)\n",
+                         (double) ceilDb, bestRow, (double) expectedY,
+                         std::abs ((float) bestRow - expectedY));
+            check (bestRow > 0 && std::abs ((float) bestRow - expectedY) < 3.0f,
+                   "TRIM line sits at the ceiling it claims (" + juce::String (ceilDb, 0) + " dB)");
+        }
+    }
+
+    // --- scope curve vs transferSampleDb at four settings ---
+    {
+        const int plotX = 652, plotY = 246, plotW = 271, plotH = 251;
+        const float settings[4][3] = { { 6, -1, 0 }, { 18, -1, 2 }, { 24, -6, 12 }, { 0, -12, -6 } };
+        for (auto& st : settings)
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", st[0]); setParam (*p, "ceiling", st[1]); setParam (*p, "output", st[2]);
+            auto img = renderEditor (*p, 983, 720);
+            int sampled = 0, okCols = 0; float worst = 0.0f;
+            for (int col = 8; col < plotW - 8; col += 9)
+            {
+                int bestY = -1; float bestScore = 0.0f;
+                for (int y = plotY; y < plotY + plotH; ++y)
+                {
+                    auto px = img.getPixelAt (plotX + col, y);
+                    if (px.getRed() > 200 && px.getBlue() < 170 && px.getBrightness() > bestScore)
+                    { bestScore = px.getBrightness(); bestY = y; }
+                }
+                if (bestY < 0 || bestScore < 0.5f) continue;
+                const float inAmp = (float) col / (float) plotW;
+                const float drawn = (float) (plotY + plotH - bestY) / (float) plotH;
+                const float expected = GuttaHeatClipProcessor::transferSampleDb (inAmp, st[0], st[1], st[2]);
+                const float err = std::abs (drawn - juce::jlimit (0.0f, 1.0f, expected));
+                worst = juce::jmax (worst, err);
+                ++sampled; if (err < 0.035f) ++okCols;
+            }
+            std::printf ("    curve D%.0f C%.0f O%+.0f: %d/%d cols true, worst err %.4f\n",
+                         (double) st[0], (double) st[1], (double) st[2], okCols, sampled, (double) worst);
+            check (sampled > 20 && okCols >= sampled - 2,
+                   "scope curve true at D" + juce::String (st[0], 0));
+        }
+    }
+}
+
+//==============================================================================
+// BS.1770 integrated loudness (K-weighting + absolute/relative gates),
+// implemented in the harness so loudness claims are measured, not vibes.
+static double integratedLufs (const juce::AudioBuffer<float>& b, double sr)
+{
+    struct Biquad { double b0,b1,b2,a1,a2; double x1=0,x2=0,y1=0,y2=0;
+        double run (double x) { double y=b0*x+b1*x1+b2*x2-a1*y1-a2*y2; x2=x1;x1=x;y2=y1;y1=y; return y; } };
+    auto shelf = [&] { const double f0=1681.974450955533,G=3.999843853973347,Q=0.7071752369554196;
+        const double K=std::tan(juce::MathConstants<double>::pi*f0/sr), Vh=std::pow(10.0,G/20.0), Vb=std::pow(Vh,0.4996667741545416);
+        const double a0=1+K/Q+K*K;
+        return Biquad{(Vh+Vb*K/Q+K*K)/a0, 2*(K*K-Vh)/a0, (Vh-Vb*K/Q+K*K)/a0, 2*(K*K-1)/a0, (1-K/Q+K*K)/a0}; };
+    auto hp = [&] { const double f0=38.13547087602444,Q=0.5003270373238773;
+        const double K=std::tan(juce::MathConstants<double>::pi*f0/sr), a0=1+K/Q+K*K;
+        return Biquad{1/a0,-2/a0,1/a0, 2*(K*K-1)/a0, (1-K/Q+K*K)/a0}; };
+    const int n=b.getNumSamples(), chs=b.getNumChannels();
+    std::vector<double> kw ((size_t) n * 2, 0.0);
+    for (int ch=0; ch<2; ++ch) { auto s1=shelf(); auto s2=hp();
+        for (int i=0;i<n;++i) kw[(size_t)i*2+ch]=s2.run(s1.run(b.getSample(juce::jmin(ch,chs-1),i))); }
+    const int blk=(int)(0.4*sr), hop=(int)(0.1*sr);
+    std::vector<double> zs;
+    for (int start=0; start+blk<=n; start+=hop) { double acc=0;
+        for (int i=start;i<start+blk;++i) acc+=kw[(size_t)i*2]*kw[(size_t)i*2]+kw[(size_t)i*2+1]*kw[(size_t)i*2+1];
+        zs.push_back(acc/blk); }
+    auto gated=[&](double thresh){ double acc=0; int cnt=0;
+        for (double z:zs) if (-0.691+10*std::log10(z+1e-12)>thresh){acc+=z;++cnt;}
+        return cnt? -0.691+10*std::log10(acc/cnt) : -70.0; };
+    const double absG=gated(-70.0);
+    return gated(absG-10.0);
+}
+
+// THD of a rendered sine via Goertzel at harmonics 2..19 vs fundamental.
+static double thdPercent (const juce::AudioBuffer<float>& b, double sr, double freq)
+{
+    const int n=b.getNumSamples();
+    auto mag=[&](double f){ double re=0,im=0;
+        for (int i=0;i<n;++i){ const double w=0.5-0.5*std::cos(2*juce::MathConstants<double>::pi*i/(n-1));
+            const double ph=2*juce::MathConstants<double>::pi*f*i/sr;
+            re+=b.getSample(0,i)*w*std::cos(ph); im-=b.getSample(0,i)*w*std::sin(ph); }
+        return std::sqrt(re*re+im*im); };
+    const double fund=mag(freq); double harm2=0;
+    for (int k=2;k<20;++k){ const double m=mag(freq*k); harm2+=m*m; }
+    return 100.0*std::sqrt(harm2)/fund;
+}
+
+static void testBehaviour()
+{
+    std::printf ("[15] BEHAVIOUR - CHILI MODEL (no jump / level-matched / diagonal / honest fire)\n");
+    struct Track { const char* name; const char* path; int startSec; };
+    const Track tracks[2] = {
+        { "PullUpPopOut", "/home/hatch/workspace/mastering/Pull_Up_Pop_Out_MASTER.wav", 30 },
+        { "MadeForThis",  "/home/hatch/workspace/user/files/made_for_this.by_dgutta912_-_MAIN__1__2026-09-13_12_00_6_tphj.wav", 20 } };
+
+    for (auto& tr : tracks)
+    {
+        juce::AudioBuffer<float> track; double sr=0;
+        if (! loadWav (tr.path, track, sr)) { check (false, juce::String (tr.name)+" failed to load"); continue; }
+        auto prog = excerptOf (track, 48000*tr.startSec, 48000*10);
+        const double inLufs = integratedLufs (prog, 48000.0);
+        std::printf ("    %s in: %.2f LUFS, peak %.2f dB\n", tr.name, inLufs, (double) toDb (peakOf (prog)));
+
+        // 1+2. No jump on insert (factory default) + level-matched drive.
+        const float drives[] = { 0,3,6,9,12,18,24 };
+        double prevDelta = -100.0;
+        for (float d : drives)
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", d); setParam (*p, "ceiling", -1.0f); setParam (*p, "output", 0.0f);
+            auto out = renderInto (*p, prog, 512);
+            auto meas = excerptOf (out, 48000, 48000*9);
+            const double delta = integratedLufs (meas, 48000.0) - inLufs;
+            std::printf ("    %s drive %4.0f: loudness delta %+.2f LU, activity %.3f zone %d\n",
+                         tr.name, (double) d, delta, (double) p->getClipActivity(), p->getFireZone());
+            if (d == 6.0f)
+                check (std::abs (delta) <= 0.5, juce::String (tr.name)+": NO JUMP at factory default (|delta|<=0.5 LU)");
+            check (delta <= 3.0, juce::String (tr.name)+": drive "+juce::String(d,0)+" loudness leap bounded (+3 LU max)");
+            check (delta >= -1.0, juce::String (tr.name)+": drive "+juce::String(d,0)+" does not fall away (-1 LU min)");
+            if (prevDelta > -50.0)
+                check (delta - prevDelta <= 1.6, juce::String (tr.name)+": no loudness leap between drive steps");
+            prevDelta = delta;
+            if (d == 6.0f)  check (p->getFireZone() == 1, juce::String (tr.name)+": factory default reads RIGHT");
+            if (d == 12.0f) check (p->getFireZone() == 2, juce::String (tr.name)+": drive 12 reads TOO HOT");
+            if (d == 24.0f) check (p->getFireZone() == 3, juce::String (tr.name)+": drive 24 reads TERRIBLE");
+        }
+
+        // Gutta's photo settings: knobs where the Chili's were.
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", 11.9f); setParam (*p, "ceiling", -5.9f); setParam (*p, "output", -4.9f);
+            auto out = renderInto (*p, prog, 512);
+            auto meas = excerptOf (out, 48000, 48000*9);
+            const double delta = integratedLufs (meas, 48000.0) - inLufs;
+            std::printf ("    %s PHOTO settings: loudness delta %+.2f LU, peak %.2f dB, activity %.3f zone %d\n",
+                         tr.name, delta, (double) toDb (peakOf (meas)),
+                         (double) p->getClipActivity(), p->getFireZone());
+            check (p->getFireZone() != 3, juce::String (tr.name)+": photo settings NOT full-blaze");
+            check (delta < 0.5, juce::String (tr.name)+": photo settings not louder than the mix he fed it");
+        }
+    }
+
+    // 3. Gentle diagonal transfer (static curve, dB in -> dB out).
+    for (auto& st : { std::array<float,3>{6,-1,0}, std::array<float,3>{11.9f,-5.9f,-4.9f} })
+    {
+        float outs[5]; const float ins[5] = { -20,-12,-6,-3,0 };
+        for (int i=0;i<5;++i)
+            outs[i] = toDb (std::abs (GuttaHeatClipProcessor::transferSampleDb (
+                juce::Decibels::decibelsToGain (ins[i]), st[0], st[1], st[2])));
+        std::printf ("    transfer D%.1f C%.1f O%+.1f: -20->%.2f -12->%.2f -6->%.2f -3->%.2f 0->%.2f\n",
+                     (double) st[0], (double) st[1], (double) st[2],
+                     (double) outs[0], (double) outs[1], (double) outs[2], (double) outs[3], (double) outs[4]);
+        check (outs[1] - outs[0] >= 4.0f, "transfer diagonal: -20..-12 in still climbs (not brick)");
+        check (outs[2] - outs[1] >= 1.0f, "transfer diagonal: -12..-6 in still climbs (not brick)");
+        check (outs[4] <= st[1] + 0.05f, "transfer top under ceiling");
+    }
+
+    // 4. Fire vs measured distortion: sine THD at the zone boundaries.
+    {
+        juce::AudioBuffer<float> sine (2, 48000*2);
+        for (int i=0;i<sine.getNumSamples();++i)
+        { const float v=(float)(0.89*std::sin(2*juce::MathConstants<double>::pi*220.0*i/48000.0));
+          sine.setSample(0,i,v); sine.setSample(1,i,v); }
+        for (float d : { 0.0f, 6.0f, 12.0f, 18.0f, 24.0f })
+        {
+            auto p = makeProc();
+            setParam (*p, "drive", d); setParam (*p, "ceiling", -1.0f); setParam (*p, "output", 0.0f);
+            auto out = renderInto (*p, sine, 512);
+            auto meas = excerptOf (out, 48000, 48000);
+            std::printf ("    sine -1dBFS drive %4.0f: THD %.2f%%, activity %.3f zone %d\n",
+                         (double) d, thdPercent (meas, 48000.0, 220.0),
+                         (double) p->getClipActivity(), p->getFireZone());
+        }
+        // Zone truth gates on the sine (constant hot signal = worst case):
+        auto zoneAt = [&] (float d, float c, float o) {
+            auto p = makeProc(); setParam (*p,"drive",d); setParam (*p,"ceiling",c); setParam (*p,"output",o);
+            renderInto (*p, sine, 512); return p->getFireZone(); };
+        check (zoneAt (0.0f,-1.0f,0.0f) == 1, "fire truth: sine drive 0 RIGHT");
+        check (zoneAt (24.0f,-1.0f,0.0f) == 3, "fire truth: sine drive 24 TERRIBLE");
+        // Photo settings on a constant -1 dBFS sine ARE heavily
+        // distorted (ceiling -5.9 under a full-scale tone) - the
+        // not-full-blaze gate is on programme, proven above. Here
+        // the honest gate is only that it reads hot, not cool.
+        check (zoneAt (11.9f,-5.9f,-4.9f) >= 2, "fire truth: photo settings on hot sine read hot");
+    }
+}
+
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -1349,6 +1718,8 @@ int main (int argc, char** argv)
         testEditor();
         testDrawnCurve();
         testAntiSmudge();
+        testNumbersAudit();
+        testBehaviour();
     }
     else
     {
@@ -1366,8 +1737,10 @@ int main (int argc, char** argv)
         testEditor();
         testDrawnCurve();
         testMascot();
-        testPresets();
+        testNoPresets();
         testAntiSmudge();
+        testNumbersAudit();
+        testBehaviour();
     }
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);

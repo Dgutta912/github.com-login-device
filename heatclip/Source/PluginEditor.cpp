@@ -3,42 +3,46 @@
 #include <cmath>
 
 //==============================================================================
-// Seat map, measured off the FINAL approved artwork (face = 983x686,
-// DESIGN-V3 red/black boombox cropped to the shell edge). All
-// positions are fractions of the editor size so the face scales.
-//   knob centres (plate px): DRIVE (285,552) CEILING (467,552)
-//   OUTPUT (648,552); printed cap radius 47, printed tick ring
-//   r 52..65 (gap ~5, tick length ~13 - the hug Gutta ordered).
-//   scope screen interior: (645,205)-(930,470); live plot inside it.
-//   mascot window interior: (25,205)-(295,435) + PLAY/CLIPPING strip
-//   below; the live sprite seats in (28,198)-(302,440).
-//   preset buttons (plate px): (320,448,65,60) (398,448,62,60)
-//   (473,448,85,60) (572,448,83,60) on the mid-row panel.
+// Seat map, measured off the FINAL approved artwork (face = 983x720:
+// DESIGN-V3 red/black boombox, shell + chrome handle restored on top;
+// every shell seat below is the old 983x686 seat shifted down 34 px).
+// All positions are fractions of the editor size so the face scales.
+//   knob centres (plate px): DRIVE (342,586) CEILING (480,586)
+//   OUTPUT (618,586) - the PRINTED knobs' centres, measured off
+//   the plate. (Knob fix round 2026-12-10: the seats used to be
+//   285/467/648, offset up to 57 px, so every live knob had a
+//   printed ghost twin peeking out behind it - Gutta: "Look at
+//   that pic and those knobs." The printed cap rims + tick rings
+//   are now erased from the plate; the live knobs sit exactly
+//   where his printed knobs sat, aligned over the name pills.)
+//   scope screen interior: (645,239)-(930,504); live plot inside it.
+//   mascot window interior: (25,239)-(295,469) + PLAY/CLIPPING strip
+//   below; the live sprite seats in (28,232)-(302,474).
+//   NO preset row (killed 2026-12-10) - the mid panel is blank
+//   boombox artwork, nothing seated on it.
 namespace seats
 {
-    constexpr double knobW = 132.0 / 983.0, knobH = 132.0 / 686.0;
-    constexpr double driveCx = 285.0 / 983.0, ceilCx = 467.0 / 983.0, outCx = 648.0 / 983.0;
-    constexpr double knobCy = 552.0 / 686.0;
+    constexpr double knobW = 132.0 / 983.0, knobH = 132.0 / 720.0;
+    constexpr double driveCx = 342.0 / 983.0, ceilCx = 480.0 / 983.0, outCx = 618.0 / 983.0;
+    constexpr double knobCy = 586.0 / 720.0;
 
     // Live scope plot (covers the printed screen interior + its curve)
-    constexpr double plotX = 652.0 / 983.0, plotY = 212.0 / 686.0;
-    constexpr double plotW = 271.0 / 983.0, plotH = 251.0 / 686.0;
+    constexpr double plotX = 652.0 / 983.0, plotY = 246.0 / 720.0;
+    constexpr double plotW = 271.0 / 983.0, plotH = 251.0 / 720.0;
 
     // Mascot window seat (matte + live cassette sprite)
-    constexpr double mascX = 28.0 / 983.0, mascY = 198.0 / 686.0;
-    constexpr double mascW = 274.0 / 983.0, mascH = 242.0 / 686.0;
+    constexpr double mascX = 28.0 / 983.0, mascY = 232.0 / 720.0;
+    constexpr double mascW = 274.0 / 983.0, mascH = 242.0 / 720.0;
 
-    // Value tags on the caps' lower arcs (name pills stay untouched)
-    constexpr double tagW = 47.0 / 983.0, tagH = 17.0 / 686.0, tagDy = 18.0 / 686.0;
-
-    // Preset buttons (2 px bleed over the printed buttons)
-    constexpr double presY = 446.0 / 686.0, presH = 64.0 / 686.0;
-    constexpr double presX[4] = { 318.0 / 983.0, 396.0 / 983.0, 471.0 / 983.0, 570.0 / 983.0 };
-    constexpr double presW[4] = { 69.0 / 983.0, 66.0 / 983.0, 89.0 / 983.0, 87.0 / 983.0 };
+    // Value tags just under the caps (name pills stay untouched).
+    // Seat is below the pointer's lowest reach (pointer tip r38,
+    // max downward reach ~31 px at min/max) so the pointer NEVER
+    // crosses the tag - it used to dive behind it at the extremes.
+    constexpr double tagW = 47.0 / 983.0, tagH = 17.0 / 720.0, tagDy = 34.0 / 720.0;
 
     // Bypass pill: free backdrop strip, top-right, covers no artwork
-    constexpr double bypX = 855.0 / 983.0, bypY = 14.0 / 686.0;
-    constexpr double bypW = 120.0 / 983.0, bypH = 32.0 / 686.0;
+    constexpr double bypX = 855.0 / 983.0, bypY = 48.0 / 720.0;
+    constexpr double bypW = 120.0 / 983.0, bypH = 32.0 / 720.0;
 }
 
 //==============================================================================
@@ -48,24 +52,27 @@ void HeatKnobLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int
     const auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h);
     const float unit = juce::jmin (bounds.getWidth(), bounds.getHeight()) / 132.0f; // native scale
     const auto c = bounds.getCentre();
-    const float capR = 48.0f * unit;
+    const float capR = 46.0f * unit;
     const float angle = startA + pos * (endA - startA);
 
-    // Tick ring HUGGING the cap (Gutta's catch: "them lines stay got
-    // space from the circle" - still he meant the ticks must sit
-    // tight). Inner radius = cap + ~4.5 native px, the FINAL art's
-    // own proportion; minors 11.5 long, majors 15, same on all knobs.
-    const float tickIn = capR + 4.5f * unit;
-    for (int i = 0; i <= 36; ++i)
+    // Tick ring: SMALL lines with SPACE from the circle (Gutta's
+    // standing spec, 2026-12-10: "them lines stay got space from
+    // the circle"). 25 ticks, inner radius = cap + 7 native px
+    // clear gap, minors 6 long, majors 9, identical on all knobs.
+    // Outer radius 62 < half the 138 px knob spacing, so adjacent
+    // rings never overlap (the old 37 long ticks crowded into
+    // each other).
+    const float tickIn = capR + 7.0f * unit;
+    for (int i = 0; i <= 24; ++i)
     {
-        const float a = startA + (endA - startA) * (i / 36.0f);
-        const bool major = (i % 9 == 0);
-        const float tickOut = tickIn + (major ? 15.0f : 11.5f) * unit;
+        const float a = startA + (endA - startA) * (i / 24.0f);
+        const bool major = (i % 6 == 0);
+        const float tickOut = tickIn + (major ? 9.0f : 6.0f) * unit;
         const float sx = std::sin (a), cy = -std::cos (a);
         g.setColour (major ? juce::Colour (0xfff0563c) : juce::Colour (0xffd8402e));
         g.drawLine (c.x + sx * tickIn, c.y + cy * tickIn,
                     c.x + sx * tickOut, c.y + cy * tickOut,
-                    (major ? 2.6f : 2.1f) * unit);
+                    (major ? 2.2f : 1.8f) * unit);
     }
 
     // Dark cap with a soft top-left sheen (the art's caps are black
@@ -83,7 +90,10 @@ void HeatKnobLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int
     // drunk tattoo artist" - and the FINAL art's pointers are red.)
     juce::Path p;
     const float pw = 4.4f * unit;
-    p.addRoundedRectangle (-pw * 0.5f, -capR * 0.92f, pw, capR * 0.80f, pw * 0.36f);
+    // r6..r38: same length/width on every knob, and short enough
+    // that its lowest reach (~31 px at min/max) never crosses the
+    // value tag seated at +34.
+    p.addRoundedRectangle (-pw * 0.5f, -38.0f * unit, pw, 32.0f * unit, pw * 0.36f);
     g.setColour (juce::Colour (0xffff4a3a));
     g.fillPath (p, juce::AffineTransform::rotation (angle).translated (c.x, c.y));
 }
@@ -102,59 +112,6 @@ void ValueTag::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-PresetButton::PresetButton (const juce::String& line1, const juce::String& line2)
-    : juce::Button (line1 + " " + line2), l1 (line1), l2 (line2)
-{
-}
-
-void PresetButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
-{
-    const auto b = getLocalBounds().toFloat();
-    const float u = b.getHeight() / 64.0f; // native scale
-    const float rad = 7.0f * u;
-
-    if (lit)
-    {
-        // Glow halo, then the hot body (the art draws TRAP KING lit
-        // exactly like this: bright red body, pale legend).
-        g.setColour (juce::Colour (0x66ff2a18));
-        g.fillRoundedRectangle (b.expanded (2.5f * u), rad + 2.0f * u);
-        juce::ColourGradient grad (juce::Colour (0xffff6042), b.getX(), b.getY(),
-                                   juce::Colour (0xffc22414), b.getX(), b.getBottom(), false);
-        g.setGradientFill (grad);
-        g.fillRoundedRectangle (b, rad);
-        g.setColour (juce::Colour (0xffffa88e));
-        g.drawRoundedRectangle (b.reduced (0.75f), rad, 1.4f * u);
-        g.setColour (juce::Colour (0xfffff2e2));
-    }
-    else
-    {
-        g.setColour (juce::Colour (0xff2a1512));
-        g.fillRoundedRectangle (b, rad);
-        g.setColour (juce::Colour (0xff6e3a30));
-        g.drawRoundedRectangle (b.reduced (0.75f), rad, 1.2f * u);
-        g.setColour (juce::Colour (0xffe08068));
-    }
-    if (down)
-    {
-        g.setColour (juce::Colour (0x33000000));
-        g.fillRoundedRectangle (b, rad);
-    }
-    if (highlighted && ! lit)
-    {
-        g.setColour (juce::Colour (0x22ffffff));
-        g.fillRoundedRectangle (b, rad);
-    }
-
-    g.setFont (juce::FontOptions (juce::jmax (8.0f, b.getHeight() * 0.27f), juce::Font::bold));
-    const float lh = b.getHeight() * 0.30f;
-    g.drawText (l1, juce::Rectangle<float> (b.getX(), b.getCentreY() - lh, b.getWidth(), lh),
-                juce::Justification::centred, false);
-    g.drawText (l2, juce::Rectangle<float> (b.getX(), b.getCentreY(), b.getWidth(), lh),
-                juce::Justification::centred, false);
-}
-
-//==============================================================================
 GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
@@ -165,7 +122,7 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     setResizable (true, true);
     if (auto* cc = getConstrainer())
         cc->setFixedAspectRatio ((double) faceW / (double) faceH);
-    setResizeLimits (560, 391, 1474, 1029);
+    setResizeLimits (560, 410, 1040, 762); // max fits his 1280x800 screen
 
     auto setupKnob = [this] (juce::Slider& s)
     {
@@ -182,18 +139,6 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     addAndMakeVisible (ceilingTag);
     addAndMakeVisible (outputTag);
 
-    static const char* lines[4][2] = {
-        { "TRAP", "KING" }, { "PIMP", "TALK" },
-        { "THE KING", "IS BACK" }, { "I'M STILL", "HERE" }
-    };
-    for (int i = 0; i < 4; ++i)
-    {
-        presetButtons[(size_t) i] = std::make_unique<PresetButton> (lines[i][0], lines[i][1]);
-        auto* b = presetButtons[(size_t) i].get();
-        b->onClick = [this, i] { recallPreset (i + 1); };
-        addAndMakeVisible (*b);
-    }
-
     bypassButton.setClickingTogglesState (true);
     bypassButton.setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff2a1512));
     bypassButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc22414));
@@ -207,8 +152,7 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     bypassAtt  = std::make_unique<BAttach> (proc.apvts, "bypass",  bypassButton);
 
     updateTags();
-    refreshPresetLights();
-    resized(); // the constructor's setSize ran before the preset buttons existed
+    resized();
     startTimerHz (30);
 }
 
@@ -222,51 +166,14 @@ GuttaHeatClipEditor::~GuttaHeatClipEditor()
 void GuttaHeatClipEditor::timerCallback()
 {
     updateTags();
-    refreshPresetLights();
     repaint();
 }
 
 void GuttaHeatClipEditor::updateTags()
 {
-    const float d = proc.apvts.getRawParameterValue ("drive")->load();
-    const float c = proc.apvts.getRawParameterValue ("ceiling")->load();
-    const float o = proc.apvts.getRawParameterValue ("output")->load();
-    driveTag.setText   (juce::String (d, 1) + " dB");
-    ceilingTag.setText (juce::String (c, 1) + " dB");
-    outputTag.setText  ((o >= 0.0f ? "+" : "") + juce::String (o, 1) + " dB");
-}
-
-//==============================================================================
-void GuttaHeatClipEditor::recallPreset (int idx)
-{
-    float d, c, o;
-    GuttaHeatClipProcessor::presetLanding (idx, d, c, o);
-    auto setParam = [this] (const char* id, float value)
-    {
-        if (auto* param = proc.apvts.getParameter (id))
-            param->setValueNotifyingHost (param->convertTo0to1 (value));
-    };
-    setParam ("drive", d);
-    setParam ("ceiling", c);
-    setParam ("output", o);
-    setParam ("preset", (float) idx);
-    refreshPresetLights();
-}
-
-void GuttaHeatClipEditor::refreshPresetLights()
-{
-    const float d = proc.apvts.getRawParameterValue ("drive")->load();
-    const float c = proc.apvts.getRawParameterValue ("ceiling")->load();
-    const float o = proc.apvts.getRawParameterValue ("output")->load();
-    const int active = GuttaHeatClipProcessor::presetForSettings (d, c, o);
-    for (int i = 0; i < 4; ++i)
-        presetButtons[(size_t) i]->setLit (active == i + 1);
-
-    // The stored preset parameter must tell the same truth as the
-    // light, or a saved session would restore a lie.
-    auto* pp = proc.apvts.getParameter ("preset");
-    if (pp != nullptr && std::abs (pp->convertFrom0to1 (pp->getValue()) - (float) active) > 0.01f)
-        pp->setValueNotifyingHost (pp->convertTo0to1 ((float) active));
+    driveTag.setText   (formatDb (proc.apvts.getRawParameterValue ("drive")->load(),   false));
+    ceilingTag.setText (formatDb (proc.apvts.getRawParameterValue ("ceiling")->load(), false));
+    outputTag.setText  (formatDb (proc.apvts.getRawParameterValue ("output")->load(),  true));
 }
 
 //==============================================================================
@@ -326,16 +233,7 @@ void GuttaHeatClipEditor::drawScope (juce::Graphics& g)
     const float driveDb   = proc.apvts.getRawParameterValue ("drive")->load();
     const float ceilingDb = proc.apvts.getRawParameterValue ("ceiling")->load();
     const float outputDb  = proc.apvts.getRawParameterValue ("output")->load();
-    const float driveLin   = juce::Decibels::decibelsToGain (driveDb);
     const float ceilingLin = juce::Decibels::decibelsToGain (ceilingDb);
-    const float outputLin  = juce::Decibels::decibelsToGain (outputDb);
-    const float knee = GuttaHeatClipProcessor::kneeForDrive (driveDb);
-
-    // Ceiling (TRIM) dashed line
-    const float ceilY = plot.getBottom() - juce::jlimit (0.0f, 1.0f, ceilingLin) * plot.getHeight();
-    g.setColour (juce::Colour (0x88ffb27a));
-    for (float x = plot.getX(); x < plot.getRight() - 8.0f; x += 10.0f)
-        g.drawLine (x, ceilY, x + 5.0f, ceilY, 1.2f);
 
     // The REAL transfer curve (same function the audio path settles to)
     juce::Path curve;
@@ -343,7 +241,7 @@ void GuttaHeatClipEditor::drawScope (juce::Graphics& g)
     for (int i = 0; i <= steps; ++i)
     {
         const float inAmp = (float) i / (float) steps;
-        const float outAmp = GuttaHeatClipProcessor::transferSample (inAmp, driveLin, ceilingLin, outputLin, knee);
+        const float outAmp = GuttaHeatClipProcessor::transferSampleDb (inAmp, driveDb, ceilingDb, outputDb);
         const float px = plot.getX() + inAmp * plot.getWidth();
         const float py = plot.getBottom() - juce::jlimit (0.0f, 1.0f, outAmp) * plot.getHeight();
         if (i == 0) curve.startNewSubPath (px, py);
@@ -355,9 +253,18 @@ void GuttaHeatClipEditor::drawScope (juce::Graphics& g)
     g.setColour (juce::Colour (0xffffb85c));
     g.strokePath (curve, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
+    // Ceiling (TRIM) dashed line drawn OVER the curve: at low
+    // ceilings the curve's flat top sits a few px under the line
+    // and its glow used to swallow the dashes (numbers audit).
+    const float ceilY = plot.getBottom() - juce::jlimit (0.0f, 1.0f, ceilingLin) * plot.getHeight();
+    g.setColour (juce::Colour (0xccffb27a)); // bright enough to read at every ceiling
+    for (float x = plot.getX(); x < plot.getRight() - 8.0f; x += 10.0f)
+        g.drawLine (x, ceilY, x + 5.0f, ceilY, 1.2f);
+
+
     // Labels in their printed spots (the art's TRIM top-right, KNEE
     // low on the bend), warm red-gold like the art.
-    const float labelH = (float) (16.0 / 686.0 * H);
+    const float labelH = (float) (16.0 / 720.0 * H);
     const float sx = (float) (W / (double) faceW);
     g.setFont (juce::FontOptions (labelH * 0.92f, juce::Font::bold));
     g.setColour (juce::Colour (0xfff0906a));
@@ -369,7 +276,7 @@ void GuttaHeatClipEditor::drawScope (juce::Graphics& g)
     g.drawText ("KNEE", juce::Rectangle<float> (kneeX, kneeY, 60.0f * sx, labelH),
                 juce::Justification::left, false);
     g.setColour (juce::Colour (0xfff5c66a));
-    g.drawText (juce::String (juce::roundToInt (knee * 100.0f)) + "%",
+    g.drawText (juce::String (kneePercent (driveDb)) + "%",
                 juce::Rectangle<float> (kneeX + 62.0f * sx, kneeY, 50.0f * sx, labelH),
                 juce::Justification::left, false);
 }
@@ -402,11 +309,6 @@ void GuttaHeatClipEditor::resized()
     driveTag.setBounds   ((int) (seats::driveCx * W) - tw / 2, (int) (seats::knobCy * H) + tdy, tw, th);
     ceilingTag.setBounds ((int) (seats::ceilCx  * W) - tw / 2, (int) (seats::knobCy * H) + tdy, tw, th);
     outputTag.setBounds  ((int) (seats::outCx   * W) - tw / 2, (int) (seats::knobCy * H) + tdy, tw, th);
-
-    for (int i = 0; i < 4; ++i)
-        if (presetButtons[(size_t) i] != nullptr) // setSize fires resized() before these exist
-            presetButtons[(size_t) i]->setBounds ((int) (seats::presX[i] * W), (int) (seats::presY * H),
-                                                  (int) (seats::presW[i] * W), (int) (seats::presH * H));
 
     bypassButton.setBounds ((int) (seats::bypX * W), (int) (seats::bypY * H),
                             (int) (seats::bypW * W), (int) (seats::bypH * H));

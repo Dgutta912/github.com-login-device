@@ -7,8 +7,13 @@
 //==============================================================================
 // GUTTA HEAT CLIP - soft/hard clipper.
 //
-// Signal chain (the "ceiling locked" restructure, 2026-12-09):
-//   DRIVE -> oversampled soft-knee shaper at CEILING -> OUTPUT gain
+// Signal chain (the "ceiling locked" restructure, 2026-12-09;
+// BEHAVIOUR re-voiced 2026-12-10 to model the pro benchmark -
+// Cymatics CHILI CLIP, Gutta's order: "y'all need to model that
+// chili pepper functions"):
+//   DRIVE (tapered pre-gain, see effectiveDriveDb)
+//         -> oversampled soft-knee shaper at CEILING
+//         -> loudness compensation (see compensationDb) + OUTPUT gain
 //         -> oversampled safety shaper at CEILING (unity drive, margin
 //            under) -> hard clamp -> decimation
 //         -> BASEBAND SAMPLE WELD: soft shaper at CEILING (weld margin
@@ -51,75 +56,69 @@ public:
     // The pasted design's shaper, verbatim.
     static float shapeSample (float x, float driveLin, float ceilingLin, float knee);
 
-    // The whole static chain (shaper -> output gain -> safety shaper ->
-    // clamp), exactly as processBlock computes it once the smoothers
-    // settle. The editor draws THIS curve; the tests measure THIS curve.
-    static float transferSample (float x, float driveLin, float ceilingLin,
-                                 float outputLin, float knee);
+    // The whole static chain (tapered drive -> shaper -> compensation
+    // + output gain -> safety shaper -> weld -> tamer clamp), exactly
+    // as processBlock computes it once the smoothers settle. The
+    // editor draws THIS curve; the tests measure THIS curve.
+    static float transferSampleDb (float x, float driveDb, float ceilingDb,
+                                   float outputDb);
 
+    // BEHAVIOUR (Chili model, 2026-12-10): the DRIVE knob is tapered
+    // like the pro's input gain - the first half of the knob is gentle
+    // heat (half knob = +6 dB of real pre-gain, opening 6 = +1.5 dB),
+    // the top end slams (+24 dB at full). Before this, DRIVE was raw
+    // pre-gain: opening the plugin jumped the mix +4.7 LU and the
+    // curve was a brick wall (Gutta: "soon as I put it on the music
+    // jumped all the way up to the max").
+    static float effectiveDriveDb (float driveDb)
+    {
+        const float t = juce::jlimit (0.0f, 1.0f, driveDb / 24.0f);
+        return 24.0f * t * t;
+    }
+
+    // Loudness compensation: turning DRIVE up adds density, not a
+    // loudness leap. The curve was fitted on Gutta's own masters so
+    // programme loudness stays near-flat to half knob and rises only
+    // gently after (measured, REPORT.md section 11).
+    static float compensationDb (float driveDb)
+    {
+        const float eff = effectiveDriveDb (driveDb);
+        return 12.0f * eff / (eff + 10.0f);
+    }
+
+    // Wider, softer knee than the pasted law (0.12..0.57): the bend
+    // starts earlier and rounds over like the Chili line instead of
+    // hitting a wall. KNEE % on the face is this number.
     static float kneeForDrive (float driveDb)
     {
-        return juce::jlimit (0.08f, 0.65f, 0.12f + (driveDb / 24.0f) * 0.45f);
-    }
-
-    //==========================================================================
-    // Presets (the FINAL face's four buttons, mid row). Each recalls a
-    // DRIVE / CEILING / OUTPUT landing; the knobs stay live afterwards.
-    // CEILING is -1.0 on all four - the welded ceiling is the point of
-    // the plugin; the names argue about heat, not about the wall.
-    static const char* presetName (int idx)
-    {
-        switch (idx)
-        {
-            case 1: return "TRAP KING";
-            case 2: return "PIMP TALK";
-            case 3: return "THE KING IS BACK";
-            case 4: return "I'M STILL HERE";
-            default: return "";
-        }
-    }
-
-    static void presetLanding (int idx, float& driveDb, float& ceilingDb, float& outputDb)
-    {
-        switch (idx)
-        {
-            case 1:  driveDb = 18.0f; ceilingDb = -1.0f; outputDb =  2.0f; break; // TRAP KING - hottest
-            case 2:  driveDb =  7.0f; ceilingDb = -1.0f; outputDb =  0.0f; break; // PIMP TALK - smoothest
-            case 3:  driveDb = 13.0f; ceilingDb = -1.0f; outputDb =  1.0f; break; // THE KING IS BACK - bold/front
-            case 4:  driveDb =  4.0f; ceilingDb = -1.0f; outputDb =  0.0f; break; // I'M STILL HERE - gentlest
-            default: driveDb = 18.0f; ceilingDb = -1.0f; outputDb =  2.0f; break;
-        }
-    }
-
-    // Which preset (1..4) the given knob settings match, 0 = none.
-    // The editor's lit button is COMPUTED from the live knob values
-    // through this, so the light can never lie: turn any knob off the
-    // landing and the light goes out on its own.
-    static int presetForSettings (float driveDb, float ceilingDb, float outputDb)
-    {
-        for (int idx = 1; idx <= 4; ++idx)
-        {
-            float d, c, o;
-            presetLanding (idx, d, c, o);
-            if (std::abs (driveDb - d) < 0.06f && std::abs (ceilingDb - c) < 0.06f
-                && std::abs (outputDb - o) < 0.06f)
-                return idx;
-        }
-        return 0;
+        return juce::jlimit (0.30f, 0.75f, 0.30f + (driveDb / 24.0f) * 0.45f);
     }
 
     //==========================================================================
     // Mascot readout (the cassette IS the meter - Gutta's Chili-Clip
-    // law). clipActivity is a smoothed 0..1 bend envelope with honest
-    // ballistics (fast attack, slow release, no wild jumping);
-    // mascotState maps it to the 8 sheet states with hysteresis:
-    //   0 IDLE (no signal)  1 CLEAN   2 WARM    3 DRIVE
-    //   4 CRUNCH            5 HOT     6 CLIP    7 SLAMMED
+    // law). clipActivity is a smoothed DISTORTION RATIO: RMS of what
+    // the shapers removed, relative to RMS of the signal itself -
+    // real audible clipping amount on programme, not raw drive.
+    // (Before 2026-12-10 it was worst-sample bend, which saturated
+    // on any hot programme: "mine's on fire and that chili still
+    // sitting over there cool as hell.") The fire reads THREE ways
+    // only (Gutta - "right, too hot or just terrible"), each zone
+    // wearing one cassette face:
+    //   zone 0 IDLE (silence)   sprite 0
+    //   zone 1 RIGHT            sprite 2 (WARM - small hand flame)
+    //   zone 2 TOO HOT          sprite 5 (HOT - flames up)
+    //   zone 3 TERRIBLE         sprite 7 (SLAMMED - fully on fire)
+    // Zone edges on the distortion ratio (measured on Gutta's
+    // masters + sine THD, see REPORT.md section 11):
+    static constexpr float fireRightMax = 0.10f; // RIGHT below this
+    static constexpr float fireHotMax   = 0.45f; // TERRIBLE at/above this
     float getClipActivity() const { return clipActivity.load(); }
     int getMascotState() const { return mascotState.load(); }
+    int getFireZone() const { return fireZone.load(); }
 
     std::atomic<float> clipActivity { 0.0f };
     std::atomic<int> mascotState { 0 };
+    std::atomic<int> fireZone { 0 };
 
     static float safetyCeilingLin (float ceilingLin)
     {
@@ -187,13 +186,16 @@ private:
         }
     };
     //--- Mascot meter state (audio thread writes, editor reads) ------------
-    // Per-block max of the normalised bend the shapers actually did,
-    // accumulated inside the existing loops (no extra passes, no
-    // allocation). updateMeter() turns it into the smoothed activity
-    // envelope + the hysteresis state machine.
-    float meterBend = 0.0f;        // max bend this block (normalised)
+    // Per-block distortion-ratio accumulators (error vs signal power
+    // at the main shaper and the safety shaper), accumulated inside
+    // the existing loops (no extra passes, no allocation).
+    // updateMeter() turns them into the smoothed activity envelope
+    // + the hysteresis state machine.
+    double meterErr2 = 0.0, meterSig2 = 0.0;     // main shaper
+    double meterErr2B = 0.0, meterSig2B = 0.0;   // safety shaper
     float meterEnv = 0.0f;         // smoothed activity 0..1
-    int meterState = 0;            // current mascot state 0..7
+    int meterState = 0;            // current mascot sprite 0/2/5/7
+    int meterZone = 0;             // fire zone 0 IDLE 1 RIGHT 2 TOO HOT 3 TERRIBLE
     double meterSilenceSecs = 0.0; // time since the input last had signal
     void updateMeter (float blockActivity, float inputPeak, int numSamples);
 
