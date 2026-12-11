@@ -20,7 +20,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuttaHeatClipProcessor::crea
     // into the new pepper scale (disclosed in REPORT 17).
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",  juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("ceiling", "THRESHOLD", juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), -1.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUT",    juce::NormalisableRange<float> (-26.0f, 6.0f, 0.1f), 0.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUT",    juce::NormalisableRange<float> (-12.0f, 6.0f, 0.1f, 0.513f), 0.0f));
     // WARMTH = pepper THRESHOLD -60..0 dB, skew taper so straight
     // up reads -11.1 and factory -4.0 sits near 3 o'clock.
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("warmth",  "WARMTH", juce::NormalisableRange<float> (-60.0f, 0.0f, 0.1f, 3.39f), -4.0f));
@@ -60,11 +60,15 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     // hidden "ceiling" parameter stays in the layout for session
     // compatibility but no longer governs the sound.
     ceilingSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (
-        juce::jmin (0.0f, apvts.getRawParameterValue ("warmth")->load()
-                        + apvts.getRawParameterValue ("output")->load())));
+        capDb (apvts.getRawParameterValue ("warmth")->load(),
+               apvts.getRawParameterValue ("output")->load())));
     threshSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (
         thresholdDb (apvts.getRawParameterValue ("warmth")->load())));
-    outputSmoothed.setCurrentAndTargetValue  (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));
+    outputSmoothed.setCurrentAndTargetValue  (juce::Decibels::decibelsToGain (
+        effectiveOutputDb (apvts.getRawParameterValue ("output")->load())
+        + warmthMakeupDb (apvts.getRawParameterValue ("warmth")->load())
+        + floorMakeupDb (apvts.getRawParameterValue ("warmth")->load(),
+                         apvts.getRawParameterValue ("output")->load())));
     ceilingBaseSmoothed.setCurrentAndTargetValue (ceilingSmoothed.getCurrentValue());
 
     // True-peak tamer: detector oversampler + ~1 ms lookahead.
@@ -89,6 +93,7 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     meterSilenceSecs = 0.0;
     clipActivity.store (0.0f);
     mascotState.store (0);
+    signalPresent.store (false);
 
     setLatencySamples ((int) std::ceil (oversampler.getLatencyInSamples()) + tamerDelay);
 }
@@ -119,12 +124,14 @@ float GuttaHeatClipProcessor::transferSampleDb (float x, float driveDb, float wa
                                                 float outputDb, float)
 {
     // Pepper-true static chain: DRIVE gain -> soft shaper AT the
-    // WARMTH threshold -> OUT gain -> 0 dBFS safety/weld/tamer.
+    // WARMTH threshold -> makeup (audible floor) + OUT gain
+    // -> 0 dBFS safety/weld/tamer.
     const float driveLin   = juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb));
     const float threshLin  = juce::Decibels::decibelsToGain (thresholdDb (warmthDb));
-    const float postLin    = juce::Decibels::decibelsToGain (outputDb);
+    const float postLin    = juce::Decibels::decibelsToGain (effectiveOutputDb (outputDb)
+        + warmthMakeupDb (warmthDb) + floorMakeupDb (warmthDb, outputDb));
     const float knee       = kneeForWarmth (warmthDb, driveDb);
-    const float capLin = juce::Decibels::decibelsToGain (juce::jmin (0.0f, warmthDb + outputDb));
+    const float capLin = juce::Decibels::decibelsToGain (capDb (warmthDb, outputDb));
     const float safeC  = safetyCeilingLin (capLin);
     const float weldC  = weldCeilingLin (capLin);
     const float finalC = finalCeilingLin (capLin);
@@ -156,7 +163,7 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
     const float rel = (float) juce::jmin (1.0, dt / 0.250);
     meterEnv += (blockActivity - meterEnv) * (blockActivity > meterEnv ? atk : rel);
 
-    if (inputPeak < 1.0e-4f)
+    if (inputPeak < 1.0e-3f) // under -60 dBFS = idle (noise floor must not dance)
         meterSilenceSecs += dt;
     else
         meterSilenceSecs = 0.0;
@@ -181,13 +188,18 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
     if (meterSilenceSecs > 0.35)
     {
         meterZone = 0; // IDLE (no fire reading)
-        // Face still answers the knobs (pepper reacts to the
-        // touch, programme or not); factory knobs = cool.
-        meterFace = faceForKnobs (apvts.getRawParameterValue ("drive")->load(),
-                                  apvts.getRawParameterValue ("warmth")->load());
+        // IDLE = COOL, always (Gutta LUNA 2026-12-11: dancing
+        // even without music playing). Knob position alone
+        // must not cycle the face in silence; activity drives
+        // heat only when programme is actually present.
+        meterFace = 1;
+        meterEnv = 0.0f;
+        signalPresent.store (false);
     }
     else
     {
+        if (inputPeak >= 1.0e-3f)
+            signalPresent.store (true);
         const int want = zoneOf (meterEnv);
         if (meterZone == 0 || want > meterZone)
             meterZone = want;                        // rises at once
@@ -247,10 +259,11 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     const float warmthDb  = apvts.getRawParameterValue ("warmth")->load();
 
     driveSmoothed.setTargetValue   (juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb)));
-    const float capLin = juce::Decibels::decibelsToGain (juce::jmin (0.0f, warmthDb + outputDb));
+    const float capLin = juce::Decibels::decibelsToGain (capDb (warmthDb, outputDb));
     ceilingSmoothed.setTargetValue (capLin);
     threshSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (thresholdDb (warmthDb)));
-    outputSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (outputDb));
+    outputSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (effectiveOutputDb (outputDb)
+        + warmthMakeupDb (warmthDb) + floorMakeupDb (warmthDb, outputDb)));
 
     const float knee = kneeForWarmth (warmthDb, driveDb);
 

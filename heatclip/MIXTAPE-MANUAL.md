@@ -17,13 +17,19 @@ live inside the tape screen, top strip — DRIVE, WARMTH, OUT.
 - **WARMTH** — the clip threshold itself, in dB, like the
   pepper's THRESHOLD. Opens at **-4.0 dB near 3 o'clock**,
   straight up reads **-11.1 dB**, and it goes all the way
-  down past -51.8. The second number is the same threshold
+  down past -51.8. Drag it back and he crushes harder and
+  burns up at the end, but the sound never cuts out dead:
+  below -14 makeup lifts the crushed signal back to an
+  audible floor. The second number is the same threshold
   as a plain level: -4.0 dB / **0.63**, -11.1 / **0.28**.
-  Turn it BACKWARD (left, more negative): ceiling drops,
+  Turn it BACKWARD (left, more negative): threshold drops,
   curve bends hard, face makes faces — way down he goes
   spiral-eyed. Forward (right, toward 0): ceiling rises,
   clean shave, face fine.
-- **OUT** — post gain after the clip, -26 to +6 dB.
+- **OUT** — post gain after the clip, -12 to +6 dB.
+  All the way back is quiet, never silent: no knob on
+  MIXTAPE cuts the sound out. No music playing, the
+  mascot sits cool no matter where the knobs are.
   3 o'clock reads **+0.0 dB**, where it opens. OUT never
   moves the face. Nothing passes 0 dBFS, sample or true peak.
 

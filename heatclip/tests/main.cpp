@@ -25,6 +25,7 @@
 //      vs measured distortion (programme + sine THD)
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "MascotData.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -755,8 +756,8 @@ static void testEditor()
               && (int) c.getRed() > (int) c.getGreen() + 70; };
     struct PosCase { const char* name; float vals[3]; float pos; };
     const PosCase posCases[3] = {
-        { "min", { -24.0f, -60.0f, -26.0f }, 0.0f },
-        { "mid", { 0.0f, -11.1f, -10.0f }, 0.5f },
+        { "min", { -24.0f, -60.0f, -12.0f }, 0.0f },
+        { "mid", { 0.0f, -11.1f, -7.3f }, 0.5f },
         { "max", { 24.0f, 0.0f, 6.0f }, 1.0f },
     };
     juce::Image midImg;
@@ -927,7 +928,7 @@ static void testEditor()
 
     // No oval lights at extremes either.
     {
-        setParam (*p, "drive", -12.0f); setParam (*p, "warmth", -22.2f); setParam (*p, "output", -26.0f);
+        setParam (*p, "drive", -12.0f); setParam (*p, "warmth", -22.2f); setParam (*p, "output", -12.0f);
         auto imgMin = renderEditor (*p, FW, FH);
         setParam (*p, "drive", 12.0f); setParam (*p, "warmth", 0.0f); setParam (*p, "output", 6.0f);
         auto imgMax = renderEditor (*p, FW, FH);
@@ -1404,7 +1405,7 @@ static void testNumbersAudit()
     struct Range { const char* name; float lo, hi; bool plus; };
     const Range ranges[3] = { { "DRIVE", -12.0f, 12.0f, false },
                               { "WARMTH", -22.2f, 0.0f, false },
-                              { "OUT", -26.0f, 6.0f, true } };
+                              { "OUT", -12.0f, 6.0f, true } };
     for (auto& r : ranges)
     {
         float worst = 0.0f; int bad = 0;
@@ -1484,7 +1485,10 @@ static void testNumbersAudit()
         for (int i = out.getNumSamples() - 1000; i < out.getNumSamples(); ++i)
             mean += out.getSample (0, i);
         mean /= 1000.0;
-        const double kneeMeas = (1.0 - mean / ((double) cLin * oLin)) / (1.0 - std::tanh (1.0));
+        const double mLin = juce::Decibels::decibelsToGain (
+            GuttaHeatClipProcessor::warmthMakeupDb (warmthDb)
+            + GuttaHeatClipProcessor::floorMakeupDb (warmthDb, outDb));
+        const double kneeMeas = (1.0 - mean / ((double) cLin * oLin * mLin)) / (1.0 - std::tanh (1.0));
         const float kneeLaw = GuttaHeatClipProcessor::kneeForWarmth (warmthDb, driveDb) * 100.0f;
         std::printf ("    WARMTH %4.0f: knee law %.0f%%, measured bend fits %.1f%%\n",
                      (double) warmthDb, (double) kneeLaw, kneeMeas * 100.0);
@@ -1972,8 +1976,12 @@ static void testMixtape()
                          (double) outAt (-3, w), (double) outAt (0, w));
         check (outAt (-3, -30.0f) < outAt (-3, 0.0f) - 0.3f,
                "WARMTH threshold: -3 dB in sits far lower at threshold -30");
-        check (outAt (0, 0.0f) <= 0.05f && outAt (0, -30.0f) <= -20.0f,
-               "threshold is the ceiling: top follows WARMTH dB");
+        // Audible floor (2026-12-11): top no longer follows
+        // WARMTH into silence; below -14 makeup holds it near
+        // the -14 floor, still under 0 dBFS safety.
+        check (outAt (0, 0.0f) <= 0.05f && outAt (0, -30.0f) > -20.0f
+               && outAt (0, -30.0f) <= -13.0f,
+               "WARMTH audible floor: top held near -14, never silence");
         check (std::abs (GuttaHeatClipProcessor::thresholdDb (-11.1f) + 11.1f) < 0.001f
                && std::abs (GuttaHeatClipProcessor::warmthLinear (-11.1f) - 0.28f) < 0.01f
                && std::abs (GuttaHeatClipProcessor::warmthLinear (-4.0f) - 0.63f) < 0.01f,
@@ -2114,8 +2122,8 @@ static void testPepperNumbers()
            "DRIVE endpoints -24..+24 dB (pepper INPUT to +24)");
     check (std::abs (table[1][0] + 60.0f) < 0.06f && std::abs (table[1][3]) < 0.06f,
            "WARMTH endpoints -60..0 dB (pepper THRESH past -51.8)");
-    check (std::abs (table[2][0] + 26.0f) < 0.06f && std::abs (table[2][3] - 6.0f) < 0.06f,
-           "OUT endpoints -26..+6 dB");
+    check (std::abs (table[2][0] + 12.0f) < 0.06f && std::abs (table[2][3] - 6.0f) < 0.06f,
+           "OUT endpoints -12..+6 dB (audible floor, never cut out)");
 
     // Factory readouts inside screen read pepper numbers.
     {
@@ -2326,7 +2334,7 @@ static void testMixtapeFaces()
         {
             auto p = makeProc(); // factory knobs
             if (s == 6) setParam (*p, "warmth", -51.8f); // 2nd knob to end: burnt tape out
-            p->faceState.store (s);
+            p->faceState.store (s); p->signalPresent.store (true);
             auto img760 = renderEditor (*p, 760, 404);
             savePng (img760, dir + "editor-mixtape-" + names[s - 1] + ".png");
             // Mascot crop (plate 150,55,240,305 scaled to 760) at 2x.
@@ -2346,6 +2354,17 @@ static void testMixtapeFaces()
                    "face " + juce::String (s) + ": panel has NO flame aura");
         check (flameStrip[3] > flameStrip[0] + 200 && flameStrip[4] > flameStrip[0] + 300,
                "faces 4+5 grin/angry: his panel flames present");
+        // NO DANCING (Gutta LUNA video 2026-12-11: mascot
+        // jumped size/position between faces): every panel
+        // scaled by its cassette-shell bbox onto ONE body
+        // rect - identical centre, size, feet anchor.
+        for (int s = 2; s <= 6; ++s)
+            check (mascotBodyRect[s - 1][0] == mascotBodyRect[0][0]
+                   && mascotBodyRect[s - 1][1] == mascotBodyRect[0][1]
+                   && mascotBodyRect[s - 1][2] == mascotBodyRect[0][2]
+                   && mascotBodyRect[s - 1][3] == mascotBodyRect[0][3],
+                   "no dancing: face " + juce::String (s)
+                   + " shell rect == face 1 (same body/centre/feet)");
         // Every face visibly different on the label.
         juce::Rectangle<int> label (228, 200, 68, 65);
         for (int s = 1; s <= 5; ++s)
@@ -2421,6 +2440,35 @@ static void testPepperFix()
         if (i == 0) check (std::abs (rms - inRms) <= 0.8, "factory opens near level-matched (no jump)");
         prevRms = rms;
     }
+    // WARMTH AUDIBLE FLOOR (Gutta LUNA 2026-12-11: middle knob
+    // turned back, "sound cut out" - cap was WARMTH+OUT, -60
+    // capped output at silence). Sweep the whole knob on
+    // drums: crushed/burnt at the end, never dead.
+    {
+        double factoryRms = 0.0;
+        for (float w : { 0.0f, -4.0f, -11.1f, -14.0f, -20.0f,
+                         -28.0f, -40.0f, -51.8f, -60.0f })
+        {
+            auto pp = makeProc();
+            setParam (*pp, "drive", 0.0f); setParam (*pp, "warmth", w);
+            setParam (*pp, "output", 0.0f);
+            auto prog = excerptOf (drums, 48000, 48000 * 6);
+            auto rendered = renderInto (*pp, prog, 512);
+            auto meas = excerptOf (rendered, 48000, 48000 * 5); // settled
+            const float pk = toDb (peakOf (meas));
+            const double rms = rmsDb (meas);
+            if (w == -4.0f) factoryRms = rms;
+            std::printf ("    warmth sweep %6.1f dB: peak %6.2f dBFS rms %6.2f dB\n",
+                         (double) w, (double) pk, rms);
+            check (rms > -24.0, "WARMTH " + juce::String (w, 1)
+                   + ": sound never cuts out (audible floor)");
+            check (pk <= 0.05f, "WARMTH " + juce::String (w, 1)
+                   + ": peak under 0 dBFS safety");
+            if (w <= -28.0f)
+                check (rms > factoryRms - 8.0, "WARMTH " + juce::String (w, 1)
+                       + ": burnt end still audible vs factory");
+        }
+    }
     // BURNT TAPE OUT (Gutta 2026-12-11: "2nd knob I meant" —
     // WARMTH dragged back to the end, cassette tape out +
     // burnt up like pepper, contained in the window).
@@ -2433,7 +2481,7 @@ static void testPepperFix()
             auto pp = makeProc();
             setParam (*pp, "drive", 0.0f); setParam (*pp, "warmth", warmthDb);
             setParam (*pp, "output", 0.0f);
-            pp->faceState.store (warmthDb < -28.0f ? 6 : 1);
+            pp->faceState.store (warmthDb < -28.0f ? 6 : 1); pp->signalPresent.store (true);
             return renderEditor (*pp, 1264, 672);
         };
         const juce::Rectangle<int> window (428, 304, 410, 172);
@@ -2460,7 +2508,7 @@ static void testPepperFix()
         const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
         auto pp = makeProc();
         setParam (*pp, "drive", 0.0f); setParam (*pp, "warmth", -51.8f);
-        pp->faceState.store (6);
+        pp->faceState.store (6); pp->signalPresent.store (true);
         auto img760 = renderEditor (*pp, 760, 404);
         savePng (img760, dir + "editor-mixtape-warmth-end-burnt.png");
         auto crop = img760.getClippedImage (juce::Rectangle<int> (245, 165, 270, 130));
@@ -2468,10 +2516,108 @@ static void testPepperFix()
                  dir + "crop-mixtape-warmth-end-burnt.png");
     }
 
+
+    // IDLE = COOL (Gutta LUNA 2026-12-11: dancing even
+    // without music playing) + OUT AUDIBLE FLOOR (OUT all
+    // the way back cut the sound out, middle knob too).
+    {
+        juce::AudioBuffer<float> silence (2, 48000); silence.clear();
+        auto pp = makeProc();
+        setParam (*pp, "drive", 24.0f); setParam (*pp, "warmth", -51.8f);
+        setParam (*pp, "output", -12.0f);
+        renderInto (*pp, silence, 512);
+        std::printf ("    idle hot knobs silence: face %d signal %d\n",
+                     pp->getFaceState(), (int) pp->getSignalPresent());
+        check (pp->getFaceState() == 1 && ! pp->getSignalPresent(),
+               "idle silence: face COOL regardless of knob position (no dancing)");
+        const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
+        savePng (renderEditor (*pp, 760, 404), dir + "editor-mixtape-idle-cool.png");
+        // Programme wakes it: burnt knob + signal = face 6.
+        juce::AudioBuffer<float> sine; genSine (sine, 48000.0, 2.0, 220.0, 0.5f);
+        renderInto (*pp, sine, 512);
+        check (pp->getSignalPresent() && pp->getFaceState() == 6,
+               "programme present: WARMTH end burnt face 6");
+        renderInto (*pp, silence, 512);
+        check (pp->getFaceState() == 1 && ! pp->getSignalPresent(),
+               "silence after programme: back to COOL idle");
+    }
+    {
+        double factoryRms = 0.0;
+        for (float o : { -12.0f, -9.0f, -6.0f, -3.0f, 0.0f, 3.0f, 6.0f })
+        {
+            auto pp = makeProc();
+            setParam (*pp, "drive", 0.0f); setParam (*pp, "warmth", -4.0f);
+            setParam (*pp, "output", o);
+            auto prog = excerptOf (drums, 48000, 48000 * 6);
+            auto rendered = renderInto (*pp, prog, 512);
+            auto meas = excerptOf (rendered, 48000, 48000 * 5);
+            const float pk = toDb (peakOf (meas)); const double rms = rmsDb (meas);
+            if (o == 0.0f) factoryRms = rms;
+            std::printf ("    out sweep %+6.1f dB: peak %6.2f dBFS rms %6.2f dB\n",
+                         (double) o, (double) pk, rms);
+            check (rms > -32.0 && pk > -20.0f,
+                   "OUT " + juce::String (o, 1) + ": sound never cuts out (audible floor)");
+            check (pk <= 0.05f, "OUT " + juce::String (o, 1) + ": peak under 0 dBFS");
+        }
+        // Worst combo: WARMTH end + OUT end together.
+        auto pp = makeProc();
+        setParam (*pp, "drive", 0.0f); setParam (*pp, "warmth", -60.0f);
+        setParam (*pp, "output", -12.0f);
+        auto prog = excerptOf (drums, 48000, 48000 * 6);
+        auto rendered = renderInto (*pp, prog, 512);
+        auto meas = excerptOf (rendered, 48000, 48000 * 5);
+        const float pk = toDb (peakOf (meas)); const double rms = rmsDb (meas);
+        std::printf ("    worst combo warmth -60 out -12: peak %6.2f rms %6.2f (factory rms %.2f)\n",
+                     (double) pk, rms, factoryRms);
+        check (rms > -32.0 && pk > -20.0f,
+               "WARMTH end + OUT end: still audible, never dead");
+    }
+
+    // PEPPER OUT STANDARD (Gutta 2026-12-11): INPUT+THRESHOLD
+    // set right, OUT down = music goes down smooth, back up
+    // sound loud, face does NOT change from OUT knob, never
+    // dead silence abruptly. Plus idle soak: hot knobs, long
+    // silence, face cool every second, no dance/glitch.
+    {
+        double prevRms = -1e9; int face0 = -1; bool mono = true, faceSame = true, smooth = true;
+        juce::AudioBuffer<float> progSine; genSine (progSine, 48000.0, 6.0, 220.0, 0.5f);
+        for (float o = -12.0f; o <= 6.01f; o += 2.0f)
+        {
+            auto pp = makeProc();
+            setParam (*pp, "drive", 6.0f); setParam (*pp, "warmth", -4.0f);
+            setParam (*pp, "output", o);
+            auto rendered = renderInto (*pp, progSine, 512);
+            auto meas = excerptOf (rendered, 48000, 48000 * 5);
+            const double rms = rmsDb (meas);
+            std::printf ("    pepper out %+5.1f: rms %6.2f face %d\n",
+                         (double) o, rms, pp->getFaceState());
+            if (face0 < 0) face0 = pp->getFaceState();
+            if (pp->getFaceState() != face0) faceSame = false;
+            if (rms < prevRms - 0.05) mono = false;
+            if (prevRms > -1e8 && rms - prevRms > 3.2) smooth = false; // no abrupt jump per 2 dB step
+            prevRms = rms;
+        }
+        check (mono, "OUT down = music down, up = loud (monotonic RMS)");
+        check (smooth, "OUT sweep smooth, no abrupt cut/jump");
+        check (faceSame, "face does NOT change from OUT knob (input/threshold only)");
+    }
+    {
+        juce::AudioBuffer<float> silence (2, 48000); silence.clear();
+        auto pp = makeProc();
+        setParam (*pp, "drive", 24.0f); setParam (*pp, "warmth", -51.8f);
+        setParam (*pp, "output", 6.0f);
+        bool cool = true;
+        for (int sec = 0; sec < 10; ++sec)
+        {
+            renderInto (*pp, silence, 512);
+            if (pp->getFaceState() != 1 || pp->getSignalPresent()) cool = false;
+        }
+        check (cool, "idle soak 10s hot knobs silence: face COOL throughout, no dance");
+    }
     // OUT never moves the face: same drive/warmth, OUT sweep.
     {
         int faces[3]; int idx = 0;
-        for (float o : { -26.0f, 0.0f, 6.0f })
+        for (float o : { -12.0f, 0.0f, 6.0f })
         {
             auto pp = makeProc();
             setParam (*pp, "drive", 3.0f); setParam (*pp, "warmth", -4.0f); setParam (*pp, "output", o);
@@ -2499,12 +2645,15 @@ static void renderVideoFrames()
     // Exact six-face order (Gutta): 1 cool -> 2 smirk -> 3 OH
     // -> 4 grin -> 5 angry -> 6 burnt. No repeats/out-of-order.
     const double holdA = 0.8, sweep = 1.9, holdB = 0.9;
-    const double total = holdA + sweep * 5 + holdB;
+    const double idleHold = 1.0; // idle silence, hot knobs: COOL, no dance
+    const double total = idleHold + holdA + sweep * 5 + holdB;
     const int frames = (int) (total * fps);
     int srcPos = 0;
     for (int i = 0; i < frames; ++i)
     {
-        const double t = (double) i / fps;
+        const double tRaw = (double) i / fps;
+        const bool idleSeg = tRaw < idleHold;
+        const double t = idleSeg ? 0.0 : tRaw - idleHold;
         double drive = -6.0, warmth = -4.0;
         auto seg = [&] (double a, double b, double from, double to)
             { return from + (to - from) * juce::jlimit (0.0, 1.0, (t - a) / (b - a)); };
@@ -2519,12 +2668,14 @@ static void renderVideoFrames()
                            warmth = seg (t4, t5, -12.4, -4.0); }              // -> 5 angry
         else if (t < t6) { drive = 22.2; warmth = seg (t5, t6, -4.0, -51.8); } // -> 6 burnt
         else             { drive = 22.2; warmth = -51.8; }                    // burnt hold
+        if (idleSeg)     { drive = 24.0; warmth = -51.8; }                    // idle: hot knobs, silence
         setParam (*p, "drive", (float) drive);
         setParam (*p, "warmth", (float) warmth);
         // Feed 0.25 s of programme so the meter/face settle
         // truthfully at this knob position.
         juce::AudioBuffer<float> chunk (2, 12000);
-        for (int ch = 0; ch < 2; ++ch)
+        if (idleSeg) chunk.clear();
+        for (int ch = 0; ch < 2 && ! idleSeg; ++ch)
         {
             int pos = 0;
             while (pos < chunk.getNumSamples())
@@ -2537,11 +2688,12 @@ static void renderVideoFrames()
             }
         }
         renderInto (*p, chunk, 512);
-        p->faceState.store (GuttaHeatClipProcessor::faceForKnobs ((float) drive, (float) warmth));
+        if (! idleSeg)
+            p->faceState.store (GuttaHeatClipProcessor::faceForKnobs ((float) drive, (float) warmth));
         auto img = renderEditor (*p, 760, 404);
         savePng (img, dir + "frame_" + juce::String (i).paddedLeft ('0', 4) + ".png");
-        std::printf ("frame %d t=%.2f drive %+.1f warmth %+.1f face %d activity %.3f\n",
-                     i, t, drive, warmth, p->getFaceState(), (double) p->getClipActivity());
+        std::printf ("frame %d t=%.2f idle=%d drive %+.1f warmth %+.1f face %d activity %.3f\n",
+                     i, tRaw, (int) idleSeg, drive, warmth, p->getFaceState(), (double) p->getClipActivity());
     }
 }
 
@@ -2560,7 +2712,7 @@ int main (int argc, char** argv)
     {
         auto pp = makeProc();
         setParam (*pp, "drive", 0.0f); setParam (*pp, "warmth", -51.8f);
-        setParam (*pp, "output", 0.0f); pp->faceState.store (6);
+        setParam (*pp, "output", 0.0f); pp->faceState.store (6); pp->signalPresent.store (true);
         const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
         auto img760 = renderEditor (*pp, 760, 404);
         savePng (img760, dir + "editor-mixtape-warmth-end-burnt.png");

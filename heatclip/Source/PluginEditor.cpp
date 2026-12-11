@@ -260,6 +260,7 @@ GuttaHeatClipEditor::~GuttaHeatClipEditor()
 
 void GuttaHeatClipEditor::timerCallback()
 {
+    if (proc.getInLevel() < 1.0e-3f) ++idleFrames; else idleFrames = 0;
     liveIn  = juce::jmax (proc.getInLevel(),  liveIn  * 0.87f);
     liveOut = juce::jmax (proc.getOutLevel(), liveOut * 0.87f);
     flicker += 0.35f;
@@ -281,10 +282,11 @@ void GuttaHeatClipEditor::timerCallback()
 void GuttaHeatClipEditor::drawMascotPanel (juce::Graphics& g)
 {
     const bool bypassed = proc.apvts.getRawParameterValue ("bypass")->load() > 0.5f;
-    const int knobFace = GuttaHeatClipProcessor::faceForKnobs (
-        proc.apvts.getRawParameterValue ("drive")->load(),
-        proc.apvts.getRawParameterValue ("warmth")->load());
-    const int state = bypassed ? 1 : juce::jlimit (1, 6, knobFace == 6 ? 6 : juce::jmax (knobFace, proc.getFaceState()));
+    // Processor is the face authority; editor must not let
+    // knob position alone cycle faces in silence (dancing
+    // with no music). Idle / stopped transport = face 1 cool.
+    const bool idle = ! proc.getSignalPresent() || idleFrames > 10;
+    const int state = (bypassed || idle) ? 1 : juce::jlimit (1, 6, proc.getFaceState());
     const int panel = state - 1; // 1 cool 2 smirk 3 OH 4 grin 5 angry 6 burnt
     const auto& img = mascotPanels[(size_t) panel];
     if (! img.isValid())
@@ -333,7 +335,7 @@ void GuttaHeatClipEditor::drawWindow (juce::Graphics& g)
     // ember edges. Drawn under the curve; readouts paint after
     // the window, so numbers/knobs are never covered. All of it
     // clipped to the plot rect above.
-    if (const float burn = burntAmount (warmthDb); burn > 0.0f)
+    if (const float burn = proc.getSignalPresent() && idleFrames <= 10 ? burntAmount (warmthDb) : 0.0f; burn > 0.0f)
     {
         const float px = plot.getX(), py = plot.getY();
         const float pw = plot.getWidth(), ph = plot.getHeight();

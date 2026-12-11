@@ -115,10 +115,43 @@ public:
         const float push  = juce::jlimit (0.0f, 1.0f, juce::jmax (0.0f, driveDb) / 24.0f);
         return juce::jlimit (0.15f, 0.75f, 0.22f + 0.38f * depth + 0.15f * push);
     }
-    // The threshold IS the ceiling (pepper semantics).
+    // The threshold IS the clip point (pepper semantics).
     static float thresholdDb (float warmthDb)
     {
         return juce::jlimit (-60.0f, 0.0f, warmthDb);
+    }
+    // AUDIBLE FLOOR (Gutta LUNA 2026-12-11: middle knob turned
+    // back, "sound cut out" - cap was WARMTH+OUT, so -60
+    // capped output at -60 dB = silence). Below WARMTH -14
+    // the shaper still squashes at the threshold (burnt face
+    // at the end unchanged) but makeup gain lifts the result
+    // back to a -14 dB peak floor: crushed and audible, never
+    // dead. Above -14 pepper behaviour is untouched.
+    static float warmthMakeupDb (float warmthDb)
+    {
+        return juce::jmax (0.0f, -14.0f - thresholdDb (warmthDb));
+    }
+    // OUT AUDIBLE FLOOR (Gutta LUNA 2026-12-11: OUT turned
+    // all the way back, sound cut out - "not part of the
+    // design"). OUT range is now -12..+6 dB (skew taper keeps
+    // 3 o'clock = 0.0), and a combined peak floor at -18 dB
+    // means WARMTH-end + OUT-end together still cannot kill
+    // the sound: makeup lifts only the part below the floor.
+    static float effectiveOutputDb (float outputDb)
+    {
+        return juce::jlimit (-12.0f, 6.0f, outputDb);
+    }
+    static float floorMakeupDb (float warmthDb, float outputDb)
+    {
+        const float base = juce::jmax (thresholdDb (warmthDb), -14.0f)
+                         + effectiveOutputDb (outputDb);
+        return juce::jmax (0.0f, -18.0f - base);
+    }
+    static float capDb (float warmthDb, float outputDb)
+    {
+        return juce::jmin (0.0f, juce::jmax (thresholdDb (warmthDb), -14.0f)
+                                 + effectiveOutputDb (outputDb)
+                                 + floorMakeupDb (warmthDb, outputDb));
     }
 
     //==========================================================================
@@ -171,6 +204,7 @@ public:
              : a < 0.35f ? 4 : 5; // 6 burnt is knob-only
     }
     float getClipActivity() const { return clipActivity.load(); }
+    bool getSignalPresent() const { return signalPresent.load(); }
     int getMascotState() const { return mascotState.load(); }
     int getFireZone() const { return fireZone.load(); }
     int getFaceState() const { return faceState.load(); }
@@ -183,6 +217,7 @@ public:
     std::atomic<int> mascotState { 0 };
     std::atomic<int> fireZone { 0 };
     std::atomic<int> faceState { 1 }; // 1 cool .. 6 fire
+    std::atomic<bool> signalPresent { false }; // idle silence = cool, no dancing
 
     static float safetyCeilingLin (float ceilingLin)
     {

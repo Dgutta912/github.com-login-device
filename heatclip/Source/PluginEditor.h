@@ -92,7 +92,8 @@ private:
     void drawWindow (juce::Graphics& g);   // live curve in cassette window
     void drawReadouts (juce::Graphics& g); // knob numbers inside tape screen
     void drawMascotPanel (juce::Graphics& g); // Gutta's own 5-panel mascot art
-    float liveIn = 0.0f, liveOut = 0.0f;  // live graph dot envelope
+    float liveIn = 0.0f, liveOut = 0.0f;
+    int idleFrames = 0; // transport stopped: face falls cool
     float flicker = 0.0f;                  // fire flicker phase
     void clampOversizedOnOpen();
     bool openSizeChecked = false;
