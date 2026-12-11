@@ -1,4 +1,4 @@
-name: Build Gutta Heat Clip Windows
+name: Build GUTTA MIXTAPE Windows
 on:
   workflow_dispatch:
   push:
@@ -15,5 +15,5 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: DGUTTA-HeatClip-Windows
-          path: build-heatclip-win/GuttaHeatClip_artefacts/Release/VST3/Gutta Heat Clip.vst3
+          name: GUTTA-MIXTAPE-Windows
+          path: build-heatclip-win/*_artefacts/Release/VST3/*.vst3/**
