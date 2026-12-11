@@ -1,6 +1,6 @@
 # GUTTA MIXTAPE — manual
 
-Soft clipper wearing the mixtape boombox. Three knobs, one
+The mixtape boombox. Three knobs, one
 cassette window, nothing else. No bypass button, no presets
 — same as the pepper. (Your DAW's own bypass still works.)
 
@@ -9,12 +9,12 @@ live inside the tape screen, top strip — DRIVE, WARMTH, OUT.
 
 ## The three knobs
 
-- **DRIVE** — input gain into the clip, -24 to **+24 dB**
+- **DRIVE** — input gain, -24 to **+24 dB**
   like the pepper's INPUT GAIN. Pointer straight up reads
   **0.0 dB**. Turn right and it gets louder and dirtier —
   no hidden compensation cancelling you. His face squinches
   at the slightest touch past straight up.
-- **WARMTH** — the clip threshold itself, in dB, like the
+- **WARMTH** — the threshold itself, in dB, like the
   pepper's THRESHOLD. Opens at **-4.0 dB near 3 o'clock**,
   straight up reads **-11.1 dB**, and it goes all the way
   down past -51.8. Drag it back and he crushes harder and
@@ -26,7 +26,7 @@ live inside the tape screen, top strip — DRIVE, WARMTH, OUT.
   curve bends hard, face makes faces — way down he goes
   spiral-eyed. Forward (right, toward 0): ceiling rises,
   clean shave, face fine.
-- **OUT** — post gain after the clip, -12 to +6 dB.
+- **OUT** — post gain, -12 to +6 dB.
   All the way back is quiet, never silent: no knob on
   MIXTAPE cuts the sound out. No music playing, the
   mascot sits cool no matter where the knobs are.
@@ -47,7 +47,7 @@ printed on the tape — tape words for the jobs the pepper
 labels TRIM and KNEE. Your three knob numbers sit in the
 strip at the top of the screen.
 
-## The cassette mascot — your five panels
+## The cassette mascot — your six faces
 
 The mascot is your own panel art, top-left. He answers the
 DRIVE and WARMTH knobs the instant you touch them, and the
@@ -55,9 +55,10 @@ real distortion too:
 
 1. **Cool, thumbs up** — right. Opens here.
 2. **Smirk, heating up** — slightest push past straight up.
-3. **Grin in flames** — too far.
-4. **Angry, full fire** — way too far, and terrible.
-5. **BURNT** — WARMTH (2nd knob) dragged back to the end:
+3. **OH, both hands up** — hold up.
+4. **Grin in flames** — too far.
+5. **Angry, full fire** — way too far.
+6. **BURNT** — WARMTH (2nd knob) dragged back to the end:
    charred black, crown still gold, spiral eyes, tongue out,
    smoke curling, tape unraveled at his feet and spilling
    burnt inside the tape window. That's the pepper burnt-up
