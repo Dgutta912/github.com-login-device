@@ -18,10 +18,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuttaHeatClipProcessor::crea
     // the knob reads -11.1), OUT 3 o'clock 0.0 dB. IDs unchanged; ranges
     // remapped 2026-12-11 so old sessions' plain values clamp
     // into the new pepper scale (disclosed in REPORT 17).
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",  juce::NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",  juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("ceiling", "THRESHOLD", juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), -1.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUT",    juce::NormalisableRange<float> (-26.0f, 6.0f, 0.1f), 0.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("warmth",  "WARMTH", juce::NormalisableRange<float> (-22.2f, 0.0f, 0.1f), -4.0f));
+    // WARMTH = pepper THRESHOLD -60..0 dB, skew taper so straight
+    // up reads -11.1 and factory -4.0 sits near 3 o'clock.
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("warmth",  "WARMTH", juce::NormalisableRange<float> (-60.0f, 0.0f, 0.1f, 3.39f), -4.0f));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("bypass",  "BYPASS",  false));
     // PRESET stays in the layout ONLY so sessions saved by the
     // preset-row build restore without a parameter mismatch. It is
@@ -53,13 +55,17 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     ceilingBaseSmoothed.reset (sampleRate, 0.02);
 
     driveSmoothed.setCurrentAndTargetValue   (juce::Decibels::decibelsToGain (effectiveDriveDb (apvts.getRawParameterValue ("drive")->load())));
-    ceilingSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ceiling")->load()));
+    // Safety ceiling is fixed at 0 dBFS (weld/tamer margins under
+    // it); the clip threshold itself is the WARMTH knob. The old
+    // hidden "ceiling" parameter stays in the layout for session
+    // compatibility but no longer governs the sound.
+    ceilingSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (
+        juce::jmin (0.0f, apvts.getRawParameterValue ("warmth")->load()
+                        + apvts.getRawParameterValue ("output")->load())));
     threshSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (
-        thresholdDb (apvts.getRawParameterValue ("ceiling")->load(),
-                     warmthPctFromDb (apvts.getRawParameterValue ("warmth")->load()))));
-    outputSmoothed.setCurrentAndTargetValue  (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()
-                                                                             - compensationDb (apvts.getRawParameterValue ("drive")->load())));
-    ceilingBaseSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ceiling")->load()));
+        thresholdDb (apvts.getRawParameterValue ("warmth")->load())));
+    outputSmoothed.setCurrentAndTargetValue  (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));
+    ceilingBaseSmoothed.setCurrentAndTargetValue (ceilingSmoothed.getCurrentValue());
 
     // True-peak tamer: detector oversampler + ~1 ms lookahead.
     weldOversampler.reset();
@@ -109,28 +115,26 @@ float GuttaHeatClipProcessor::shapeSample (float x, float driveLin, float ceilin
     return shaped * c;
 }
 
-float GuttaHeatClipProcessor::transferSampleDb (float x, float driveDb, float ceilingDb,
-                                                float outputDb, float warmthPct)
+float GuttaHeatClipProcessor::transferSampleDb (float x, float driveDb, float warmthDb,
+                                                float outputDb, float)
 {
+    // Pepper-true static chain: DRIVE gain -> soft shaper AT the
+    // WARMTH threshold -> OUT gain -> 0 dBFS safety/weld/tamer.
     const float driveLin   = juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb));
-    const float ceilingLin = juce::Decibels::decibelsToGain (ceilingDb);
-    const float threshLin  = juce::Decibels::decibelsToGain (thresholdDb (ceilingDb, warmthPct));
-    const float postLin    = juce::Decibels::decibelsToGain (outputDb - compensationDb (driveDb));
-    const float knee       = kneeForWarmth (warmthPct, driveDb);
-    const float safeC  = safetyCeilingLin (ceilingLin);
-    const float weldC  = weldCeilingLin (ceilingLin);
-    const float finalC = finalCeilingLin (ceilingLin);
+    const float threshLin  = juce::Decibels::decibelsToGain (thresholdDb (warmthDb));
+    const float postLin    = juce::Decibels::decibelsToGain (outputDb);
+    const float knee       = kneeForWarmth (warmthDb, driveDb);
+    const float capLin = juce::Decibels::decibelsToGain (juce::jmin (0.0f, warmthDb + outputDb));
+    const float safeC  = safetyCeilingLin (capLin);
+    const float weldC  = weldCeilingLin (capLin);
+    const float finalC = finalCeilingLin (capLin);
 
     float y = shapeSample (x, driveLin, threshLin, knee);
     y *= postLin;
     y = shapeSample (y, 1.0f, safeC, safetyKnee);
     y = juce::jlimit (-safeC, safeC, y);
-    // Baseband sample weld (same stage processBlock runs after
-    // decimation; identical at DC / steady state).
     y = shapeSample (y, 1.0f, weldC, weldKnee);
     y = juce::jlimit (-weldC, weldC, y);
-    // True-peak tamer at steady state is a plain clamp at finalC: its
-    // gain settles to min (1, finalC / |y|) for a constant signal.
     return juce::jlimit (-finalC, finalC, y);
 }
 
@@ -176,8 +180,11 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
 
     if (meterSilenceSecs > 0.35)
     {
-        meterZone = 0; // IDLE
-        meterFace = 1; // cool grin
+        meterZone = 0; // IDLE (no fire reading)
+        // Face still answers the knobs (pepper reacts to the
+        // touch, programme or not); factory knobs = cool.
+        meterFace = faceForKnobs (apvts.getRawParameterValue ("drive")->load(),
+                                  apvts.getRawParameterValue ("warmth")->load());
     }
     else
     {
@@ -190,10 +197,16 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
         // Five-face ladder on the same envelope, same law:
         // rises at once, falls only 0.02 past the edge below
         // the current face, so a boundary hover cannot flicker.
-        const int wantFace = faceStateForActivity (meterEnv);
+        // Knob heat floor: face reacts the instant DRIVE/WARMTH
+        // move (pepper), even before programme proves it. OUT
+        // is not consulted - it never moves the face.
+        const int knobFace = faceForKnobs (apvts.getRawParameterValue ("drive")->load(),
+                                           apvts.getRawParameterValue ("warmth")->load());
+        const int wantFace = knobFace == 6 ? 6 // burnt overrides: threshold way down = spiral, not fire
+            : juce::jmax (knobFace, faceStateForActivity (meterEnv));
         if (wantFace > meterFace)
             meterFace = wantFace;
-        else if (wantFace < meterFace && meterEnv < faceEdge[meterFace - 2] - 0.02f)
+        else if (wantFace < meterFace && meterFace <= 6 && meterEnv < juce::jmax (0.0f, faceEdge[juce::jmin (4, meterFace - 2)] - 0.01f))
             meterFace = wantFace;
     }
     meterState = zoneSprite[meterZone];
@@ -230,16 +243,16 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     meterErr2 = meterSig2 = meterErr2B = meterSig2B = 0.0;
 
     const float driveDb   = apvts.getRawParameterValue ("drive")->load();
-    const float ceilingDb = apvts.getRawParameterValue ("ceiling")->load();
     const float outputDb  = apvts.getRawParameterValue ("output")->load();
-    const float warmthPct = warmthPctFromDb (apvts.getRawParameterValue ("warmth")->load());
+    const float warmthDb  = apvts.getRawParameterValue ("warmth")->load();
 
     driveSmoothed.setTargetValue   (juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb)));
-    ceilingSmoothed.setTargetValue (juce::Decibels::decibelsToGain (ceilingDb));
-    threshSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (thresholdDb (ceilingDb, warmthPct)));
-    outputSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (outputDb - compensationDb (driveDb)));
+    const float capLin = juce::Decibels::decibelsToGain (juce::jmin (0.0f, warmthDb + outputDb));
+    ceilingSmoothed.setTargetValue (capLin);
+    threshSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (thresholdDb (warmthDb)));
+    outputSmoothed.setTargetValue  (juce::Decibels::decibelsToGain (outputDb));
 
-    const float knee = kneeForWarmth (warmthPct, driveDb);
+    const float knee = kneeForWarmth (warmthDb, driveDb);
 
     juce::dsp::AudioBlock<float> block (buffer);
     auto osBlock = oversampler.processSamplesUp (block);
@@ -283,7 +296,7 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     // oversampled signal back over the line on sharp programme, so the
     // decimated signal passes the soft shaper at the ceiling (weld
     // margin under) + a hard clamp. After this, no SAMPLE can pass.
-    ceilingBaseSmoothed.setTargetValue (juce::Decibels::decibelsToGain (ceilingDb));
+    ceilingBaseSmoothed.setTargetValue (capLin);
     for (int i = 0; i < buffer.getNumSamples(); ++i)
     {
         const float weldC = weldCeilingLin (ceilingBaseSmoothed.getNextValue());

@@ -70,31 +70,34 @@ public:
     // (range -26..+6). DRIVE is truthful input gain in dB.
     static float effectiveDriveDb (float driveDb)
     {
-        return juce::jlimit (-12.0f, 12.0f, driveDb);
+        return juce::jlimit (-24.0f, 24.0f, driveDb);
     }
 
-    // Loudness compensation: positive drive adds density, not a
-    // loudness leap. Negative drive is plain input trim.
-    static float compensationDb (float driveDb)
-    {
-        const float eff = juce::jmax (0.0f, effectiveDriveDb (driveDb));
-        return 12.0f * eff / (eff + 10.0f);
-    }
+    // NO loudness compensation (2026-12-11 fix: compensation
+    // cancelled the DRIVE knob - Gutta: "does nothing to clip").
+    // Pepper-true: input gain is input gain, threshold is the
+    // clip ceiling, OUT is post gain. Kept as a named zero so
+    // old call sites/tests read honestly.
+    static float compensationDb (float) { return 0.0f; }
 
-    // WARMTH knob reads threshold-style dB; internally it is the
-    // 0..100 knee/bias character (top of knob = 50%). THRESHOLD
-    // SEMANTICS (Gutta live, 2026-12-11): lower dB = more bend,
-    // so turning WARMTH BACKWARD (counterclockwise, more
-    // negative) raises the character % and makes the face;
-    // forward (toward 0) is fine. Pepper out-of-box threshold
-    // -4.0 dB near 3 o'clock = our factory WARMTH -4.0 (18%).
-    static float warmthPctFromDb (float warmthDb)
+    // WARMTH = pepper THRESHOLD, the actual clip ceiling in dB
+    // (2026-12-11 fix; before it only nudged a knee 0.4 dB under
+    // a hidden -1 ceiling, so the knob did almost nothing).
+    // Range -60..0 dB, skewed taper: straight up = -11.1 dB,
+    // factory -4.0 near 3 o'clock, max 0.0 (pepper video).
+    // Second readout = threshold linear amplitude (pepper:
+    // -11.1 dB / 0.28, -4.0 / 0.63, -51.8 / 0.00).
+    static float warmthLinear (float warmthDb)
     {
-        return juce::jlimit (0.0f, 100.0f, -warmthDb / 22.2f * 100.0f);
+        return juce::Decibels::decibelsToGain (juce::jlimit (-60.0f, 0.0f, warmthDb));
+    }
+    static float warmthPctFromDb (float warmthDb) // legacy helper: % of ceiling removed
+    {
+        return juce::jlimit (0.0f, 100.0f, (1.0f - warmthLinear (warmthDb)) * 100.0f);
     }
     static float warmthDbFromPct (float warmthPct)
     {
-        return -juce::jlimit (0.0f, 100.0f, warmthPct) / 100.0f * 22.2f;
+        return juce::Decibels::gainToDecibels (juce::jlimit (0.001f, 1.0f, 1.0f - warmthPct / 100.0f));
     }
 
     // MIXTAPE face (Gutta, 2026-12-10: "Mixtape is the heat
@@ -103,18 +106,19 @@ public:
     // warmth 100 = wide soft knee, shaper threshold 0.4 dB under
     // the ceiling, rounds early like tape. The weld/tamer
     // ceiling (the THRESHOLD promise) never moves with warmth.
-    static float kneeForWarmth (float warmthPct, float driveDb = 0.0f)
+    // Knee widens as threshold drops (pepper curve bends hard
+    // and round when THRESHOLD is dragged down; near 0 dB it is
+    // a tighter, later shave).
+    static float kneeForWarmth (float warmthDb, float driveDb = 0.0f)
     {
-        // Base knee grows with drive (the pepper re-voice law);
-        // WARMTH scales it: 0 = 65% of base (hard), 100 = 145%
-        // (wide soft). Factory warmth 40 sits near the old face.
-        const float base = juce::jlimit (0.30f, 0.75f, 0.30f + (juce::jlimit (0.0f, 12.0f, driveDb) / 12.0f) * 0.45f);
-        const float scale = 0.65f + 0.80f * juce::jlimit (0.0f, 100.0f, warmthPct) / 100.0f;
-        return juce::jlimit (0.12f, 0.80f, base * scale);
+        const float depth = juce::jlimit (0.0f, 1.0f, -warmthDb / 30.0f);
+        const float push  = juce::jlimit (0.0f, 1.0f, juce::jmax (0.0f, driveDb) / 24.0f);
+        return juce::jlimit (0.15f, 0.75f, 0.22f + 0.38f * depth + 0.15f * push);
     }
-    static float thresholdDb (float ceilingDb, float warmthPct)
+    // The threshold IS the ceiling (pepper semantics).
+    static float thresholdDb (float warmthDb)
     {
-        return ceilingDb - 0.4f * juce::jlimit (0.0f, 100.0f, warmthPct) / 100.0f;
+        return juce::jlimit (-60.0f, 0.0f, warmthDb);
     }
 
     //==========================================================================
@@ -136,23 +140,35 @@ public:
     static constexpr float fireRightMax = 0.10f; // RIGHT below this
     static constexpr float fireHotMax   = 0.48f; // recalibrated 2026-12-10 MIXTAPE warmth knee // TERRIBLE at/above this
 
-    // MIXTAPE FACES (Gutta 2026-12-11, pepper face photos): the
-    // mascot FACE reacts in five states like the pepper ladder,
-    // driven by the same measured distortion activity:
-    //   1 COOL grin (baked art; factory / silence / bypass)
-    //   2 OH              (getting warm, still right)
-    //   3 TEETH CLENCHED, eyes squeezed (too hot begins)
-    //   4 WORRIED / SIDE-EYE (hotter still)
-    //   5 FIRE / TERRIBLE (flames + glow ONLY here)
-    // Edges sit inside the three fire readings: RIGHT splits
-    // cool/oh at 0.04, TOO HOT splits clenched/worried
-    // at 0.25, TERRIBLE (0.48) is the fire face. Downward
-    // hysteresis 0.02 in updateMeter so faces never flicker.
-    static constexpr float faceEdge[4] = { 0.04f, fireRightMax, 0.25f, fireHotMax };
+    // MIXTAPE FACES (Gutta 2026-12-11: SIX faces, pepper video):
+    //   1 COOL grin   2 OH   3 TEETH CLENCHED   4 WORRIED
+    //   5 SPIRAL/DIZZY (threshold dragged way down)
+    //   6 FIRE / TERRIBLE (flames ONLY here)
+    // Face reacts EARLY, pepper-style: knob heat (DRIVE minus
+    // WARMTH threshold) drives it the instant a knob moves -
+    // factory 0.0/-4.0 = heat 4.0 COOL, slightest touch past
+    // straight-up squinches to OH, teeth ~heat 10 (pepper:
+    // THRESH -12.4 teeth), worried ~16 (INPUT 14.3), fire
+    // ~25.5 (INPUT 22.2 on fire). WARMTH under -28 = SPIRAL
+    // (pepper THRESH -51.8 spiral eyes) unless drive is also
+    // slammed into fire. OUT never moves the face (pepper).
+    // Measured distortion activity can also raise the face on
+    // hot programme; display = max(knob face, activity face).
+    static int faceForKnobs (float driveDb, float warmthDb)
+    {
+        const float heat = driveDb - warmthDb;
+        // Gutta six-face order: 1 cool thumbs-up, 2 smirk,
+        // 3 OH (new), 4 grin flames, 5 angry fire,
+        // 6 burnt spiral (2nd knob WARMTH to end ONLY).
+        if (warmthDb < -28.0f) return 6; // burnt spiral
+        return heat < 4.3f ? 1 : heat < 8.0f ? 2 : heat < 11.5f ? 3
+             : heat < 16.0f ? 4 : 5;
+    }
+    static constexpr float faceEdge[5] = { 0.05f, 0.15f, 0.30f, 0.50f, 0.65f };
     static int faceStateForActivity (float a)
     {
-        return a < faceEdge[0] ? 1 : a < faceEdge[1] ? 2
-             : a < faceEdge[2] ? 3 : a < faceEdge[3] ? 4 : 5;
+        return a < 0.05f ? 1 : a < 0.12f ? 2 : a < 0.20f ? 3
+             : a < 0.35f ? 4 : 5; // 6 burnt is knob-only
     }
     float getClipActivity() const { return clipActivity.load(); }
     int getMascotState() const { return mascotState.load(); }
@@ -166,7 +182,7 @@ public:
     float getOutLevel() const { return outLevel.load(); }
     std::atomic<int> mascotState { 0 };
     std::atomic<int> fireZone { 0 };
-    std::atomic<int> faceState { 1 }; // 1 cool .. 5 fire
+    std::atomic<int> faceState { 1 }; // 1 cool .. 6 fire
 
     static float safetyCeilingLin (float ceilingLin)
     {
@@ -185,8 +201,8 @@ public:
 
     static constexpr float safetyMarginDb = 0.15f;  // oversampled safety stage
     static constexpr float weldMarginDb   = 0.15f;  // baseband sample weld
-    static constexpr float safetyKnee     = 0.12f;
-    static constexpr float weldKnee       = 0.12f;
+    static constexpr float safetyKnee     = 0.02f;
+    static constexpr float weldKnee       = 0.02f;
 
     // True-peak tamer tuning: frozen to the measured-best value from
     // the workshop variant sweep (see REPORT.md).
@@ -244,7 +260,7 @@ private:
     float meterEnv = 0.0f;         // smoothed activity 0..1
     int meterState = 0;            // current mascot sprite 0/2/5/7
     int meterZone = 0;             // fire zone 0 IDLE 1 RIGHT 2 TOO HOT 3 TERRIBLE
-    int meterFace = 1;             // mascot face 1 cool .. 5 fire
+    int meterFace = 1;             // mascot face 1 cool .. 6 fire
     double meterSilenceSecs = 0.0; // time since the input last had signal
     void updateMeter (float blockActivity, float inputPeak, int numSamples);
 

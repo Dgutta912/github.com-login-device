@@ -1,75 +1,76 @@
 # GUTTA MIXTAPE — manual
 
 Soft clipper wearing the mixtape boombox. Three knobs, one
-cassette window, nothing else. Its job: push a track for
-competitive loudness without the kick losing its thump, the
-snare choking, or the 808 turning to mud.
+cassette window, nothing else. No bypass button, no presets
+— same as the pepper. (Your DAW's own bypass still works.)
 
 Same numbers, same spots as the pepper: the knob numbers
 live inside the tape screen, top strip — DRIVE, WARMTH, OUT.
 
 ## The three knobs
 
-- **DRIVE** — input gain into the clip. Pointer straight up
-  reads **0.0 dB** and opens clean, level-matched: dropping
-  it on a track does not jump the loudness. Turn right for
-  heat (the cassette face turns hot around +5 to +6 dB,
-  like the pepper), left to trim the input down.
-  Range -12 to +12 dB.
-- **WARMTH** — how the bend feels, in dB like a threshold.
-  It opens at **-4.0 dB near 3 o'clock**, same spot the
-  pepper opens. Pointer straight up reads **-11.1 dB**.
-  Turn it BACKWARD (left, more negative): wide soft knee,
-  rounds early like tape, his face starts making faces.
-  Forward (right, toward 0): hard, late bend, peaks shaved
-  clean, face fine. Range -22.2 to 0 dB. WARMTH never moves
-  the ceiling promise: nothing passes -1 dB, sample peak
-  or true peak.
-- **OUT** — output level after the clip. Pointer at
-  3 o'clock reads **+0.0 dB** and that is where it opens.
-  Range -26 to +6 dB. OUT cannot break the ceiling either.
+- **DRIVE** — input gain into the clip, -24 to **+24 dB**
+  like the pepper's INPUT GAIN. Pointer straight up reads
+  **0.0 dB**. Turn right and it gets louder and dirtier —
+  no hidden compensation cancelling you. His face squinches
+  at the slightest touch past straight up.
+- **WARMTH** — the clip threshold itself, in dB, like the
+  pepper's THRESHOLD. Opens at **-4.0 dB near 3 o'clock**,
+  straight up reads **-11.1 dB**, and it goes all the way
+  down past -51.8. The second number is the same threshold
+  as a plain level: -4.0 dB / **0.63**, -11.1 / **0.28**.
+  Turn it BACKWARD (left, more negative): ceiling drops,
+  curve bends hard, face makes faces — way down he goes
+  spiral-eyed. Forward (right, toward 0): ceiling rises,
+  clean shave, face fine.
+- **OUT** — post gain after the clip, -26 to +6 dB.
+  3 o'clock reads **+0.0 dB**, where it opens. OUT never
+  moves the face. Nothing passes 0 dBFS, sample or true peak.
+
+Factory open is pepper-fresh: DRIVE 0.0, WARMTH -4.0,
+OUT +0.0, cool face. Peaks shave to the -4 threshold;
+loudness stays about where it was on a hot track.
 
 ## The cassette window
 
-The orange curve is the real transfer: where your signal
-hits the bend and how it rounds over the reels. The dashed
-line across is the threshold level; the dashed line standing
-up is where the driven signal reaches it. The bright dot is
-your signal right now, riding the curve. SAT and BIAS are printed on the tape — tape words for the
-same two jobs the pepper labels TRIM and KNEE on its
-graph. Your three knob numbers sit in the strip at the
-top of the screen, in dB like the pepper's.
+The orange curve is the real transfer. The dashed line
+across is your WARMTH threshold; the standing dashed line
+is where the driven signal reaches it. The bright dot is
+your signal right now, riding the curve. SAT and BIAS are
+printed on the tape — tape words for the jobs the pepper
+labels TRIM and KNEE. Your three knob numbers sit in the
+strip at the top of the screen.
 
-## The cassette mascot
+## The cassette mascot — your five panels
 
-Starts cool. His FACE tells the truth, five faces like the
-pepper, from the real distortion happening:
+The mascot is your own panel art, top-left. He answers the
+DRIVE and WARMTH knobs the instant you touch them, and the
+real distortion too:
 
-1. **Cool grin** — right. This is where he opens.
-2. **"Oh"** — you getting out of hand.
-3. **Teeth clenched, eyes squeezed** — you went too far.
-4. **Worried, side-eye** — way too far.
-5. **On fire, yelling** — terrible. Back the DRIVE down
-   and watch him calm back through the faces to cool.
+1. **Cool, thumbs up** — right. Opens here.
+2. **Smirk, heating up** — slightest push past straight up.
+3. **Grin in flames** — too far.
+4. **Angry, full fire** — way too far, and terrible.
+5. **BURNT** — WARMTH (2nd knob) dragged back to the end:
+   charred black, crown still gold, spiral eyes, tongue out,
+   smoke curling, tape unraveled at his feet and spilling
+   burnt inside the tape window. That's the pepper burnt-up
+   end. Bring WARMTH back and he un-burns.
 
-Flames only at the top face — no fire around his head
-while the sound is right. Bypassed or silent: cool and
-dim, no fire at all.
+Back the knobs down and he calms back through the faces.
 
-## The move (pre-limiter shave)
+## The move
 
-Put GUTTA MIXTAPE on the drum bus or master right before
-your final limiter. DRIVE up until the peaks shave about
-1.5-2 dB — on the bench that was DRIVE around +3 dB at
-factory WARMTH (-4.0 dB). The curve catches the spikes without
-audible crunch, the limiter after it stops pumping, and
-the low end keeps its glue. More DRIVE past that is
-saturation on purpose; the mascot's face tells you
-when it is too much.
+On the drum bus or master before your final limiter:
+DRIVE up until peaks sit at the threshold and density
+rises — bench drums: +6 DRIVE took RMS up about +3 dB
+with peaks held at -4. More DRIVE is saturation on
+purpose; the face tells you when it's too much. Want the
+ceiling higher? WARMTH forward toward 0, then OUT to taste.
 
-## Bypass
+## Install note (Mac)
 
-BYPASS bottom-right. Bit-identical dry signal, fire off. Compare honestly: same loudness in, more
-density out.
-
-No presets. The face does the teaching.
+Drag the **GUTTA MIXTAPE.component file itself** (not the
+AU folder around it) into /Library/Audio/Plug-Ins/Components,
+and GUTTA MIXTAPE.vst3 into /Library/Audio/Plug-Ins/VST3.
+In LUNA the AU lists under manufacturer **DGUTTA912**.

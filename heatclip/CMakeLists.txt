@@ -26,6 +26,8 @@ juce_add_plugin(GuttaMixtape
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    AU_MAIN_TYPE kAudioUnitType_Effect
+    AU_SANDBOX_SAFE TRUE
 )
 
 target_sources(GuttaMixtape PRIVATE

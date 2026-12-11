@@ -53,7 +53,7 @@ public:
     // SAT share of the DRIVE sweep (top of knob = 50%).
     static int satPercent (float driveDb)
     {
-        return juce::roundToInt ((juce::jlimit (-12.0f, 12.0f, driveDb) + 12.0f) / 24.0f * 100.0f);
+        return juce::roundToInt ((juce::jlimit (-24.0f, 24.0f, driveDb) + 24.0f) / 48.0f * 100.0f);
     }
 
     // The three knob numbers, drawn INSIDE the tape screen
@@ -61,7 +61,8 @@ public:
     juce::String getReadoutText (int idx) const
     {
         if (idx == 0) return formatDb (proc.apvts.getRawParameterValue ("drive")->load(), false);
-        if (idx == 1) return formatDb (proc.apvts.getRawParameterValue ("warmth")->load(), false);
+        if (idx == 1) { const float w = proc.apvts.getRawParameterValue ("warmth")->load();
+                        return formatDb (w, false) + " / " + juce::String (GuttaHeatClipProcessor::warmthLinear (w), 2); }
         return formatDb (proc.apvts.getRawParameterValue ("output")->load(), true);
     }
     juce::String getTagText (int idx) const { return getReadoutText (idx); }
@@ -90,7 +91,7 @@ private:
     void timerCallback() override;
     void drawWindow (juce::Graphics& g);   // live curve in cassette window
     void drawReadouts (juce::Graphics& g); // knob numbers inside tape screen
-    void drawMascotFace (juce::Graphics& g); // 5-face pepper ladder over baked mascot
+    void drawMascotPanel (juce::Graphics& g); // Gutta's own 5-panel mascot art
     float liveIn = 0.0f, liveOut = 0.0f;  // live graph dot envelope
     float flicker = 0.0f;                  // fire flicker phase
     void clampOversizedOnOpen();
@@ -98,15 +99,13 @@ private:
 
     GuttaHeatClipProcessor& proc;
     juce::Image face;
+    std::array<juce::Image, 6> mascotPanels; // six faces in Gutta order
     HeatKnobLookAndFeel knobLnf;
 
     juce::Slider driveKnob, warmthKnob, outputKnob;
-    juce::TextButton bypassButton { "BYPASS" };
 
     using SAttach = juce::AudioProcessorValueTreeState::SliderAttachment;
-    using BAttach = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<SAttach> driveAtt, warmthAtt, outputAtt;
-    std::unique_ptr<BAttach> bypassAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaHeatClipEditor)
 };

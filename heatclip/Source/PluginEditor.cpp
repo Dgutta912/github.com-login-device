@@ -1,6 +1,8 @@
 #include "PluginEditor.h"
 #include "FaceData.h"
+#include "MascotData.h"
 #include <cmath>
+#include <vector>
 
 //==============================================================================
 // Seat map, measured off the approved MIXTAPE artwork (plate
@@ -11,8 +13,128 @@
 //   rings erased from the plate, live knobs seat exactly there.
 //   cassette window interior: (408,278)-(858,500); live plot
 //   inside it, SAT printed bottom-left, BIAS right.
-//   mascot (175,165)-(335,305) baked in the art; fire glow
-//   reacts over it (three readings, off when bypassed).
+//   mascot seat (193,68)-(330,356): Gutta's OWN 5-panel art
+//   (MascotData.h); baked mascot erased from the plate.
+// Burnt tape-out amount: 0 until WARMTH (2nd knob) passes
+// -28 dB (spiral territory), full burnt by pepper's measured
+// end -51.8 dB, stays burnt to the -60 stop.
+static float burntAmount (float warmthDb)
+{
+    return juce::jlimit (0.0f, 1.0f, (-28.0f - warmthDb) / 23.8f);
+}
+
+
+// ---- Unraveled cassette tape (Gutta grade 2026-12-11: "F -
+// Tape"; his panel 5): REAL ribbon, not stroked arcs. Each
+// strand is a filled ribbon whose width twists narrow/wide
+// along its length (tape turning edge-on), dark brown/black
+// body, one scorched edge, a broken sheen where the flat of
+// the tape catches light, soft shadow under. Strands cross
+// over/under each other in a loose messy pile.
+namespace tape
+{
+    struct Strand
+    {
+        std::vector<juce::Point<float>> pts; // centreline control pts
+        float width;      // full ribbon width, plate px
+        float twistFreq;  // twists along the strand
+        float twistPhase;
+        float at;         // burn amount where it appears
+        juce::Colour body;
+    };
+
+    inline std::vector<juce::Point<float>> sample (const std::vector<juce::Point<float>>& c)
+    {
+        std::vector<juce::Point<float>> out;
+        if (c.size() < 2) return out;
+        auto at = [&] (int i) { return c[(size_t) juce::jlimit (0, (int) c.size() - 1, i)]; };
+        for (int i = 0; i + 1 < (int) c.size(); ++i)
+        {
+            const auto p0 = at (i - 1), p1 = at (i), p2 = at (i + 1), p3 = at (i + 2);
+            const float segLen = p1.getDistanceFrom (p2);
+            const int steps = juce::jmax (4, (int) (segLen / 5.0f));
+            for (int j = 0; j < steps; ++j)
+            {
+                const float t = (float) j / (float) steps, t2 = t * t, t3 = t2 * t;
+                out.push_back ({
+                    0.5f * ((2.0f * p1.x) + (-p0.x + p2.x) * t
+                          + (2.0f * p0.x - 5.0f * p1.x + 4.0f * p2.x - p3.x) * t2
+                          + (-p0.x + 3.0f * p1.x - 3.0f * p2.x + p3.x) * t3),
+                    0.5f * ((2.0f * p1.y) + (-p0.y + p2.y) * t
+                          + (2.0f * p0.y - 5.0f * p1.y + 4.0f * p2.y - p3.y) * t2
+                          + (-p0.y + 3.0f * p1.y - 3.0f * p2.y + p3.y) * t3) });
+            }
+        }
+        out.push_back (c.back());
+        return out;
+    }
+
+    inline void drawStrand (juce::Graphics& g, const Strand& st, float alpha, float scale)
+    {
+        const auto pts = sample (st.pts);
+        if (pts.size() < 3 || alpha <= 0.0f) return;
+        const int n = (int) pts.size();
+        std::vector<juce::Point<float>> left ((size_t) n), right ((size_t) n), sheen ((size_t) n);
+        std::vector<float> face ((size_t) n); // 1 = flat to viewer, 0 = edge-on
+        float dist = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            if (i > 0) dist += pts[(size_t) i].getDistanceFrom (pts[(size_t) i - 1]);
+            const auto a = pts[(size_t) juce::jmax (0, i - 1)];
+            const auto b = pts[(size_t) juce::jmin (n - 1, i + 1)];
+            auto tang = b - a;
+            const float len = juce::jmax (0.001f, tang.getDistanceFromOrigin());
+            tang = tang / len;
+            const juce::Point<float> norm (-tang.y, tang.x);
+            // Twist: ribbon rolls over, width breathes to a
+            // sliver where it turns edge-on.
+            const float tw = std::sin (dist * 0.045f * st.twistFreq + st.twistPhase);
+            face[(size_t) i] = std::abs (tw);
+            const float half = st.width * scale * 0.5f * (0.16f + 0.84f * face[(size_t) i]);
+            left[(size_t) i]  = pts[(size_t) i] + norm * half;
+            right[(size_t) i] = pts[(size_t) i] - norm * half;
+            sheen[(size_t) i] = pts[(size_t) i] + norm * (half * 0.45f);
+        }
+        auto ribbonPath = [&] (float dy)
+        {
+            juce::Path path;
+            path.startNewSubPath (left[0].x, left[0].y + dy);
+            for (int i = 1; i < n; ++i) path.lineTo (left[(size_t) i].x, left[(size_t) i].y + dy);
+            for (int i = n - 1; i >= 0; --i) path.lineTo (right[(size_t) i].x, right[(size_t) i].y + dy);
+            path.closeSubPath();
+            return path;
+        };
+        // Shadow, body, scorched edge, broken sheen.
+        g.setColour (juce::Colour (0xff000000).withAlpha (0.38f * alpha));
+        g.fillPath (ribbonPath (2.2f * scale));
+        g.setColour (st.body.withAlpha (alpha));
+        g.fillPath (ribbonPath (0.0f));
+        juce::Path edge;
+        edge.startNewSubPath (left[0]);
+        for (int i = 1; i < n; ++i) edge.lineTo (left[(size_t) i]);
+        g.setColour (juce::Colour (0xff120702).withAlpha (0.8f * alpha));
+        g.strokePath (edge, juce::PathStrokeType (1.1f * scale, juce::PathStrokeType::curved,
+                                                  juce::PathStrokeType::rounded));
+        for (int i = 1; i < n; ++i)
+        {
+            if (face[(size_t) i] < 0.55f) continue; // sheen only on the flat
+            g.setColour (juce::Colour (0xffc98d4e).withAlpha (0.42f * alpha * face[(size_t) i]));
+            g.drawLine (sheen[(size_t) i - 1].x, sheen[(size_t) i - 1].y,
+                        sheen[(size_t) i].x, sheen[(size_t) i].y, 2.4f * scale);
+        }
+    }
+
+    inline void drawPile (juce::Graphics& g, const std::vector<Strand>& strands,
+                          float burn, float scale)
+    {
+        for (const auto& st : strands)
+        {
+            if (burn <= st.at) continue;
+            drawStrand (g, st, juce::jmin (1.0f, (burn - st.at) * 3.5f), scale);
+        }
+    }
+}
+
 namespace seats
 {
     constexpr double knobW = 140.0 / 1264.0, knobH = 140.0 / 672.0;
@@ -23,9 +145,6 @@ namespace seats
     constexpr double plotX = 428.0 / 1264.0, plotY = 304.0 / 672.0;
     constexpr double plotW = 410.0 / 1264.0, plotH = 172.0 / 672.0;
 
-    // Mascot seat (glow/dim overlay only - art stays his).
-    constexpr double mascX = 168.0 / 1264.0, mascY = 158.0 / 672.0;
-    constexpr double mascW = 176.0 / 1264.0, mascH = 154.0 / 672.0;
 
     // Bypass pill: bottom-right shell strip, covers no artwork
     // that matters (dark shell below the right speaker).
@@ -93,6 +212,12 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     face = juce::ImageFileFormat::loadFrom (mixtapeFace, (size_t) mixtapeFaceSize);
+    mascotPanels[0] = juce::ImageFileFormat::loadFrom (mascotPanel1, (size_t) mascotPanel1Size);
+    mascotPanels[1] = juce::ImageFileFormat::loadFrom (mascotPanel2, (size_t) mascotPanel2Size);
+    mascotPanels[2] = juce::ImageFileFormat::loadFrom (mascotPanel3, (size_t) mascotPanel3Size);
+    mascotPanels[3] = juce::ImageFileFormat::loadFrom (mascotPanel4, (size_t) mascotPanel4Size);
+    mascotPanels[4] = juce::ImageFileFormat::loadFrom (mascotPanel5, (size_t) mascotPanel5Size);
+    mascotPanels[5] = juce::ImageFileFormat::loadFrom (mascotPanel6, (size_t) mascotPanel6Size);
 
     // Auto-size on open (see header): 760x404 default, whole
     // face + labels inside the LUNA window area on 1280x800.
@@ -115,18 +240,12 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     setupKnob (warmthKnob);
     setupKnob (outputKnob);
 
-    bypassButton.setClickingTogglesState (true);
-    bypassButton.setLookAndFeel (&knobLnf);
-    bypassButton.setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff2a1512));
-    bypassButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc22414));
-    bypassButton.setColour (juce::TextButton::textColourOffId,  juce::Colour (0xffe08068));
-    bypassButton.setColour (juce::TextButton::textColourOnId,   juce::Colour (0xfffff2e2));
-    addAndMakeVisible (bypassButton);
+    // No bypass button on the face (Gutta 2026-12-11: pepper
+    // has none). Host bypass + the session parameter still work.
 
     driveAtt   = std::make_unique<SAttach> (proc.apvts, "drive",   driveKnob);
     warmthAtt  = std::make_unique<SAttach> (proc.apvts, "warmth",  warmthKnob);
     outputAtt  = std::make_unique<SAttach> (proc.apvts, "output",  outputKnob);
-    bypassAtt  = std::make_unique<BAttach> (proc.apvts, "bypass",  bypassButton);
 
     resized();
     startTimerHz (30);
@@ -137,7 +256,6 @@ GuttaHeatClipEditor::~GuttaHeatClipEditor()
     driveKnob.setLookAndFeel (nullptr);
     warmthKnob.setLookAndFeel (nullptr);
     outputKnob.setLookAndFeel (nullptr);
-    bypassButton.setLookAndFeel (nullptr);
 }
 
 void GuttaHeatClipEditor::timerCallback()
@@ -150,268 +268,37 @@ void GuttaHeatClipEditor::timerCallback()
 
 
 //==============================================================================
-// MIXTAPE FACES (Gutta 2026-12-11, pepper face photos): the
-// mascot FACE reacts like the pepper ladder, five states from
-// the measured distortion activity (processor faceState):
-//   1 COOL grin = his baked art, flames dimmed down
-//   2 OH                   3 TEETH CLENCHED, eyes squeezed
-//   4 WORRIED / SIDE-EYE   5 FIRE / TERRIBLE, angry yell
-// NO flames around the head except state 5 (his order; the
-// baked printed flames are dimmed + the mascot silhouette
-// redrawn from his own artwork so the body/crown stay bright
-// while the flames go down). NO tape unravel (rejected: too
-// much, covers the knobs). Bypassed/silent = cool, dimmer.
-// All drawing in plate coordinates (1264x672), scaled.
-void GuttaHeatClipEditor::drawMascotFace (juce::Graphics& g)
+// MIXTAPE MASCOT = Gutta's OWN 5-panel art (2026-12-11: he
+// graded our overlay drawing "F - Tape" / "still not mines"
+// and ordered his panels embedded + ALL old mascot/face
+// overlay code and old face art deleted, zero old left).
+// Pepper ladder state -> his panel:
+//   1 COOL = panel1 thumbs-up    2 OH = panel2 smirk
+//   3 TEETH = panel3 grin flames 4 WORRIED = panel4 angry
+//   5 SPIRAL/BURNT (2nd knob WARMTH to the end) = panel5
+//   burnt spiral tongue tape-out 6 FIRE = panel4 angry fire
+// No drawing over his art. Bypassed = panel1 dimmed (off).
+void GuttaHeatClipEditor::drawMascotPanel (juce::Graphics& g)
 {
-    const double W = (double) getWidth(), H = (double) getHeight();
     const bool bypassed = proc.apvts.getRawParameterValue ("bypass")->load() > 0.5f;
-    const int state = bypassed ? 1 : juce::jlimit (1, 5, proc.getFaceState());
-
-    juce::Graphics::ScopedSaveState ss (g);
-    g.addTransform (juce::AffineTransform::scale ((float) (W / (double) faceW),
-                                                  (float) (H / (double) faceH)));
-
-    // Mascot silhouette (measured off the plate): crown, body,
-    // arms/fists, legs/feet. Used to redraw his artwork bright
-    // over the dimmed flames, and for the heat wash.
-    juce::Path silhouette;
-    silhouette.addRoundedRectangle (200.0f, 203.0f, 117.0f, 85.0f, 10.0f); // body
-    {
-        juce::Path crown;
-        crown.startNewSubPath (222.0f, 208.0f);
-        crown.lineTo (224.0f, 184.0f); crown.lineTo (238.0f, 198.0f);
-        crown.lineTo (252.0f, 174.0f); crown.lineTo (264.0f, 196.0f);
-        crown.lineTo (280.0f, 184.0f); crown.lineTo (284.0f, 208.0f);
-        crown.closeSubPath();
-        silhouette.addPath (crown);
-    }
-    silhouette.addEllipse (219.0f, 177.0f, 11.0f, 11.0f);  // crown balls
-    silhouette.addEllipse (247.0f, 165.0f, 11.0f, 11.0f);
-    silhouette.addEllipse (277.0f, 177.0f, 11.0f, 11.0f);
-    silhouette.addEllipse (178.0f, 258.0f, 30.0f, 30.0f);  // left fist
-    silhouette.addEllipse (313.0f, 219.0f, 32.0f, 32.0f);  // right fist
-    silhouette.addEllipse (220.0f, 292.0f, 34.0f, 20.0f);  // feet
-    silhouette.addEllipse (274.0f, 290.0f, 36.0f, 20.0f);
-    silhouette.addRectangle (228.0f, 278.0f, 15.0f, 20.0f); // legs
-    silhouette.addRectangle (284.0f, 278.0f, 15.0f, 20.0f);
-    {   // arms as tight polygons (wide ellipses redrew flames)
-        juce::Path armL, armR;
-        armL.startNewSubPath (184.0f, 254.0f); armL.lineTo (204.0f, 240.0f);
-        armL.lineTo (212.0f, 252.0f); armL.lineTo (194.0f, 266.0f);
-        armL.closeSubPath();
-        armR.startNewSubPath (302.0f, 242.0f); armR.lineTo (318.0f, 234.0f);
-        armR.lineTo (321.0f, 248.0f); armR.lineTo (305.0f, 255.0f);
-        armR.closeSubPath();
-        silhouette.addPath (armL);
-        silhouette.addPath (armR);
-    }
-
-    if (state < 5)
-    {
-        // Flames DOWN: radial dark wash over the mascot seat
-        // (strongest at the body, fading out so no rectangle
-        // edge shows), then his silhouette redrawn at full
-        // colour from the plate. Cool dim at idle/right;
-        // bypassed redraws dimmer = off.
-        const juce::Point<float> c (258.0f, 238.0f);
-        const float r = 142.0f;
-        juce::ColourGradient dim (juce::Colour (0xe6080810), c.x, c.y,
-                                  juce::Colour (0x00080810), c.x + r, c.y, true);
-        dim.addColour (0.55, juce::Colour (0xdc080810));
-        dim.addColour (0.80, juce::Colour (0x90080810));
-        g.setGradientFill (dim);
-        g.fillEllipse (c.x - r, c.y - r * 0.86f, r * 2.0f, r * 1.72f);
-        if (face.isValid())
-        {
-            juce::Graphics::ScopedSaveState ss2 (g);
-            g.reduceClipRegion (silhouette);
-            g.setOpacity (bypassed ? 0.45f : 1.0f);
-            g.drawImage (face, juce::Rectangle<float> (0.0f, 0.0f, (float) faceW, (float) faceH),
-                         juce::RectanglePlacement::stretchToFit);
-            g.setOpacity (1.0f);
-        }
-        // Heat wash on the body only (no flames) as it climbs.
-        if (state >= 3 && ! bypassed)
-        {
-            juce::Graphics::ScopedSaveState ss3 (g);
-            g.reduceClipRegion (silhouette);
-            g.setColour (juce::Colour (state == 3 ? 0x14ff5a18 : 0x24ff5a18));
-            g.fillRect (juce::Rectangle<float> (160.0f, 150.0f, 200.0f, 175.0f));
-        }
-    }
-    else
-    {
-        // TERRIBLE: baked flames at full colour + live glow.
-        const float wob = 1.0f + 0.06f * std::sin (flicker * 2.2f);
-        const juce::Point<float> c (258.0f, 238.0f);
-        const float r = 104.0f * wob;
-        juce::ColourGradient glow (juce::Colour (0x78ff5a18), c.x, c.y,
-                                   juce::Colour (0x00ff5a18), c.x + r, c.y, true);
-        g.setGradientFill (glow);
-        g.fillEllipse (c.x - r, c.y - r * 0.82f, r * 2.0f, r * 1.64f);
-    }
-
-    if (state == 1)
-        return; // cool grin = baked art, untouched
-
-    // ---- Face overlay on the cassette label (states 2-5) ----
-    // Repaint the label in its own stripe colours first so no
-    // baked brow/eye/mouth ghosts through, then draw the
-    // state's eyes/brows/mouth in the art's cartoon linework.
-    const juce::Colour ink (0xff1a0f0c);
-    juce::Path label;
-    label.startNewSubPath (214.0f, 219.0f);
-    label.lineTo (303.0f, 212.0f);
-    label.quadraticTo (309.0f, 212.0f, 309.0f, 220.0f);
-    label.lineTo (309.0f, 254.0f);
-    label.quadraticTo (309.0f, 260.0f, 302.0f, 260.0f);
-    label.lineTo (217.0f, 263.0f);
-    label.quadraticTo (211.0f, 263.0f, 211.0f, 256.0f);
-    label.lineTo (211.0f, 226.0f);
-    label.quadraticTo (211.0f, 220.0f, 214.0f, 219.0f);
-    label.closeSubPath();
-    {
-        juce::Graphics::ScopedSaveState ss4 (g);
-        g.reduceClipRegion (label);
-        g.setColour (juce::Colour (0xfff0dbb6)); // cream band
-        g.fillRect (juce::Rectangle<float> (205.0f, 205.0f, 112.0f, 25.0f));
-        g.setColour (juce::Colour (0xffd8402a)); // red stripe
-        g.fillRect (juce::Rectangle<float> (205.0f, 230.0f, 112.0f, 19.0f));
-        g.setColour (juce::Colour (0xffeed6ae)); // cream band
-        g.fillRect (juce::Rectangle<float> (205.0f, 249.0f, 112.0f, 18.0f));
-        // Baked-in shading so the repaint sits in the art.
-        juce::ColourGradient shade (juce::Colour (0x18ffffff), 260.0f, 212.0f,
-                                    juce::Colour (0x22000000), 260.0f, 264.0f, false);
-        g.setGradientFill (shade);
-        g.fillRect (juce::Rectangle<float> (205.0f, 205.0f, 112.0f, 62.0f));
-    }
-    g.setColour (juce::Colour (0x662a140c));
-    g.strokePath (label, juce::PathStrokeType (1.6f));
-
-    auto brow = [&] (float x1, float y1, float x2, float y2, float w)
-    {
-        juce::Path b;
-        b.startNewSubPath (x1, y1);
-        b.quadraticTo ((x1 + x2) * 0.5f, juce::jmin (y1, y2) - 3.0f, x2, y2);
-        g.setColour (ink);
-        g.strokePath (b, juce::PathStrokeType (w, juce::PathStrokeType::curved,
-                                               juce::PathStrokeType::rounded));
-    };
-    auto eye = [&] (float cx, float cy, float w, float h, float pdx, float pdy, float pr)
-    {
-        g.setColour (juce::Colour (0xfffff8ec));
-        g.fillEllipse (cx - w * 0.5f, cy - h * 0.5f, w, h);
-        g.setColour (ink);
-        g.drawEllipse (cx - w * 0.5f, cy - h * 0.5f, w, h, 2.6f);
-        g.fillEllipse (cx + pdx - pr, cy + pdy - pr, pr * 2.0f, pr * 2.0f);
-        g.setColour (juce::Colour (0xffffffff));
-        g.fillEllipse (cx + pdx - pr * 0.35f, cy + pdy - pr * 0.75f, pr * 0.7f, pr * 0.7f);
-    };
-    auto teeth = [&] (float x, float y, float w, float h)
-    {
-        juce::Path m;
-        m.addRoundedRectangle (x, y, w, h, h * 0.38f);
-        g.setColour (juce::Colour (0xfffff6e8));
-        g.fillPath (m);
-        g.setColour (ink);
-        g.strokePath (m, juce::PathStrokeType (2.8f));
-        for (float tx = x + w / 5.0f; tx < x + w - 2.0f; tx += w / 5.0f)
-            g.drawLine (tx, y + 1.5f, tx, y + h - 1.5f, 1.6f);
-        g.drawLine (x + 2.0f, y + h * 0.5f, x + w - 2.0f, y + h * 0.5f, 1.6f);
-    };
-
-    if (state == 2)
-    {
-        // OH: brows up, eyes wide looking up, round "oh"
-        // mouth (pepper cool finger-up o-mouth, warming up).
-        brow (221.0f, 222.0f, 249.0f, 218.0f, 5.0f);
-        brow (271.0f, 218.0f, 299.0f, 222.0f, 5.0f);
-        eye (236.0f, 238.0f, 25.0f, 22.0f, 2.0f, -3.0f, 5.2f);
-        eye (284.0f, 238.0f, 25.0f, 22.0f, 2.0f, -3.0f, 5.2f);
-        g.setColour (juce::Colour (0xff5a140c));
-        g.fillEllipse (253.0f, 246.0f, 14.0f, 15.0f);
-        g.setColour (ink);
-        g.drawEllipse (253.0f, 246.0f, 14.0f, 15.0f, 2.6f);
-        g.setColour (juce::Colour (0xffc23a2a));
-        g.fillEllipse (256.5f, 255.0f, 7.0f, 4.5f);
-    }
-    else if (state == 3)
-    {
-        // TEETH CLENCHED, eyes squeezed shut (pepper photo 2).
-        brow (220.0f, 221.0f, 250.0f, 231.0f, 6.0f);
-        brow (300.0f, 221.0f, 270.0f, 231.0f, 6.0f);
-        for (float cx : { 236.0f, 284.0f })
-        {
-            juce::Path lid;
-            lid.startNewSubPath (cx - 13.0f, 238.0f);
-            lid.quadraticTo (cx, 248.0f, cx + 13.0f, 238.0f);
-            g.setColour (ink);
-            g.strokePath (lid, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved,
-                                                    juce::PathStrokeType::rounded));
-            g.drawLine (cx - 10.0f, 243.0f, cx - 13.0f, 248.0f, 2.6f);
-            g.drawLine (cx + 10.0f, 243.0f, cx + 13.0f, 248.0f, 2.6f);
-        }
-        teeth (229.0f, 246.0f, 62.0f, 15.0f);
-    }
-    else if (state == 4)
-    {
-        // WORRIED / SIDE-EYE: brows up in the middle, wide
-        // eyes cut to the side, grimace (pepper worried +
-        // side-eye smirk photos).
-        brow (221.0f, 229.0f, 248.0f, 216.0f, 5.5f);
-        brow (299.0f, 229.0f, 272.0f, 216.0f, 5.5f);
-        eye (236.0f, 240.0f, 26.0f, 24.0f, 6.0f, -2.0f, 4.2f);
-        eye (284.0f, 240.0f, 26.0f, 24.0f, 6.0f, -2.0f, 4.2f);
-        teeth (235.0f, 249.0f, 50.0f, 13.0f);
-    }
-    else // state == 5
-    {
-        // FIRE / TERRIBLE: steep angry brows, narrowed eyes,
-        // open yell (pepper photo 4, on fire).
-        brow (219.0f, 219.0f, 252.0f, 234.0f, 7.0f);
-        brow (301.0f, 219.0f, 268.0f, 234.0f, 7.0f);
-        eye (236.0f, 241.0f, 24.0f, 16.0f, 0.0f, 1.0f, 4.6f);
-        eye (284.0f, 241.0f, 24.0f, 16.0f, 0.0f, 1.0f, 4.6f);
-        juce::Path mouth;
-        mouth.addRoundedRectangle (237.0f, 244.0f, 46.0f, 20.0f, 8.0f);
-        g.setColour (juce::Colour (0xff4a0d08));
-        g.fillPath (mouth);
-        {
-            juce::Graphics::ScopedSaveState ss5 (g);
-            g.reduceClipRegion (mouth);
-            g.setColour (juce::Colour (0xfffff6e8)); // top teeth
-            g.fillRect (juce::Rectangle<float> (237.0f, 244.0f, 46.0f, 6.0f));
-            g.setColour (juce::Colour (0xffc23a2a)); // tongue
-            g.fillEllipse (248.0f, 255.0f, 24.0f, 10.0f);
-        }
-        g.setColour (ink);
-        g.strokePath (mouth, juce::PathStrokeType (3.0f));
-
-        // Flame tongues around the head/body (top state only),
-        // licking up the sides and over the crown, never over
-        // the face itself.
-        for (int i = 0; i < 9; ++i)
-        {
-            const float fx = 182.0f + 19.0f * (float) i;
-            const float baseY = (i == 0 || i == 8) ? 262.0f : 196.0f;
-            const float fh = 26.0f + 12.0f * std::sin (flicker * 2.0f + (float) i * 1.7f)
-                           + ((i % 2) ? 10.0f : 0.0f);
-            juce::Path flame;
-            flame.startNewSubPath (fx - 9.0f, baseY);
-            flame.quadraticTo (fx - 3.0f, baseY - fh * 0.6f, fx + 2.0f, baseY - fh);
-            flame.quadraticTo (fx + 8.0f, baseY - fh * 0.55f, fx + 9.0f, baseY);
-            flame.closeSubPath();
-            g.setColour (juce::Colour (0x99ff7a20));
-            g.fillPath (flame);
-            g.setColour (juce::Colour (0x77ffc23a));
-            juce::Path inner;
-            inner.startNewSubPath (fx - 4.5f, baseY);
-            inner.quadraticTo (fx, baseY - fh * 0.55f, fx + 4.5f, baseY);
-            inner.closeSubPath();
-            g.fillPath (inner);
-        }
-    }
+    const int knobFace = GuttaHeatClipProcessor::faceForKnobs (
+        proc.apvts.getRawParameterValue ("drive")->load(),
+        proc.apvts.getRawParameterValue ("warmth")->load());
+    const int state = bypassed ? 1 : juce::jlimit (1, 6, knobFace == 6 ? 6 : juce::jmax (knobFace, proc.getFaceState()));
+    const int panel = state - 1; // 1 cool 2 smirk 3 OH 4 grin 5 angry 6 burnt
+    const auto& img = mascotPanels[(size_t) panel];
+    if (! img.isValid())
+        return;
+    const float sx = (float) getWidth() / (float) faceW;
+    const float sy = (float) getHeight() / (float) faceH;
+    // Standing on the radio (Gutta 2026-12-11: likes this
+    // version, no black box; his framed-box variants are on
+    // standby, see REPORT). His panel over intact radio.
+    const auto& r = mascotPanelRect[panel];
+    g.setOpacity (bypassed ? 0.45f : 1.0f);
+    g.drawImage (img, juce::Rectangle<float> (r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy),
+                 juce::RectanglePlacement::stretchToFit);
+    g.setOpacity (1.0f);
 }
 
 //==============================================================================
@@ -434,12 +321,87 @@ void GuttaHeatClipEditor::drawWindow (juce::Graphics& g)
     g.fillRoundedRectangle (plot, 12.0f * (float) (H / (double) faceH));
 
     const float driveDb   = proc.apvts.getRawParameterValue ("drive")->load();
-    const float ceilingDb = proc.apvts.getRawParameterValue ("ceiling")->load();
+    const float warmthDb = proc.apvts.getRawParameterValue ("warmth")->load();
     const float outputDb  = proc.apvts.getRawParameterValue ("output")->load();
-    const float warmthPct = GuttaHeatClipProcessor::warmthPctFromDb (proc.apvts.getRawParameterValue ("warmth")->load());
     const float threshLin = juce::Decibels::decibelsToGain (
-        GuttaHeatClipProcessor::thresholdDb (ceilingDb, warmthPct));
+        GuttaHeatClipProcessor::thresholdDb (warmthDb));
     const float pad = 10.0f * sx;
+
+    // BURNT TAPE OUT (2nd knob WARMTH dragged back to the end,
+    // pepper spiral/burnt frames): scorched tape spilling and
+    // looping inside the cassette window, charred bottom/corners,
+    // ember edges. Drawn under the curve; readouts paint after
+    // the window, so numbers/knobs are never covered. All of it
+    // clipped to the plot rect above.
+    if (const float burn = burntAmount (warmthDb); burn > 0.0f)
+    {
+        const float px = plot.getX(), py = plot.getY();
+        const float pw = plot.getWidth(), ph = plot.getHeight();
+        auto X = [&] (float f) { return px + f * pw; };
+        auto Y = [&] (float f) { return py + f * ph; };
+        const auto alpha = [] (juce::Colour c, float a)
+            { return c.withAlpha (juce::jlimit (0.0f, 1.0f, a)); };
+
+        // Scorch wash: darkens toward the bottom like pepper's
+        // blackened end state.
+        juce::ColourGradient scorch (alpha (juce::Colour (0xff351b0d), 0.25f * burn), px, py,
+                                     alpha (juce::Colour (0xff050302), 0.78f * burn), px, py + ph, false);
+        g.setGradientFill (scorch);
+        g.fillRect (plot);
+
+        // Tape spilling off both reels into a loose messy
+        // pile (his panel 5, in-window): thin dark ribbons,
+        // twisted, crossing over/under, ends tucked in the
+        // pile. NOT arcs - every strand kinks and rolls.
+        using P = juce::Point<float>;
+        auto S = [&] (std::vector<P> frac, float w, float tf, float tp, float at, juce::Colour c)
+        {
+            for (auto& pt : frac) pt = P (X (pt.x), Y (pt.y));
+            return tape::Strand { frac, w, tf, tp, at, c };
+        };
+        const std::vector<tape::Strand> strands = {
+            // back pile: flat tangled loops along the bottom
+            S ({ {0.08,0.94},{0.20,0.82},{0.34,0.86},{0.36,0.96},{0.22,1.00},{0.10,0.98} }, 10.8f, 1.0f, 0.3f, 0.15f, juce::Colour (0xff331a0c)),
+            S ({ {0.92,0.92},{0.80,0.80},{0.66,0.85},{0.64,0.95},{0.78,1.00},{0.90,0.97} }, 10.8f, 1.1f, 2.4f, 0.25f, juce::Colour (0xff3a1f0f)),
+            S ({ {0.30,0.98},{0.42,0.84},{0.58,0.86},{0.62,0.97},{0.48,1.01},{0.34,1.00} }, 10.1f, 1.2f, 4.1f, 0.40f, juce::Colour (0xff2c160a)),
+            // spill strands off the reels, S-kinks down
+            S ({ {0.29,0.40},{0.24,0.55},{0.32,0.66},{0.24,0.78},{0.34,0.88},{0.48,0.90} }, 9.5f, 1.5f, 1.1f, 0.00f, juce::Colour (0xff472612)),
+            S ({ {0.70,0.40},{0.76,0.54},{0.67,0.65},{0.77,0.77},{0.66,0.88},{0.52,0.92} }, 9.5f, 1.4f, 3.0f, 0.10f, juce::Colour (0xff3f2210)),
+            S ({ {0.33,0.44},{0.40,0.58},{0.34,0.72},{0.44,0.82},{0.38,0.94},{0.52,0.98} }, 8.1f, 1.8f, 5.0f, 0.45f, juce::Colour (0xff351b0d)),
+            S ({ {0.66,0.44},{0.59,0.59},{0.66,0.71},{0.56,0.83},{0.63,0.95},{0.48,0.99} }, 8.1f, 1.7f, 0.8f, 0.55f, juce::Colour (0xff3d2010)),
+            // mid tangles: loops tilted, crossing each other
+            S ({ {0.16,0.86},{0.28,0.70},{0.42,0.74},{0.40,0.88},{0.26,0.92},{0.15,0.90} }, 8.8f, 1.3f, 2.0f, 0.35f, juce::Colour (0xff4a2812)),
+            S ({ {0.85,0.84},{0.73,0.69},{0.59,0.74},{0.61,0.88},{0.75,0.91},{0.86,0.88} }, 8.8f, 1.2f, 4.4f, 0.50f, juce::Colour (0xff42240f)),
+            S ({ {0.38,0.80},{0.50,0.66},{0.62,0.72},{0.58,0.86},{0.44,0.88},{0.37,0.84} }, 8.1f, 1.6f, 1.6f, 0.65f, juce::Colour (0xff331a0c)),
+            // front crossings, ends trailing out of the pile
+            S ({ {0.05,0.96},{0.24,0.86},{0.44,0.94},{0.64,0.85},{0.84,0.93},{0.96,0.88} }, 7.4f, 1.5f, 0.5f, 0.70f, juce::Colour (0xff4f2c14)),
+            S ({ {0.95,0.98},{0.76,0.90},{0.56,0.97},{0.36,0.89},{0.17,0.97},{0.06,0.93} }, 6.8f, 1.8f, 2.9f, 0.80f, juce::Colour (0xff3a1f0f)),
+            S ({ {0.22,1.00},{0.40,0.92},{0.60,1.00},{0.78,0.94},{0.90,1.00} }, 6.2f, 2.1f, 4.8f, 0.88f, juce::Colour (0xff472612)),
+            // one loose strand flung up-left, kinked
+            S ({ {0.30,0.62},{0.20,0.52},{0.13,0.60},{0.18,0.72},{0.12,0.84} }, 6.8f, 1.9f, 3.7f, 0.60f, juce::Colour (0xff3f2210)),
+            S ({ {0.71,0.60},{0.81,0.50},{0.88,0.59},{0.82,0.71},{0.89,0.82} }, 6.8f, 1.8f, 1.9f, 0.72f, juce::Colour (0xff351b0d)),
+        };
+        tape::drawPile (g, strands, burn, sx);
+
+        // Charred pile along the bottom + burnt corners.
+        for (int i = 0; i < 14; ++i) // small char lumps under pile
+        {
+            const float fx = 0.04f + 0.92f * (float) i / 13.0f;
+            const float fr = (7.0f + 4.0f * std::sin ((float) i * 2.39f)) * sx * (0.4f + 0.6f * burn);
+            g.setColour (alpha (juce::Colour (0xff0a0503), 0.88f * burn));
+            g.fillEllipse (X (fx) - fr, Y (1.0f) - fr * 0.85f, fr * 2.0f, fr * 1.7f);
+        }
+        // Embers glowing in the char (flicker like the flames).
+        for (int i = 0; i < 26; ++i)
+        {
+            const float fx = 0.06f + 0.88f * std::fmod ((float) i * 0.618f, 1.0f);
+            const float fy = 0.62f + 0.34f * std::fmod ((float) i * 0.381f, 1.0f);
+            const float tw = 0.55f + 0.45f * std::sin (flicker * 3.0f + (float) i * 1.93f);
+            const float er = (1.6f + 1.4f * std::fmod ((float) i * 0.27f, 1.0f)) * sx;
+            g.setColour (alpha (juce::Colour (0xffff6a1e), burn * tw));
+            g.fillEllipse (X (fx) - er, Y (fy) - er, er * 2.0f, er * 2.0f);
+        }
+    }
 
     // Unity diagonal reference (faint): where "no bend" would be.
     g.setColour (juce::Colour (0x33f5c66a));
@@ -453,7 +415,7 @@ void GuttaHeatClipEditor::drawWindow (juce::Graphics& g)
     {
         const float inAmp = (float) i / (float) steps;
         const float outAmp = GuttaHeatClipProcessor::transferSampleDb (
-            inAmp, driveDb, ceilingDb, outputDb, warmthPct);
+            inAmp, driveDb, warmthDb, outputDb);
         const float px = plot.getX() + pad + inAmp * (plot.getWidth() - 2.0f * pad);
         const float py = plot.getBottom() - pad
                        - juce::jlimit (0.0f, 1.0f, outAmp) * (plot.getHeight() - 2.0f * pad);
@@ -559,7 +521,7 @@ void GuttaHeatClipEditor::paint (juce::Graphics& g)
                      juce::RectanglePlacement::stretchToFit);
     { juce::Graphics::ScopedSaveState ss (g); drawWindow (g); }
     drawReadouts (g);
-    drawMascotFace (g);
+    drawMascotPanel (g);
 }
 
 void GuttaHeatClipEditor::resized()
@@ -576,6 +538,4 @@ void GuttaHeatClipEditor::resized()
     seatKnob (outputKnob, seats::outCx);
 
 
-    bypassButton.setBounds ((int) (seats::bypX * W), (int) (seats::bypY * H),
-                            (int) (seats::bypW * W), (int) (seats::bypH * H));
 }
