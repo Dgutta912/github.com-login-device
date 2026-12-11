@@ -1,0 +1,19 @@
+name: Build Gutta Heat Clip Windows
+on:
+  workflow_dispatch:
+  push:
+    paths: ["heatclip/**", ".github/workflows/build-heatclip-windows.yml"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S heatclip -B build-heatclip-win -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-heatclip-win --config Release
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: DGUTTA-HeatClip-Windows
+          path: build-heatclip-win/GuttaHeatClip_artefacts/Release/VST3/Gutta Heat Clip.vst3
