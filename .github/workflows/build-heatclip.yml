@@ -1,4 +1,4 @@
-name: Build Gutta Heat Clip
+name: Build GUTTA MIXTAPE
 on:
   workflow_dispatch:
   push:
@@ -14,8 +14,10 @@ jobs:
         run: cmake --build build-heatclip --config Release
       - name: Sign and validate (auval gate)
         run: |
-          AU="build-heatclip/GuttaHeatClip_artefacts/Release/AU/Gutta Heat Clip.component"
-          VST3="build-heatclip/GuttaHeatClip_artefacts/Release/VST3/Gutta Heat Clip.vst3"
+          AU=$(echo build-heatclip/*_artefacts/Release/AU/*.component)
+          VST3=$(echo build-heatclip/*_artefacts/Release/VST3/*.vst3)
+          echo "AU: $AU"
+          echo "VST3: $VST3"
           codesign --force --deep --sign - "$AU" "$VST3"
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           cp -R "$AU" ~/Library/Audio/Plug-Ins/Components/
@@ -24,7 +26,7 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: DGUTTA-HeatClip-Mac
+          name: GUTTA-MIXTAPE-Mac
           path: |
-            build-heatclip/GuttaHeatClip_artefacts/Release/AU/Gutta Heat Clip.component
-            build-heatclip/GuttaHeatClip_artefacts/Release/VST3/Gutta Heat Clip.vst3
+            build-heatclip/*_artefacts/Release/AU/*.component/**
+            build-heatclip/*_artefacts/Release/VST3/*.vst3/**
