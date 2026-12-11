@@ -1,0 +1,25 @@
+name: Build Gutta V-Crown Windows
+on:
+  push:
+    paths:
+      - 'vcrown/**'
+      - '.github/workflows/build-vcrown-windows.yml'
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S vcrown -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release -j 3
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item -Recurse "build/GuttaVCrown_artefacts/Release/VST3/Gutta V-Crown.vst3" out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DGUTTA-VCrown-Windows
+          path: out
