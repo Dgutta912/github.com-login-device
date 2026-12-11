@@ -57,6 +57,7 @@ VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), pro
         k->slider.setSliderStyle (Slider::RotaryVerticalDrag);
         k->slider.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
         k->slider.setLookAndFeel (&knobLook);
+        k->slider.setWantsKeyboardFocus (false);
         k->slider.onDragStart = [this]{ proc.pushUndo(); };
         k->att = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, s.id, k->slider);
         addAndMakeVisible (k->slider);
@@ -74,10 +75,12 @@ VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), pro
     const char* tabNames[5] = {"TUNE","CLEANUP","TONE","DYNAMICS","SPACE"};
     for (int i=0;i<5;++i){ tabs[(size_t)i].setButtonText (tabNames[i]);
         tabs[(size_t)i].setLookAndFeel (&ghostLook);
+        tabs[(size_t)i].setWantsKeyboardFocus (false);
         tabs[(size_t)i].onClick = [this,i]{ setTab (i); };
         addAndMakeVisible (tabs[(size_t)i]); }
     auto topBtn = [this](TextButton& b, std::function<void()> fn){
         b.setLookAndFeel (&ghostLook);
+        b.setWantsKeyboardFocus (false);
         b.onClick = fn; addAndMakeVisible (b); };
     topBtn (backBtn, [this]{ if (tabHistPos>0) setTab (tabHistory[(size_t)--tabHistPos], false); });
     topBtn (fwdBtn, [this]{ if (tabHistPos+1<(int)tabHistory.size()) setTab (tabHistory[(size_t)++tabHistPos], false); });
@@ -87,6 +90,7 @@ VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), pro
     topBtn (undoBtn, [this]{ proc.undo(); readback.setText (proc.lastReadback(), dontSendNotification); repaint(); });
     topBtn (redoBtn, [this]{ proc.redo(); readback.setText (proc.lastReadback(), dontSendNotification); repaint(); });
     topBtn (crownBtn, [this]{ proc.startLearn(); readback.setText ("", dontSendNotification); repaint(); });
+    pageOnBtn.setWantsKeyboardFocus (false);
     pageOnBtn.setColour (TextButton::buttonColourId, Colour (0xcc3a0d0d));
     pageOnBtn.setColour (TextButton::textColourOffId, Colour (0xffffd9a0));
     pageOnBtn.onClick = [this]{
@@ -94,15 +98,19 @@ VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), pro
         proc.pushUndo(); auto s=proc.snapshot(); auto id=ids[proc.currentTab];
         s[id]=s[id]>0.5?0:1; proc.applySnapshot(s); repaint(); };
     addAndMakeVisible (pageOnBtn);
+    keyBtn.setWantsKeyboardFocus (false);
     keyBtn.setColour (TextButton::buttonColourId, Colour (0xcc3a0d0d));
     keyBtn.setColour (TextButton::textColourOffId, Colour (0xffffd9a0));
     keyBtn.onClick = [this]{ proc.pushUndo(); auto s=proc.snapshot(); s["key"]=((int)s["key"]+1)%12; proc.applySnapshot(s); };
     addAndMakeVisible (keyBtn);
+    scaleBtn.setWantsKeyboardFocus (false);
     scaleBtn.setColour (TextButton::buttonColourId, Colour (0xcc3a0d0d));
     scaleBtn.setColour (TextButton::textColourOffId, Colour (0xffffd9a0));
     scaleBtn.onClick = [this]{ proc.pushUndo(); auto s=proc.snapshot(); s["scale"]=((int)s["scale"]+1)%3; proc.applySnapshot(s); };
     addAndMakeVisible (scaleBtn);
 
+    command.setWantsKeyboardFocus (true);
+    command.setMouseClickGrabsKeyboardFocus (true);
     command.setMultiLine (false); command.setReturnKeyStartsNewLine (false);
     command.setColour (TextEditor::backgroundColourId, Colour (0x99120808));
     command.setColour (TextEditor::textColourId, Colour (0xffffe2b0));
@@ -122,7 +130,7 @@ VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), pro
         c->setSizeLimits (600, 526, 1040, 912); }
     setSize (730, 640); // auto-size on open: whole face + LUNA header + dock fit 1280x800 (820x719 cut the bottom off in his LUNA)
     setTab (proc.currentTab);
-    startTimerHz (30);
+    startTimerHz (20); // meters/lane at 20 Hz; full-face 30 Hz repaint was cooking his 2017 Air
 }
 VCrownEditor::~VCrownEditor() { for (auto& k: knobs) k->slider.setLookAndFeel (nullptr); }
 
@@ -191,17 +199,37 @@ void VCrownEditor::timerCallback()
 {
     ++flash;
     if (proc.servicePending()) readback.setText (proc.lastReadback(), dontSendNotification);
+    snapCache = proc.snapshot(); snapValid = true; // ONE snapshot per tick
     for (auto& k : knobs) if (k->slider.isVisible())
     {
         auto* p = vcrown::findParam (k->paramId.toStdString());
-        k->tag.setText (String (vcrown::fmtVal (*p, proc.snapshot()[k->paramId.toStdString()])).replace (" dB","").replace (" Hz",""), dontSendNotification);
+        k->tag.setText (String (vcrown::fmtVal (*p, snapCache[k->paramId.toStdString()])).replace (" dB","").replace (" Hz",""), dontSendNotification);
     }
     static const char* ids[5]={"tuneOn","cleanupOn","toneOn","dynOn","spaceOn"};
-    pageOnBtn.setButtonText (proc.snapshot()[ids[proc.currentTab]]>0.5 ? "ON" : "OFF");
-    auto s = proc.snapshot();
-    keyBtn.setButtonText (String (vcrown::fmtVal (*vcrown::findParam("key"), s["key"])));
-    scaleBtn.setButtonText (String (vcrown::fmtVal (*vcrown::findParam("scale"), s["scale"])).toUpperCase());
-    repaint();
+    pageOnBtn.setButtonText (snapCache[ids[proc.currentTab]]>0.5 ? "ON" : "OFF");
+    keyBtn.setButtonText (String (vcrown::fmtVal (*vcrown::findParam("key"), snapCache["key"])));
+    scaleBtn.setButtonText (String (vcrown::fmtVal (*vcrown::findParam("scale"), snapCache["scale"])).toUpperCase());
+    // dirty rects only - never repaint the whole plate on a timer
+    // (30 Hz full-face repaint + per-knob snapshots = DAW acting up
+    // on his 2017 Air). JUCE clips paint() to these regions.
+    repaint (laneRect().toNearestInt().expanded (2));
+    repaint (frac (.065f,.155f,.085f,.515f).toNearestInt());
+    repaint (frac (.835f,.155f,.085f,.515f).toNearestInt());
+    if (proc.isLearning()) repaint (crownRect().toNearestInt().expanded (2));
+    if (proc.currentTab == 2) repaint (frac (.400f,.774f,.300f,.130f).toNearestInt());
+}
+
+bool VCrownEditor::focusCommand()
+{
+    command.grabKeyboardFocus();
+    return command.hasKeyboardFocus (true);
+}
+
+void VCrownEditor::mouseDown (const MouseEvent& e)
+{
+    // clicking in or around the printed command strip must land typing
+    // in the bar, even if the click misses the editor by a few px
+    if (frac (.235f,.540f,.530f,.108f).contains (e.position)) focusCommand();
 }
 
 void VCrownEditor::drawLadder (Graphics& g, Rectangle<float> r, float db) const
@@ -223,7 +251,7 @@ void VCrownEditor::drawLadder (Graphics& g, Rectangle<float> r, float db) const
 
 void VCrownEditor::drawEqCurve (Graphics& g, Rectangle<float> r)
 {
-    auto s = proc.snapshot();
+    auto s = snapValid ? snapCache : proc.snapshot();
     g.setColour (Colour (0xee120606)); g.fillRoundedRectangle (r, 6);
     g.setColour (Colour (0x44ff4040));
     for (int i=1;i<6;++i) g.drawHorizontalLine ((int)(r.getY()+r.getHeight()*i/6), r.getX(), r.getRight());
@@ -264,7 +292,7 @@ void VCrownEditor::drawScreen (Graphics& g)
         for (int note=(int)lo; note<=(int)hi; ++note)
         {
             float y=scr.getBottom()- (note-lo)/(hi-lo)*scr.getHeight();
-            bool inScale = vcrown::pitchClassInScale (((note%12)+12)%12,(int)proc.snapshot()["key"],(int)proc.snapshot()["scale"]);
+            bool inScale = vcrown::pitchClassInScale (((note%12)+12)%12,(int)(snapValid?snapCache:proc.snapshot())["key"],(int)(snapValid?snapCache:proc.snapshot())["scale"]);
             g.setColour (inScale?Colour(0x66ffcf8a):Colour(0x22ffffff));
             g.drawHorizontalLine ((int)y, scr.getX()+6, scr.getRight()-6);
         }

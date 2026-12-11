@@ -48,6 +48,18 @@ move is: `a little brighter`, `way more reverb`. Numbers work too:
 **Level & history:** `louder` · `quieter` · `undo` · `redo` ·
 `compare` · `bypass`
 
+## Talking to it — what's real
+Two different things, straight:
+- **The crown listens to your voice.** Press it, sing/rap into the
+  track for 3 seconds, it hears your voice through the track and sets
+  the chain up. That part is real voice listening.
+- **Orders are typed, not spoken.** Click in the bar (clicking the
+  dark strip around it works too), type `brighter`, press Enter.
+  V-Crown has no speech recognition inside it — no plugin of this
+  kind hears spoken words by itself, and we won't pretend it does.
+  If your Mac's dictation can type into the bar, that works as
+  typing, but that's macOS doing the hearing, not V-Crown.
+
 ## The five pages
 - **TUNE** — autotune. AMOUNT is how hard it pulls you to the note,
   RETUNE is how fast (fast = robot steps, slow = natural glide),

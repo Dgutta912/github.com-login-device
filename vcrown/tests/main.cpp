@@ -312,6 +312,21 @@ int main()
         p.manualMode=false;
         CHECK(ed->stateReadback()=="B","state readback B '%s'",ed->stateReadback().toRawUTF8());
         p.toggleCompare();
+        // command bar focus + simulated keystrokes (his "talk into it
+        // and I can't"): click-grab path exercised, then real key
+        // presses typed into the editor must land and Enter must run
+        CHECK(ed->commandRef().getWantsKeyboardFocus(),"command bar does not want keyboard focus");
+        bool focused = ed->focusCommand();
+        std::printf("command focus grab (headless peer may refuse): %d\n",(int)focused);
+        double highBefore = p.snapshot()["high"];
+        for (auto c : String("brighter"))
+            ed->commandRef().keyPressed (KeyPress ((int)c, ModifierKeys(), c));
+        CHECK(ed->commandRef().getText()=="brighter","typed keys did not land: '%s'",ed->commandRef().getText().toRawUTF8());
+        ed->commandRef().keyPressed (KeyPress (KeyPress::returnKey));
+        MessageManager::getInstance()->runDispatchLoopUntil (200); // return posts async; LUNA's loop does this live
+        CHECK(ed->commandRef().getText().isEmpty(),"Enter did not run/clear command");
+        CHECK(p.snapshot()["high"]>highBefore,"typed 'brighter' did not move HIGH %.2f -> %.2f",highBefore,p.snapshot()["high"]);
+        std::printf("typed brighter: HIGH %.2f -> %.2f readback '%s'\n",highBefore,p.snapshot()["high"],p.lastReadback().toRawUTF8());
         // latency truth: reported = tune centre + limiter, disclosed
         CHECK(p.getLatencySamples()==1152,"latency %d",p.getLatencySamples());
         std::printf("latency %d samples = %.1f ms @48k\n",p.getLatencySamples(),p.getLatencySamples()*1000.0/48000);

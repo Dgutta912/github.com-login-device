@@ -100,15 +100,15 @@ private:
         // difference function
         for (int tau = 0; tau <= maxTau; ++tau)
         {
-            double sum = 0.0;
+            float sum = 0.0f; // float: vectorises, detector is the CPU hot spot
             const float* a = frame.data();
             const float* b = frame.data() + tau;
             for (int j = 0; j < W; ++j)
             {
-                double d = (double) a[j] - (double) b[j];
+                float d = a[j] - b[j];
                 sum += d * d;
             }
-            diff[(size_t) tau] = (float) sum;
+            diff[(size_t) tau] = sum;
         }
         // cumulative mean normalised difference
         cmndf[0] = 1.0f;
@@ -212,7 +212,7 @@ public:
             // the two taps are decorrelated (bench: tune ate 1.25 LU)
             double pos = std::abs (delay - kCentreDelay) / (kWindow / 2); // 0..1
             double g1 = std::cos (pos * kPi / 2.0);
-            double g2 = std::sin (pos * kPi / 2.0);
+            double g2 = std::sqrt (std::max (0.0, 1.0 - g1 * g1)); // sin via identity, one trig/sample
 
             left[i]  = (float) (g1 * read (bufL, d1) + g2 * read (bufL, d2));
             right[i] = (float) (g1 * read (bufR, d1) + g2 * read (bufR, d2));

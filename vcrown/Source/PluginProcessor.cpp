@@ -206,6 +206,21 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     const float width = pv ("width") / 100.0f;
     const float ceiling = dbToGain (-2.0); // sample weld; TP measured <= -0.95 in bench
     float blockInPeak = 0, blockOutPeak = 0, blockGr = 0, blockDessGr = 0;
+    float blockDessGainMin = 1.0f;
+    // envelope coefficients hoisted out of the sample loops: these were
+    // exp()/log10() PER SAMPLE (gate x3, comp, ride x2, limiter) - a
+    // real CPU tax on his 2017 Air, identical values, computed once
+    const float gateDecay = (float) std::exp (-1.0 / (0.08 * sr));
+    const float gateAtk = (float) (1.0 - std::exp (-1.0 / (0.003 * sr)));
+    const float gateRel = (float) (1.0 - std::exp (-1.0 / (0.08 * sr)));
+    const float compDecay = (float) std::exp (-1.0 / (0.12 * sr));
+    const float compAvgCoeff = (float) (1.0 - std::exp (-1.0 / (0.6 * sr)));
+    const float rideEnvCoeff = (float) (1.0 - std::exp (-1.0 / (0.4 * sr)));
+    const float rideGainCoeff = (float) (1.0 - std::exp (-1.0 / (0.25 * sr)));
+    const float fastDecay = (float) std::exp (-1.0 / (0.005 * sr));
+    const float slowDecay = (float) std::exp (-1.0 / (0.08 * sr));
+    const float limAtk = (float) (1.0 - std::exp (-1.0 / (0.0012 * sr)));
+    const float limRel = (float) (1.0 - std::exp (-1.0 / (0.08 * sr)));
 
     // INPUT + CLEANUP (per sample), build mono for detector/learn
     for (int i = 0; i < n; ++i)
@@ -223,15 +238,14 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             dessEnv = jmax (std::abs (bp), dessEnv * 0.999f);
             float dessGain = 1.0f;
             if (dessEnv > 0.05f) dessGain = 1.0f - deessAmt * 0.7f * std::min (1.0f, (dessEnv - 0.05f) * 4.0f);
-            blockDessGr = jmin (blockDessGr, gainToDb (dessGain));
+            blockDessGainMin = jmin (blockDessGainMin, dessGain); // dB once per block, not log10/sample
             // subtract the reduced sibilance band only - broadband duck
             // was eating ~1 LU at default (bench suite 2, Chili standard)
             l -= dessBpL.y1 * (1.0f - dessGain);
             r -= dessBpR.y1 * (1.0f - dessGain);
-            gateEnv = jmax (std::abs (mono), gateEnv * (float) std::exp (-1.0 / (0.08 * sr)));
+            gateEnv = jmax (std::abs (mono), gateEnv * gateDecay);
             float target = gateEnv > gateThresh ? 1.0f : 0.65f;
-            float coeff = target > gateGain ? (float) (1.0 - std::exp (-1.0 / (0.003 * sr)))
-                                             : (float) (1.0 - std::exp (-1.0 / (0.08 * sr)));
+            float coeff = target > gateGain ? gateAtk : gateRel;
             gateGain += (target - gateGain) * coeff;
             l *= gateGain; r *= gateGain;
         }
@@ -274,7 +288,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     // TUNE: detect, decide, shift (always through the delay line so
     // latency is constant and reported exactly)
     {
-        bool fresh = detector.push (monoBuf.data(), n, 256);
+        bool fresh = detector.push (monoBuf.data(), n, 512); // 94 Hz pitch updates; 256 hop doubled detector CPU for no audible gain (retune smoothing >=5 ms)
         double targetRatio = 1.0; double detMidi = -1, corrMidi = -1;
         if (detector.voiced())
         {
@@ -297,7 +311,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         shifter.setTargetRatio (targetRatio);
         shifter.process (L, R, n);
         detHz = (float) detector.hz(); detConf = detector.confidence();
-        if (fresh || n >= 256)
+        if (fresh || n >= 512)
         {
             PitchFrame f; f.detMidi = (float) detMidi; f.corrMidi = (float) corrMidi;
             f.conf = detector.confidence(); f.rms = detector.rms();
@@ -326,25 +340,25 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         {
             float mono = 0.5f * (l + r);
             float a = std::abs (mono);
-            compEnv = jmax (a, compEnv * (float) std::exp (-1.0 / (0.12 * sr)));
+            compEnv = jmax (a, compEnv * compDecay);
             float envDb = gainToDb (compEnv);
             float grDb = envDb > compThreshDb ? -(envDb - compThreshDb) * (1.0f - 1.0f / compRatio) : 0.0f;
             blockGr = jmin (blockGr, grDb);
             // auto makeup tracks average GR so the comp evens the vocal
             // without dropping its loudness (Chili standard: no jump
             // either way on insert)
-            compGrAvgDb += (-grDb - compGrAvgDb) * (float) (1.0 - std::exp (-1.0 / (0.6 * sr)));
+            compGrAvgDb += (-grDb - compGrAvgDb) * compAvgCoeff;
             float makeupDb = std::min (9.0f, compGrAvgDb * 1.30f);
             float g = dbToGain (grDb + makeupDb);
-            rideEnv += (a - rideEnv) * (float) (1.0 - std::exp (-1.0 / (0.4 * sr)));
+            rideEnv += (a - rideEnv) * rideEnvCoeff;
             if (rideAmt > 0.01f && rideEnv > 0.003f)
             {
                 float want = std::pow (10.0f, std::max (-9.0f, std::min (9.0f, -18.0f - gainToDb (rideEnv))) / 20.0f);
                 float target = 1.0f + (want - 1.0f) * rideAmt;
-                rideGain += (target - rideGain) * (float) (1.0 - std::exp (-1.0 / (0.25 * sr)));
+                rideGain += (target - rideGain) * rideGainCoeff;
             }
-            fastEnv = jmax (a, fastEnv * (float) std::exp (-1.0 / (0.005 * sr)));
-            slowEnv = jmax (a, slowEnv * (float) std::exp (-1.0 / (0.08 * sr)));
+            fastEnv = jmax (a, fastEnv * fastDecay);
+            slowEnv = jmax (a, slowEnv * slowDecay);
             float punchGain = 1.0f + punchAmt * 0.5f * std::max (0.0f, fastEnv - slowEnv) * 4.0f;
             l *= g * rideGain * punchGain; r *= g * rideGain * punchGain;
         }
@@ -399,8 +413,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         float want = futurePeak > ceiling ? ceiling / futurePeak : 1.0f;
         // attack smoothed across the lookahead (instant gain steps ring
         // inter-sample peaks past the ceiling - bench suite 2)
-        float coeff = want < limGain ? (float) (1.0 - std::exp (-1.0 / (0.0012 * sr)))
-                                     : (float) (1.0 - std::exp (-1.0 / (0.08 * sr)));
+        float coeff = want < limGain ? limAtk : limRel;
         limGain += (want - limGain) * coeff;
         if (want < limGain && limGain - want > 0.002f) limGain = want + 0.002f; // never lag far
         outL *= limGain; outR *= limGain;
@@ -419,7 +432,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     }
     inPeak = jmax (blockInPeak, inPeak * 0.92f); outPeak = jmax (blockOutPeak, outPeak * 0.92f);
     inPeakDb = gainToDb (inPeak); outPeakDb = gainToDb (outPeak);
-    compGrDb = blockGr; deessGrDb = blockDessGr;
+    compGrDb = blockGr; deessGrDb = gainToDb (blockDessGainMin); (void) blockDessGr;
 }
 
 static String snapToString (const vcrown::Snapshot& s)
