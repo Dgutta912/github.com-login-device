@@ -645,12 +645,12 @@ static void testEditor()
     // Mascot window: matte is near-black, and the IDLE cassette (red)
     // is sitting in it before any audio runs.
     {
-        juce::Rectangle<int> seat (28, 232, 274, 242);
+        juce::Rectangle<int> seat (34, 246, 254, 208);
         const int cassetteRed = countPixels (img, seat, [] (juce::Colour c)
             { return c.getRed() > 120 && (int) c.getRed() > (int) c.getGreen() + 60 && c.getBlue() < 110; });
         std::printf ("    mascot seat: %d cassette-red px (IDLE state)\n", cassetteRed);
         check (cassetteRed > 1500, "mascot cassette visible in the window (IDLE)");
-        juce::Rectangle<int> corner (30, 234, 12, 12);
+        juce::Rectangle<int> corner (38, 250, 12, 12);
         const int dark = countPixels (img, corner, [] (juce::Colour c) { return c.getBrightness() < 0.12f; });
         check (dark > corner.getWidth() * corner.getHeight() * 3 / 4, "mascot window matte is the sheet's near-black");
     }
@@ -717,7 +717,7 @@ static void testEditor()
     check (knobDiff > 150, "DRIVE knob pointer visibly moves 0 -> 24");
 
     // Scope: curve pixels present, and the curve moves with DRIVE.
-    juce::Rectangle<int> plot (652, 246, 271, 251);
+    juce::Rectangle<int> plot (666, 260, 250, 226);
     auto amberCore = [] (juce::Colour c)
         { return c.getRed() > 200 && c.getGreen() > 130 && c.getBlue() < 170 && c.getBrightness() > 0.45f; };
     check (countPixels (imgD24, plot, amberCore) > 120, "scope shows the live curve");
@@ -1073,7 +1073,7 @@ static void testMascot()
         { return c.getRed() > 180 && c.getGreen() > 80 && c.getGreen() < 175 && c.getBlue() < 80; };
     auto redPred = [] (juce::Colour c)
         { return c.getRed() > 120 && (int) c.getRed() > (int) c.getGreen() + 60 && c.getBlue() < 110; };
-    juce::Rectangle<int> seat (28, 232, 274, 242);
+    juce::Rectangle<int> seat (34, 246, 254, 208);
 
     auto pHot = makeProc();
     setParam (*pHot, "drive", 24.0f); setParam (*pHot, "ceiling", -1.0f); setParam (*pHot, "output", 0.0f);
@@ -1200,8 +1200,8 @@ static void testDrawnCurve()
     setParam (*p, "drive", dDb); setParam (*p, "ceiling", cDb); setParam (*p, "output", oDb);
     auto img = renderEditor (*p, 983, 720);
 
-    const int plotX = 652, plotY = 246;
-    const int plotW = 271, plotH = 251;
+    const int plotX = 666, plotY = 260;
+    const int plotW = 250, plotH = 226;
 
     int sampled = 0, worstOk = 0;
     float worstErr = 0.0f;
@@ -1219,8 +1219,8 @@ static void testDrawnCurve()
             }
         }
         if (bestY < 0 || bestScore < 0.5f) continue;
-        const float inAmp = (float) col / (float) plotW;
-        const float drawnOut = (float) (plotY + plotH - bestY) / (float) plotH;
+        const float inAmp = (float) (col - 8) / (float) (plotW - 16);
+        const float drawnOut = (float) (plotY + plotH - 8 - bestY) / (float) (plotH - 16);
         const float expected = GuttaHeatClipProcessor::transferSampleDb (inAmp, dDb, cDb, oDb);
         const float err = std::abs (drawnOut - juce::jlimit (0.0f, 1.0f, expected));
         worstErr = juce::jmax (worstErr, err);
@@ -1231,6 +1231,23 @@ static void testDrawnCurve()
                  sampled, worstOk, worstErr);
     check (sampled > 20, "drawn curve found across the plot");
     check (worstOk >= sampled - 2, "drawn curve matches transferSampleDb within tolerance");
+
+    // Containment (Gutta 2026-12-10 ~21:15 AKST: "all kinds of
+    // line pop up boxes messed up"): no curve-amber pixel may
+    // appear OUTSIDE the scope screen rect.
+    {
+        int outside = 0;
+        for (int y = 220; y < 540; ++y)
+            for (int x = 620; x < 960; ++x)
+            {
+                // 4px frame margin: printed screen-edge glow lives there
+                if (x >= plotX - 4 && x < plotX + plotW + 4 && y >= plotY - 4 && y < plotY + plotH + 4) continue;
+                auto px = img.getPixelAt (x, y);
+                if (px.getRed() > 200 && px.getGreen() > 120 && px.getBlue() < 170) ++outside;
+            }
+        std::printf ("    curve-amber px outside scope screen: %d\n", outside);
+        check (outside == 0, "scope lines contained inside the screen box");
+    }
 }
 
 //==============================================================================
@@ -1477,7 +1494,7 @@ static void testNumbersAudit()
 
     // --- TRIM line row vs the ceiling it claims ---
     {
-        const int plotX = 652, plotY = 246, plotW = 271, plotH = 251;
+        const int plotX = 666, plotY = 260, plotW = 250, plotH = 226;
         for (float ceilDb : { -1.0f, -6.0f, -12.0f, -18.0f })
         {
             auto p = makeProc();
@@ -1503,8 +1520,8 @@ static void testNumbersAudit()
                 return on - gap;
             };
             const float cLin0 = juce::Decibels::decibelsToGain (ceilDb);
-            const int expRow = (int) std::lround (plotY + plotH
-                               - juce::jlimit (0.0f, 1.0f, cLin0) * plotH);
+            const int expRow = (int) std::lround (plotY + plotH - 8
+                               - juce::jlimit (0.0f, 1.0f, cLin0) * (plotH - 16));
             int bestRow = expRow, bestScore = -100000;
             for (int y = expRow - 6; y <= expRow + 6; ++y)
             {
@@ -1514,7 +1531,7 @@ static void testNumbersAudit()
             std::printf ("    TRIM dash score at claimed row: %d\n", bestScore);
             check (bestScore > 25, "TRIM dashes actually drawn at the claimed row");
             const float cLin = juce::Decibels::decibelsToGain (ceilDb);
-            const float expectedY = plotY + plotH - juce::jlimit (0.0f, 1.0f, cLin) * plotH;
+            const float expectedY = plotY + plotH - 8 - juce::jlimit (0.0f, 1.0f, cLin) * (plotH - 16);
             std::printf ("    TRIM ceiling %5.1f dB: line row %d, expected %.1f (err %.1f px)\n",
                          (double) ceilDb, bestRow, (double) expectedY,
                          std::abs ((float) bestRow - expectedY));
@@ -1525,7 +1542,7 @@ static void testNumbersAudit()
 
     // --- scope curve vs transferSampleDb at four settings ---
     {
-        const int plotX = 652, plotY = 246, plotW = 271, plotH = 251;
+        const int plotX = 666, plotY = 260, plotW = 250, plotH = 226;
         const float settings[4][3] = { { 6, -1, 0 }, { 18, -1, 2 }, { 24, -6, 12 }, { 0, -12, -6 } };
         for (auto& st : settings)
         {
@@ -1543,8 +1560,8 @@ static void testNumbersAudit()
                     { bestScore = px.getBrightness(); bestY = y; }
                 }
                 if (bestY < 0 || bestScore < 0.5f) continue;
-                const float inAmp = (float) col / (float) plotW;
-                const float drawn = (float) (plotY + plotH - bestY) / (float) plotH;
+                const float inAmp = (float) (col - 8) / (float) (plotW - 16);
+                const float drawn = (float) (plotY + plotH - 8 - bestY) / (float) (plotH - 16);
                 const float expected = GuttaHeatClipProcessor::transferSampleDb (inAmp, st[0], st[1], st[2]);
                 const float err = std::abs (drawn - juce::jlimit (0.0f, 1.0f, expected));
                 worst = juce::jmax (worst, err);

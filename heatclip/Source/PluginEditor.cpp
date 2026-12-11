@@ -26,13 +26,20 @@ namespace seats
     constexpr double driveCx = 342.0 / 983.0, ceilCx = 480.0 / 983.0, outCx = 618.0 / 983.0;
     constexpr double knobCy = 586.0 / 720.0;
 
-    // Live scope plot (covers the printed screen interior + its curve)
-    constexpr double plotX = 652.0 / 983.0, plotY = 246.0 / 720.0;
-    constexpr double plotW = 271.0 / 983.0, plotH = 251.0 / 720.0;
+    // Live scope plot seated INSIDE the printed CRT screen
+    // (screen interior measured off plate ~660,255-915,490).
+    // Audit 2026-12-10 ~21:15 AKST (Gutta: "all kinds of line
+    // pop up boxes messed up"): the old 652,246 271x251 rect
+    // overflowed the frame on every side and the curve tail
+    // exited bottom-left outside the screen.
+    constexpr double plotX = 666.0 / 983.0, plotY = 260.0 / 720.0;
+    constexpr double plotW = 250.0 / 983.0, plotH = 226.0 / 720.0;
 
-    // Mascot window seat (matte + live cassette sprite)
-    constexpr double mascX = 28.0 / 983.0, mascY = 232.0 / 720.0;
-    constexpr double mascW = 274.0 / 983.0, mascH = 242.0 / 720.0;
+    // Mascot window seat (matte + live cassette sprite), inset
+    // inside the printed window so the matte never covers the
+    // frame or the PLAY/CLIPPING strip (same audit).
+    constexpr double mascX = 34.0 / 983.0, mascY = 246.0 / 720.0;
+    constexpr double mascW = 254.0 / 983.0, mascH = 208.0 / 720.0;
 
     // Value tags just under the caps (name pills stay untouched).
     // Seat is below the pointer's lowest reach (pointer tip r38,
@@ -214,8 +221,13 @@ void GuttaHeatClipEditor::drawScope (juce::Graphics& g)
 
     // Red-toned CRT interior (covers the printed curve + labels so
     // only the live ones show; the FINAL art's scope is red-gold).
+    // Everything scope-drawn is CLIPPED to the screen rect: no
+    // line, dash or glow may pop outside the box (audit fix).
+    juce::Path clipPath;
+    clipPath.addRoundedRectangle (plot, 16.0f * (float) (H / (double) faceH));
+    g.reduceClipRegion (clipPath);
     g.setColour (juce::Colour (0xff180b09));
-    g.fillRoundedRectangle (plot, 8.0f);
+    g.fillRoundedRectangle (plot, 16.0f * (float) (H / (double) faceH));
 
     // Faint red grid
     g.setColour (juce::Colour (0x2ed84a3a));
@@ -242,8 +254,10 @@ void GuttaHeatClipEditor::drawScope (juce::Graphics& g)
     {
         const float inAmp = (float) i / (float) steps;
         const float outAmp = GuttaHeatClipProcessor::transferSampleDb (inAmp, driveDb, ceilingDb, outputDb);
-        const float px = plot.getX() + inAmp * plot.getWidth();
-        const float py = plot.getBottom() - juce::jlimit (0.0f, 1.0f, outAmp) * plot.getHeight();
+        const float pad = 8.0f * (float) (W / (double) faceW);
+        const float px = plot.getX() + pad + inAmp * (plot.getWidth() - 2.0f * pad);
+        const float py = plot.getBottom() - pad
+                       - juce::jlimit (0.0f, 1.0f, outAmp) * (plot.getHeight() - 2.0f * pad);
         if (i == 0) curve.startNewSubPath (px, py);
         else        curve.lineTo (px, py);
     }
@@ -256,7 +270,9 @@ void GuttaHeatClipEditor::drawScope (juce::Graphics& g)
     // Ceiling (TRIM) dashed line drawn OVER the curve: at low
     // ceilings the curve's flat top sits a few px under the line
     // and its glow used to swallow the dashes (numbers audit).
-    const float ceilY = plot.getBottom() - juce::jlimit (0.0f, 1.0f, ceilingLin) * plot.getHeight();
+    const float padY = 8.0f * (float) (W / (double) faceW);
+    const float ceilY = plot.getBottom() - padY
+                      - juce::jlimit (0.0f, 1.0f, ceilingLin) * (plot.getHeight() - 2.0f * padY);
     g.setColour (juce::Colour (0xccffb27a)); // bright enough to read at every ceiling
     for (float x = plot.getX(); x < plot.getRight() - 8.0f; x += 10.0f)
         g.drawLine (x, ceilY, x + 5.0f, ceilY, 1.2f);
