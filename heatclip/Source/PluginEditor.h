@@ -4,7 +4,7 @@
 #include <memory>
 
 //==============================================================================
-// GUTTA HEAT CLIP wearing the MIXTAPE face (Gutta, 2026-12-10:
+// GUTTA MIXTAPE (formerly Heat Clip) (Gutta, 2026-12-10:
 // "This is how I want it no more excuses" / "Mixtape is the heat
 // clip"). Transparent red boombox, handle inside the frame,
 // BOUTIQUE AUDIO pill, LED GUTTA MIXTAPE, crowned cassette
@@ -18,21 +18,12 @@ class HeatKnobLookAndFeel : public juce::LookAndFeel_V4
 public:
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                            float sliderPos, float startAngle, float endAngle, juce::Slider&) override;
+    juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
+    {
+        return juce::FontOptions (juce::jmax (9.0f, (float) buttonHeight * 0.58f), juce::Font::bold);
+    }
 };
 
-//==============================================================================
-// Small cream pill with dark text - the live value readout,
-// seated between cap and name plate (plate stays untouched).
-class ValueTag : public juce::Component
-{
-public:
-    void setText (const juce::String& t) { if (text != t) { text = t; repaint(); } }
-    juce::String getText() const { return text; }
-    void paint (juce::Graphics&) override;
-
-private:
-    juce::String text;
-};
 
 //==============================================================================
 class GuttaHeatClipEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -43,9 +34,11 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void visibilityChanged() override;
+    void parentHierarchyChanged() override;
 
     // The exact text a value tag shows (one decimal dB, optional
-    // leading +, never "-0.0"; warmth as whole %). Static so the
+    // leading +, never "-0.0"). Static so the
     // numbers audit tests the same code the face paints.
     static juce::String formatDb (float valueDb, bool showPlus)
     {
@@ -57,36 +50,57 @@ public:
         return juce::String (juce::roundToInt (pct)) + "%";
     }
 
-    // SAT readout in the cassette window: how much of the DRIVE
-    // knob is in play (truthful to the knob, 0..100%).
+    // SAT share of the DRIVE sweep (top of knob = 50%).
     static int satPercent (float driveDb)
     {
-        return juce::roundToInt (juce::jlimit (0.0f, 24.0f, driveDb) / 24.0f * 100.0f);
+        return juce::roundToInt ((juce::jlimit (-12.0f, 12.0f, driveDb) + 12.0f) / 24.0f * 100.0f);
     }
 
-    juce::String getTagText (int idx) const
+    // The three knob numbers, drawn INSIDE the tape screen
+    // (Gutta 2026-12-11: no oval lights under the knobs).
+    juce::String getReadoutText (int idx) const
     {
-        return idx == 0 ? driveTag.getText() : (idx == 1 ? warmthTag.getText() : outputTag.getText());
+        if (idx == 0) return formatDb (proc.apvts.getRawParameterValue ("drive")->load(), false);
+        if (idx == 1) return formatDb (proc.apvts.getRawParameterValue ("warmth")->load(), false);
+        return formatDb (proc.apvts.getRawParameterValue ("output")->load(), true);
     }
+    juce::String getTagText (int idx) const { return getReadoutText (idx); }
 
     // Native face size (approved MIXTAPE artwork plate).
     static constexpr int faceW = 1264;
     static constexpr int faceH = 672;
 
+    // Auto-size law (Gutta LUNA verdict 2026-12-11: 980x521
+    // opened "so big... stuff going out of the screen", bottom
+    // unreadable in LUNA on his 1280x800 screen). Default open
+    // is substantially smaller so the WHOLE face + labels sit
+    // inside the LUNA window area (chrome, track headers and
+    // dock eat the rest). An oversized size restored by the
+    // host/session is clamped on first show; resizing after
+    // that is his option, within limits that keep labels
+    // legible and the face on screen.
+    static constexpr int defaultW = 760;
+    static constexpr int defaultH = 404;
+    static constexpr int minW = 680;
+    static constexpr int minH = 362;
+    static constexpr int maxW = 880;
+    static constexpr int maxH = 468;
+
 private:
     void timerCallback() override;
     void drawWindow (juce::Graphics& g);   // live curve in cassette window
-    void drawMascotFire (juce::Graphics& g); // truthful glow over baked mascot
+    void drawReadouts (juce::Graphics& g); // knob numbers inside tape screen
+    void drawMascotFace (juce::Graphics& g); // 5-face pepper ladder over baked mascot
     float liveIn = 0.0f, liveOut = 0.0f;  // live graph dot envelope
     float flicker = 0.0f;                  // fire flicker phase
-    void updateTags();
+    void clampOversizedOnOpen();
+    bool openSizeChecked = false;
 
     GuttaHeatClipProcessor& proc;
     juce::Image face;
     HeatKnobLookAndFeel knobLnf;
 
     juce::Slider driveKnob, warmthKnob, outputKnob;
-    ValueTag driveTag, warmthTag, outputTag;
     juce::TextButton bypassButton { "BYPASS" };
 
     using SAttach = juce::AudioProcessorValueTreeState::SliderAttachment;

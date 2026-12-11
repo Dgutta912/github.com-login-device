@@ -13,18 +13,15 @@ GuttaHeatClipProcessor::GuttaHeatClipProcessor()
 juce::AudioProcessorValueTreeState::ParameterLayout GuttaHeatClipProcessor::createParams()
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
-    // Factory state: DRIVE 6 / CEILING -1 / OUTPUT 0 - a gentle
-    // opening the face can teach from (presets were killed by Gutta
-    // 2026-12-10: "I want the face to do the teaching").
-    // MIXTAPE face knobs: DRIVE (input gain into the clip),
-    // WARMTH (knee/threshold character), OUT (post). IDs/ranges/
-    // defaults of drive/ceiling/output unchanged - sessions
-    // restore; ceiling is the hidden weld ceiling (face shows
-    // no THRESHOLD knob anymore), warmth is the one new param.
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",  juce::NormalisableRange<float> (0.0f, 24.0f, 0.1f), 6.0f));
+    // Factory = pepper OUT-OF-BOX spots (Gutta measured live):
+    // DRIVE top 0.0 dB, WARMTH -4.0 dB near 3 o'clock (top of
+    // the knob reads -11.1), OUT 3 o'clock 0.0 dB. IDs unchanged; ranges
+    // remapped 2026-12-11 so old sessions' plain values clamp
+    // into the new pepper scale (disclosed in REPORT 17).
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("drive",   "DRIVE",  juce::NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("ceiling", "THRESHOLD", juce::NormalisableRange<float> (-24.0f, 0.0f, 0.1f), -1.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUT",    juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("warmth",  "WARMTH", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 40.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("output",  "OUT",    juce::NormalisableRange<float> (-26.0f, 6.0f, 0.1f), 0.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("warmth",  "WARMTH", juce::NormalisableRange<float> (-22.2f, 0.0f, 0.1f), -4.0f));
     p.push_back (std::make_unique<juce::AudioParameterBool>  ("bypass",  "BYPASS",  false));
     // PRESET stays in the layout ONLY so sessions saved by the
     // preset-row build restore without a parameter mismatch. It is
@@ -59,7 +56,7 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     ceilingSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ceiling")->load()));
     threshSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (
         thresholdDb (apvts.getRawParameterValue ("ceiling")->load(),
-                     apvts.getRawParameterValue ("warmth")->load())));
+                     warmthPctFromDb (apvts.getRawParameterValue ("warmth")->load()))));
     outputSmoothed.setCurrentAndTargetValue  (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()
                                                                              - compensationDb (apvts.getRawParameterValue ("drive")->load())));
     ceilingBaseSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ceiling")->load()));
@@ -80,6 +77,8 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     meterEnv = 0.0f;
     meterState = 0;
     meterZone = 0;
+    meterFace = 1;
+    faceState.store (1);
     fireZone.store (0);
     meterSilenceSecs = 0.0;
     clipActivity.store (0.0f);
@@ -178,6 +177,7 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
     if (meterSilenceSecs > 0.35)
     {
         meterZone = 0; // IDLE
+        meterFace = 1; // cool grin
     }
     else
     {
@@ -186,9 +186,19 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
             meterZone = want;                        // rises at once
         else if (want < meterZone && meterEnv < zoneEdge[meterZone - 2] - 0.02f)
             meterZone = want;                        // falls only past the hysteresis
+
+        // Five-face ladder on the same envelope, same law:
+        // rises at once, falls only 0.02 past the edge below
+        // the current face, so a boundary hover cannot flicker.
+        const int wantFace = faceStateForActivity (meterEnv);
+        if (wantFace > meterFace)
+            meterFace = wantFace;
+        else if (wantFace < meterFace && meterEnv < faceEdge[meterFace - 2] - 0.02f)
+            meterFace = wantFace;
     }
     meterState = zoneSprite[meterZone];
     fireZone.store (meterZone);
+    faceState.store (meterFace);
 
     clipActivity.store (meterEnv);
     mascotState.store (meterState);
@@ -211,8 +221,8 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     {
         // Pepper blueprint: fire OFF when bypassed - nothing is
         // clipping, the cassette sits idle, no reading at all.
-        meterEnv = 0.0f; meterZone = 0; meterState = 0;
-        clipActivity.store (0.0f); fireZone.store (0); mascotState.store (0);
+        meterEnv = 0.0f; meterZone = 0; meterState = 0; meterFace = 1;
+        clipActivity.store (0.0f); fireZone.store (0); mascotState.store (0); faceState.store (1);
         inLevel.store (inputPeak); outLevel.store (inputPeak);
         return;
     }
@@ -222,7 +232,7 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     const float driveDb   = apvts.getRawParameterValue ("drive")->load();
     const float ceilingDb = apvts.getRawParameterValue ("ceiling")->load();
     const float outputDb  = apvts.getRawParameterValue ("output")->load();
-    const float warmthPct = apvts.getRawParameterValue ("warmth")->load();
+    const float warmthPct = warmthPctFromDb (apvts.getRawParameterValue ("warmth")->load());
 
     driveSmoothed.setTargetValue   (juce::Decibels::decibelsToGain (effectiveDriveDb (driveDb)));
     ceilingSmoothed.setTargetValue (juce::Decibels::decibelsToGain (ceilingDb));

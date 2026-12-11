@@ -5,7 +5,7 @@
 #include <cmath>
 
 //==============================================================================
-// GUTTA HEAT CLIP - soft/hard clipper.
+// GUTTA MIXTAPE - soft clipper (formerly Heat Clip; AU code/bundle kept).
 //
 // Signal chain (the "ceiling locked" restructure, 2026-12-09;
 // BEHAVIOUR re-voiced 2026-12-10 to model the pro benchmark -
@@ -38,7 +38,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return JucePlugin_Name; }
+    const juce::String getName() const override { return "GUTTA MIXTAPE"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -61,29 +61,40 @@ public:
     // as processBlock computes it once the smoothers settle. The
     // editor draws THIS curve; the tests measure THIS curve.
     static float transferSampleDb (float x, float driveDb, float ceilingDb,
-                                   float outputDb, float warmthPct = 40.0f);
+                                   float outputDb, float warmthPct = 50.0f);
 
-    // BEHAVIOUR (Chili model, 2026-12-10): the DRIVE knob is tapered
-    // like the pro's input gain - the first half of the knob is gentle
-    // heat (half knob = +6 dB of real pre-gain, opening 6 = +1.5 dB),
-    // the top end slams (+24 dB at full). Before this, DRIVE was raw
-    // pre-gain: opening the plugin jumped the mix +4.7 LU and the
-    // curve was a brick wall (Gutta: "soon as I put it on the music
-    // jumped all the way up to the max").
+    // PEPPER NUMBER LAW (Gutta head-to-head 2026-12-11): same
+    // pointer spot = same number as CHILI CLIP. DRIVE top = 0.0 dB
+    // (range -12..+12), WARMTH top = -11.1 dB (range -22.2..0,
+    // dB not %), OUT 3 o'clock (80% of sweep) = 0.0 dB
+    // (range -26..+6). DRIVE is truthful input gain in dB.
     static float effectiveDriveDb (float driveDb)
     {
-        const float t = juce::jlimit (0.0f, 1.0f, driveDb / 24.0f);
-        return 24.0f * t * t;
+        return juce::jlimit (-12.0f, 12.0f, driveDb);
     }
 
-    // Loudness compensation: turning DRIVE up adds density, not a
-    // loudness leap. The curve was fitted on Gutta's own masters so
-    // programme loudness stays near-flat to half knob and rises only
-    // gently after (measured, REPORT.md section 11).
+    // Loudness compensation: positive drive adds density, not a
+    // loudness leap. Negative drive is plain input trim.
     static float compensationDb (float driveDb)
     {
-        const float eff = effectiveDriveDb (driveDb);
+        const float eff = juce::jmax (0.0f, effectiveDriveDb (driveDb));
         return 12.0f * eff / (eff + 10.0f);
+    }
+
+    // WARMTH knob reads threshold-style dB; internally it is the
+    // 0..100 knee/bias character (top of knob = 50%). THRESHOLD
+    // SEMANTICS (Gutta live, 2026-12-11): lower dB = more bend,
+    // so turning WARMTH BACKWARD (counterclockwise, more
+    // negative) raises the character % and makes the face;
+    // forward (toward 0) is fine. Pepper out-of-box threshold
+    // -4.0 dB near 3 o'clock = our factory WARMTH -4.0 (18%).
+    static float warmthPctFromDb (float warmthDb)
+    {
+        return juce::jlimit (0.0f, 100.0f, -warmthDb / 22.2f * 100.0f);
+    }
+    static float warmthDbFromPct (float warmthPct)
+    {
+        return -juce::jlimit (0.0f, 100.0f, warmthPct) / 100.0f * 22.2f;
     }
 
     // MIXTAPE face (Gutta, 2026-12-10: "Mixtape is the heat
@@ -92,12 +103,12 @@ public:
     // warmth 100 = wide soft knee, shaper threshold 0.4 dB under
     // the ceiling, rounds early like tape. The weld/tamer
     // ceiling (the THRESHOLD promise) never moves with warmth.
-    static float kneeForWarmth (float warmthPct, float driveDb = 6.0f)
+    static float kneeForWarmth (float warmthPct, float driveDb = 0.0f)
     {
         // Base knee grows with drive (the pepper re-voice law);
         // WARMTH scales it: 0 = 65% of base (hard), 100 = 145%
         // (wide soft). Factory warmth 40 sits near the old face.
-        const float base = juce::jlimit (0.30f, 0.75f, 0.30f + (driveDb / 24.0f) * 0.45f);
+        const float base = juce::jlimit (0.30f, 0.75f, 0.30f + (juce::jlimit (0.0f, 12.0f, driveDb) / 12.0f) * 0.45f);
         const float scale = 0.65f + 0.80f * juce::jlimit (0.0f, 100.0f, warmthPct) / 100.0f;
         return juce::jlimit (0.12f, 0.80f, base * scale);
     }
@@ -124,9 +135,29 @@ public:
     // masters + sine THD, see REPORT.md section 11):
     static constexpr float fireRightMax = 0.10f; // RIGHT below this
     static constexpr float fireHotMax   = 0.48f; // recalibrated 2026-12-10 MIXTAPE warmth knee // TERRIBLE at/above this
+
+    // MIXTAPE FACES (Gutta 2026-12-11, pepper face photos): the
+    // mascot FACE reacts in five states like the pepper ladder,
+    // driven by the same measured distortion activity:
+    //   1 COOL grin (baked art; factory / silence / bypass)
+    //   2 OH              (getting warm, still right)
+    //   3 TEETH CLENCHED, eyes squeezed (too hot begins)
+    //   4 WORRIED / SIDE-EYE (hotter still)
+    //   5 FIRE / TERRIBLE (flames + glow ONLY here)
+    // Edges sit inside the three fire readings: RIGHT splits
+    // cool/oh at 0.04, TOO HOT splits clenched/worried
+    // at 0.25, TERRIBLE (0.48) is the fire face. Downward
+    // hysteresis 0.02 in updateMeter so faces never flicker.
+    static constexpr float faceEdge[4] = { 0.04f, fireRightMax, 0.25f, fireHotMax };
+    static int faceStateForActivity (float a)
+    {
+        return a < faceEdge[0] ? 1 : a < faceEdge[1] ? 2
+             : a < faceEdge[2] ? 3 : a < faceEdge[3] ? 4 : 5;
+    }
     float getClipActivity() const { return clipActivity.load(); }
     int getMascotState() const { return mascotState.load(); }
     int getFireZone() const { return fireZone.load(); }
+    int getFaceState() const { return faceState.load(); }
 
     std::atomic<float> clipActivity { 0.0f };
     // Live graph dot: last block in/out peaks (linear).
@@ -135,6 +166,7 @@ public:
     float getOutLevel() const { return outLevel.load(); }
     std::atomic<int> mascotState { 0 };
     std::atomic<int> fireZone { 0 };
+    std::atomic<int> faceState { 1 }; // 1 cool .. 5 fire
 
     static float safetyCeilingLin (float ceilingLin)
     {
@@ -212,6 +244,7 @@ private:
     float meterEnv = 0.0f;         // smoothed activity 0..1
     int meterState = 0;            // current mascot sprite 0/2/5/7
     int meterZone = 0;             // fire zone 0 IDLE 1 RIGHT 2 TOO HOT 3 TERRIBLE
+    int meterFace = 1;             // mascot face 1 cool .. 5 fire
     double meterSilenceSecs = 0.0; // time since the input last had signal
     void updateMeter (float blockActivity, float inputPeak, int numSamples);
 
