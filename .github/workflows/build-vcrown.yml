@@ -1,0 +1,33 @@
+name: Build Gutta V-Crown
+on:
+  push:
+    paths:
+      - 'vcrown/**'
+      - '.github/workflows/build-vcrown.yml'
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S vcrown -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release -j 3
+      - name: Sign and validate (auval gate)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/GuttaVCrown_artefacts/Release/AU/Gutta V-Crown.component" ~/Library/Audio/Plug-Ins/Components/
+          codesign --force --deep -s - ~/Library/Audio/Plug-Ins/Components/"Gutta V-Crown.component"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx Gvc1 Dgt9
+      - name: Package
+        run: |
+          mkdir -p out/AU out/VST3
+          cp -R "build/GuttaVCrown_artefacts/Release/AU/Gutta V-Crown.component" out/AU/
+          cp -R "build/GuttaVCrown_artefacts/Release/VST3/Gutta V-Crown.vst3" out/VST3/
+          codesign --force --deep -s - out/AU/"Gutta V-Crown.component" out/VST3/"Gutta V-Crown.vst3"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DGUTTA-VCrown-Mac
+          path: out
