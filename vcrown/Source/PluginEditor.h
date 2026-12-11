@@ -11,6 +11,14 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void setTabForRender (int t) { setTab (t); } // bench renders
+    // bench geometry (LUNA fix round checks)
+    juce::Rectangle<float> crownRect() const { return frac (.840f,.022f,.086f,.098f); }
+    juce::Rectangle<float> laneRect()  const { return frac (.215f,.205f,.570f,.320f); }
+    juce::Rectangle<float> panelRect() const { return frac (.066f,.764f,.863f,.210f); }
+    juce::Rectangle<float> tabRect (int i) const
+    { const float x[5]={.184f,.318f,.449f,.576f,.710f}; const float w[5]={.122f,.119f,.114f,.121f,.106f};
+      return frac (x[i],.706f,w[i],.052f); }
+    juce::String stateReadback() const; // MANUAL / B / MANUAL · B / empty - reads true
     // bench: every text string currently on the face (words-off audit)
     juce::StringArray faceTexts() const
     {
@@ -27,6 +35,10 @@ public:
 private:
     VCrownProcessor& proc;
     juce::Image plate;
+    // crown artwork itself, keyed off the plate (no box, ever):
+    // gold flash while learning, red/black when learned; idle = plate
+    juce::Image crownGold, crownRedBlack;
+    void buildCrownSprites();
     struct Knob {
         juce::Slider slider; juce::Label tag, name;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;

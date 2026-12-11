@@ -222,7 +222,7 @@ int main()
     {
         VCrownProcessor p; p.prepareToPlay(sr,512);
         std::unique_ptr<VCrownEditor> ed(new VCrownEditor(p));
-        CHECK(ed->getWidth()<=1280 && ed->getHeight()<=760,"default size %dx%d too big for 1280x800",ed->getWidth(),ed->getHeight());
+        CHECK(ed->getWidth()<=1280 && ed->getHeight()<=640,"default size %dx%d too big for 1280x800+dock",ed->getWidth(),ed->getHeight());
         auto render=[&](const char* name){
             auto img=ed->createComponentSnapshot(ed->getLocalBounds());
             File f=File::getCurrentWorkingDirectory().getChildFile(name);
@@ -245,7 +245,76 @@ int main()
                 CHECK(!s.contains(b),"page %d explanatory text '%s' in '%s'",t,b,s.toRawUTF8()); }
         ed->setTabForRender(2); ed->setSize(600,526); render("test-results/tone-min.png");
         ed->setSize(1040,912); render("test-results/tone-max.png");
-        ed->setSize(820,719);
+        ed->setSize(730,640);
+
+        // --- LUNA fix round (2026-12-10 verdict) ---
+        auto snap=[&]{ return ed->createComponentSnapshot(ed->getLocalBounds()); };
+        auto regionStats=[&](Image img, Rectangle<float> r){
+            int bright=0, red=0, dark=0, total=0; double sumR=0;
+            auto ri=r.toNearestInt();
+            for(int y=ri.getY();y<ri.getBottom();++y) for(int x=ri.getX();x<ri.getRight();++x){
+                auto c=img.getPixelAt(x,y); ++total; sumR+=c.getRed();
+                float lum=(c.getRed()+c.getGreen()+c.getBlue())/3.0f;
+                if(lum>90)++bright; if(c.getRed()>140&&c.getGreen()<90&&c.getBlue()<90)++red;
+                if(lum<25)++dark; }
+            return std::array<double,4>{(double)bright/total,(double)red/total,(double)dark/total,sumR/total}; };
+        // crown idle: artwork present, no red box outline
+        ed->setTabForRender(2); ed->repaint();
+        auto idle=snap(); render("test-results/crown-idle.png");
+        auto stIdle=regionStats(idle,ed->crownRect());
+        std::printf("crown idle bright %.2f red %.2f dark %.2f\n",stIdle[0],stIdle[1],stIdle[2]);
+        CHECK(stIdle[0]>0.15,"crown idle artwork missing bright %.2f",stIdle[0]);
+        CHECK(stIdle[2]<0.80,"crown idle black box dark %.2f",stIdle[2]);
+        // crown learning: gold flash differs from idle
+        p.startLearn(); ed->repaint();
+        auto learning=snap(); render("test-results/crown-learning.png");
+        auto stLearn=regionStats(learning,ed->crownRect());
+        std::printf("crown learning bright %.2f red %.2f dark %.2f meanR %.0f vs idle %.0f\n",stLearn[0],stLearn[1],stLearn[2],stLearn[3],stIdle[3]);
+        CHECK(std::abs(stLearn[3]-stIdle[3])>4,"crown learning flash invisible");
+        CHECK(stLearn[2]<0.80,"crown learning black box dark %.2f",stLearn[2]);
+        // crown learned: red/black crown, NOT black square
+        { auto b=sung(sr,3.2,57,62,0.3f,10); run(p,b); p.servicePending();
+          CHECK(p.isLearned(),"learn for crown render failed"); }
+        ed->repaint(); auto learned=snap(); render("test-results/crown-learned.png");
+        auto stDone=regionStats(learned,ed->crownRect());
+        std::printf("crown learned bright %.2f red %.2f dark %.2f\n",stDone[0],stDone[1],stDone[2]);
+        CHECK(stDone[1]>0.10,"crown learned not red %.2f",stDone[1]);
+        CHECK(stDone[2]<0.80,"crown learned black square dark %.2f",stDone[2]);
+        // pitch lane containment: confident trace on CLEANUP, no grid over command bar
+        for(auto& f:p.trace){ f.detMidi=60; f.corrMidi=60; f.conf=1; }
+        p.detConf=1; p.detHz=(float)vcrown::midiToHz(60);
+        ed->setTabForRender(1); ed->repaint();
+        auto lane=snap(); render("test-results/lane-cleanup.png");
+        auto amberIn=[&](float x0,float y0,float x1,float y1){
+            int n=0; for(int y=(int)(y0*ed->getHeight());y<(int)(y1*ed->getHeight());++y)
+              for(int x=(int)(x0*ed->getWidth());x<(int)(x1*ed->getWidth());++x){
+                auto c=lane.getPixelAt(x,y);
+                if(c.getRed()>140&&c.getGreen()>90&&c.getBlue()<130)++n; } return n; };
+        int inLane=amberIn(.25f,.25f,.75f,.50f);
+        int overBar=amberIn(.32f,.565f,.68f,.598f); // command interior, clear of its orange outline
+        std::printf("pitch amber in-lane %d over-command %d\n",inLane,overBar);
+        CHECK(inLane>50,"pitch lane not drawing");
+        CHECK(overBar==0,"pitch grid crosses command bar: %d px",overBar);
+        CHECK(ed->laneRect().getBottom() < 0.540f*ed->getHeight(),"lane bottom over command cover");
+        // panel below tabs, tab labels uncovered
+        CHECK(ed->panelRect().getY() > ed->tabRect(1).getBottom(),"panel overlaps tabs");
+        auto stTab=regionStats(lane,ed->tabRect(1));
+        std::printf("cleanup tab red %.2f bright %.2f\n",stTab[1],stTab[0]);
+        CHECK(stTab[0]>0.03,"tab label covered by panel");
+        // MANUAL/COMPARE state reads true
+        p.manualMode=false; if(p.compareSide())p.toggleCompare();
+        CHECK(ed->stateReadback().isEmpty(),"state readback idle '%s'",ed->stateReadback().toRawUTF8());
+        p.manualMode=true;
+        CHECK(ed->stateReadback()=="MANUAL","state readback manual '%s'",ed->stateReadback().toRawUTF8());
+        p.toggleCompare();
+        CHECK(ed->stateReadback().contains("MANUAL")&&ed->stateReadback().contains("B"),
+              "state readback manual+B '%s'",ed->stateReadback().toRawUTF8());
+        p.manualMode=false;
+        CHECK(ed->stateReadback()=="B","state readback B '%s'",ed->stateReadback().toRawUTF8());
+        p.toggleCompare();
+        // latency truth: reported = tune centre + limiter, disclosed
+        CHECK(p.getLatencySamples()==1152,"latency %d",p.getLatencySamples());
+        std::printf("latency %d samples = %.1f ms @48k\n",p.getLatencySamples(),p.getLatencySamples()*1000.0/48000);
     }
 
     std::printf("== %d checks, %d failures ==\n",checks,failures);

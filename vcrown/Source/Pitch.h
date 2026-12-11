@@ -208,11 +208,11 @@ public:
 
             double d1 = delay;
             double d2 = (delay > kCentreDelay) ? delay - kWindow : delay + kWindow;
-            // crossfade weight: 1 at centre, 0 at the edges
+            // equal-power crossfade: linear gains dip -3 dB power when
+            // the two taps are decorrelated (bench: tune ate 1.25 LU)
             double pos = std::abs (delay - kCentreDelay) / (kWindow / 2); // 0..1
             double g1 = std::cos (pos * kPi / 2.0);
-            g1 *= g1;
-            double g2 = 1.0 - g1;
+            double g2 = std::sin (pos * kPi / 2.0);
 
             left[i]  = (float) (g1 * read (bufL, d1) + g2 * read (bufL, d2));
             right[i] = (float) (g1 * read (bufR, d1) + g2 * read (bufR, d2));

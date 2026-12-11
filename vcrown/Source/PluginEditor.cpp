@@ -43,6 +43,7 @@ Rectangle<float> VCrownEditor::frac (float x,float y,float w,float h) const
 VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
     plate = ImageCache::getFromMemory (vcrownface::kFaceJpg, vcrownface::kFaceJpgSize);
+    buildCrownSprites();
     struct Spec { const char* id; int page; };
     // page: 0 TUNE 1 CLEANUP 2 TONE 3 DYNAMICS 4 SPACE
     const Spec specs[] = {{"tuneAmount",0},{"retune",0},{"humanize",0},
@@ -81,8 +82,8 @@ VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), pro
     topBtn (backBtn, [this]{ if (tabHistPos>0) setTab (tabHistory[(size_t)--tabHistPos], false); });
     topBtn (fwdBtn, [this]{ if (tabHistPos+1<(int)tabHistory.size()) setTab (tabHistory[(size_t)++tabHistPos], false); });
     topBtn (manualBtn, [this]{ proc.manualMode=!proc.manualMode;
-        readback.setText (proc.manualMode?"MANUAL":"", dontSendNotification); repaint(); });
-    topBtn (compareBtn, [this]{ proc.toggleCompare(); readback.setText (proc.lastReadback(), dontSendNotification); repaint(); });
+        readback.setText (stateReadback(), dontSendNotification); repaint(); });
+    topBtn (compareBtn, [this]{ proc.toggleCompare(); readback.setText (stateReadback(), dontSendNotification); repaint(); });
     topBtn (undoBtn, [this]{ proc.undo(); readback.setText (proc.lastReadback(), dontSendNotification); repaint(); });
     topBtn (redoBtn, [this]{ proc.redo(); readback.setText (proc.lastReadback(), dontSendNotification); repaint(); });
     topBtn (crownBtn, [this]{ proc.startLearn(); readback.setText ("", dontSendNotification); repaint(); });
@@ -119,7 +120,7 @@ VCrownEditor::VCrownEditor (VCrownProcessor& p) : AudioProcessorEditor (&p), pro
 
     setResizable (true, true);    if (auto* c = getConstrainer()) { c->setFixedAspectRatio (820.0/719.0);
         c->setSizeLimits (600, 526, 1040, 912); }
-    setSize (820, 719); // auto-size on open: whole face on 1280x800
+    setSize (730, 640); // auto-size on open: whole face + LUNA header + dock fit 1280x800 (820x719 cut the bottom off in his LUNA)
     setTab (proc.currentTab);
     startTimerHz (30);
 }
@@ -142,16 +143,15 @@ void VCrownEditor::layoutKnobs()
     place (backBtn, frac(.075f,.076f,.037f,.044f)); place (fwdBtn, frac(.119f,.076f,.038f,.044f));
     place (manualBtn, frac(.169f,.076f,.089f,.044f)); place (compareBtn, frac(.268f,.076f,.097f,.044f));
     place (undoBtn, frac(.375f,.076f,.072f,.044f)); place (redoBtn, frac(.457f,.076f,.066f,.044f));
-    place (crownBtn, frac(.832f,.033f,.085f,.113f));
-    const float tabX[5]={.184f,.318f,.449f,.576f,.710f}; const float tabW[5]={.122f,.119f,.114f,.121f,.106f};
-    for (int i=0;i<5;++i) place (tabs[(size_t)i], frac(tabX[i],.695f,tabW[i],.042f));
+    place (crownBtn, crownRect());
+    for (int i=0;i<5;++i) place (tabs[(size_t)i], tabRect (i));
     place (command, frac(.302f,.556f,.404f,.050f));
     place (readback, frac(.210f,.612f,.580f,.034f));
     readback.setFont (Font (jmax (10.0f, H*0.019f), Font::bold));
     command.setFont (Font (jmax (11.0f, H*0.022f), Font::bold));
-    place (pageOnBtn, proc.currentTab==2 ? frac(.855f,.752f,.062f,.038f) : frac(.085f,.752f,.062f,.038f)); pageOnBtn.setButtonText ("ON");
-    place (keyBtn, frac(.705f,.790f,.115f,.045f));
-    place (scaleBtn, frac(.705f,.845f,.115f,.045f));
+    place (pageOnBtn, proc.currentTab==2 ? frac(.855f,.776f,.062f,.038f) : frac(.085f,.776f,.062f,.038f)); pageOnBtn.setButtonText ("ON");
+    place (keyBtn, frac(.720f,.800f,.115f,.045f));
+    place (scaleBtn, frac(.720f,.852f,.115f,.045f));
 keyBtn.setVisible (proc.currentTab==0); scaleBtn.setVisible (proc.currentTab==0);
     for (auto& k : knobs) // value tags never blank on first paint
     {
@@ -245,7 +245,9 @@ void VCrownEditor::drawEqCurve (Graphics& g, Rectangle<float> r)
 
 void VCrownEditor::drawScreen (Graphics& g)
 {
-    auto scr = frac (.205f,.195f,.590f,.440f);
+    auto scr = laneRect(); // contained: bottom .525, command cover starts .540 - grid never crosses the bar (his LUNA photos)
+    Graphics::ScopedSaveState clip (g);
+    g.reduceClipRegion (scr.toNearestInt());
     // pitch lane: amber detected, red corrected, gap = correction applied
     bool showLane = proc.currentTab==0 || proc.detConf.load()>=0.8f;
     if (showLane)
@@ -289,7 +291,7 @@ void VCrownEditor::drawScreen (Graphics& g)
         g.drawText (txt, Rectangle<float>(scr.getX()+10,scr.getY()+4,scr.getWidth()-20,getHeight()*0.04f), Justification::centredLeft);
     }
     // other pages: no helper words on screen (his order)
-    // rings pulse on real input level
+    // rings pulse on real input level (inside the lane clip)
     float lvl = jlimit (0.0f,1.0f,(proc.inPeakDb.load()+48)/51.0f);
     if (lvl>0.02f){ g.setColour (Colour(0xffff4020).withAlpha(0.10f+0.25f*lvl));
         auto c=scr.getCentre(); float r=scr.getHeight()*(0.30f+0.25f*lvl);
@@ -307,7 +309,7 @@ void VCrownEditor::paint (Graphics& g)
     // non-TONE pages: proposed rack panel covering printed TONE page (approval renders)
     if (proc.currentTab != 2)
     {
-        auto panel = frac (.066f,.739f,.863f,.235f);
+        auto panel = panelRect(); // top .764: below printed tabs (.706-.758), never covers them
         ColourGradient grad (Colour(0xff2b2b2e), panel.getX(), panel.getY(), Colour(0xff141416), panel.getX(), panel.getBottom(), false);
         g.setGradientFill (grad); g.fillRoundedRectangle (panel, 8);
         g.setColour (Colour (0xff8a2020)); g.drawRoundedRectangle (panel, 8, 1.5f);
@@ -318,20 +320,59 @@ void VCrownEditor::paint (Graphics& g)
     drawLadder (g, frac (.071f,.163f,.070f,.498f), proc.inPeakDb.load());
     drawLadder (g, frac (.841f,.163f,.071f,.498f), proc.outPeakDb.load());
     // tab state wash (printed names stay visible)
-    const float tabX[5]={.184f,.318f,.449f,.576f,.710f}; const float tabW[5]={.122f,.119f,.114f,.121f,.106f};
     if (proc.currentTab != 2)
-    { g.setColour (Colour(0x99101010)); g.fillRoundedRectangle (frac(tabX[2],.695f,tabW[2],.042f),5); }
+    { g.setColour (Colour(0x99101010)); g.fillRoundedRectangle (tabRect (2),5); }
     for (int i=0;i<5;++i) if (i==proc.currentTab)
-    { g.setColour (Colour(0x55ff2a2a)); g.fillRoundedRectangle (frac(tabX[i],.695f,tabW[i],.042f),5); }
+    { g.setColour (Colour(0x55ff2a2a)); g.fillRoundedRectangle (tabRect (i),5); }
     // top button states
     auto wash=[&](Rectangle<float> r, Colour c){ g.setColour(c); g.fillRoundedRectangle(r,4); };
     if (proc.manualMode) wash (frac(.169f,.076f,.089f,.044f), Colour(0x66ff2a2a));
-    wash (frac(.268f,.076f,.097f,.044f), proc.compareSide()?Colour(0x55ff2a2a):Colour(0x22000000));
+    if (proc.compareSide()) wash (frac(.268f,.076f,.097f,.044f), Colour(0x55ff2a2a)); // lit only on B - A reads unlit, truth
     if (!proc.canUndo()) wash (frac(.375f,.076f,.072f,.044f), Colour(0x88000000));
     if (!proc.canRedo()) wash (frac(.457f,.076f,.066f,.044f), Colour(0x88000000));
-    // crown LEARN state: gold idle / flashing learning / red-black learned
-    auto crown = frac (.832f,.033f,.085f,.113f);
-    if (proc.isLearning()) { if ((flash/8)%2==0) wash (crown, Colour(0x66ffd24a)); }
-    else if (proc.isLearned()) { g.setColour (Colour(0xcc1a0505)); g.fillRoundedRectangle(crown,8);
-        g.setColour (Colour(0xffff2a2a)); g.drawRoundedRectangle(crown,8,2.5f); }
+    // crown LEARN state: the crown artwork itself - gold idle (plate),
+    // gold flash learning, red/black learned. NO box/square ever
+    // (black square with red outline was the LUNA failure).
+    if (proc.isLearning()) { if ((flash/8)%2==0 && crownGold.isValid())
+        g.drawImage (crownGold, crownRect()); }
+    else if (proc.isLearned() && crownRedBlack.isValid())
+        g.drawImage (crownRedBlack, crownRect());
+}
+
+String VCrownEditor::stateReadback() const
+{
+    String out;
+    if (proc.manualMode) out = "MANUAL";
+    if (proc.compareSide()) out += (out.isEmpty() ? "B" : "  \u00b7  B");
+    return out;
+}
+
+void VCrownEditor::buildCrownSprites()
+{
+    if (! plate.isValid()) return;
+    auto r = Rectangle<float> (.840f*plate.getWidth(), .022f*plate.getHeight(),
+                               .086f*plate.getWidth(), .098f*plate.getHeight()).toNearestInt();
+    auto crop = plate.getClippedImage (r);
+    crownGold = Image (Image::ARGB, crop.getWidth(), crop.getHeight(), true);
+    crownRedBlack = Image (Image::ARGB, crop.getWidth(), crop.getHeight(), true);
+    Image::BitmapData src (crop, Image::BitmapData::readOnly);
+    Image::BitmapData gold (crownGold, Image::BitmapData::writeOnly);
+    Image::BitmapData rb (crownRedBlack, Image::BitmapData::writeOnly);
+    for (int y = 0; y < crop.getHeight(); ++y)
+        for (int x = 0; x < crop.getWidth(); ++x)
+        {
+            auto px = src.getPixelColour (x, y);
+            float lum = (px.getRed() + px.getGreen() + px.getBlue()) / 3.0f;
+            // key off the dark panel (~lum 30): crown metal/jewels are bright
+            float a = jlimit (0.0f, 1.0f, (lum - 50.0f) / 42.0f);
+            if (a <= 0.0f) continue;
+            auto gcol = Colour::fromFloatRGBA (jmin (1.0f, lum/255.0f*1.70f),
+                                               jmin (1.0f, lum/255.0f*1.10f),
+                                               lum/255.0f*0.25f, jmin (1.0f, a*1.5f));
+            gold.setPixelColour (x, y, gcol);
+            auto rcol = Colour::fromFloatRGBA (jmin (1.0f, lum/255.0f*1.45f),
+                                               lum/255.0f*0.10f,
+                                               lum/255.0f*0.10f, a);
+            rb.setPixelColour (x, y, rcol);
+        }
 }

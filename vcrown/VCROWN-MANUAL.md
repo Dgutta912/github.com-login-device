@@ -80,17 +80,30 @@ Every page has an ON/OFF. Turning a page off never kills the others.
   it. Your DAW lines everything back up automatically when mixing.
   If you record while monitoring through it and it feels late, record
   dry and turn V-Crown on after.
+- **LUNA ARM mode will disable it — that's LUNA, not a crash.** When a
+  track is record-armed (ARM on), LUNA turns off plugins that add
+  delay, and V-Crown's 24 ms counts. It pops up: "The plug-in was
+  inserted, but it is disabled because LUNA is in ARM mode." The fix
+  is one click: **turn ARM off on that track** and V-Crown switches
+  itself back on. Normal way to work: record the vocal dry with ARM
+  on, then ARM off and mix through V-Crown. The delay can't come
+  down without making the tuning warble on deep voices — every real
+  tune plugin carries delay like this, and LUNA treats them all the
+  same way.
 - **Tune is monophonic.** It fixes one lead voice. Stacked doubles and
   ad-libs on the same track will confuse it — put it on the lead.
   Correction tops out at ±6 semitones; past that it stops pulling
   rather than turning you into a chipmunk. Formants move with pitch,
   so big corrections change your voice's character — that's the
   hard-tune sound, use AMOUNT to taste.
-- **Ceiling:** the output never goes past −1 dB. Ever. Turn OUTPUT up
-  and it gets louder against that ceiling, it does not clip past it.
-- **It opens level-matched.** Putting V-Crown on a track at its
-  opening settings should not jump your volume. If it does on your
-  song, that's a bug — tell us the song and the settings.
+- **Ceiling:** the output is welded at −2 dB sample peak; measured
+  true peak stayed at or under −2.7 dBTP at every musical setting we
+  benched, including OUTPUT at +12. Only with literally every knob
+  maxed at once did true peak touch +0.1 dBTP — don't do that.
+- **It opens level-matched on a vocal** (benched −0.35 LU at opening
+  settings). On a finished full mix it will pull the level down a few
+  LU — the ceiling and the bass cleanup doing their jobs on a beat.
+  V-Crown is a vocal-track plugin; Heat Clip is the MAIN tool.
 - Cleanup is a gate and filters, not magic noise removal. A loud room
   is still a loud room.
 - This is a **prototype build**, not notarized by Apple yet — install

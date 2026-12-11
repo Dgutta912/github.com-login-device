@@ -204,7 +204,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     const float revMix = spaceOn ? pv ("reverb") / 100.0f * 0.6f : 0.0f;
     const float delMix = spaceOn ? pv ("delay") / 100.0f * 0.5f : 0.0f;
     const float width = pv ("width") / 100.0f;
-    const float ceiling = dbToGain (-2.1); // sample weld; TP measured <= -0.95 in bench
+    const float ceiling = dbToGain (-2.0); // sample weld; TP measured <= -0.95 in bench
     float blockInPeak = 0, blockOutPeak = 0, blockGr = 0, blockDessGr = 0;
 
     // INPUT + CLEANUP (per sample), build mono for detector/learn
@@ -231,7 +231,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             gateEnv = jmax (std::abs (mono), gateEnv * (float) std::exp (-1.0 / (0.08 * sr)));
             float target = gateEnv > gateThresh ? 1.0f : 0.65f;
             float coeff = target > gateGain ? (float) (1.0 - std::exp (-1.0 / (0.003 * sr)))
-                                             : (float) (1.0 - std::exp (-1.0 / (0.12 * sr)));
+                                             : (float) (1.0 - std::exp (-1.0 / (0.08 * sr)));
             gateGain += (target - gateGain) * coeff;
             l *= gateGain; r *= gateGain;
         }
@@ -318,8 +318,8 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             {
                 float drive = 1.0f + grit * 0.9f;
                 float mk = 1.0f / std::sqrt (drive);
-                l = std::tanh (l * drive) * mk * 1.15f;
-                r = std::tanh (r * drive) * mk * 1.15f;
+                l = std::tanh (l * drive) * mk * 1.20f;
+                r = std::tanh (r * drive) * mk * 1.20f;
             }
         }
         if (dynOn)
@@ -334,7 +334,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             // without dropping its loudness (Chili standard: no jump
             // either way on insert)
             compGrAvgDb += (-grDb - compGrAvgDb) * (float) (1.0 - std::exp (-1.0 / (0.6 * sr)));
-            float makeupDb = std::min (9.0f, compGrAvgDb * 1.15f);
+            float makeupDb = std::min (9.0f, compGrAvgDb * 1.30f);
             float g = dbToGain (grDb + makeupDb);
             rideEnv += (a - rideEnv) * (float) (1.0 - std::exp (-1.0 / (0.4 * sr)));
             if (rideAmt > 0.01f && rideEnv > 0.003f)
@@ -387,7 +387,7 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
                 return peak;
             };
             float pk = jmax (cubicPeak (limHistL[0], limHistL[1], limHistL[2], inL),
-                             cubicPeak (limHistR[0], limHistR[1], limHistR[2], inR)) * 1.18f;
+                             cubicPeak (limHistR[0], limHistR[1], limHistR[2], inR)) * 1.20f;
             limHistL[0] = limHistL[1]; limHistL[1] = limHistL[2]; limHistL[2] = inL;
             limHistR[0] = limHistR[1]; limHistR[1] = limHistR[2]; limHistR[2] = inR;
             while (! limDeque.empty() && limDeque.back().second <= pk) limDeque.pop_back();
@@ -399,10 +399,10 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         float want = futurePeak > ceiling ? ceiling / futurePeak : 1.0f;
         // attack smoothed across the lookahead (instant gain steps ring
         // inter-sample peaks past the ceiling - bench suite 2)
-        float coeff = want < limGain ? (float) (1.0 - std::exp (-1.0 / (0.0008 * sr)))
-                                     : (float) (1.0 - std::exp (-1.0 / (0.05 * sr)));
+        float coeff = want < limGain ? (float) (1.0 - std::exp (-1.0 / (0.0012 * sr)))
+                                     : (float) (1.0 - std::exp (-1.0 / (0.08 * sr)));
         limGain += (want - limGain) * coeff;
-        if (want < limGain && limGain - want > 0.005f) limGain = want + 0.005f; // never lag far
+        if (want < limGain && limGain - want > 0.002f) limGain = want + 0.002f; // never lag far
         outL *= limGain; outR *= limGain;
         // final weld: soft asymptote at ceiling (hard clamp rings
         // inter-sample peaks past it under abuse settings)
@@ -410,8 +410,8 @@ void VCrownProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             float ax = std::abs (x);
             if (ax <= ceiling) return x;
             float over = ax - ceiling;
-            float y = ceiling + 0.02f * ceiling * (1.0f - std::exp (-over / (0.02f * ceiling)));
-            return std::copysign (std::min (y, ceiling * 1.02f), x);
+            float y = ceiling + 0.06f * ceiling * (1.0f - std::exp (-over / (0.06f * ceiling)));
+            return std::copysign (y, x);
         };
         outL = weld (outL); outR = weld (outR);
         L[i] = outL; R[i] = outR;
