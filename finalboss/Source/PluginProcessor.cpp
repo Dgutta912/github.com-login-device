@@ -73,21 +73,21 @@ void FinalBossProcessor::startLearn()
 }
 // RBJ
 void FinalBossProcessor::peaking (Biquad& b,double s,double f,double q,double g){
-    double A=std::pow(10,g/40),w=2*M_PI*f/s,al=std::sin(w)/(2*q),c=std::cos(w);
+    double A=std::pow(10,g/40),w=2*juce::MathConstants<double>::pi*f/s,al=std::sin(w)/(2*q),c=std::cos(w);
     double a0=1+al/A; b.set((1+al*A)/a0,(-2*c)/a0,(1-al*A)/a0,(-2*c)/a0,(1-al/A)/a0); }
 void FinalBossProcessor::shelf (Biquad& b,double s,double f,double g,bool hi){
-    double A=std::pow(10,g/40),w=2*M_PI*f/s,c=std::cos(w),al=std::sin(w)/2*std::sqrt(2.0);
+    double A=std::pow(10,g/40),w=2*juce::MathConstants<double>::pi*f/s,c=std::cos(w),al=std::sin(w)/2*std::sqrt(2.0);
     double t=2*std::sqrt(A)*al;
     if(hi){double a0=(A+1)-(A-1)*c+t;b.set(A*((A+1)+(A-1)*c+t)/a0,-2*A*((A-1)+(A+1)*c)/a0,A*((A+1)+(A-1)*c-t)/a0,2*((A-1)-(A+1)*c)/a0,((A+1)-(A-1)*c-t)/a0);}
     else{double a0=(A+1)+(A-1)*c+t;b.set(A*((A+1)-(A-1)*c+t)/a0,2*A*((A-1)-(A+1)*c)/a0,A*((A+1)-(A-1)*c-t)/a0,-2*((A-1)+(A+1)*c)/a0,((A+1)+(A-1)*c-t)/a0);} }
 void FinalBossProcessor::lowpass (Biquad& b,double s,double f,double q){
-    double w=2*M_PI*f/s,al=std::sin(w)/(2*q),c=std::cos(w),a0=1+al;
+    double w=2*juce::MathConstants<double>::pi*f/s,al=std::sin(w)/(2*q),c=std::cos(w),a0=1+al;
     b.set(((1-c)/2)/a0,(1-c)/a0,((1-c)/2)/a0,(-2*c)/a0,(1-al)/a0); }
 void FinalBossProcessor::highpass (Biquad& b,double s,double f,double q){
-    double w=2*M_PI*f/s,al=std::sin(w)/(2*q),c=std::cos(w),a0=1+al;
+    double w=2*juce::MathConstants<double>::pi*f/s,al=std::sin(w)/(2*q),c=std::cos(w),a0=1+al;
     b.set(((1+c)/2)/a0,(-(1+c))/a0,((1+c)/2)/a0,(-2*c)/a0,(1-al)/a0); }
 void FinalBossProcessor::bandpass (Biquad& b,double s,double f,double q){
-    double w=2*M_PI*f/s,al=std::sin(w)/(2*q),c=std::cos(w),a0=1+al;
+    double w=2*juce::MathConstants<double>::pi*f/s,al=std::sin(w)/(2*q),c=std::cos(w),a0=1+al;
     b.set(al/a0,0,-al/a0,(-2*c)/a0,(1-al)/a0); }
 
 void FinalBossProcessor::prepareToPlay (double s,int)
