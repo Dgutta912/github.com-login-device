@@ -40,8 +40,9 @@ public:
     std::array<std::atomic<float>, 24> outBands; // after
     std::atomic<int> qcCount{2};
     std::atomic<bool> audioActive{false};
-    // learn targets (editor glides knobs to these)
-    std::array<std::atomic<float>,6> learnTarget;
+    // learn targets: pocket punch weight color push ceiling tone width clip
+    // (processor glides to these even with editor closed; editor mirrors)
+    std::array<std::atomic<float>,9> learnTarget;
     std::atomic<bool> learnReady{false};
 
     static constexpr const char* presetNames[7] = {
@@ -72,6 +73,10 @@ private:
     // per-channel filters [2]
     Biquad hpf[2], mud[2], harsh[2], presence[2], weightF[2], air[2];
     Biquad lowLP[2], midBP[2], voxBP[2], phoneBP[2], toneLP[2];
+    Biquad stemBP[2], monPhoneBP[2], monLowLP[2]; // dedicated: never re-tick chain filters
+    Biquad mudBP[2]; // dynamic mud detector 200-300Hz
+    Biquad monoLP[2], monoLP2[2], monoHP[2], monoHP2[2], harshBP[2]; // LR crossover mono bass <90Hz
+    float tpHist[2][3]{}; // true-peak-style intersample estimation history
     Biquad bandF[24][2]; Biquad bandFout[24][2];
     float glueEnv=0, limEnv=0, transEnv=0, voxEnv=0, mudEnv=0, harshEnv=0;
     float haasBuf[64]={}; int haasPos=0;
@@ -80,6 +85,6 @@ private:
     // learn capture
     int learnSamples=0; double learnSq=0, learnLow=0, learnMid=0, learnHigh=0, learnPeak=0;
     int learnTimeout=0;
-    float smoothPush=1, smoothCeil=0.891f;
+    float smoothPush=1, smoothCeil=0.891f; float abMatchDb=0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossProcessor)
 };

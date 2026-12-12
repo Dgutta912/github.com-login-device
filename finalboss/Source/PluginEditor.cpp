@@ -33,22 +33,24 @@ void FinalBossEditor::resized(){ repaint(); }
 void FinalBossEditor::timerCallback()
 {
     if (proc.learnReady.load()){
-        const char* ids[6]={"pocket","punch","weight","color","push","ceiling"};
+        const char* ids[9]={"pocket","punch","weight","color","push","ceiling","tone","width","clip"};
         bool done=true;
-        for(int i=0;i<6;i++){
+        for(int i=0;i<9;i++){
             float cur=proc.apvts.getRawParameterValue(ids[i])->load();
             float tgt=proc.learnTarget[i].load();
             float nxt=cur+(tgt-cur)*0.12f;
-            if (std::abs(tgt-cur)>0.02f) done=false; else nxt=tgt;
+            if (std::abs(tgt-cur)>(i==7?0.5f:0.02f)) done=false; else nxt=tgt;
             if(auto*par=proc.apvts.getParameter(ids[i])) par->setValueNotifyingHost(par->convertTo0to1(nxt));
         }
         if(done) proc.learnReady.store(false);
     }
     // meter peak-hold so bars stay filled like his picture, decay slow
-    dispTp   = juce::jmax (proc.outLevel.load(), dispTp   - 0.35f);
-    dispLufs = juce::jmax (proc.lufs.load(),     dispLufs - 0.25f);
+    dispTp   = juce::jmax (proc.outLevel.load(), dispTp   - 0.12f);
+    dispLufs = juce::jmax (proc.lufs.load(),     dispLufs - 0.08f);
     dispGr   = juce::jmin (proc.grDb.load(),     dispGr   + 0.08f);
-    if (proc.audioActive.load() || proc.learnState.load()==1 || proc.learnReady.load()) repaint();
+    int lsNow=proc.learnState.load();
+    if(lsNow!=prevLearnState){ if(lsNow==2) standardsDismissed=false; prevLearnState=lsNow; repaint(); }
+    if (proc.audioActive.load() || lsNow==1 || proc.learnReady.load()) repaint();
 }
 static void setParam (FinalBossProcessor& p,const char* id,float v){
     if(auto*par=p.apvts.getParameter(id)) par->setValueNotifyingHost(par->convertTo0to1(v)); }
@@ -57,6 +59,9 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
 {
     auto pos=e.position;
     auto hit=[&](float x,float y,float w,float h){ return R(x,y,w,h).contains(pos); };
+    // pro standards card: tap to dismiss
+    if (proc.learnState.load()==2 && !standardsDismissed && hit(422,28,500,700)){
+        standardsDismissed=true; repaint(); return; }
     // drawer rows first
     if (drawerOpen && hit(820,120,470,300)){
         float ry=(pos.y-sy(120))/sy(42);
@@ -71,9 +76,8 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
         dragKnob=i; dragStartY=pos.y; dragStartVal=knobNorm(proc,i); return; }
     if(hit(540,68,250,36)){ // profile pill: menu = input type + vibe presets
         juce::PopupMenu m;
-        m.addItem(1,"2-TRACK+VOX"); m.addItem(2,"FULL MIX"); m.addItem(3,"STEMS");
-        m.addSeparator();
-        for(int i=0;i<7;i++) m.addItem(10+i,FinalBossProcessor::presetNames[i]);
+        m.addItem(1,"2-TRACK+VOX (auto)"); m.addItem(2,"FULL MIX (auto)"); m.addItem(3,"STEMS");
+        // No preset picking: LEARN auto-detects what the song needs.
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
             [this](int r){ if(r>=1&&r<=3) setParam(proc,"profile",(float)(r-1));
                            else if(r>=10) proc.applyPreset(r-10); repaint(); });
@@ -115,9 +119,12 @@ void FinalBossEditor::paint (juce::Graphics& g)
     }
     // LEARN: only if not idle painted state
     int ls=proc.learnState.load();
-    if(ls!=0) coverText(R(803,70,86,32),
+    if(ls!=0) coverText(R(796,60,104,52),
         ls==1?juce::Colour(0xffcc7700):ls==2?juce::Colour(0xff1d8a44):juce::Colour(0xff555555),
         ls==1?"LISTEN":ls==2?"LEARNED":"NO SIGNAL",juce::Colours::white,13,true);
+    if(proc.qcCount.load()!=2)
+        coverText(R(1237,75,25,22),juce::Colour(0xfff5a94b),juce::String(proc.qcCount.load()),
+                  juce::Colours::black,13,true);
     // A/B dot only if original
     if(get("ab")>0.5f){ g.setColour(juce::Colour(0xffffaa00)); g.fillEllipse(R(1072,76,20,20)); }
     // MONITOR / DELIVERY only if changed from painted MAIN / STREAM
@@ -147,17 +154,17 @@ void FinalBossEditor::paint (juce::Graphics& g)
                              p2.x-(p3.x-p1.x)/6.0f,p2.y+dy-(p3.y-p1.y)/6.0f,p2.x,p2.y+dy); }
             return path; };
         auto afterPts=pts(true), beforePts=pts(false);
-        auto band=smooth(afterPts,-20*u);
-        for(int i=23;i>=0;i--) band.lineTo(afterPts[i].x,afterPts[i].y+20*u);
+        auto band=smooth(afterPts,-9*u);
+        for(int i=23;i>=0;i--) band.lineTo(afterPts[i].x,afterPts[i].y+9*u);
         band.closeSubPath(); g.setColour(juce::Colour(0x30ff2a22)); g.fillPath(band);
         g.setColour(juce::Colour(0xccff3830));
-        g.strokePath(smooth(afterPts,-20*u),juce::PathStrokeType(1.8f*u));
-        g.strokePath(smooth(afterPts, 20*u),juce::PathStrokeType(1.8f*u));
+        g.strokePath(smooth(afterPts,-9*u),juce::PathStrokeType(1.4f*u));
+        g.strokePath(smooth(afterPts, 9*u),juce::PathStrokeType(1.4f*u));
         g.setColour(juce::Colour(0xff6f87a0)); g.strokePath(smooth(beforePts,0),juce::PathStrokeType(2*u));
         g.setColour(juce::Colour(0xff9fe8ff)); g.strokePath(smooth(afterPts,0),juce::PathStrokeType(2.5f*u));
         g.setFont(juce::Font(13*u));
-        g.setColour(juce::Colour(0xff8fa3b8)); g.drawText("-  Before",R(820,162,110,18),juce::Justification::left);
-        g.setColour(juce::Colour(0xffcfefff)); g.drawText("-  After",R(820,184,110,18),juce::Justification::left);
+        g.setColour(juce::Colour(0xff8fa3b8)); g.drawText("-  Before",R(792,190,100,18),juce::Justification::left);
+        g.setColour(juce::Colour(0xffcfefff)); g.drawText("-  After",R(792,208,100,18),juce::Justification::left);
         g.restoreState();
     }
     // ---- meter bars live in his columns only; idle = painted bars stay ----
@@ -182,10 +189,10 @@ void FinalBossEditor::paint (juce::Graphics& g)
             g.fillRect(R(m.x-3,182,33,252));
             for(int sgi=0;sgi<segs;sgi++){ // sgi 0 = bottom segment
                 int fromTop=lit-1-sgi; // 0 = top lit segment
-                juce::Colour c=fromTop<2?juce::Colour(0xffff3b30)
-                              :fromTop<6?juce::Colour(0xfff5a94b)
-                              :m.low;
-                if(sgi>=lit) c=juce::Colour(0xff3a2a22).interpolatedWith(juce::Colour(0xff1c1a18),(float)sgi/segs); // dim unlit tint
+                juce::Colour c=sgi>=29?juce::Colour(0xffff3b30)
+                              :sgi>=25?juce::Colour(0xfff5a94b)
+                              :m.low; (void)fromTop;
+                if(sgi>=lit) c=juce::Colour(0xff14100e); // unlit near-black, lit pops (photo: all dark brown)
                 float cy=427.0f-8.0f*sgi; // his segment centers
                 g.setColour(c);
                 g.fillRoundedRectangle(R(m.x,cy-2.75f,27,5.5f),1.5f*u);
@@ -199,18 +206,38 @@ void FinalBossEditor::paint (juce::Graphics& g)
         float norm=knobNorm(proc,i);
         if(std::abs(norm-paintedNorm[i])>0.004f){
             float cx=sx(knobX[i]), cy=sy(641), r=sx(50);
-            auto ptr=[&](float n,juce::Colour c,float w){
-                float ang=(-135.0f+270.0f*n)*juce::MathConstants<float>::pi/180.0f;
-                g.setColour(c); juce::Path pth;
-                pth.startNewSubPath(cx+std::sin(ang)*r*0.35f,cy-std::cos(ang)*r*0.35f);
-                pth.lineTo(cx+std::sin(ang)*r*0.94f,cy-std::cos(ang)*r*0.94f);
-                g.strokePath(pth,juce::PathStrokeType(w*u,juce::PathStrokeType::curved,juce::PathStrokeType::rounded)); };
-            ptr(paintedNorm[i],juce::Colour(0xff2b2d31),6.0f); // erase painted pointer
-            ptr(norm,juce::Colour(0xffff4038),3.5f);
+            // HIS KNOB UNTOUCHED: no halo, no arc, no spokes, no repaint.
+            // Only the painted pointer is covered with one tiny line in knob-face
+            // colour, and one tiny pointer inside the knob shows the new value.
+            float ang=(-135.0f+270.0f*norm)*juce::MathConstants<float>::pi/180.0f;
+            const float paintedAngle[5]={-3,18,20,35,2}; // measured from his pixels
+            float oldAng=paintedAngle[i]*juce::MathConstants<float>::pi/180.0f;
+            auto tinyPtr=[&](float a,juce::Colour c,float w,float r0,float r1){
+                g.setColour(c); juce::Path pp;
+                pp.startNewSubPath(cx+std::sin(a)*r*r0,cy-std::cos(a)*r*r0);
+                pp.lineTo(cx+std::sin(a)*r*r1,cy-std::cos(a)*r*r1);
+                g.strokePath(pp,juce::PathStrokeType(w*u,juce::PathStrokeType::curved,juce::PathStrokeType::rounded)); };
+            if(face.isValid()){ // erase painted tick with colours sampled
+                // from HIS knob right beside the tick, radius by radius
+                auto wp=[&](float a,float rr){ return juce::Point<float>(
+                    cx+std::sin(a)*r*rr, cy-std::cos(a)*r*rr); };
+                for(float rr=0.38f;rr<=0.90f;rr+=0.035f){
+                    float sa=oldAng+0.48f; // sample 27deg away, same radius
+                    int px=(int)(knobX[i]+std::sin(sa)*50.0f*rr);
+                    int py=(int)(641.0f-std::cos(sa)*50.0f*rr);
+                    g.setColour(face.getPixelAt(px,py));
+                    juce::Path seg; seg.startNewSubPath(wp(oldAng-0.10f,rr));
+                    seg.lineTo(wp(oldAng+0.10f,rr));
+                    g.strokePath(seg,juce::PathStrokeType(r*0.055f,
+                        juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
+                }
+            }
+            tinyPtr(ang,juce::Colour(0xffff4038),3.5f,0.52f,0.80f); // tiny pointer, inside knob
         }
         juce::String t=knobText(proc,i);
-        if(t!=paintedText[i])
-            coverText(R(knobX[i]-72,700,144,24),juce::Colour(0xff17181b),t,juce::Colours::white,14);
+        if(t!=paintedText[i]) // cover painted value fully: no doubled numbers
+            coverText(R(knobX[i]-80,692,160,32),juce::Colour(0xff131416),t,
+                      juce::Colour(0xffffd9d0),15,true);
     }
     // ---- FINISH drawer (live, only when opened) ----
     if(drawerOpen){
@@ -219,10 +246,10 @@ void FinalBossEditor::paint (juce::Graphics& g)
         g.setColour(juce::Colour(0xff8a1a1a)); g.drawRoundedRectangle(d,10*u,2*u);
         const char* stem[3]={"MAIN","SHOW (vocal)","INST"};
         juce::String rows[7]={
-            "FINISH - QC flags: "+juce::String(proc.qcCount.load())
+            "FINISH - checks: "+juce::String(proc.qcCount.load())
                 +"   LUFS "+juce::String(proc.lufs.load(),1)
                 +"   TP "+juce::String(proc.outLevel.load(),1)+" dB   GR "+juce::String(proc.grDb.load(),1),
-            "Stem pass: "+juce::String(stem[(int)get("stempass")])+"   (click to cycle)",
+            "Stem pass: "+juce::String(stem[(int)get("stempass")])+"   (tap to change)",
             juce::String("A/B loudness match: ")+(get("loudmatch")>0.5f?"ON":"OFF (raw)")+"   (click)",
             juce::String("Ceiling override: ")+(get("ceiloverride")>0.5f?"ON":"OFF - delivery owns it")+"   (click)",
             "Ceiling value: "+juce::String(get("ceiling"),1)+" dB   (click to step)",
@@ -231,5 +258,47 @@ void FinalBossEditor::paint (juce::Graphics& g)
                 +"  COLOR "+juce::String(get("color"),1)+"  (LEARN/profile driven)"};
         g.setColour(juce::Colours::white); g.setFont(juce::Font(15*u));
         for(int i=0;i<7;i++) g.drawText(rows[i],R(840,126+i*42,435,36),juce::Justification::left);
+    }
+    // ---- PRO STANDARDS card: HIS black card, exact 8 lines (tap to close) ----
+    if(ls==2 && !standardsDismissed){
+        auto d=R(422,28,500,700);
+        g.setColour(juce::Colour(0xff101010)); g.fillRoundedRectangle(d,18*u);
+        g.setColour(juce::Colour(0xff2c2c2c)); g.drawRoundedRectangle(d,18*u,1.5f*u);
+        float tx=sx(464), tw=sx(416);
+        g.setColour(juce::Colours::white);
+        g.setFont(juce::Font(juce::FontOptions(43*u, juce::Font::bold)));
+        g.drawText(juce::String::fromUTF8("FINAL BOSS \u2014 PRO"), juce::Rectangle<float>(tx,sy(58),tw,sy(54)), juce::Justification::left);
+        g.drawText("STANDARDS", juce::Rectangle<float>(tx,sy(112),tw,sy(54)), juce::Justification::left);
+        // exact lines, bold numbers like his picture
+        struct Seg{const char* t; bool bold;};
+        struct Line{Seg segs[4]; int n; bool wrap;};
+        const Line lines[8]={
+            {{{"LUFS target: ",false},{"-14",true},{" streaming",false}},3,false},
+            {{{"Ceiling: ",false},{"-1.0 dBTP",true},{" STREAM / -0.3 CLUB",false}},3,false},
+            {{{"Glue compression: ",false},{"1\u20132 dB",true},{" GR, slow",false}},3,true},
+            {{{"Mud cut: ",false},{"200\u2013300 Hz",true},{" dynamic",false}},3,false},
+            {{{"Mono bass: ",false},{"below 90 Hz",true}},2,false},
+            {{{"High-pass: ",false},{"20\u201330 Hz",true}},2,false},
+            {{{"Air shelf: ",false},{"12\u201316 kHz",true},{" gentle",false}},3,false},
+            {{{"Harsh control: ",false},{"3\u20137 kHz",true},{" dynamic",false}},3,false}};
+        float y=196;
+        for(int i=0;i<8;i++){
+            float x=tx;
+            for(int j=0;j<lines[i].n;j++){
+                auto f=juce::Font(juce::FontOptions(26*u, lines[i].segs[j].bold?juce::Font::bold:juce::Font::plain));
+                g.setFont(f); g.setColour(juce::Colours::white);
+                juce::String t=juce::String::fromUTF8(lines[i].segs[j].t);
+                float w=juce::GlyphArrangement::getStringWidth(f,t);
+                g.drawText(t, juce::Rectangle<float>(x,sy(y),w+4*u,sy(36)), juce::Justification::left);
+                x+=w;
+            }
+            y+=36;
+            if(lines[i].wrap){ // "attack" wraps like his card
+                g.setFont(juce::Font(juce::FontOptions(26*u, juce::Font::plain)));
+                g.drawText("attack", juce::Rectangle<float>(tx,sy(y),tw,sy(36)), juce::Justification::left);
+                y+=36;
+            }
+            y+=22;
+        }
     }
 }

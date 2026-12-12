@@ -11,7 +11,10 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override { dragKnob = -1; }
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    bool isDrawerOpen() const { return drawerOpen; }
+    bool isStandardsDismissed() const { return standardsDismissed; }
 private:
     void timerCallback() override;
     float sx (float x) const { return x * getWidth() / 1344.0f; }
@@ -22,6 +25,7 @@ private:
     juce::Image face, knobSprite;
     float dispTp = -90, dispLufs = -90, dispGr = 0; // meter peak-hold display
     bool drawerOpen = false;
+    bool standardsDismissed = false; int prevLearnState = 0;
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossEditor)
 };

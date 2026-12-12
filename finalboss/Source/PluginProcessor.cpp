@@ -49,6 +49,7 @@ FinalBossProcessor::FinalBossProcessor()
 {
     for (auto& b: bands) b.store (-90); for (auto& b: outBands) b.store (-90);
     for (int i=0;i<6;i++) learnTarget[i].store (presetVals[0][i]);
+    learnTarget[6].store(1.2f); learnTarget[7].store(112.0f); learnTarget[8].store(2.8f);
 }
 bool FinalBossProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
@@ -94,9 +95,14 @@ void FinalBossProcessor::prepareToPlay (double s,int)
 {
     sr=s; glueEnv=limEnv=transEnv=voxEnv=mudEnv=harshEnv=0;
     for (int c=0;c<2;c++){
-        highpass (hpf[c],sr,25);
+        highpass (hpf[c],sr,25); // pro: sub-rumble HPF 25Hz
+        lowpass (monoLP[c],sr,90); lowpass (monoLP2[c],sr,90);
+        highpass (monoHP[c],sr,90); highpass (monoHP2[c],sr,90);
+        bandpass (harshBP[c],sr,5500,1.0);
         lowpass (lowLP[c],sr,120); bandpass (midBP[c],sr,800,0.7);
         bandpass (voxBP[c],sr,2500,0.8); lowpass (toneLP[c],sr,900); bandpass (phoneBP[c],sr,1800,0.6);
+        bandpass (mudBP[c],sr,275,0.9);
+        bandpass (stemBP[c],sr,2500,0.8); bandpass (monPhoneBP[c],sr,1800,0.6); lowpass (monLowLP[c],sr,120);
         for (int i=0;i<24;i++){
             double f=30*std::pow (16000.0/30,i/23.0);
             bandpass (bandF[i][c],sr,f,2.2); bandpass (bandFout[i][c],sr,f,2.2);
@@ -109,11 +115,11 @@ void FinalBossProcessor::updateFilters (const float v[6])
 {
     // v: pocket punch weight color push ceiling
     for (int c=0;c<2;c++){
-        peaking (mud[c],sr,280,0.9, -1.5 - v[0]*0.25);          // master mud removal
-        peaking (harsh[c],sr,4500,1.2, -v[3]*0.35);              // harshness control
-        shelf (presence[c],sr,3500, v[0]*0.45, true);            // vocal clarity
-        shelf (weightF[c],sr,110, (v[2]-5)*0.9, false);          // weight
-        shelf (air[c],sr,10000, (v[3]-4.5)*0.7, true);           // color air
+        peaking (mud[c],sr,275,0.9, -0.7 - v[0]*0.06);           // mild static; dynamic mud below does the 200-300 work
+        peaking (harsh[c],sr,4500,1.2, -0.4f);                   // static part only; dynamic harsh below does the work
+        shelf (presence[c],sr,3500, v[0]*0.18f, true);            // vocal clarity
+        shelf (weightF[c],sr,110, (v[2]-5)*0.55f, false);          // weight
+        shelf (air[c],sr,12000, juce::jlimit(-2.0,2.2,(double)((v[3]-4.5f)*0.45f+1.0f)), true); // pro air shelf 12k
     }
 }
 void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)
@@ -121,22 +127,36 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     juce::ScopedNoDenormals nd;
     const int n=buf.getNumSamples(), ch=juce::jmin (2,buf.getNumChannels());
     if (ch==0||n==0) return;
+    if (learnReady.load()){ // LEARN lands even if editor is closed
+        const char* gids[9]={"pocket","punch","weight","color","push","ceiling","tone","width","clip"};
+        float alpha=1.0f-std::exp(-(float)n/(0.20f*(float)sr)); bool done=true;
+        for(int i=0;i<9;i++){ float cur=apvts.getRawParameterValue(gids[i])->load();
+            float tgt=learnTarget[i].load(); float tol=i==7?0.5f:0.02f;
+            float nxt=std::abs(tgt-cur)>tol? cur+(tgt-cur)*alpha : tgt;
+            if(std::abs(tgt-nxt)>tol) done=false;
+            if(auto*par=apvts.getParameter(gids[i])) par->setValueNotifyingHost(par->convertTo0to1(nxt)); }
+        if(done) learnReady.store(false);
+    }
     auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
     float v[6]={get("pocket"),get("punch"),get("weight"),get("color"),get("push"),get("ceiling")};
     bool changed=false; for(int i=0;i<6;i++) if(std::abs(v[i]-lastVals[i])>0.001f) changed=true;
     if (changed){ updateFilters(v); for(int i=0;i<6;i++) lastVals[i]=v[i]; }
     const bool abOriginal=get("ab")>0.5f, loudMatch=get("loudmatch")>0.5f;
     const int monitor=(int)get("monitor"), delivery=(int)get("delivery"), stem=(int)get("stempass");
+    const int profile=(int)get("profile"); // 0 2-TRACK+VOX carve hard, 1 FULL MIX gentler, 2 STEMS lightest
+    const float pocketScale = profile==1?0.55f : profile==2?0.25f : 1.0f;
+    const float glueScale   = profile==1?0.80f : profile==2?0.60f : 1.0f;
     float ceilDb = delivery==1 ? -0.3f : -1.0f; // DELIVERY owns ceiling
     if (get("ceiloverride")>0.5f) ceilDb=v[5]; // drawer override only
     float ceilLin=db2lin (ceilDb);
     float tone=get("tone"), widthPct=get("width"), clipDb=get("clip");
-    float pushDb=(v[4]-5.2f)*1.6f;                 // PUSH 5.4 = unity toward -14
-    float pushLin=db2lin (pushDb);
+    float pushDb=(v[4]-5.2f)*2.1f;                 // PUSH 5.4 = unity toward -14
+    float pushLin=db2lin (pushDb+1.0f); // +1dB chain makeup: insert never makes a finished song quieter
     float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0;
     std::array<double,24> bandSq{}; bandSq.fill(0);
+    std::array<double,24> outBandSq{}; outBandSq.fill(0);
     const float atk=std::exp(-1.0f/(0.003f*(float)sr)), rel=std::exp(-1.0f/(0.12f*(float)sr));
-    const float gAtk=std::exp(-1.0f/(0.01f*(float)sr)), gRel=std::exp(-1.0f/(0.18f*(float)sr));
+    const float gAtk=std::exp(-1.0f/(0.03f*(float)sr)), gRel=std::exp(-1.0f/(0.20f*(float)sr)); // pro glue slow 30ms/200ms
 
     for (int i=0;i<n;i++){
         float dry[2]={buf.getSample(0,i), ch>1?buf.getSample(1,i):buf.getSample(0,i)};
@@ -157,25 +177,43 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
               learnSamples++; } (void)lo;(void)mid;(void)hi;
         }
         if (!abOriginal){
-            // 1 MASTER ENGINEER
+            // 1 MASTER ENGINEER: HPF25 -> mud -2@275 -> dynamic harsh (only when 5.5k band is hot)
             for(int c=0;c<2;c++){ x[c]=hpf[c].tick(x[c]); x[c]=mud[c].tick(x[c]); x[c]=harsh[c].tick(x[c]); }
+            { float mb=0.5f*(mudBP[0].tick(x[0])+mudBP[1].tick(x[1])); // DYNAMIC mud 200-300Hz: cuts only when band is hot
+              float mAtk=std::exp(-1.0f/(0.005f*(float)sr)), mRel=std::exp(-1.0f/(0.12f*(float)sr));
+              mudEnv=std::abs(mb)>mudEnv? mAtk*mudEnv+(1-mAtk)*std::abs(mb) : mRel*mudEnv+(1-mRel)*std::abs(mb);
+              float over=juce::jlimit(0.0f,1.0f,(lin2db(mudEnv+1e-7f)+24.0f)/16.0f);
+              float cut=over*0.38f*(0.4f+v[0]/10.0f*0.6f);
+              x[0]-=mb*cut; x[1]-=mb*cut; }
+            { float hb=0.5f*(harshBP[0].tick(x[0])+harshBP[1].tick(x[1]));
+              float hAtk=std::exp(-1.0f/(0.002f*(float)sr)), hRel=std::exp(-1.0f/(0.08f*(float)sr));
+              harshEnv=std::abs(hb)>harshEnv? hAtk*harshEnv+(1-hAtk)*std::abs(hb) : hRel*harshEnv+(1-hRel)*std::abs(hb);
+              float over=juce::jlimit(0.0f,1.0f,(lin2db(harshEnv+1e-7f)+26.0f)/14.0f); // 0 below -26dB band level
+              float cut=over*0.45f; // up to ~-5dB in harsh band, only on peaks
+              // subtract band component proportionally (hb is mono sum of band; apply half per ch approx via re-deriving sign)
+              x[0]-=hb*cut; x[1]-=hb*cut; }
             { float tg=db2lin(tone*0.55f); for(int c=0;c<2;c++){ float hi=x[c]-toneLP[c].tick(x[c]); x[c]=x[c]+hi*(tg-1.0f)*0.7f; } } // TONE tilt
             // stereo width (WIDTH knob, mono-safe)
             float midS=0.5f*(x[0]+x[1]), side=0.5f*(x[0]-x[1]);
             float width=widthPct/100.0f;
             x[0]=midS+side*width; x[1]=midS-side*width;
+            { float loL=monoLP2[0].tick(monoLP[0].tick(x[0])), loR=monoLP2[1].tick(monoLP[1].tick(x[1]));
+              float hiL=monoHP2[0].tick(monoHP[0].tick(x[0])), hiR=monoHP2[1].tick(monoHP[1].tick(x[1]));
+              float monoLo=0.5f*(loL+loR); x[0]=hiL+monoLo; x[1]=hiR+monoLo; } // LR4 mono bass <90Hz
             // 2 MIXING ENGINEER: glue comp
             float lvl=juce::jmax(std::abs(x[0]),std::abs(x[1]));
             glueEnv = lvl>glueEnv ? gAtk*glueEnv+(1-gAtk)*lvl : gRel*glueEnv+(1-gRel)*lvl;
             float glueDb=lin2db(glueEnv+1e-7f);
-            float grDb=juce::jmin(0.0f,(glueDb+14.0f)*-0.35f)*(0.4f+v[1]*0.06f);
-            float glueGain=db2lin(grDb+1.2f); gr=juce::jmin(gr,grDb);
+            // pro glue: 2:1 above -16dB env, capped 2dB GR (1-2dB working range), +0.5 makeup
+            float grDb=juce::jlimit(-2.0f,0.0f,(glueDb+16.0f)*-0.5f)*(0.55f+v[1]*0.045f)*glueScale;
+            grDb=juce::jmax(grDb,-2.0f);
+            float glueGain=db2lin(grDb+0.5f); gr=juce::jmin(gr,grDb);
             // vocal + sub separation + weight
             float vox=0.5f*(voxBP[0].tick(x[0])+voxBP[1].tick(x[1]));
-            voxEnv=std::abs(vox)>voxEnv? atk*voxEnv+(1-atk)*std::abs(vox):rel*voxEnv+(1-rel)*std::abs(vox);
+            float voxLvl=std::abs(vox)*1.8f; voxEnv=voxLvl>voxEnv? atk*voxEnv+(1-atk)*voxLvl:rel*voxEnv+(1-rel)*voxLvl;
             for(int c=0;c<2;c++){
                 float low=lowLP[c].tick(x[c]);
-                float duck=1.0f-juce::jlimit(0.0f,0.5f,voxEnv*1.2f)*(v[0]/10.0f); // sub/pocket duck
+                float duck=1.0f-juce::jlimit(0.0f,0.70f,voxEnv*4.2f)*(v[0]/10.0f)*pocketScale; // sub/pocket duck
                 x[c]=x[c]-low+low*duck;
                 x[c]=presence[c].tick(x[c]); x[c]=weightF[c].tick(x[c]); x[c]=air[c].tick(x[c]);
                 x[c]*=glueGain;
@@ -183,47 +221,60 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
             // 3 PRODUCER: pocket (mid ducks under vocal), punch transient, color, depth
             float trans=lvl-transEnv; transEnv=0.995f*transEnv+0.005f*lvl;
             float punchGain=1.0f+juce::jlimit(-0.3f,0.6f,trans*3.0f)*(v[1]/10.0f);
-            float sat=0.15f+v[3]*0.09f;
+            float sat=0.02f+v[3]*0.04f; // clean: was stacked tanh mud
             // haas depth on side
             float sideIn=0.5f*(x[0]-x[1]);
             float delayed=haasBuf[haasPos]; haasBuf[haasPos]=sideIn; haasPos=(haasPos+1)%28;
             float depthMix=v[3]/10.0f*0.35f;
             for(int c=0;c<2;c++){
                 float midC=midBP[c].tick(x[c]);
-                float pocketDuck=juce::jlimit(0.0f,0.45f,voxEnv*1.5f)*(v[0]/10.0f);
+                float pocketDuck=juce::jlimit(0.0f,0.65f,voxEnv*4.6f)*(v[0]/10.0f)*pocketScale;
                 x[c]-=midC*pocketDuck;
                 x[c]*=punchGain;
-                x[c]=std::tanh(x[c]*(1.0f+sat))/(1.0f+sat*0.55f); // color, level-ish matched
+                x[c]=x[c]*(1.0f-sat*0.45f)+std::tanh(x[c]*(1.0f+sat))/(1.0f+sat)*sat*0.45f; // color, level-ish matched
             }
             x[0]+=delayed*depthMix; x[1]-=delayed*depthMix;
-            if (stem==1){ // SHOW vocal
-                x[0]=voxBP[0].tick(dry[0])*1.6f; x[1]=voxBP[1].tick(dry[1])*1.6f;
+            if (stem==1){ // SHOW vocal (dedicated filter, chain state untouched)
+                x[0]=stemBP[0].tick(dry[0])*1.6f; x[1]=stemBP[1].tick(dry[1])*1.6f;
             } else if (stem==2){ // INST: vocal notch
-                for(int c=0;c<2;c++) x[c]-=voxBP[c].tick(x[c])*0.8f;
+                for(int c=0;c<2;c++) x[c]-=stemBP[c].tick(x[c])*0.8f;
             }
             // 4 FINAL MASTER: push + limiter + ceiling
             smoothPush+=0.001f*(pushLin-smoothPush);
             smoothCeil+=0.001f*(ceilLin-smoothCeil);
             for(int c=0;c<2;c++) x[c]*=smoothPush;
-            if (clipDb>0.01f){ float drive=db2lin(clipDb*0.55f); float comp=db2lin(-clipDb*0.28f);
+            if (clipDb>0.01f){ float drive=db2lin(clipDb*0.35f); float comp=db2lin(-clipDb*0.18f);
                 for(int c=0;c<2;c++) x[c]=std::tanh(x[c]*drive)/drive*comp*drive; } // CLIP transient shave
+            // true-peak STYLE: 4x cubic intersample peak estimate drives limiter (not certified BS.1770)
             float pk=juce::jmax(std::abs(x[0]),std::abs(x[1]));
+            for(int c=0;c<2;c++){
+                float p0=tpHist[c][0],p1=tpHist[c][1],p2=tpHist[c][2],p3=x[c];
+                for(float t:{0.25f,0.5f,0.75f}){ // Catmull-Rom between p1..p2
+                    float t2=t*t,t3=t2*t;
+                    float v=0.5f*((2*p1)+(-p0+p2)*t+(2*p0-5*p1+4*p2-p3)*t2+(-p0+3*p1-3*p2+p3)*t3);
+                    pk=juce::jmax(pk,std::abs(v)); }
+                tpHist[c][0]=p1; tpHist[c][1]=p2; tpHist[c][2]=p3;
+            }
             limEnv=pk>limEnv? atk*limEnv+(1-atk)*pk : rel*limEnv+(1-rel)*pk;
             float limGain=limEnv>smoothCeil? smoothCeil/juce::jmax(limEnv,1e-7f):1.0f;
             if(limGain<1) gr=juce::jmin(gr,lin2db(limGain));
             for(int c=0;c<2;c++){
                 x[c]*=limGain;
-                x[c]=smoothCeil*std::tanh(x[c]/juce::jmax(smoothCeil,1e-6f)); // clip protection
-                x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]);
+                x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]); // sample ceiling safety, no tanh squash (clarity)
             }
         } else if (loudMatch){
-            // A/B original at matched loudness (approx -14 target gain, ceiling safe)
-            for(int c=0;c<2;c++) x[c]=juce::jlimit(-ceilLin,ceilLin,x[c]);
+            // A/B original REAL loudness match: gain dry to processed RMS level
+            float g=db2lin(juce::jlimit(-12.0f,12.0f,abMatchDb));
+            for(int c=0;c<2;c++) x[c]=juce::jlimit(-ceilLin,ceilLin,x[c]*g);
+        }
+        for (int bI=0;bI<24;bI++){ // REAL after spectrum (was fake scaled copy of before)
+            float bb=0.5f*(bandFout[bI][0].tick(x[0])+bandFout[bI][1].tick(x[1]));
+            outBandSq[bI]+=bb*bb;
         }
         // monitor
         if (monitor==1){ float m=0.5f*(x[0]+x[1]); x[0]=x[1]=m; }
-        else if (monitor==2){ for(int c=0;c<2;c++) x[c]=phoneBP[c].tick(x[c])*1.4f; }
-        else if (monitor==3){ for(int c=0;c<2;c++) x[c]=lowLP[c].tick(x[c])*0.7f+x[c]*0.45f; }
+        else if (monitor==2){ for(int c=0;c<2;c++) x[c]=monPhoneBP[c].tick(x[c])*1.4f; }
+        else if (monitor==3){ for(int c=0;c<2;c++) x[c]=monLowLP[c].tick(x[c])*0.7f+x[c]*0.45f; }
         else if (monitor==4){ for(int c=0;c<2;c++) x[c]=(dry[c]-x[c])*1.5f; }
         for(int c=0;c<ch;c++){
             if(!std::isfinite(x[c])) x[c]=0;
@@ -232,23 +283,26 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         outPeak=juce::jmax(outPeak,std::abs(x[0]),std::abs(x[1]));
         outSq+=0.5*(x[0]*x[0]+x[1]*x[1]);
     }
+    { double iR=std::sqrt(inSq/juce::jmax(1,n)), oR=std::sqrt(outSq/juce::jmax(1,n));
+      if(!abOriginal && iR>1e-5 && oR>1e-5){
+        float target=(float)(20*std::log10(oR/iR));
+        abMatchDb += 0.08f*(juce::jlimit(-12.0f,12.0f,target)-abMatchDb); } }
     inLevel.store(lin2db(inPeak));
     // meter ballistics: peak-hold with slow decay so bars stay filled
     float dt=(float)n/(float)juce::jmax(1.0,sr);
-    outLevel.store(juce::jmax(lin2db(outPeak), outLevel.load()-6.0f*dt));
+    outLevel.store(juce::jmax(lin2db(outPeak), outLevel.load()-2.5f*dt));
     grDb.store(juce::jmin(gr, grDb.load()+3.0f*dt));
     double rms=std::sqrt(outSq/juce::jmax(1,n));
     float lufsNow=(float)(20*std::log10(juce::jmax(1e-7,rms))-0.7);
-    lufs.store(juce::jmax(lufsNow, lufs.load()-4.0f*dt));
+    lufs.store(juce::jmax(lufsNow, lufs.load()-1.5f*dt));
     audioActive.store(inPeak>0.001f);
     for(int bI=0;bI<24;bI++){
         float db=(float)(10*std::log10(bandSq[bI]/juce::jmax(1,n)+1e-12));
         float old=bands[bI].load();
         bands[bI].store(old*0.6f+db*0.4f);
     }
-    { // after bands from output (approx via bandSq scaled by out/in) + QC flags
-      double ratio = inSq>1e-12 ? outSq/inSq : 1.0;
-      for(int bI=0;bI<24;bI++){ float db=(float)(10*std::log10(bandSq[bI]*ratio/juce::jmax(1,n)+1e-12));
+    { // after bands measured from real output + QC flags
+      for(int bI=0;bI<24;bI++){ float db=(float)(10*std::log10(outBandSq[bI]/juce::jmax(1,n)+1e-12));
         float old=outBands[bI].load(); outBands[bI].store(old*0.6f+db*0.4f); }
       int qc=0; if(outPeak>ceilLin*0.99f) qc++; if(lufsNow>-8.5f) qc++;
       if(gr<-6.0f) qc++; if(inPeak<0.001f) qc++; qcCount.store(qc); }
@@ -267,14 +321,19 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
                 double tot=learnLow+learnMid+learnHigh+1e-12;
                 double lowR=learnLow/tot, highR=learnHigh/tot;
                 double inLufs=20*std::log10(juce::jmax(1e-7,rmsIn))-0.7;
-                float pushT=juce::jlimit(1.0f,7.5f,(float)(5.2+(-14.0-(inLufs+1.8))/1.6)); // engine adds ~+1.8 LU at default (real-song measured)
+                float pushT=juce::jlimit(3.2f,9.5f,(float)(5.2+(-14.0-(inLufs+1.2))/2.1)); // pro streaming target -14 LUFS, ceiling -1
                 float weightT=juce::jlimit(2.0f,9.0f,(float)(7.5-lowR*6.0));
                 float colorT=juce::jlimit(2.0f,8.0f,(float)(6.5-highR*7.0));
-                learnTarget[0].store(6.2f); learnTarget[1].store(6.5f);
+                learnTarget[0].store(lowR>0.55?6.8f:5.8f); learnTarget[1].store(lowR>0.55?6.8f:5.8f);
                 learnTarget[2].store(weightT); learnTarget[3].store(colorT);
                 learnTarget[4].store(pushT); learnTarget[5].store(-1.0f);
+                learnTarget[6].store(juce::jlimit(-0.5f,2.5f,(float)(1.2+(0.18-highR)*4.0))); // TONE from brightness
+                learnTarget[7].store(112.0f); learnTarget[8].store(2.8f); // WIDTH/CLIP ready-go, never left buried
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
-                if(auto*par=apvts.getParameter("profile")) par->setValueNotifyingHost(par->convertTo0to1(lowR>0.55?1.0f:0.0f)); // auto-detect
+                // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
+                int autoPreset = lowR>0.55?0 : highR>0.28?4 : lowR<0.30?3 : 1; // HEAVY808/RADIO/R&B/RAP
+                if(auto*par=apvts.getParameter("preset")) par->setValueNotifyingHost(par->convertTo0to1((float)autoPreset));
+                if(auto*par=apvts.getParameter("profile")) par->setValueNotifyingHost(par->convertTo0to1(lowR>0.55?1.0f:0.0f));
                 learnState.store(2); learnReady.store(true);
             }
         }
