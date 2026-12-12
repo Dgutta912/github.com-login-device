@@ -258,13 +258,84 @@ GuttaHeatClipEditor::~GuttaHeatClipEditor()
     outputKnob.setLookAndFeel (nullptr);
 }
 
+// PLAY WELL WITH OTHERS (blueprint 19b, Gutta 2026-12-11):
+// the old timer repainted the WHOLE face 30x/sec even in
+// silence, starving the shared GUI thread - his Chili Pepper
+// glitched only while MIXTAPE was in the session. Now:
+//  - silence + still knobs = NO repaint at all, timer drops
+//    to a 4 Hz poll until programme returns;
+//  - active = repaint only the cassette window (live dot /
+//    curve / readouts) and, when the face actually changes,
+//    the mascot seat. The boombox plate is never redrawn
+//    per frame. Knob children repaint themselves on drag.
+juce::Rectangle<int> GuttaHeatClipEditor::windowDirtyRect() const
+{
+    const double W = (double) getWidth(), H = (double) getHeight();
+    const float sx = (float) (W / (double) faceW);
+    // plot + readout strip above it, small margin for glow
+    return juce::Rectangle<float> ((float) (seats::plotX * W) - 4.0f,
+                                   (float) (seats::plotY * H) - 28.0f * sx,
+                                   (float) (seats::plotW * W) + 8.0f,
+                                   (float) (seats::plotH * H) + 32.0f * sx)
+               .getSmallestIntegerContainer()
+               .getIntersection (getLocalBounds());
+}
+
+juce::Rectangle<int> GuttaHeatClipEditor::mascotDirtyRect() const
+{
+    const float sx = (float) getWidth() / (float) faceW;
+    const float sy = (float) getHeight() / (float) faceH;
+    juce::Rectangle<float> u;
+    for (const auto& r : mascotPanelRect)
+        u = u.getUnion ({ r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy });
+    return u.expanded (3.0f).getSmallestIntegerContainer()
+            .getIntersection (getLocalBounds());
+}
+
 void GuttaHeatClipEditor::timerCallback()
 {
     if (proc.getInLevel() < 1.0e-3f) ++idleFrames; else idleFrames = 0;
     liveIn  = juce::jmax (proc.getInLevel(),  liveIn  * 0.87f);
     liveOut = juce::jmax (proc.getOutLevel(), liveOut * 0.87f);
-    flicker += 0.35f;
-    repaint();
+
+    const float drive   = proc.apvts.getRawParameterValue ("drive")->load();
+    const float warmth  = proc.apvts.getRawParameterValue ("warmth")->load();
+    const float output  = proc.apvts.getRawParameterValue ("output")->load();
+    const bool bypassed = proc.apvts.getRawParameterValue ("bypass")->load() > 0.5f;
+    const bool signal   = proc.getSignalPresent() && idleFrames <= 10;
+    const int faceState = (bypassed || ! signal) ? 1
+                                                  : juce::jlimit (1, 6, proc.getFaceState());
+    const bool paramsChanged = drive != lastDrive || warmth != lastWarmth
+                            || output != lastOutput || bypassed != lastBypassed;
+    const bool faceChanged = faceState != lastFaceState;
+    // Live dot position in whole pixels: sub-pixel meter
+    // wiggle is not worth a repaint.
+    const auto win = windowDirtyRect();
+    const int dotX = signal ? (int) (liveIn * (float) win.getWidth()) : -1;
+    const int dotY = signal ? (int) (liveOut * (float) win.getHeight()) : -1;
+    const bool dotMoved = dotX != lastDotX || dotY != lastDotY;
+    // Ember flicker only while actually burnt + playing,
+    // bucketed to ~10 Hz so it cannot drive full-rate paint.
+    const bool burnt = signal && burntAmount (warmth) > 0.0f;
+    if (burnt) flicker += 0.35f;
+    const int bucket = burnt ? (int) (flicker * 3.0f) : -1;
+    const bool flickerChanged = bucket != flickerBucket;
+
+    const bool needWindow = paramsChanged || dotMoved || flickerChanged
+                         || signal != lastSignal;
+    if (! needWindow && ! faceChanged)
+    {
+        ++skippedFrames; // idle/still: paint nothing, free the thread
+        if (! signal && timerFast) { timerFast = false; startTimerHz (4); }
+        return;
+    }
+    if (signal && ! timerFast) { timerFast = true; startTimerHz (30); }
+    if (needWindow) { repaint (win); ++repaintRequests; }
+    if (faceChanged) { repaint (mascotDirtyRect()); ++repaintRequests; }
+    lastDrive = drive; lastWarmth = warmth; lastOutput = output;
+    lastBypassed = bypassed; lastSignal = signal;
+    lastFaceState = faceState; lastDotX = dotX; lastDotY = dotY;
+    flickerBucket = bucket;
 }
 
 
@@ -288,7 +359,9 @@ void GuttaHeatClipEditor::drawMascotPanel (juce::Graphics& g)
     const bool idle = ! proc.getSignalPresent() || idleFrames > 10;
     const int state = (bypassed || idle) ? 1 : juce::jlimit (1, 6, proc.getFaceState());
     const int panel = state - 1; // 1 cool 2 smirk 3 OH 4 grin 5 angry 6 burnt
-    const auto& img = mascotPanels[(size_t) panel];
+    const auto& img = scaledPanels[(size_t) panel].isValid()
+                          ? scaledPanels[(size_t) panel]
+                          : mascotPanels[(size_t) panel];
     if (! img.isValid())
         return;
     const float sx = (float) getWidth() / (float) faceW;
@@ -355,13 +428,22 @@ void GuttaHeatClipEditor::drawWindow (juce::Graphics& g)
         // pile (his panel 5, in-window): thin dark ribbons,
         // twisted, crossing over/under, ends tucked in the
         // pile. NOT arcs - every strand kinks and rolls.
+        // Strands cached per plot rect: building 15 strand
+        // vectors every paint was message-thread churn.
+        struct StrandCache { juce::Rectangle<float> plot; std::vector<tape::Strand> strands; };
+        auto cache = std::static_pointer_cast<StrandCache> (strandCache);
+        if (cache == nullptr || cache->plot != plot)
+        {
+            cache = std::make_shared<StrandCache>();
+            cache->plot = plot;
+            strandCache = cache;
         using P = juce::Point<float>;
         auto S = [&] (std::vector<P> frac, float w, float tf, float tp, float at, juce::Colour c)
         {
             for (auto& pt : frac) pt = P (X (pt.x), Y (pt.y));
             return tape::Strand { frac, w, tf, tp, at, c };
         };
-        const std::vector<tape::Strand> strands = {
+        cache->strands = {
             // back pile: flat tangled loops along the bottom
             S ({ {0.08,0.94},{0.20,0.82},{0.34,0.86},{0.36,0.96},{0.22,1.00},{0.10,0.98} }, 10.8f, 1.0f, 0.3f, 0.15f, juce::Colour (0xff331a0c)),
             S ({ {0.92,0.92},{0.80,0.80},{0.66,0.85},{0.64,0.95},{0.78,1.00},{0.90,0.97} }, 10.8f, 1.1f, 2.4f, 0.25f, juce::Colour (0xff3a1f0f)),
@@ -383,7 +465,8 @@ void GuttaHeatClipEditor::drawWindow (juce::Graphics& g)
             S ({ {0.30,0.62},{0.20,0.52},{0.13,0.60},{0.18,0.72},{0.12,0.84} }, 6.8f, 1.9f, 3.7f, 0.60f, juce::Colour (0xff3f2210)),
             S ({ {0.71,0.60},{0.81,0.50},{0.88,0.59},{0.82,0.71},{0.89,0.82} }, 6.8f, 1.8f, 1.9f, 0.72f, juce::Colour (0xff351b0d)),
         };
-        tape::drawPile (g, strands, burn, sx);
+        }
+        tape::drawPile (g, cache->strands, burn, sx);
 
         // Charred pile along the bottom + burnt corners.
         for (int i = 0; i < 14; ++i) // small char lumps under pile
@@ -515,15 +598,51 @@ void GuttaHeatClipEditor::clampOversizedOnOpen()
 void GuttaHeatClipEditor::visibilityChanged() { clampOversizedOnOpen(); }
 void GuttaHeatClipEditor::parentHierarchyChanged() { clampOversizedOnOpen(); }
 
+void GuttaHeatClipEditor::rebuildScaledCache()
+{
+    // Pre-scale once per resize; per-frame paint is a 1:1
+    // blit of the dirty region only, no resampling churn.
+    if (face.isValid() && getWidth() > 0 && getHeight() > 0)
+        scaledFace = face.rescaled (getWidth(), getHeight(),
+                                    juce::Graphics::mediumResamplingQuality);
+    const float sx = (float) getWidth() / (float) faceW;
+    const float sy = (float) getHeight() / (float) faceH;
+    for (int i = 0; i < 6; ++i)
+        if (mascotPanels[(size_t) i].isValid())
+            scaledPanels[(size_t) i] = mascotPanels[(size_t) i].rescaled (
+                juce::jmax (1, (int) (mascotPanelRect[i][2] * sx)),
+                juce::jmax (1, (int) (mascotPanelRect[i][3] * sy)),
+                juce::Graphics::mediumResamplingQuality);
+    strandCache.reset();
+    lastFaceState = -1; lastDrive = 1.0e9f; // force one full refresh
+}
+
 void GuttaHeatClipEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff14090a));
-    if (face.isValid())
-        g.drawImage (face, getLocalBounds().toFloat(),
-                     juce::RectanglePlacement::stretchToFit);
-    { juce::Graphics::ScopedSaveState ss (g); drawWindow (g); }
-    drawReadouts (g);
-    drawMascotPanel (g);
+    ++paintCount;
+    const auto clip = g.getClipBounds().getIntersection (getLocalBounds());
+    paintedPixels += (long long) clip.getWidth() * (long long) clip.getHeight();
+    // Only the clipped region is drawn: a window-only repaint
+    // never touches the plate, speakers or mascot.
+    if (scaledFace.isValid()
+        && scaledFace.getWidth() == getWidth() && scaledFace.getHeight() == getHeight())
+        g.drawImage (scaledFace, clip.getX(), clip.getY(), clip.getWidth(), clip.getHeight(),
+                     clip.getX(), clip.getY(), clip.getWidth(), clip.getHeight());
+    else
+    {
+        g.setColour (juce::Colour (0xff14090a));
+        g.fillRect (clip);
+        if (face.isValid())
+            g.drawImage (face, getLocalBounds().toFloat(),
+                         juce::RectanglePlacement::stretchToFit);
+    }
+    if (clip.intersects (windowDirtyRect()))
+    {
+        { juce::Graphics::ScopedSaveState ss (g); drawWindow (g); }
+        drawReadouts (g);
+    }
+    if (clip.intersects (mascotDirtyRect()))
+        drawMascotPanel (g);
 }
 
 void GuttaHeatClipEditor::resized()
@@ -538,6 +657,7 @@ void GuttaHeatClipEditor::resized()
     seatKnob (driveKnob,  seats::driveCx);
     seatKnob (warmthKnob, seats::warmthCx);
     seatKnob (outputKnob, seats::outCx);
+    rebuildScaledCache();
 
 
 }

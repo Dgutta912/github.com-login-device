@@ -33,6 +33,13 @@ public:
     ~GuttaHeatClipEditor() override;
 
     void paint (juce::Graphics&) override;
+    // Play-well-with-others repaint budget (blueprint 19b):
+    // counters the gauntlet reads to prove idle = no repaint,
+    // active = dirty regions only, never full-face per frame.
+    int getPaintCount() const { return paintCount; }
+    int getRepaintRequestCount() const { return repaintRequests; }
+    int getSkippedFrameCount() const { return skippedFrames; }
+    long long getPaintedPixels() const { return paintedPixels; }
     void resized() override;
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
@@ -95,6 +102,22 @@ private:
     float liveIn = 0.0f, liveOut = 0.0f;
     int idleFrames = 0; // transport stopped: face falls cool
     float flicker = 0.0f;                  // fire flicker phase
+    // Repaint budget state: pre-scaled caches (rebuilt only
+    // on resize) + last-drawn signature. Timer repaints only
+    // what changed; in silence with still knobs it repaints
+    // NOTHING, so other plugins' editors keep the GUI thread.
+    juce::Image scaledFace;
+    std::array<juce::Image, 6> scaledPanels;
+    std::shared_ptr<void> strandCache; // burnt tape strands, per plot rect
+    int paintCount = 0, repaintRequests = 0, skippedFrames = 0;
+    long long paintedPixels = 0;
+    int lastFaceState = -1, lastDotX = -9999, lastDotY = -9999;
+    float lastDrive = 1.0e9f, lastWarmth = 1.0e9f, lastOutput = 1.0e9f;
+    bool lastSignal = false, lastBypassed = false, timerFast = true;
+    int flickerBucket = -1;
+    void rebuildScaledCache();
+    juce::Rectangle<int> windowDirtyRect() const;
+    juce::Rectangle<int> mascotDirtyRect() const;
     void clampOversizedOnOpen();
     bool openSizeChecked = false;
 

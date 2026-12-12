@@ -2629,6 +2629,79 @@ static void testPepperFix()
 }
 
 
+// [26] PLAY WELL WITH OTHERS repaint budget (blueprint 19b).
+// Old build: 30 Hz unconditional full-face repaint, even in
+// silence - starved the shared GUI thread, Gutta's Chili
+// Pepper glitched only while MIXTAPE was in the session.
+// Gate: idle+still = zero repaints after first refresh;
+// active = dirty window/mascot regions only, a fraction of
+// full-face pixels; dirty paint measurably cheaper than the
+// old full paint. Coexistence verdict itself is his LUNA.
+static void testRepaintBudget()
+{
+    std::printf ("[26] PLAY WELL WITH OTHERS (repaint budget)\n");
+    auto p = makeProc();
+    check (std::abs (getParam (*p, "drive")) < 0.001f
+        && std::abs (getParam (*p, "warmth") + 4.0f) < 0.001f
+        && std::abs (getParam (*p, "output")) < 0.001f
+        && std::abs (GuttaHeatClipProcessor::warmthLinear (-4.0f) - 0.63f) < 0.01f,
+        "19a factory exact: DRIVE 0.0 WARMTH -4.0/0.63 OUT +0.0");
+    auto ed = std::make_unique<GuttaHeatClipEditor> (*p);
+    ed->setSize (760, 404);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (700); // idle soak
+    const int idleRepaints = ed->getRepaintRequestCount();
+    const int idleSkipped = ed->getSkippedFrameCount();
+    std::printf ("    idle 700ms: repaint requests %d, skipped frames %d (old build: ~21 full)\n",
+                 idleRepaints, idleSkipped);
+    check (idleRepaints <= 3, "idle silence: no per-frame repaint (first refresh only)");
+    check (idleSkipped >= 2, "idle silence: timer frames skipped, GUI thread freed");
+    check (p->getFaceState() == 1 && ! p->getSignalPresent(),
+           "idle silence: face COOL regardless of knobs");
+
+    // Pixel budget: full paint (old per-frame cost) vs
+    // window-only dirty paint (new active cost).
+    juce::Image img (juce::Image::ARGB, 760, 404, true);
+    auto timePaint = [&] (juce::Rectangle<int> clip, int reps)
+    {
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < reps; ++i)
+        {
+            juce::Graphics g (img);
+            g.reduceClipRegion (clip);
+            ed->paint (g);
+        }
+        return (juce::Time::getMillisecondCounterHiRes() - t0) / reps;
+    };
+    const long long px0 = ed->getPaintedPixels();
+    const double fullMs = timePaint ({ 0, 0, 760, 404 }, 30);
+    const long long fullPx = (ed->getPaintedPixels() - px0) / 30;
+    const long long px1 = ed->getPaintedPixels();
+    // cassette window + readout strip at 760x404
+    const double dirtyMs = timePaint ({ 253, 165, 254, 120 }, 30);
+    const long long dirtyPx = (ed->getPaintedPixels() - px1) / 30;
+    std::printf ("    full paint %.3f ms %lld px | window-dirty %.3f ms %lld px (%.0f%% px)\n",
+                 fullMs, fullPx, dirtyMs, dirtyPx,
+                 100.0 * (double) dirtyPx / (double) juce::jmax (1LL, fullPx));
+    check (fullPx == 760LL * 404LL, "full paint pixel count sane");
+    check (dirtyPx < fullPx / 4, "active repaint touches <25% of face pixels");
+    check (dirtyMs < fullMs, "dirty paint cheaper than old full-face paint");
+
+    // Knob move while idle still refreshes readouts once,
+    // face stays cool; then stillness returns to zero paint.
+    const int before = ed->getRepaintRequestCount();
+    setParam (*p, "drive", 4.4f);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (600);
+    const int afterMove = ed->getRepaintRequestCount();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (600);
+    std::printf ("    idle knob move: +%d repaints, then +%d while still\n",
+                 afterMove - before, ed->getRepaintRequestCount() - afterMove);
+    check (afterMove > before, "idle knob move refreshes readout");
+    check (ed->getRepaintRequestCount() - afterMove <= 1,
+           "still again: repaints stop (no dance, no churn)");
+    check (p->getFaceState() == 1, "idle DRIVE 4.4: face still COOL (silence gate)");
+}
+
+
 // Reaction-video frames (Gutta: "I need to see how the faces
 // react with the knob"): DRIVE sweeps up and back down while a
 // hot sine feeds the real processor, so activity/face/numbers/
@@ -2740,6 +2813,7 @@ int main (int argc, char** argv)
         testPepperNumbers();
         testMixtapeFaces();
         testPepperFix();
+        testRepaintBudget();
     }
     else
     {
@@ -2767,6 +2841,7 @@ int main (int argc, char** argv)
         testPepperNumbers();
         testMixtapeFaces();
         testPepperFix();
+        testRepaintBudget();
     }
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);

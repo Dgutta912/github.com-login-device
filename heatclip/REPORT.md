@@ -1507,3 +1507,33 @@ hot-knob silence COOL then six faces in order; idle still
 editor-mixtape-idle-cool.png. NOT pushed/emailed.
 Flaws: OUT all-back is quiet (-28 RMS drums) by design
 floor, not loud; LUNA/auval unproven until ship round.
+
+## 26. PLAY WELL WITH OTHERS + FINAL CLEAN (2026-12-11)
+Gutta LUNA: MIXTAPE works alone (blueprint 19a numbers),
+but his Chili Pepper glitched only while MIXTAPE was in
+the session; removing MIXTAPE fixed the pepper. Golden
+rule: play well with others, beast but tame, lonely at
+the top is not done. Prime suspect (19b): editor timer
+30 Hz unconditional full-face repaint even in silence,
+starving shared GUI thread on his 2017 Air.
+Fix: timer repaints only on change - silence + still
+knobs = NO repaint, timer drops to 4 Hz poll; active =
+cassette-window dirty rect only (live dot/curve/readouts,
+dot quantized to whole px), mascot seat only when face
+changes; ember flicker bucketed, burnt only. Paint is
+clip-aware; face + 6 panels pre-scaled once per resize
+(1:1 blit, no per-frame resampling); burnt tape strands
+cached per plot rect (no per-paint vector rebuild).
+All 19a behaviour exact (factory 0.0/-4.0/0.63/+0.0,
+ladder, idle cool, burnt sound alive, OUT level only).
+Gauntlet [26] repaint budget: idle 700 ms = 2 repaint
+requests (first refresh) + 3 skipped frames vs ~21 full
+repaints old; full paint 1.167 ms / 307040 px vs window-
+dirty 0.353 ms / 30480 px (10% pixels, 3.3x cheaper);
+idle knob move +1 repaint then +0 while still, face
+stays COOL. Suite 1098 checks, 0 failures.
+Cleanup at his order: old MIXTAPE/Heat Clip zips, proofs,
+crops, superseded diagrams/test-results trashed
+(recoverable); kept blueprint, working source, his panel
++ OH art, approved design, manual, diagram, final build.
+LUNA + pepper coexistence verdict is his - not claimed.
