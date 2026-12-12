@@ -2216,6 +2216,59 @@ static void testMixtapeFaces()
         check (pf->getFaceState() == 1, "face: silence stays COOL");
     }
 
+    // FACTORY PROGRAMME SOAK (Gutta videos 2026-12-11 17:41:
+    // factory 0.0/-4.0/+0.0 danced cool<->OH on peaks).
+    // 10 s alternating hot drums / hot sine bursts / quiet,
+    // face sampled EVERY block: must stay 1 COOL throughout.
+    {
+        auto p = makeProc(); // factory knobs untouched
+        juce::AudioBuffer<float> drums; genDrumProgramme (drums, 48000.0, 8.0);
+        juce::AudioBuffer<float> sine; genSine (sine, 48000.0, 2.0, 110.0, 0.98f);
+        int changes = 0, prev = 1, maxFace = 1; long blocks = 0;
+        auto feed = [&] (const juce::AudioBuffer<float>& src, float gain)
+        {
+            for (int pos = 0; pos + 512 <= src.getNumSamples(); pos += 512)
+            {
+                juce::AudioBuffer<float> blk (2, 512);
+                for (int ch = 0; ch < 2; ++ch)
+                    blk.copyFrom (ch, 0, src, ch % src.getNumChannels(), pos, 512);
+                blk.applyGain (gain);
+                juce::MidiBuffer midi; p->processBlock (blk, midi);
+                const int f = p->getFaceState(); ++blocks;
+                if (f != prev) ++changes;
+                prev = f; maxFace = juce::jmax (maxFace, f);
+            }
+        };
+        feed (drums, 1.0f); feed (sine, 1.0f); feed (drums, 0.05f); feed (sine, 1.0f);
+        std::printf ("    factory soak: %ld blocks, face changes %d, max face %d, activity %.3f\n",
+                     blocks, changes, maxFace, (double) p->getClipActivity());
+        check (changes == 0 && maxFace == 1,
+               "NO DANCING: factory face stays COOL whole programme soak (0 changes)");
+        // Boundary jitter: DRIVE hovering on the smirk edge
+        // (heat 4.3 = drive 0.3) flipping every 100 ms must not
+        // flicker the face (hysteresis + 300 ms hold).
+        auto pj = makeProc();
+        int jChanges = 0, jPrev = 1;
+        for (int i = 0; i < 40; ++i)
+        {
+            setParam (*pj, "drive", (i % 2 == 0) ? 0.6f : 0.0f);
+            juce::AudioBuffer<float> blk (2, 4800);
+            for (int ch = 0; ch < 2; ++ch) blk.copyFrom (ch, 0, sine, ch, 0, 4800);
+            renderInto (*pj, blk, 512); // 100 ms in host-size blocks
+            const int f = pj->getFaceState();
+            if (f != jPrev) ++jChanges;
+            jPrev = f;
+        }
+        std::printf ("    boundary jitter: face changes %d\n", jChanges);
+        check (jChanges == 0, "NO FLICKER: knob jitter on face edge, 0 changes (hysteresis+hold)");
+        // Sustained knob heat still moves face (approved ladder):
+        setParam (*pj, "drive", 4.4f); // Gutta: hands up at 4.4
+        juce::AudioBuffer<float> run (2, 48000);
+        for (int ch = 0; ch < 2; ++ch) run.copyFrom (ch, 0, sine, ch, 0, 48000);
+        renderInto (*pj, run, 512);
+        check (pj->getFaceState() == 3, "face: sustained DRIVE 4.4 = OH hands-up (Gutta live)");
+    }
+
     // State drive on a hot sine: ascending sweep climbs the
     // ladder monotonically to FIRE; descending sweep never
     // reads lower than ascending at the same drive
@@ -2268,7 +2321,7 @@ static void testMixtapeFaces()
         check (monoDown, "face: ladder falls monotonically coming back down");
         check (hyst, "face: hysteresis - descending face never below ascending at same drive");
         check (up[0] == 1, "face: drive -12 on hot sine is COOL");
-        check (up[2] >= 2, "face: drive 0 into -4 threshold on hot sine already squinches");
+        check (up[2] == 1, "face: FACTORY drive 0/-4 stays COOL on hot sine (no dancing, 2026-12-11 video)");
         check (up[8] == 5, "face: drive 12 is ANGRY FIRE (face 5)");
         check (down[0] == 1, "face: back to COOL at drive -12");
 

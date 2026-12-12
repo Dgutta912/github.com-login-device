@@ -185,8 +185,10 @@ public:
     // ~25.5 (INPUT 22.2 on fire). WARMTH under -28 = SPIRAL
     // (pepper THRESH -51.8 spiral eyes) unless drive is also
     // slammed into fire. OUT never moves the face (pepper).
-    // Measured distortion activity can also raise the face on
-    // hot programme; display = max(knob face, activity face).
+    // Face = KNOB HEAT ONLY (Gutta video 2026-12-11 17:41:
+    // factory 0.0/-4.0/+0.0 danced cool<->OH on programme
+    // peaks when activity could raise it). Activity still
+    // drives fire zone/meter, never the mascot face.
     static int faceForKnobs (float driveDb, float warmthDb)
     {
         const float heat = driveDb - warmthDb;
@@ -296,6 +298,8 @@ private:
     int meterState = 0;            // current mascot sprite 0/2/5/7
     int meterZone = 0;             // fire zone 0 IDLE 1 RIGHT 2 TOO HOT 3 TERRIBLE
     int meterFace = 1;             // mascot face 1 cool .. 6 fire
+    int faceCandidate = 1;         // pending face (hold timer)
+    double faceCandidateSecs = 0.0; // sustained time before switching
     double meterSilenceSecs = 0.0; // time since the input last had signal
     void updateMeter (float blockActivity, float inputPeak, int numSamples);
 

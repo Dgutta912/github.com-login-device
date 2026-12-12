@@ -87,7 +87,7 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     meterEnv = 0.0f;
     meterState = 0;
     meterZone = 0;
-    meterFace = 1;
+    meterFace = 1; faceCandidate = 1; faceCandidateSecs = 0.0;
     faceState.store (1);
     fireZone.store (0);
     meterSilenceSecs = 0.0;
@@ -192,7 +192,7 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
         // even without music playing). Knob position alone
         // must not cycle the face in silence; activity drives
         // heat only when programme is actually present.
-        meterFace = 1;
+        meterFace = 1; faceCandidate = 1; faceCandidateSecs = 0.0;
         meterEnv = 0.0f;
         signalPresent.store (false);
     }
@@ -206,20 +206,46 @@ void GuttaHeatClipProcessor::updateMeter (float blockActivity, float inputPeak, 
         else if (want < meterZone && meterEnv < zoneEdge[meterZone - 2] - 0.02f)
             meterZone = want;                        // falls only past the hysteresis
 
-        // Five-face ladder on the same envelope, same law:
-        // rises at once, falls only 0.02 past the edge below
-        // the current face, so a boundary hover cannot flicker.
-        // Knob heat floor: face reacts the instant DRIVE/WARMTH
-        // move (pepper), even before programme proves it. OUT
-        // is not consulted - it never moves the face.
-        const int knobFace = faceForKnobs (apvts.getRawParameterValue ("drive")->load(),
-                                           apvts.getRawParameterValue ("warmth")->load());
-        const int wantFace = knobFace == 6 ? 6 // burnt overrides: threshold way down = spiral, not fire
-            : juce::jmax (knobFace, faceStateForActivity (meterEnv));
-        if (wantFace > meterFace)
-            meterFace = wantFace;
-        else if (wantFace < meterFace && meterFace <= 6 && meterEnv < juce::jmax (0.0f, faceEdge[juce::jmin (4, meterFace - 2)] - 0.01f))
-            meterFace = wantFace;
+        // NO DANCING (Gutta videos 2026-12-11 17:41: factory
+        // 0.0/-4.0/0.63/+0.0, knobs untouched, mascot flickered
+        // cool thumb-up <-> OH hands-up on programme peaks).
+        // Cause: activity face (10 ms attack) rose past the OH
+        // edge on peaks and fell back between them. Fix: face
+        // is KNOB HEAT ONLY - factory heat 4.0 stays COOL no
+        // matter how hot the programme; activity drives only
+        // the fire-zone meter. OUT never moves the face.
+        // Boundary stability: 0.5 dB falling heat hysteresis around
+        // each edge + 300 ms sustained hold before any switch
+        // (burnt WARMTH-to-end is immediate, his order), so a
+        // knob hovering on an edge cannot flicker either.
+        const float driveDbF = apvts.getRawParameterValue ("drive")->load();
+        const float warmthDbF = apvts.getRawParameterValue ("warmth")->load();
+        int wantFace = faceForKnobs (driveDbF, warmthDbF);
+        if (wantFace != meterFace && wantFace != 6 && meterFace != 6)
+        {
+            static constexpr float heatEdge[4] = { 4.3f, 8.0f, 11.5f, 16.0f };
+            const float heat = driveDbF - warmthDbF;
+            const int edgeIdx = juce::jlimit (0, 3, juce::jmin (wantFace, meterFace) - 1);
+            // rising: hold timer alone guards flicker (edge stays true)
+            if (wantFace < meterFace && heat > heatEdge[edgeIdx] - 0.5f) wantFace = meterFace;
+        }
+        if (wantFace == meterFace)
+        {
+            faceCandidate = meterFace; faceCandidateSecs = 0.0;
+        }
+        else if (wantFace == 6 || meterFace == 6)
+        {
+            meterFace = wantFace; faceCandidate = wantFace; faceCandidateSecs = 0.0;
+        }
+        else
+        {
+            if (wantFace != faceCandidate) { faceCandidate = wantFace; faceCandidateSecs = 0.0; }
+            faceCandidateSecs += dt;
+            if (faceCandidateSecs >= 0.30)
+            {
+                meterFace = wantFace; faceCandidateSecs = 0.0;
+            }
+        }
     }
     meterState = zoneSprite[meterZone];
     fireZone.store (meterZone);
@@ -246,7 +272,7 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     {
         // Pepper blueprint: fire OFF when bypassed - nothing is
         // clipping, the cassette sits idle, no reading at all.
-        meterEnv = 0.0f; meterZone = 0; meterState = 0; meterFace = 1;
+        meterEnv = 0.0f; meterZone = 0; meterState = 0; meterFace = 1; faceCandidate = 1; faceCandidateSecs = 0.0;
         clipActivity.store (0.0f); fireZone.store (0); mascotState.store (0); faceState.store (1);
         inLevel.store (inputPeak); outLevel.store (inputPeak);
         return;

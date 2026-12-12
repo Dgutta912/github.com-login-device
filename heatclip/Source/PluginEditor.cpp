@@ -288,7 +288,7 @@ juce::Rectangle<int> GuttaHeatClipEditor::mascotDirtyRect() const
     juce::Rectangle<float> u;
     for (const auto& r : mascotPanelRect)
         u = u.getUnion ({ r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy });
-    return u.expanded (3.0f).getSmallestIntegerContainer()
+    return u.expanded (8.0f).getSmallestIntegerContainer() // full union + margin: no ghost limbs
             .getIntersection (getLocalBounds());
 }
 
@@ -642,7 +642,19 @@ void GuttaHeatClipEditor::paint (juce::Graphics& g)
         drawReadouts (g);
     }
     if (clip.intersects (mascotDirtyRect()))
+    {
+        // GHOST FIX (Gutta video 2026-12-11: thumb + OH hands
+        // visible together): redraw the boombox plate over the
+        // FULL mascot union rect before the new panel, even if
+        // the host clipped this paint smaller - old panel alpha
+        // can never survive under the new face.
+        const auto md = mascotDirtyRect();
+        if (scaledFace.isValid()
+            && scaledFace.getWidth() == getWidth() && scaledFace.getHeight() == getHeight())
+            g.drawImage (scaledFace, md.getX(), md.getY(), md.getWidth(), md.getHeight(),
+                         md.getX(), md.getY(), md.getWidth(), md.getHeight());
         drawMascotPanel (g);
+    }
 }
 
 void GuttaHeatClipEditor::resized()
