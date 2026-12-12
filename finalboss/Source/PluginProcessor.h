@@ -3,7 +3,7 @@
 #include <array>
 #include <atomic>
 
-// GUTTA FINAL BOSS v2 — blueprint engine:
+// GUTTA FINAL BOSS v2 — GOD MODE blueprint engine:
 // 1 MASTER ENGINEER  2 MIXING ENGINEER  3 PRODUCER  4 FINAL MASTER
 // LEARN listens, solves, knobs glide. Cryo benchmark: ceiling -0.8, loudness ~-13 LUFS.
 class FinalBossProcessor : public juce::AudioProcessor, private juce::Timer
@@ -94,7 +94,11 @@ private:
     void updateFilters (const float v[6]);
     // learn capture
     int learnSamples=0; double learnSq=0, learnLow=0, learnMid=0, learnHigh=0, learnPeak=0, learnSide=0, learnMidS=0;
-    int learnTimeout=0;
+    int learnTimeout=0; int learnQuiet=0; // samples since last gated (loud) learn sample
     float smoothPush=1, smoothCeil=0.912f; float abMatchDb=0;
+    // v3.1.4 anti-pop: A/B is a 20ms audio-thread crossfade (0=A, 1=B),
+    // never a hard branch switch. aGainLin is the smoothed A loudmatch
+    // gain; during LISTEN its target is exactly 1 (true original level).
+    float abFade=0; float aGainLin=1;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossProcessor)
 };

@@ -63,9 +63,12 @@ void FinalBossProcessor::serviceLearn()
     if (learnApplyPending.exchange (false)){
         if(auto*par=apvts.getParameter("preset")) par->setValueNotifyingHost(par->convertTo0to1((float)learnAutoPreset.load()));
         if(auto*par=apvts.getParameter("profile")) par->setValueNotifyingHost(par->convertTo0to1((float)learnAutoProfile.load()));
-        learnState.store (2); learnReady.store (true);
-        // LEARN done: flip ITSELF to B (learned pro sound). NO SIGNAL never flips.
-        if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
+        // v3.1.4: knobs glide to the learned targets FIRST, while he is
+        // still hearing A original (learnState stays LISTEN). v3.1.3
+        // flipped to B first and glided after, so B popped on at the old
+        // settings then swelled by itself. Flip happens below, only
+        // once every target has landed. NO SIGNAL never flips.
+        learnReady.store (true);
     }
     if (learnReady.load()){
         const char* ids[9]={"pocket","punch","weight","color","push","ceiling","tone","width","clip"};
@@ -73,11 +76,17 @@ void FinalBossProcessor::serviceLearn()
         for(int i=0;i<9;i++){
             float cur=apvts.getRawParameterValue(ids[i])->load();
             float tgt=learnTarget[i].load();
-            float nxt=cur+(tgt-cur)*0.12f;
+            float nxt=cur+(tgt-cur)*0.30f; // ~0.5s glide at 25Hz, before the flip
             if (std::abs(tgt-cur)>(i==7?0.5f:0.02f)) done=false; else nxt=tgt;
             if(auto*par=apvts.getParameter(ids[i])) par->setValueNotifyingHost(par->convertTo0to1(nxt));
         }
-        if(done) learnReady.store(false);
+        if(done){
+            learnReady.store(false);
+            learnState.store (2);
+            // Targets landed: NOW flip ITSELF to B (learned pro sound).
+            // Audio thread crossfades A->B over 20ms, no pop.
+            if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
+        }
     }
 }
 bool FinalBossProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -100,8 +109,14 @@ void FinalBossProcessor::startLearn()
 {
     // Message thread only flags it; audio thread resets its own capture
     // vars at the next block (no cross-thread writes to learn counters).
+    // Only his LEARN click calls this: LEARN never starts by itself.
     learnReady.store (false); learnApplyPending.store (false);
     learnStartPending.store (true); learnState.store (1);
+    // v3.1.4: LISTEN hears A original. Re-LEARN from B returns to A
+    // (audio thread crossfades, no pop) instead of staying on processed
+    // B while listening. Audio also forces A while learnState==1.
+    if(apvts.getRawParameterValue("ab")->load()>0.5f)
+        if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(0.0f);
 }
 // RBJ
 void FinalBossProcessor::peaking (Biquad& b,double s,double f,double q,double g){
@@ -143,7 +158,19 @@ void FinalBossProcessor::prepareToPlay (double s,int)
     for (int i=0;i<6;i++) lastVals[i]=-99;
     std::memset (haasBuf,0,sizeof haasBuf); haasPos=0;
     std::memset (tpHist,0,sizeof tpHist); std::memset (ringEnv,0,sizeof ringEnv);
-    smoothPush=1; smoothCeil=0.912f; abMatchDb=0;
+    abMatchDb=0;
+    // v3.1.4: prepare (host restart/bounce) must not swell or pop:
+    // push/ceiling smoothers start AT the current settings (was
+    // smoothPush=1, so B swelled up by itself after every prepare),
+    // and the A/B crossfade starts on the side already selected
+    // (no 20ms of the other side leaking into a bounce). Prepare
+    // never starts LEARN and never flips A/B.
+    { auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
+      smoothPush=db2lin((get("push")-5.2f)*2.1f+1.0f);
+      float ceilDb=get("delivery")>0.5f?-0.3f:-0.8f;
+      if(get("ceiloverride")>0.5f) ceilDb=get("ceiling");
+      smoothCeil=db2lin(ceilDb);
+      abFade=(learnState.load()!=1 && get("ab")>0.5f)?1.0f:0.0f; }
     auto rst=[](Biquad& b){ b.reset(); };
     for (int c=0;c<2;c++){ rst(hpf[c]);rst(mud[c]);rst(harsh[c]);rst(presence[c]);rst(weightF[c]);rst(air[c]);
         rst(lowLP[c]);rst(midBP[c]);rst(voxBP[c]);rst(phoneBP[c]);rst(toneLP[c]);rst(stemBP[c]);
@@ -171,15 +198,28 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     const int n=buf.getNumSamples(), ch=juce::jmin (2,buf.getNumChannels());
     if (ch==0||n==0) return;
     if (learnStartPending.exchange (false)){ // audio thread owns capture vars
-        learnSamples=0; learnSq=learnLow=learnMid=learnHigh=learnPeak=learnSide=learnMidS=0; learnTimeout=0;
+        learnSamples=0; learnSq=learnLow=learnMid=learnHigh=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0;
+        abMatchDb=0; // v3.1.4: no stale loudmatch gain on A during LISTEN
     }
     // NO setValueNotifyingHost anywhere in processBlock (v3.1.0 freeze).
     auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
     float v[6]={get("pocket"),get("punch"),get("weight"),get("color"),get("push"),get("ceiling")};
     bool changed=false; for(int i=0;i<6;i++) if(std::abs(v[i]-lastVals[i])>0.001f) changed=true;
     if (changed){ updateFilters(v); for(int i=0;i<6;i++) lastVals[i]=v[i]; }
-    const bool abOriginal=get("ab")<0.5f; // A=original, B=processed
+    const bool listening=learnState.load()==1;
+    // A=original, B=processed. While LISTEN the audible side is forced
+    // to A true original, whatever the A/B param says.
+    const bool targetB=!listening && get("ab")>0.5f;
     const bool loudMatch=get("loudmatch")>0.5f;
+    // v3.1.4 anti-pop: 20ms linear crossfade between A and B in the
+    // audio thread (was a hard branch switch = pop on every flip).
+    const float fadeStep=1.0f/(0.020f*(float)sr);
+    // A loudmatch gain, smoothed per-sample. LISTEN (or match OFF)
+    // target is exactly 1: true original at true level, no stale
+    // gain turning A down/up and no ceiling clamp squashing it.
+    const float aGainTgt=(listening||!loudMatch)?1.0f
+        :db2lin(juce::jlimit(-12.0f,12.0f,abMatchDb));
+    const float aGainCoef=1.0f-std::exp(-1.0f/(0.030f*(float)sr));
     const int monitor=(int)get("monitor"), delivery=(int)get("delivery"), stem=(int)get("stempass");
     const int profile=(int)get("profile"); // 0 2-TRACK+VOX carve hard, 1 FULL MIX gentler, 2 STEMS lightest
     const float pocketScale = profile==1?0.55f : profile==2?0.25f : 1.0f;
@@ -190,7 +230,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     float tone=get("tone"), widthPct=get("width"), clipDb=get("clip");
     float pushDb=(v[4]-5.2f)*2.1f;                 // PUSH toward Cryo -13 LUFS
     float pushLin=db2lin (pushDb+1.0f); // +1dB chain makeup: insert never makes a finished song quieter
-    float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0;
+    float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0,bSq=0;
     std::array<double,24> bandSq{}; bandSq.fill(0);
     std::array<double,24> outBandSq{}; outBandSq.fill(0);
     const float atk=std::exp(-1.0f/(0.003f*(float)sr)), rel=std::exp(-1.0f/(0.12f*(float)sr));
@@ -214,9 +254,12 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
               learnSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
               { double ms=0.5*(dry[0]+dry[1]), ss=0.5*(dry[0]-dry[1]); learnMidS+=ms*ms; learnSide+=ss*ss; }
               learnPeak=juce::jmax(learnPeak,(double)std::abs(dry[0]));
-              learnSamples++; } (void)lo;(void)mid;(void)hi;
+              learnSamples++; learnQuiet=0; } else learnQuiet++;
+            (void)lo;(void)mid;(void)hi;
         }
-        if (!abOriginal){
+        { // B chain always runs (even while hearing A) so its filters/
+          // envelopes are warm at the flip: v3.1.3 froze it on A, then
+          // B hit cold and popped/swelled on entry. Mix is below.
             // 1 MASTER ENGINEER: HPF25 -> mud -2@275 -> dynamic harsh (only when 5.5k band is hot)
             for(int c=0;c<2;c++){ x[c]=hpf[c].tick(x[c]); x[c]=mud[c].tick(x[c]); x[c]=harsh[c].tick(x[c]); }
             { float mb=0.5f*(mudBP[0].tick(x[0])+mudBP[1].tick(x[1])); // DYNAMIC mud 200-300Hz: cuts only when band is hot
@@ -309,10 +352,20 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
                 x[c]*=limGain;
                 x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]); // sample ceiling safety, no tanh squash (clarity)
             }
-        } else if (loudMatch){
-            // A/B original REAL loudness match: gain dry to processed RMS level
-            float g=db2lin(juce::jlimit(-12.0f,12.0f,abMatchDb));
-            for(int c=0;c<2;c++) x[c]=juce::jlimit(-ceilLin,ceilLin,x[c]*g);
+        }
+        bSq+=0.5*(x[0]*x[0]+x[1]*x[1]); // pure B level, for loudmatch learning
+        // A side: original. Loudness-matched only when not listening;
+        // LISTEN/raw A is dry at exactly true level (no clamp squash).
+        aGainLin+=aGainCoef*(aGainTgt-aGainLin);
+        if (std::abs(aGainTgt-aGainLin)<1e-6f) aGainLin=aGainTgt;
+        abFade=targetB?juce::jmin(1.0f,abFade+fadeStep)
+                      :juce::jmax(0.0f,abFade-fadeStep);
+        for(int c=0;c<2;c++){
+            float a=dry[c]*aGainLin;
+            if(!listening && loudMatch) a=juce::jlimit(-ceilLin,ceilLin,a);
+            else a=juce::jlimit(-juce::jmax(1.0f,std::abs(dry[c])),
+                                 juce::jmax(1.0f,std::abs(dry[c])),a);
+            x[c]=a*(1.0f-abFade)+x[c]*abFade; // 20ms crossfade, no pop
         }
         for (int bI=0;bI<24;bI++){ // REAL after spectrum (was fake scaled copy of before)
             float bb=0.5f*(bandFout[bI][0].tick(x[0])+bandFout[bI][1].tick(x[1]));
@@ -330,10 +383,13 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         outPeak=juce::jmax(outPeak,std::abs(x[0]),std::abs(x[1]));
         outSq+=0.5*(x[0]*x[0]+x[1]*x[1]);
     }
-    { double iR=std::sqrt(inSq/juce::jmax(1,n)), oR=std::sqrt(outSq/juce::jmax(1,n));
-      if(!abOriginal && iR>1e-5 && oR>1e-5){
-        float target=(float)(20*std::log10(oR/iR));
+    { double iR=std::sqrt(inSq/juce::jmax(1,n)), bR=std::sqrt(bSq/juce::jmax(1,n));
+      // Loudmatch learns only while B is the audible side, from pure B
+      // level (not the crossfade/monitor output). Frozen on A/LISTEN.
+      if(targetB && iR>1e-5 && bR>1e-5){
+        float target=(float)(20*std::log10(bR/iR));
         abMatchDb += 0.08f*(juce::jlimit(-12.0f,12.0f,target)-abMatchDb); } }
+    if(abFade<0.5f) gr=0; // GR meter reports the side he hears
     inLevel.store(lin2db(inPeak));
     // meter ballistics: peak-hold with slow decay so bars stay filled
     float dt=(float)n/(float)juce::jmax(1.0,sr);
@@ -361,7 +417,14 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         learnLow+=lowE; learnMid+=midE; learnHigh+=highE;
         bool enough=learnSamples>=(int)(sr*6.0); // 6s of gated loud audio
         bool timeout=learnTimeout>=(int)(sr*20.0);
-        if (enough||timeout){
+        // v3.1.4: timeout must not flip B on by itself long after the
+        // click. <1s of loud audio in 20s = NO SIGNAL, stays on A.
+        // >=1s heard but song now paused/quiet >2s: keep LISTENING
+        // and solve when the song plays again, never during silence.
+        bool giveUp=timeout && !enough && learnSamples<(int)(sr*1.0);
+        bool solve=enough || (timeout && learnQuiet<=(int)(sr*2.0));
+        if (giveUp){ learnState.store(3); confidence.store(0); }
+        else if (solve){
             double rmsIn=std::sqrt(learnSq/juce::jmax(1,learnSamples));
             if (rmsIn<0.002){ learnState.store(3); confidence.store(0); }
             else{
@@ -399,6 +462,11 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
         if(state.isValid()){ apvts.replaceState(state);
             int ls=(int)state.getProperty("learnState",0);
             learnState.store(ls==1?0:ls); // never restore stuck LISTENING
+            // v3.1.4: a session saved mid-LISTEN must not come back
+            // with B popped on by itself: interrupted listen = A.
+            // (A saved LEARNED/B choice still restores as saved.)
+            if(ls==1 && apvts.getRawParameterValue("ab")->load()>0.5f)
+                if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(0.0f);
             learnReady.store(false); learnApplyPending.store(false); learnStartPending.store(false);
             confidence.store((float)state.getProperty("confidence",-1.0f)); }
     }
