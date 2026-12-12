@@ -14,7 +14,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override { dragKnob = -1; }
     void mouseDoubleClick (const juce::MouseEvent&) override;
     bool isDrawerOpen() const { return drawerOpen; }
-    bool isStandardsDismissed() const { return standardsDismissed; }
+    bool isStandardsVisible() const { return standardsVisible; }
 private:
     void timerCallback() override;
     float sx (float x) const { return x * getWidth() / 1344.0f; }
@@ -22,10 +22,10 @@ private:
     juce::Rectangle<float> R (float x,float y,float w,float h) const
         { return { sx(x), sy(y), sx(w), sy(h) }; }
     FinalBossProcessor& proc;
-    juce::Image face, knobSprite;
+    juce::Image face;
     float dispTp = -90, dispLufs = -90, dispGr = 0; // meter peak-hold display
     bool drawerOpen = false;
-    bool standardsDismissed = false; int prevLearnState = 0;
+    bool standardsVisible = false; int prevLearnState = 0; // card ONLY via FINISH press
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossEditor)
 };

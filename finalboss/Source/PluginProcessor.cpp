@@ -15,11 +15,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout FinalBossProcessor::layout()
     knob ("push","PUSH",5.2f);
     p.push_back (std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{"ceiling",1},"CEILING",
-        juce::NormalisableRange<float>(-2,0,0.01f),-1.0f));
+        juce::NormalisableRange<float>(-2,0,0.01f),-0.8f));
     p.push_back (std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{"preset",1},"PRESET",0,6,0));
+    // A/B direction (Gutta 2026-12-12): A = his ORIGINAL sound,
+    // B = learned pro sound. Plugin OPENS on A; LEARN flips itself to B.
     p.push_back (std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID{"ab",1},"A/B ORIGINAL",false));
+        juce::ParameterID{"ab",1},"A/B (A=ORIGINAL, B=FINAL BOSS)",false));
     p.push_back (std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"loudmatch",1},"LOUDNESS MATCH",true));
     p.push_back (std::make_unique<juce::AudioParameterInt>(
@@ -69,7 +71,7 @@ void FinalBossProcessor::applyPreset (int idx)
 }
 void FinalBossProcessor::startLearn()
 {
-    learnState.store (1); learnSamples=0; learnSq=learnLow=learnMid=learnHigh=learnPeak=0;
+    learnState.store (1); learnSamples=0; learnSq=learnLow=learnMid=learnHigh=learnPeak=learnSide=learnMidS=0;
     learnTimeout=0; learnReady.store (false);
 }
 // RBJ
@@ -102,6 +104,7 @@ void FinalBossProcessor::prepareToPlay (double s,int)
         lowpass (lowLP[c],sr,120); bandpass (midBP[c],sr,800,0.7);
         bandpass (voxBP[c],sr,2500,0.8); lowpass (toneLP[c],sr,900); bandpass (phoneBP[c],sr,1800,0.6);
         bandpass (mudBP[c],sr,275,0.9);
+        { const double rf[4]={926,138,186,249}; for(int r=0;r<4;r++) bandpass(ringBP[r][c],sr,rf[r],18.0); }
         bandpass (stemBP[c],sr,2500,0.8); bandpass (monPhoneBP[c],sr,1800,0.6); lowpass (monLowLP[c],sr,120);
         for (int i=0;i<24;i++){
             double f=30*std::pow (16000.0/30,i/23.0);
@@ -117,8 +120,8 @@ void FinalBossProcessor::updateFilters (const float v[6])
     for (int c=0;c<2;c++){
         peaking (mud[c],sr,275,0.9, -0.7 - v[0]*0.06);           // mild static; dynamic mud below does the 200-300 work
         peaking (harsh[c],sr,4500,1.2, -0.4f);                   // static part only; dynamic harsh below does the work
-        shelf (presence[c],sr,3500, v[0]*0.18f, true);            // vocal clarity
-        shelf (weightF[c],sr,110, (v[2]-5)*0.55f, false);          // weight
+        shelf (presence[c],sr,3500, juce::jlimit(0.0,1.6,(double)(v[0]*0.18f)), true); // Cryo presence +1.1dB upper-mids
+        peaking (weightF[c],sr,130,0.7, juce::jlimit(-3.0,4.3,(double)((v[2]-5)*0.86f))); // Cryo low 60-200Hz up to +4.3dB, no sub boost
         shelf (air[c],sr,12000, juce::jlimit(-2.0,2.2,(double)((v[3]-4.5f)*0.45f+1.0f)), true); // pro air shelf 12k
     }
 }
@@ -141,16 +144,17 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     float v[6]={get("pocket"),get("punch"),get("weight"),get("color"),get("push"),get("ceiling")};
     bool changed=false; for(int i=0;i<6;i++) if(std::abs(v[i]-lastVals[i])>0.001f) changed=true;
     if (changed){ updateFilters(v); for(int i=0;i<6;i++) lastVals[i]=v[i]; }
-    const bool abOriginal=get("ab")>0.5f, loudMatch=get("loudmatch")>0.5f;
+    const bool abOriginal=get("ab")<0.5f; // A=original, B=processed
+    const bool loudMatch=get("loudmatch")>0.5f;
     const int monitor=(int)get("monitor"), delivery=(int)get("delivery"), stem=(int)get("stempass");
     const int profile=(int)get("profile"); // 0 2-TRACK+VOX carve hard, 1 FULL MIX gentler, 2 STEMS lightest
     const float pocketScale = profile==1?0.55f : profile==2?0.25f : 1.0f;
     const float glueScale   = profile==1?0.80f : profile==2?0.60f : 1.0f;
-    float ceilDb = delivery==1 ? -0.3f : -1.0f; // DELIVERY owns ceiling
+    float ceilDb = delivery==1 ? -0.3f : -0.8f; // DELIVERY owns ceiling; Cryo TP -0.8
     if (get("ceiloverride")>0.5f) ceilDb=v[5]; // drawer override only
     float ceilLin=db2lin (ceilDb);
     float tone=get("tone"), widthPct=get("width"), clipDb=get("clip");
-    float pushDb=(v[4]-5.2f)*2.1f;                 // PUSH 5.4 = unity toward -14
+    float pushDb=(v[4]-5.2f)*2.1f;                 // PUSH toward Cryo -13 LUFS
     float pushLin=db2lin (pushDb+1.0f); // +1dB chain makeup: insert never makes a finished song quieter
     float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0;
     std::array<double,24> bandSq{}; bandSq.fill(0);
@@ -173,6 +177,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
             // cheap splits from band energies handled after block via bandSq
             if (std::abs(dry[0])>0.04f || std::abs(dry[1])>0.04f){ // gate: loud sections only, intro-proof
               learnSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
+              { double ms=0.5*(dry[0]+dry[1]), ss=0.5*(dry[0]-dry[1]); learnMidS+=ms*ms; learnSide+=ss*ss; }
               learnPeak=juce::jmax(learnPeak,(double)std::abs(dry[0]));
               learnSamples++; } (void)lo;(void)mid;(void)hi;
         }
@@ -192,6 +197,13 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
               float cut=over*0.45f; // up to ~-5dB in harsh band, only on peaks
               // subtract band component proportionally (hb is mono sum of band; apply half per ch approx via re-deriving sign)
               x[0]-=hb*cut; x[1]-=hb*cut; }
+            { // Cryo ringing: dynamic narrow cuts only when each band is hot (926 deepest)
+              const float caps[4]={0.65f,0.37f,0.17f,0.12f}; // approx -9.2/-4/-1.6/-1.1dB at full over
+              for(int r=0;r<4;r++){ float rb=0.5f*(ringBP[r][0].tick(x[0])+ringBP[r][1].tick(x[1]));
+                float rAtk=std::exp(-1.0f/(0.003f*(float)sr)), rRel=std::exp(-1.0f/(0.10f*(float)sr));
+                ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel*ringEnv[r]+(1-rRel)*std::abs(rb);
+                float over=juce::jlimit(0.0f,1.0f,(lin2db(ringEnv[r]+1e-7f)+28.0f)/16.0f);
+                float cut=over*caps[r]; x[0]-=rb*cut; x[1]-=rb*cut; } }
             { float tg=db2lin(tone*0.55f); for(int c=0;c<2;c++){ float hi=x[c]-toneLP[c].tick(x[c]); x[c]=x[c]+hi*(tg-1.0f)*0.7f; } } // TONE tilt
             // stereo width (WIDTH knob, mono-safe)
             float midS=0.5f*(x[0]+x[1]), side=0.5f*(x[0]-x[1]);
@@ -321,20 +333,23 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
                 double tot=learnLow+learnMid+learnHigh+1e-12;
                 double lowR=learnLow/tot, highR=learnHigh/tot;
                 double inLufs=20*std::log10(juce::jmax(1e-7,rmsIn))-0.7;
-                float pushT=juce::jlimit(3.2f,9.5f,(float)(5.2+(-14.0-(inLufs+1.2))/2.1)); // pro streaming target -14 LUFS, ceiling -1
+                float pushT=juce::jlimit(3.2f,9.5f,(float)(5.2+(-13.0-(inLufs+1.2))/2.1)); // Cryo target -13 LUFS, ceiling -0.8
                 float weightT=juce::jlimit(2.0f,9.0f,(float)(7.5-lowR*6.0));
                 float colorT=juce::jlimit(2.0f,8.0f,(float)(6.5-highR*7.0));
                 learnTarget[0].store(lowR>0.55?6.8f:5.8f); learnTarget[1].store(lowR>0.55?6.8f:5.8f);
                 learnTarget[2].store(weightT); learnTarget[3].store(colorT);
-                learnTarget[4].store(pushT); learnTarget[5].store(-1.0f);
+                learnTarget[4].store(pushT); learnTarget[5].store(-0.8f);
                 learnTarget[6].store(juce::jlimit(-0.5f,2.5f,(float)(1.2+(0.18-highR)*4.0))); // TONE from brightness
-                learnTarget[7].store(112.0f); learnTarget[8].store(2.8f); // WIDTH/CLIP ready-go, never left buried
+                { double sideR=learnSide/(learnMidS+learnSide+1e-12); learnTarget[7].store(sideR>0.18?92.0f:100.0f); } learnTarget[8].store(2.8f); // Cryo narrow image; CLIP ready-go
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
                 int autoPreset = lowR>0.55?0 : highR>0.28?4 : lowR<0.30?3 : 1; // HEAVY808/RADIO/R&B/RAP
                 if(auto*par=apvts.getParameter("preset")) par->setValueNotifyingHost(par->convertTo0to1((float)autoPreset));
                 if(auto*par=apvts.getParameter("profile")) par->setValueNotifyingHost(par->convertTo0to1(lowR>0.55?1.0f:0.0f));
                 learnState.store(2); learnReady.store(true);
+                // LEARN done: flip ITSELF to B (learned pro sound).
+                // He does not flip manually. NO SIGNAL never flips.
+                if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
             }
         }
     }

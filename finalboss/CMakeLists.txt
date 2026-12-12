@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuttaFinalBoss VERSION 3.0.0)
+project(GuttaFinalBoss VERSION 3.1.0)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal" FORCE)
@@ -8,7 +8,7 @@ include(FetchContent)
 FetchContent_Declare(JUCE URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.4.zip)
 FetchContent_MakeAvailable(JUCE)
 juce_add_plugin(GuttaFinalBoss
-    VERSION 3.0.0 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.finalboss"
+    VERSION 3.1.0 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.finalboss"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gfb1
     FORMATS VST3 AU Standalone PRODUCT_NAME "GUTTA FINAL BOSS"
     IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE

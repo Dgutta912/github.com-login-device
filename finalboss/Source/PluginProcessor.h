@@ -5,7 +5,7 @@
 
 // GUTTA FINAL BOSS v2 — GOD MODE blueprint engine:
 // 1 MASTER ENGINEER  2 MIXING ENGINEER  3 PRODUCER  4 FINAL MASTER
-// LEARN listens, solves, knobs glide. Ceiling -1, loudness ~-14 LUFS.
+// LEARN listens, solves, knobs glide. Cryo benchmark: ceiling -0.8, loudness ~-13 LUFS.
 class FinalBossProcessor : public juce::AudioProcessor
 {
 public:
@@ -50,13 +50,13 @@ public:
         "GUTTA RADIO","GUTTA CLUB","GUTTA SWEET SPOT" };
     // pocket punch weight color push ceiling
     static constexpr float presetVals[7][6] = {
-        {6.2f,6.8f,7.1f,4.5f,5.4f,-1.0f},
-        {6.5f,6.0f,5.5f,5.0f,5.8f,-1.0f},
-        {7.0f,7.5f,8.0f,4.0f,6.5f,-1.0f},
-        {5.0f,4.0f,4.5f,6.5f,4.5f,-1.0f},
-        {6.0f,5.5f,5.0f,5.5f,6.0f,-1.0f},
+        {6.2f,6.8f,7.1f,4.5f,5.4f,-0.8f},
+        {6.5f,6.0f,5.5f,5.0f,5.8f,-0.8f},
+        {7.0f,7.5f,8.0f,4.0f,6.5f,-0.8f},
+        {5.0f,4.0f,4.5f,6.5f,4.5f,-0.8f},
+        {6.0f,5.5f,5.0f,5.5f,6.0f,-0.8f},
         {6.8f,8.0f,8.5f,5.0f,8.0f,-0.3f},
-        {5.5f,5.0f,5.5f,5.0f,5.4f,-1.0f} };
+        {5.5f,5.0f,5.5f,5.0f,5.4f,-0.8f} };
 private:
     struct Biquad {
         double b0=1,b1=0,b2=0,a1=0,a2=0,x1=0,x2=0,y1=0,y2=0;
@@ -75,6 +75,7 @@ private:
     Biquad lowLP[2], midBP[2], voxBP[2], phoneBP[2], toneLP[2];
     Biquad stemBP[2], monPhoneBP[2], monLowLP[2]; // dedicated: never re-tick chain filters
     Biquad mudBP[2]; // dynamic mud detector 200-300Hz
+    Biquad ringBP[4][2]; float ringEnv[4]={}; // Cryo ringing detectors 926/138/186/249Hz
     Biquad monoLP[2], monoLP2[2], monoHP[2], monoHP2[2], harshBP[2]; // LR crossover mono bass <90Hz
     float tpHist[2][3]{}; // true-peak-style intersample estimation history
     Biquad bandF[24][2]; Biquad bandFout[24][2];
@@ -83,8 +84,8 @@ private:
     float lastVals[6]={-99,-99,-99,-99,-99,-99};
     void updateFilters (const float v[6]);
     // learn capture
-    int learnSamples=0; double learnSq=0, learnLow=0, learnMid=0, learnHigh=0, learnPeak=0;
+    int learnSamples=0; double learnSq=0, learnLow=0, learnMid=0, learnHigh=0, learnPeak=0, learnSide=0, learnMidS=0;
     int learnTimeout=0;
-    float smoothPush=1, smoothCeil=0.891f; float abMatchDb=0;
+    float smoothPush=1, smoothCeil=0.912f; float abMatchDb=0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossProcessor)
 };
