@@ -82,10 +82,10 @@ void FinalBossProcessor::serviceLearn()
         }
         if(done){
             learnReady.store(false);
-            learnState.store (2);
             // Targets landed: NOW flip ITSELF to B (learned pro sound).
             // Audio thread crossfades A->B over 20ms, no pop.
             if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
+            learnState.store (2); // after flip: editor repaint sees B lit
         }
     }
 }
@@ -198,7 +198,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     const int n=buf.getNumSamples(), ch=juce::jmin (2,buf.getNumChannels());
     if (ch==0||n==0) return;
     if (learnStartPending.exchange (false)){ // audio thread owns capture vars
-        learnSamples=0; learnSq=learnLow=learnMid=learnHigh=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0;
+        learnSamples=0; learnLoudSamples=0; learnLoudSq=0; learnSq=learnLow=learnMid=learnHigh=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0;
         abMatchDb=0; // v3.1.4: no stale loudmatch gain on A during LISTEN
     }
     // NO setValueNotifyingHost anywhere in processBlock (v3.1.0 freeze).
@@ -250,8 +250,10 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         if (learnState.load()==1){
             float lo=0,mid=0,hi=0;
             // cheap splits from band energies handled after block via bandSq
-            if (std::abs(dry[0])>0.04f || std::abs(dry[1])>0.04f){ // gate: loud sections only, intro-proof
+            if (std::abs(dry[0])>0.004f || std::abs(dry[1])>0.004f){ // v3.1.5 gate low: quiet songs still LEARN (was 0.04, LUNA LEARN never finished)
               learnSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
+              if (std::abs(dry[0])>0.04f || std::abs(dry[1])>0.04f){
+                learnLoudSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]); learnLoudSamples++; }
               { double ms=0.5*(dry[0]+dry[1]), ss=0.5*(dry[0]-dry[1]); learnMidS+=ms*ms; learnSide+=ss*ss; }
               learnPeak=juce::jmax(learnPeak,(double)std::abs(dry[0]));
               learnSamples++; learnQuiet=0; } else learnQuiet++;
@@ -376,6 +378,12 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         else if (monitor==2){ for(int c=0;c<2;c++) x[c]=monPhoneBP[c].tick(x[c])*1.4f; }
         else if (monitor==3){ for(int c=0;c<2;c++) x[c]=monLowLP[c].tick(x[c])*0.7f+x[c]*0.45f; }
         else if (monitor==4){ for(int c=0;c<2;c++) x[c]=(dry[c]-x[c])*1.5f; }
+        // v3.1.5 FINAL SAFETY CEILING: every bounce <= delivery ceiling.
+        // Bounce on A (original, hot +1.47 in LUNA) and monitor boosts
+        // (PHONE/DELTA) bypassed the B limiter. Clamp last, always,
+        // 2% under ceiling for intersample headroom (STREAM <= -0.97dB).
+        { float safe=ceilLin*0.98f;
+          for(int c=0;c<2;c++) x[c]=juce::jlimit(-safe,safe,x[c]); }
         for(int c=0;c<ch;c++){
             if(!std::isfinite(x[c])) x[c]=0;
             buf.setSample(c,i,x[c]);
@@ -410,22 +418,22 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
       int qc=0; if(outPeak>ceilLin*0.99f) qc++; if(lufsNow>-8.5f) qc++;
       if(gr<-6.0f) qc++; if(inPeak<0.001f) qc++; qcCount.store(qc); }
     // LEARN solve after ~3s or timeout
-    if (learnState.load()==1 && !learnApplyPending.load()){
+    if (learnState.load()==1 && !learnApplyPending.load() && !learnReady.load()){ // no re-solve during glide
         learnTimeout+=n;
         double lowE=0,midE=0,highE=0;
         for(int bI=0;bI<24;bI++){ double e=bandSq[bI]; if(bI<7)lowE+=e; else if(bI<16)midE+=e; else highE+=e; }
         learnLow+=lowE; learnMid+=midE; learnHigh+=highE;
-        bool enough=learnSamples>=(int)(sr*6.0); // 6s of gated loud audio
+        bool enough=learnLoudSamples>=(int)(sr*6.0) || (learnTimeout>=(int)(sr*12.0) && learnSamples>=(int)(sr*3.0) && learnLoudSamples<(int)(sr*0.5)); // loud songs: 6s loud (intro-proof); quiet songs: 6s audible
         bool timeout=learnTimeout>=(int)(sr*20.0);
         // v3.1.4: timeout must not flip B on by itself long after the
         // click. <1s of loud audio in 20s = NO SIGNAL, stays on A.
         // >=1s heard but song now paused/quiet >2s: keep LISTENING
         // and solve when the song plays again, never during silence.
-        bool giveUp=timeout && !enough && learnSamples<(int)(sr*1.0);
+        bool giveUp=timeout && !enough && learnSamples<(int)(sr*0.5);
         bool solve=enough || (timeout && learnQuiet<=(int)(sr*2.0));
         if (giveUp){ learnState.store(3); confidence.store(0); }
         else if (solve){
-            double rmsIn=std::sqrt(learnSq/juce::jmax(1,learnSamples));
+            double rmsIn=learnLoudSamples>=(int)(sr*0.5) ? std::sqrt(learnLoudSq/learnLoudSamples) : std::sqrt(learnSq/juce::jmax(1,learnSamples)); // loud-section RMS keeps -13 target; quiet songs use all
             if (rmsIn<0.002){ learnState.store(3); confidence.store(0); }
             else{
                 double tot=learnLow+learnMid+learnHigh+1e-12;

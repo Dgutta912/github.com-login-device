@@ -52,7 +52,14 @@ void FinalBossEditor::timerCallback()
     dispGr   = juce::jmin (proc.grDb.load(),     dispGr   + 0.08f);
     int lsNow=proc.learnState.load();
     bool learnChanged = lsNow!=prevLearnState; prevLearnState=lsNow;
-    if (learnChanged || proc.learnReady.load()) repaint(R(520,40,760,80).toNearestInt()); // pill/LEARN/A-B/FINISH
+    // v3.1.5: A/B flip + FINISH badge repaint race: flip lands after
+    // learnState repaint, top row never repainted again = A/B didn't
+    // light, badge ghosted. Track both, repaint top on any change.
+    float abNow=proc.apvts.getRawParameterValue("ab")->load();
+    bool abChanged = (abNow>0.5f)!=(prevAb>0.5f); prevAb=abNow;
+    int qcNow=proc.qcCount.load(); bool qcChanged=qcNow!=prevQc; prevQc=qcNow;
+    if (learnChanged || abChanged || qcChanged || proc.learnReady.load() || lsNow==1)
+        repaint(R(520,40,760,80).toNearestInt()); // pill/LEARN/A-B/FINISH
     if (proc.audioActive.load() || lsNow==1){
         repaint(R(90,140,830,330).toNearestInt());   // EQ plot only
         repaint(R(940,140,340,390).toNearestInt());  // meters only
@@ -156,22 +163,36 @@ void FinalBossEditor::paint (juce::Graphics& g)
     if(ls!=0) coverText(R(796,60,104,52),
         ls==1?juce::Colour(0xffcc7700):ls==2?juce::Colour(0xff1d8a44):juce::Colour(0xff555555),
         ls==1?"LISTEN":ls==2?"LEARNED":"NO SIGNAL",juce::Colours::white,13,true);
-    if(proc.qcCount.load()!=2)
-        coverText(R(1237,75,25,22),juce::Colour(0xfff5a94b),juce::String(proc.qcCount.load()),
-                  juce::Colours::black,13,true);
-    // A/B: A = ORIGINAL (left, opens on A), B = learned pro sound (right).
-    // NO black box, no extra letters: his painted toggle/letters stay.
-    // A = his picture untouched; B = dot moved right in his grey.
-    if(get("ab")>0.5f){
-        // cover painted left dot with faceplate patch from beside it
-        if(face.isValid()){
-            auto d=R(1068,78,16,16);
-            g.saveState(); g.reduceClipRegion(d.toNearestInt());
-            g.drawImage(face,(int)d.getX(),(int)d.getY(),(int)d.getWidth(),(int)d.getHeight(),
-                        1092,78,16,16);
-            g.restoreState(); }
-        g.setColour(juce::Colour(0xff8f9095)); // his dot grey, sampled
-        g.fillEllipse(R(1084,79,14,14));
+    // FINISH single: one pill, one orange badge (v3.1.5: painted "2"
+    // ghosted beside live badge = looked like 2 FINISHes). Always ours.
+    {
+        auto fp=R(1155,64,125,44);
+        g.setColour(juce::Colour(0xff1c1e22)); g.fillRoundedRectangle(fp,8*u);
+        g.setColour(juce::Colour(0xff3a3d42)); g.drawRoundedRectangle(fp,8*u,1.2f*u);
+        g.setColour(juce::Colours::white);
+        g.setFont(juce::Font(juce::FontOptions(15*u,juce::Font::bold)));
+        g.drawText("FINISH",R(1162,64,72,44),juce::Justification::centred);
+        auto badge=R(1238,72,32,28);
+        g.setColour(juce::Colour(0xfff5a94b)); g.fillRoundedRectangle(badge,6*u);
+        g.setColour(juce::Colours::black);
+        g.setFont(juce::Font(juce::FontOptions(15*u,juce::Font::bold)));
+        g.drawText(juce::String(proc.qcCount.load()),badge,juce::Justification::centred);
+    }
+    // A/B LIT (v3.1.5: grey dot didn't read as lit in LUNA):
+    // A lit red = original, B lit green = learned pro. One pill.
+    {
+        bool isB=get("ab")>0.5f;
+        auto pill=R(1060,64,92,44);
+        g.setColour(juce::Colour(0xff14161a)); g.fillRoundedRectangle(pill,8*u);
+        g.setColour(juce::Colour(0xff3a3d42)); g.drawRoundedRectangle(pill,8*u,1.2f*u);
+        auto segA=R(1064,68,42,36), segB=R(1106,68,42,36);
+        if(!isB){ g.setColour(juce::Colour(0xffc81e1e)); g.fillRoundedRectangle(segA,6*u); }
+        else    { g.setColour(juce::Colour(0xff1d8a44)); g.fillRoundedRectangle(segB,6*u); }
+        g.setFont(juce::Font(juce::FontOptions(16*u,juce::Font::bold)));
+        g.setColour(!isB?juce::Colours::white:juce::Colour(0xff8a8d92));
+        g.drawText("A",segA,juce::Justification::centred);
+        g.setColour(isB?juce::Colours::white:juce::Colour(0xff8a8d92));
+        g.drawText("B",segB,juce::Justification::centred);
     }
     // MONITOR / DELIVERY only if changed from painted MAIN / STREAM
     if((int)get("monitor")!=0){ const char* mon[5]={"MAIN","MONO","PHONE","CAR","DELTA"};

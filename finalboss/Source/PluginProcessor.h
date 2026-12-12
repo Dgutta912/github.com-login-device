@@ -93,7 +93,7 @@ private:
     float lastVals[6]={-99,-99,-99,-99,-99,-99};
     void updateFilters (const float v[6]);
     // learn capture
-    int learnSamples=0; double learnSq=0, learnLow=0, learnMid=0, learnHigh=0, learnPeak=0, learnSide=0, learnMidS=0;
+    int learnSamples=0, learnLoudSamples=0; double learnSq=0, learnLoudSq=0, learnLow=0, learnMid=0, learnHigh=0, learnPeak=0, learnSide=0, learnMidS=0;
     int learnTimeout=0; int learnQuiet=0; // samples since last gated (loud) learn sample
     float smoothPush=1, smoothCeil=0.912f; float abMatchDb=0;
     // v3.1.4 anti-pop: A/B is a 20ms audio-thread crossfade (0=A, 1=B),
