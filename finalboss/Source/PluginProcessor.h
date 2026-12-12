@@ -1,23 +1,19 @@
 #pragma once
-#include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_dsp/juce_dsp.h>
+#include <juce_audio_utils/juce_audio_utils.h>
 #include <array>
 #include <atomic>
 
-// GUTTA FINAL BOSS — stereo-first mastering shop proof.
-// Truth rules: no fake stems, no fake AI confidence. Pocket/sub ducking are
-// measured from the stereo mix itself. Meters read real state.
+// GUTTA FINAL BOSS v2 — GOD MODE blueprint engine:
+// 1 MASTER ENGINEER  2 MIXING ENGINEER  3 PRODUCER  4 FINAL MASTER
+// LEARN listens, solves, knobs glide. Ceiling -1, loudness ~-14 LUFS.
 class FinalBossProcessor : public juce::AudioProcessor
 {
 public:
     FinalBossProcessor();
-    ~FinalBossProcessor() override = default;
-
-    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void prepareToPlay (double, int) override;
     void releaseResources() override {}
-    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
     const juce::String getName() const override { return "GUTTA FINAL BOSS"; }
@@ -33,75 +29,55 @@ public:
     void setStateInformation (const void*, int) override;
 
     juce::AudioProcessorValueTreeState apvts;
-    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-
-    // Meters (real, written on audio thread)
-    std::atomic<float> meterGrDb { 0.0f };       // limiter gain reduction, <= 0
-    std::atomic<float> meterPeakDb { -90.0f };   // output sample peak L (TP meter, sample-peak)
-    std::atomic<float> meterPeakDbR { -90.0f };  // output sample peak R
-    std::atomic<float> meterLufs { -70.0f };     // momentary RMS-based approx L
-    std::atomic<float> meterLufsR { -70.0f };    // momentary RMS-based approx R
-    std::atomic<float> learnConfidence { -1.0f }; // -1 = not learned yet ('--'), else real 0..100
-    std::atomic<float> meterPocketDb { 0.0f };   // current pocket duck amount
-    std::atomic<float> meterSubDb { 0.0f };      // current sub duck amount
-    std::atomic<float> balSub { 0.0f }, balMid { 0.0f }, balHigh { 0.0f }; // % energy
-
-    // Spectrum ring (mono, post-input) for the editor FFT
-    static constexpr int fftSize = 2048;
-    std::array<float, fftSize> scopeRing {};
-    std::atomic<int> scopeWrite { 0 };
-
-    // LEARN: capture on audio thread into atomics, solve on message thread.
-    enum class LearnPhase { Idle, Listening, Ready, NoSignal };
-    std::atomic<int> learnPhase { (int) LearnPhase::Idle };
+    static juce::AudioProcessorValueTreeState::ParameterLayout layout();
+    void applyPreset (int idx);
     void startLearn();
-    struct LearnResult { bool ok; float pocket, punch, weight, color, push, ceiling;
-                         float rmsDb, crestDb, subPct, midPct, highPct; float confidence; };
-    LearnResult finishLearn(); // message thread only
+    // live state for editor
+    std::atomic<float> inLevel{-90}, outLevel{-90}, grDb{0}, lufs{-90};
+    std::atomic<int> learnState{0}; //0 idle 1 listening 2 learned 3 no-signal
+    std::atomic<float> confidence{-1};
+    std::array<std::atomic<float>, 24> bands;
+    std::atomic<bool> audioActive{false};
+    // learn targets (editor glides knobs to these)
+    std::array<std::atomic<float>,6> learnTarget;
+    std::atomic<bool> learnReady{false};
 
-    // A/B snapshots (message thread)
-    void toggleAB();
-    bool isOnB() const { return onB; }
-
+    static constexpr const char* presetNames[7] = {
+        "HEAVY 808","GUTTA RAP","GUTTA TRAP","GUTTA R&B",
+        "GUTTA RADIO","GUTTA CLUB","GUTTA SWEET SPOT" };
+    // pocket punch weight color push ceiling
+    static constexpr float presetVals[7][6] = {
+        {6.2f,6.8f,7.1f,4.5f,5.4f,-1.0f},
+        {6.5f,6.0f,5.5f,5.0f,5.8f,-1.0f},
+        {7.0f,7.5f,8.0f,4.0f,6.5f,-1.0f},
+        {5.0f,4.0f,4.5f,6.5f,4.5f,-1.0f},
+        {6.0f,5.5f,5.0f,5.5f,6.0f,-1.0f},
+        {6.8f,8.0f,8.5f,5.0f,8.0f,-0.3f},
+        {5.5f,5.0f,5.5f,5.0f,5.4f,-1.0f} };
 private:
-    struct Biquad
-    {
-        float b0=1,b1=0,b2=0,a1=0,a2=0, x1=0,x2=0,y1=0,y2=0;
-        void reset() { x1=x2=y1=y2=0; }
-        float process (float x) noexcept
-        {
-            float y = b0*x + b1*x1 + b2*x2 - a1*y1 - a2*y2;
-            x2=x1; x1=x; y2=y1; y1=y; return y;
-        }
-        void setLowpass (double sr, double f, double q);
-        void setHighpass (double sr, double f, double q);
-        void setBandpass (double sr, double f, double q);
-        void setLowShelf (double sr, double f, double gainDb);
-        void setHighShelf (double sr, double f, double gainDb);
+    struct Biquad {
+        double b0=1,b1=0,b2=0,a1=0,a2=0,x1=0,x2=0,y1=0,y2=0;
+        void set (double B0,double B1,double B2,double A1,double A2){b0=B0;b1=B1;b2=B2;a1=A1;a2=A2;}
+        void reset(){x1=x2=y1=y2=0;}
+        float tick (float x){ double y=b0*x+b1*x1+b2*x2-a1*y1-a2*y2; x2=x1;x1=x;y2=y1;y1=y; return (float)y; }
     };
-
-    double sr = 48000.0;
-    // per-channel filters
-    Biquad midBand[2], subBand[2], weightShelf[2], phoneHp[2], phoneLp[2], carShelf[2], stemMid[2];
-    Biquad analysisSub, analysisMid, analysisHigh; // mono analysis
-    float subEnv=0, midEnv=0, highEnv=0, fastEnv=0, slowEnv=0, limitEnv=0;
-    float pocketDuckSm=0, subDuckSm=0, punchGainSm=1, loudMatchGain=1;
-    double inRmsSm=0, outRmsSm=0, outPowSm=0, outPowSmR=0;
-    float lastWeightDb = 999.0f;
-    juce::SmoothedValue<float> smPocket, smPunch, smWeight, smColor, smPush, smCeiling;
-    bool onB = false;
-    std::array<float,6> snapA { 6.2f,6.8f,7.1f,4.5f,5.4f,-1 }, snapB { 6.2f,6.8f,7.1f,4.5f,5.4f,-1 };
-    bool snapBValid = false;
-
-    // LEARN accumulators
-    std::atomic<double> learnSumSq {0}, learnSub {0}, learnMid {0}, learnHigh {0};
-    std::atomic<float> learnPeak {0};
-    std::atomic<long long> learnFrames {0};
-    std::atomic<long long> learnActive {0}, learnSubActive {0}, learnMidActive {0}, learnHighActive {0};
-
-    std::atomic<float>* pPocket; std::atomic<float>* pPunch; std::atomic<float>* pWeight;
-    std::atomic<float>* pColor; std::atomic<float>* pPush; std::atomic<float>* pCeiling;
-    std::atomic<float>* pLoudMatch; std::atomic<float>* pMonitor; std::atomic<float>* pDelivery; std::atomic<float>* pStemPass;
-
+    static void peaking (Biquad&, double sr,double f,double q,double gainDb);
+    static void shelf (Biquad&, double sr,double f,double gainDb,bool high);
+    static void lowpass (Biquad&, double sr,double f,double q=0.707);
+    static void highpass (Biquad&, double sr,double f,double q=0.707);
+    static void bandpass (Biquad&, double sr,double f,double q);
+    double sr=44100;
+    // per-channel filters [2]
+    Biquad hpf[2], mud[2], harsh[2], presence[2], weightF[2], air[2];
+    Biquad lowLP[2], midBP[2], voxBP[2], phoneBP[2];
+    Biquad bandF[24][2];
+    float glueEnv=0, limEnv=0, transEnv=0, voxEnv=0, mudEnv=0, harshEnv=0;
+    float haasBuf[64]={}; int haasPos=0;
+    float lastVals[6]={-99,-99,-99,-99,-99,-99};
+    void updateFilters (const float v[6]);
+    // learn capture
+    int learnSamples=0; double learnSq=0, learnLow=0, learnMid=0, learnHigh=0, learnPeak=0;
+    int learnTimeout=0;
+    float smoothPush=1, smoothCeil=0.891f;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossProcessor)
 };
