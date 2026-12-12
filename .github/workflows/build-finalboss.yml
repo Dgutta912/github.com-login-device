@@ -1,0 +1,39 @@
+name: Build GUTTA FINAL BOSS
+
+on:
+  push:
+    paths:
+      - "finalboss/**"
+      - ".github/workflows/build-finalboss.yml"
+  workflow_dispatch:
+
+jobs:
+  build-mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (Universal Binary)
+        run: >
+          cmake -S finalboss -B build-finalboss
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+
+      - name: Build
+        run: cmake --build build-finalboss --config Release -j3
+
+      - name: Validate AU with auval
+        run: |
+          ls "$HOME/Library/Audio/Plug-Ins/Components/" || true
+          auval -v aufx Gfb1 Dgt9
+
+      - name: Upload Mac artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-FINAL-BOSS-Mac
+          path: |
+            build-finalboss/GuttaFinalBoss_artefacts/Release/VST3/**
+            build-finalboss/GuttaFinalBoss_artefacts/Release/AU/**
+            build-finalboss/GuttaFinalBoss_artefacts/Release/Standalone/**
+          if-no-files-found: error
