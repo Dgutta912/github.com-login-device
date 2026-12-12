@@ -1,5 +1,7 @@
 #pragma once
 #include "PluginProcessor.h"
+// SIMPLE face: his picture Xeroxed, 6 visible controls + 5 knobs.
+// profile pill / LEARN / A/B / FINISH drawer / MONITOR cycler / DELIVERY pill
 class FinalBossEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -7,12 +9,19 @@ public:
     ~FinalBossEditor() override;
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
 private:
     void timerCallback() override;
+    float sx (float x) const { return x * getWidth() / 1344.0f; }
+    float sy (float y) const { return y * getHeight() / 756.0f; }
+    juce::Rectangle<float> R (float x,float y,float w,float h) const
+        { return { sx(x), sy(y), sx(w), sy(h) }; }
     FinalBossProcessor& proc;
-    juce::Slider sliders[6]; juce::Label labels[6], title, status;
-    juce::TextButton learnBtn{"LEARN"}, abBtn{"A/B ORIGINAL"};
-    juce::ComboBox presetBox, monitorBox, deliveryBox, stemBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att[6];
+    juce::Image face, knobSprite;
+    float dispTp = -90, dispLufs = -90, dispGr = 0; // meter peak-hold display
+    bool drawerOpen = false;
+    int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossEditor)
 };

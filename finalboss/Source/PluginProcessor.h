@@ -36,7 +36,9 @@ public:
     std::atomic<float> inLevel{-90}, outLevel{-90}, grDb{0}, lufs{-90};
     std::atomic<int> learnState{0}; //0 idle 1 listening 2 learned 3 no-signal
     std::atomic<float> confidence{-1};
-    std::array<std::atomic<float>, 24> bands;
+    std::array<std::atomic<float>, 24> bands; // before
+    std::array<std::atomic<float>, 24> outBands; // after
+    std::atomic<int> qcCount{2};
     std::atomic<bool> audioActive{false};
     // learn targets (editor glides knobs to these)
     std::array<std::atomic<float>,6> learnTarget;
@@ -69,8 +71,8 @@ private:
     double sr=44100;
     // per-channel filters [2]
     Biquad hpf[2], mud[2], harsh[2], presence[2], weightF[2], air[2];
-    Biquad lowLP[2], midBP[2], voxBP[2], phoneBP[2];
-    Biquad bandF[24][2];
+    Biquad lowLP[2], midBP[2], voxBP[2], phoneBP[2], toneLP[2];
+    Biquad bandF[24][2]; Biquad bandFout[24][2];
     float glueEnv=0, limEnv=0, transEnv=0, voxEnv=0, mudEnv=0, harshEnv=0;
     float haasBuf[64]={}; int haasPos=0;
     float lastVals[6]={-99,-99,-99,-99,-99,-99};
