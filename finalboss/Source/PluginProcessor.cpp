@@ -52,6 +52,33 @@ FinalBossProcessor::FinalBossProcessor()
     for (auto& b: bands) b.store (-90); for (auto& b: outBands) b.store (-90);
     for (int i=0;i<6;i++) learnTarget[i].store (presetVals[0][i]);
     learnTarget[6].store(1.2f); learnTarget[7].store(112.0f); learnTarget[8].store(2.8f);
+    startTimerHz (25); // message thread: LEARN apply + glide, never audio thread
+}
+FinalBossProcessor::~FinalBossProcessor(){ stopTimer(); }
+void FinalBossProcessor::serviceLearn()
+{
+    // MESSAGE THREAD ONLY. v3.1.0 glided 9 params from processBlock AND
+    // the editor timer: ~100s of host notifications/sec, fighting glides,
+    // LUNA got stuck / could not hold up. One owner now, throttled 25Hz.
+    if (learnApplyPending.exchange (false)){
+        if(auto*par=apvts.getParameter("preset")) par->setValueNotifyingHost(par->convertTo0to1((float)learnAutoPreset.load()));
+        if(auto*par=apvts.getParameter("profile")) par->setValueNotifyingHost(par->convertTo0to1((float)learnAutoProfile.load()));
+        learnState.store (2); learnReady.store (true);
+        // LEARN done: flip ITSELF to B (learned pro sound). NO SIGNAL never flips.
+        if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
+    }
+    if (learnReady.load()){
+        const char* ids[9]={"pocket","punch","weight","color","push","ceiling","tone","width","clip"};
+        bool done=true;
+        for(int i=0;i<9;i++){
+            float cur=apvts.getRawParameterValue(ids[i])->load();
+            float tgt=learnTarget[i].load();
+            float nxt=cur+(tgt-cur)*0.12f;
+            if (std::abs(tgt-cur)>(i==7?0.5f:0.02f)) done=false; else nxt=tgt;
+            if(auto*par=apvts.getParameter(ids[i])) par->setValueNotifyingHost(par->convertTo0to1(nxt));
+        }
+        if(done) learnReady.store(false);
+    }
 }
 bool FinalBossProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
@@ -67,12 +94,14 @@ void FinalBossProcessor::applyPreset (int idx)
             par->setValueNotifyingHost (par->convertTo0to1 (presetVals[idx][i]));
     if (auto* par=apvts.getParameter ("preset"))
         par->setValueNotifyingHost (par->convertTo0to1 ((float)idx));
-    learnState.store (0); confidence.store (-1);
+    learnState.store (0); confidence.store (-1); learnReady.store(false); learnApplyPending.store(false);
 }
 void FinalBossProcessor::startLearn()
 {
-    learnState.store (1); learnSamples=0; learnSq=learnLow=learnMid=learnHigh=learnPeak=learnSide=learnMidS=0;
-    learnTimeout=0; learnReady.store (false);
+    // Message thread only flags it; audio thread resets its own capture
+    // vars at the next block (no cross-thread writes to learn counters).
+    learnReady.store (false); learnApplyPending.store (false);
+    learnStartPending.store (true); learnState.store (1);
 }
 // RBJ
 void FinalBossProcessor::peaking (Biquad& b,double s,double f,double q,double g){
@@ -112,7 +141,18 @@ void FinalBossProcessor::prepareToPlay (double s,int)
         }
     }
     for (int i=0;i<6;i++) lastVals[i]=-99;
-    std::memset (haasBuf,0,sizeof haasBuf);
+    std::memset (haasBuf,0,sizeof haasBuf); haasPos=0;
+    std::memset (tpHist,0,sizeof tpHist); std::memset (ringEnv,0,sizeof ringEnv);
+    smoothPush=1; smoothCeil=0.912f; abMatchDb=0;
+    auto rst=[](Biquad& b){ b.reset(); };
+    for (int c=0;c<2;c++){ rst(hpf[c]);rst(mud[c]);rst(harsh[c]);rst(presence[c]);rst(weightF[c]);rst(air[c]);
+        rst(lowLP[c]);rst(midBP[c]);rst(voxBP[c]);rst(phoneBP[c]);rst(toneLP[c]);rst(stemBP[c]);
+        rst(monPhoneBP[c]);rst(monLowLP[c]);rst(mudBP[c]);rst(monoLP[c]);rst(monoLP2[c]);
+        rst(monoHP[c]);rst(monoHP2[c]);rst(harshBP[c]);
+        for(int r=0;r<4;r++) rst(ringBP[r][c]);
+        for(int i=0;i<24;i++){ rst(bandF[i][c]); rst(bandFout[i][c]); } }
+    // NOTE: learnState deliberately NOT reset here: host prepare calls
+    // (bounce/restart) must not turn LEARNED off.
 }
 void FinalBossProcessor::updateFilters (const float v[6])
 {
@@ -130,16 +170,10 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     juce::ScopedNoDenormals nd;
     const int n=buf.getNumSamples(), ch=juce::jmin (2,buf.getNumChannels());
     if (ch==0||n==0) return;
-    if (learnReady.load()){ // LEARN lands even if editor is closed
-        const char* gids[9]={"pocket","punch","weight","color","push","ceiling","tone","width","clip"};
-        float alpha=1.0f-std::exp(-(float)n/(0.20f*(float)sr)); bool done=true;
-        for(int i=0;i<9;i++){ float cur=apvts.getRawParameterValue(gids[i])->load();
-            float tgt=learnTarget[i].load(); float tol=i==7?0.5f:0.02f;
-            float nxt=std::abs(tgt-cur)>tol? cur+(tgt-cur)*alpha : tgt;
-            if(std::abs(tgt-nxt)>tol) done=false;
-            if(auto*par=apvts.getParameter(gids[i])) par->setValueNotifyingHost(par->convertTo0to1(nxt)); }
-        if(done) learnReady.store(false);
+    if (learnStartPending.exchange (false)){ // audio thread owns capture vars
+        learnSamples=0; learnSq=learnLow=learnMid=learnHigh=learnPeak=learnSide=learnMidS=0; learnTimeout=0;
     }
+    // NO setValueNotifyingHost anywhere in processBlock (v3.1.0 freeze).
     auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
     float v[6]={get("pocket"),get("punch"),get("weight"),get("color"),get("push"),get("ceiling")};
     bool changed=false; for(int i=0;i<6;i++) if(std::abs(v[i]-lastVals[i])>0.001f) changed=true;
@@ -164,6 +198,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
 
     for (int i=0;i<n;i++){
         float dry[2]={buf.getSample(0,i), ch>1?buf.getSample(1,i):buf.getSample(0,i)};
+        if(!std::isfinite(dry[0])) dry[0]=0; if(!std::isfinite(dry[1])) dry[1]=0;
         inPeak=juce::jmax(inPeak,std::abs(dry[0]),std::abs(dry[1]));
         inSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
         float x[2]={dry[0],dry[1]};
@@ -319,7 +354,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
       int qc=0; if(outPeak>ceilLin*0.99f) qc++; if(lufsNow>-8.5f) qc++;
       if(gr<-6.0f) qc++; if(inPeak<0.001f) qc++; qcCount.store(qc); }
     // LEARN solve after ~3s or timeout
-    if (learnState.load()==1){
+    if (learnState.load()==1 && !learnApplyPending.load()){
         learnTimeout+=n;
         double lowE=0,midE=0,highE=0;
         for(int bI=0;bI<24;bI++){ double e=bandSq[bI]; if(bI<7)lowE+=e; else if(bI<16)midE+=e; else highE+=e; }
@@ -344,12 +379,9 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
                 int autoPreset = lowR>0.55?0 : highR>0.28?4 : lowR<0.30?3 : 1; // HEAVY808/RADIO/R&B/RAP
-                if(auto*par=apvts.getParameter("preset")) par->setValueNotifyingHost(par->convertTo0to1((float)autoPreset));
-                if(auto*par=apvts.getParameter("profile")) par->setValueNotifyingHost(par->convertTo0to1(lowR>0.55?1.0f:0.0f));
-                learnState.store(2); learnReady.store(true);
-                // LEARN done: flip ITSELF to B (learned pro sound).
-                // He does not flip manually. NO SIGNAL never flips.
-                if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
+                learnAutoPreset.store(autoPreset);
+                learnAutoProfile.store(lowR>0.55?1:0);
+                learnApplyPending.store(true); // serviceLearn (message thread) flips to B
             }
         }
     }
@@ -365,7 +397,9 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
     if(auto xml=getXmlFromBinary(data,size)){
         auto state=juce::ValueTree::fromXml(*xml);
         if(state.isValid()){ apvts.replaceState(state);
-            learnState.store((int)state.getProperty("learnState",0));
+            int ls=(int)state.getProperty("learnState",0);
+            learnState.store(ls==1?0:ls); // never restore stuck LISTENING
+            learnReady.store(false); learnApplyPending.store(false); learnStartPending.store(false);
             confidence.store((float)state.getProperty("confidence",-1.0f)); }
     }
 }

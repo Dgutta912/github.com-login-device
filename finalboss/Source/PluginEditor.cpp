@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "FaceImage.h"
+#include "HisKnobCap.h"
 #include <cmath>
 // Knobs in his picture (1344x756): TONE PUNCH WIDTH CLIP PUSH
 static const float knobX[5] = {181,377,574,770,967}; // his knob centers in 1344x756 picture
@@ -28,33 +29,40 @@ FinalBossEditor::FinalBossEditor (FinalBossProcessor& p)
     juce::MemoryOutputStream mos;
     juce::Base64::convertFromBase64 (mos, faceJpgBase64);
     face = juce::ImageFileFormat::loadFrom (mos.getData(), mos.getDataSize());
+    juce::MemoryOutputStream kmos;
+    juce::Base64::convertFromBase64 (kmos, hisKnobCapPngBase64);
+    knobCap = juce::ImageFileFormat::loadFrom (kmos.getData(), kmos.getDataSize());
     setSize (1120,630); setResizable (true,true);
     setResizeLimits (672,378,1344,756);
-    startTimerHz (20);
+    startTimerHz (15);
 }
 FinalBossEditor::~FinalBossEditor(){ stopTimer(); }
-void FinalBossEditor::resized(){ repaint(); }
+void FinalBossEditor::resized(){
+    if(face.isValid() && getWidth()>0 && getHeight()>0)
+        scaledFace = face.rescaled(getWidth(),getHeight(),juce::Graphics::mediumResamplingQuality);
+    repaint();
+}
 void FinalBossEditor::timerCallback()
 {
-    if (proc.learnReady.load()){
-        const char* ids[9]={"pocket","punch","weight","color","push","ceiling","tone","width","clip"};
-        bool done=true;
-        for(int i=0;i<9;i++){
-            float cur=proc.apvts.getRawParameterValue(ids[i])->load();
-            float tgt=proc.learnTarget[i].load();
-            float nxt=cur+(tgt-cur)*0.12f;
-            if (std::abs(tgt-cur)>(i==7?0.5f:0.02f)) done=false; else nxt=tgt;
-            if(auto*par=proc.apvts.getParameter(ids[i])) par->setValueNotifyingHost(par->convertTo0to1(nxt));
-        }
-        if(done) proc.learnReady.store(false);
-    }
-    // meter peak-hold so bars stay filled like his picture, decay slow
+    // Glide/LEARN-apply owned by processor message-thread timer (single
+    // owner). Editor only repaints dirty regions: v3.1.0 repainted the
+    // whole 1344px face 20x/sec on a 2017 Air = stuck / could not hold up.
     dispTp   = juce::jmax (proc.outLevel.load(), dispTp   - 0.12f);
     dispLufs = juce::jmax (proc.lufs.load(),     dispLufs - 0.08f);
     dispGr   = juce::jmin (proc.grDb.load(),     dispGr   + 0.08f);
     int lsNow=proc.learnState.load();
-    if(lsNow!=prevLearnState){ prevLearnState=lsNow; repaint(); } // LEARN never pops the card
-    if (proc.audioActive.load() || lsNow==1 || proc.learnReady.load()) repaint();
+    bool learnChanged = lsNow!=prevLearnState; prevLearnState=lsNow;
+    if (learnChanged || proc.learnReady.load()) repaint(R(520,40,760,80).toNearestInt()); // pill/LEARN/A-B/FINISH
+    if (proc.audioActive.load() || lsNow==1){
+        repaint(R(90,140,830,330).toNearestInt());   // EQ plot only
+        repaint(R(940,140,340,390).toNearestInt());  // meters only
+    }
+    bool knobsMoved=false;
+    for(int i=0;i<5;i++){ float nn=knobNorm(proc,i);
+        if(std::abs(nn-prevKnobNorm[i])>0.0005f){ prevKnobNorm[i]=nn; knobsMoved=true; } }
+    if (knobsMoved) repaint(R(60,545,1030,180).toNearestInt()); // knob row only
+    if (drawerOpen) repaint(R(920,118,370,352).toNearestInt()); // FINISH-area drawer numbers
+    // standards card is static: no repaint while it sits there
 }
 static void setParam (FinalBossProcessor& p,const char* id,float v){
     if(auto*par=p.apvts.getParameter(id)) par->setValueNotifyingHost(par->convertTo0to1(v)); }
@@ -63,12 +71,20 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
 {
     auto pos=e.position;
     auto hit=[&](float x,float y,float w,float h){ return R(x,y,w,h).contains(pos); };
-    // pro standards card: tap to dismiss, revealing the FINISH drawer
-    if (standardsVisible && hit(422,28,500,700)){
-        standardsVisible=false; drawerOpen=true; repaint(); return; }
+    // Big box rule: card/drawer ONLY after orange FINISH, and while one
+    // is up clicks never fall through to controls underneath it.
+    if (standardsVisible){
+        if (hit(1155,64,125,44)){ standardsVisible=false; drawerOpen=false; }
+        else if (hit(920,118,370,352)){ standardsVisible=false; drawerOpen=true; } // tap card -> drawer
+        else { standardsVisible=false; drawerOpen=false; } // tap outside -> gone
+        repaint(); return;
+    }
+    if (drawerOpen && !hit(920,118,370,352)){
+        drawerOpen=false; repaint(); return; // tap outside (incl FINISH) closes
+    }
     // drawer rows first
-    if (drawerOpen && hit(820,120,470,300)){
-        float ry=(pos.y-sy(120))/sy(42);
+    if (drawerOpen && hit(920,118,370,352)){
+        float ry=(pos.y-sy(118))/sy(50);
         int row=(int)ry;
         if(row==1){ int s=((int)proc.apvts.getRawParameterValue("stempass")->load()+1)%3; setParam(proc,"stempass",(float)s); }
         else if(row==2){ bool lm=proc.apvts.getRawParameterValue("loudmatch")->load()>0.5f; setParam(proc,"loudmatch",lm?0:1); }
@@ -78,28 +94,32 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
     }
     for(int i=0;i<5;i++) if(hit(knobX[i]-62,585,124,140)){
         dragKnob=i; dragStartY=pos.y; dragStartVal=knobNorm(proc,i); return; }
-    if(hit(540,68,250,36)){ // profile pill: menu = input type + vibe presets
+    if(hit(540,64,250,44)){ // profile pill: menu = input type + vibe presets
         juce::PopupMenu m;
         m.addItem(1,"2-TRACK+VOX (auto)"); m.addItem(2,"FULL MIX (auto)"); m.addItem(3,"STEMS");
         // No preset picking: LEARN auto-detects what the song needs.
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
-            [this](int r){ if(r>=1&&r<=3) setParam(proc,"profile",(float)(r-1));
-                           else if(r>=10) proc.applyPreset(r-10); repaint(); });
+        // Target area = the pill itself. v3.1.0 had no target area, so
+        // the menu words landed over in the LEFT CORNER of the plugin.
+        juce::Component::SafePointer<FinalBossEditor> safe(this);
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this)
+                            .withTargetScreenArea(localAreaToGlobal(R(540,64,250,44).toNearestInt())),
+            [safe](int r){ if(safe==nullptr) return;
+                           if(r>=1&&r<=3) setParam(safe->proc,"profile",(float)(r-1));
+                           safe->repaint(); });
         return; }
-    if(hit(800,68,92,36)){ proc.startLearn(); repaint(); return; }
-    if(hit(1065,70,70,32)){ bool ab=proc.apvts.getRawParameterValue("ab")->load()>0.5f;
+    if(hit(796,60,104,52)){ proc.startLearn(); repaint(); return; } // whole painted LEARN button
+    if(hit(1060,64,92,44)){ bool ab=proc.apvts.getRawParameterValue("ab")->load()>0.5f;
         setParam(proc,"ab",ab?0:1); repaint(); return; }
-    if(hit(1155,68,120,36)){ // orange FINISH: card first, tap card -> drawer, FINISH again closes
-        if(standardsVisible||drawerOpen){ standardsVisible=false; drawerOpen=false; }
-        else standardsVisible=true;
+    if(hit(1155,64,125,44)){ // orange FINISH: the ONLY way the big card appears
+        standardsVisible=true; drawerOpen=false;
         repaint(); return; }
-    if(hit(182,488,72,30)){ int mon=((int)proc.apvts.getRawParameterValue("monitor")->load()+1)%5;
+    if(hit(182,484,72,38)){ int mon=((int)proc.apvts.getRawParameterValue("monitor")->load()+1)%5;
         setParam(proc,"monitor",(float)mon); repaint(); return; }
-    if(hit(1095,488,155,30)){ int d=(int)proc.apvts.getRawParameterValue("delivery")->load();
+    if(hit(1095,484,155,38)){ int d=(int)proc.apvts.getRawParameterValue("delivery")->load();
         setParam(proc,"delivery",d?0:1); repaint(); return; }
 }
 void FinalBossEditor::mouseDoubleClick (const juce::MouseEvent& e){
-    if(R(182,488,72,30).contains(e.position)){ setParam(proc,"monitor",0); repaint(); } }
+    if(R(182,484,72,38).contains(e.position)){ setParam(proc,"monitor",0); repaint(); } }
 void FinalBossEditor::mouseDrag (const juce::MouseEvent& e){
     if(dragKnob>=0){ setKnobNorm(proc,dragKnob,dragStartVal+(dragStartY-e.position.y)/180.0f); repaint(); } }
 
@@ -108,15 +128,22 @@ void FinalBossEditor::paint (juce::Graphics& g)
 {
     // XEROX: his full picture literal. Live only inside his boxes:
     // EQ curve, meter bars, knob pointers/values, changed-state text.
-    if(face.isValid()) g.drawImage(face,getLocalBounds().toFloat());
+    if(scaledFace.isValid()) g.drawImageAt(scaledFace,0,0);
+    else if(face.isValid()) g.drawImage(face,getLocalBounds().toFloat());
     else g.fillAll(juce::Colour(0xff14161a));
     auto get=[&](const char* id){ return proc.apvts.getRawParameterValue(id)->load(); };
     float u=sx(1.0f);
     auto coverText=[&](juce::Rectangle<float> r, juce::Colour bg, const juce::String& t,
                        juce::Colour fg, float fs, bool bold=false){
         g.setColour(bg); g.fillRoundedRectangle(r,5*u);
-        g.setColour(fg); g.setFont(juce::Font(fs*u,bold?juce::Font::bold:juce::Font::plain));
-        g.drawText(t,r,juce::Justification::centred); };
+        g.setColour(fg);
+        float size=fs*u;
+        auto font=juce::Font(juce::FontOptions(size,bold?juce::Font::bold:juce::Font::plain));
+        while(size>7.0f && juce::GlyphArrangement::getStringWidth(font,t)>r.getWidth()-8*u){
+            size-=0.5f; font=juce::Font(juce::FontOptions(size,bold?juce::Font::bold:juce::Font::plain)); }
+        g.setFont(font);
+        g.saveState(); g.reduceClipRegion(r.toNearestInt());
+        g.drawText(t,r,juce::Justification::centred); g.restoreState(); };
     // profile pill: only if changed from painted 2-TRACK+VOX HEAVY 808
     if((int)get("profile")!=0 || (int)get("preset")!=0){
         const char* prof[3]={"2-TRACK+VOX","FULL MIX","STEMS"};
@@ -133,31 +160,23 @@ void FinalBossEditor::paint (juce::Graphics& g)
         coverText(R(1237,75,25,22),juce::Colour(0xfff5a94b),juce::String(proc.qcCount.load()),
                   juce::Colours::black,13,true);
     // A/B: A = ORIGINAL (left, opens on A), B = learned pro sound (right).
-    // Active letter orange, toggle dot on the active side. Faceplate patch,
-    // no black box.
-    {
-        bool isB=get("ab")>0.5f;
-        g.setColour(juce::Colour(0xff17191d));
-        g.fillRoundedRectangle(R(1060,68,92,36),8*u);
-        g.setColour(juce::Colour(0xff2a2d33));
-        g.fillRoundedRectangle(R(1066,80,28,12),6*u);
-        g.setColour(juce::Colour(0xffff8c1a));
-        float dotX=isB?1081.0f:1067.0f;
-        g.fillEllipse(R(dotX,79,14,14));
-        auto font=juce::Font(juce::FontOptions(16.0f*u,juce::Font::bold));
-        g.setFont(font);
-        float x=sx(1102);
-        auto letter=[&](const char* t,bool active){
-            g.setColour(active?juce::Colour(0xffff8c1a):juce::Colour(0xff9a9da3));
-            float w=juce::GlyphArrangement::getStringWidth(font,t);
-            g.drawText(t,juce::Rectangle<float>(x,sy(70),w+2,sy(32)),juce::Justification::centredLeft);
-            x+=w; };
-        letter("A",!isB); letter("/",false); letter("B",isB);
+    // NO black box, no extra letters: his painted toggle/letters stay.
+    // A = his picture untouched; B = dot moved right in his grey.
+    if(get("ab")>0.5f){
+        // cover painted left dot with faceplate patch from beside it
+        if(face.isValid()){
+            auto d=R(1068,78,16,16);
+            g.saveState(); g.reduceClipRegion(d.toNearestInt());
+            g.drawImage(face,(int)d.getX(),(int)d.getY(),(int)d.getWidth(),(int)d.getHeight(),
+                        1092,78,16,16);
+            g.restoreState(); }
+        g.setColour(juce::Colour(0xff8f9095)); // his dot grey, sampled
+        g.fillEllipse(R(1084,79,14,14));
     }
     // MONITOR / DELIVERY only if changed from painted MAIN / STREAM
     if((int)get("monitor")!=0){ const char* mon[5]={"MAIN","MONO","PHONE","CAR","DELTA"};
         coverText(R(184,490,68,26),juce::Colour(0xffa01818),mon[(int)get("monitor")],juce::Colours::white,12,true); }
-    coverText(R(1097,490,151,26),juce::Colour(0xffa01818),
+    coverText(R(1097,490,151,26),juce::Colour(0xff571414), // his pill red, sampled
         (int)get("delivery")!=0?"CLUB - -0.3 dBTP":"STREAM - -0.8 dBTP",juce::Colours::white,12,true);
     // ---- EQ curve live inside his plot (154,185)-(901,433); idle = painted curve stays ----
     bool eqLive=false; for(int i=0;i<24;i++) if(proc.outBands[i].load()>-65||proc.bands[i].load()>-65) eqLive=true;
@@ -236,36 +255,19 @@ void FinalBossEditor::paint (juce::Graphics& g)
             ? -135.0f + (norm/zeroNorm[i])*135.0f
             : ((norm-zeroNorm[i])/(1.0f-zeroNorm[i]))*135.0f;
         float cx=sx(knobX[i]), cy=sy(641);
-        // ONE clean knob, straight, single red ring. Painted disc/ring/
-        // pointer fully covered first so nothing doubles or sits crooked.
-        {
-            float Rr=sx(49);
-            g.setColour(juce::Colour(0xff141518));
-            g.fillEllipse(cx-Rr,cy-Rr,Rr*2,Rr*2);
-            // single ring (his red, muted)
-            g.setColour(juce::Colour(0xff8e2f2c));
-            g.drawEllipse(cx-sx(44),cy-sy(44),sx(88),sy(88),3.5f*u);
-            // metal disc: cone shading, apex centre, turns with value
-            juce::ColourGradient grad(juce::Colour(0xff4a4d52),cx,cy-sy(36),
-                                      juce::Colour(0xff17181b),cx,cy+sy(36),false);
-            g.setGradientFill(grad);
-            g.fillEllipse(cx-sx(40),cy-sy(40),sx(80),sy(80));
-            g.saveState();
-            juce::Path disc; disc.addEllipse(cx-sx(40),cy-sy(40),sx(80),sy(80));
-            g.reduceClipRegion(disc);
-            for(int w=0;w<6;w++){
-                float a0=(angDeg+w*60.0f)*juce::MathConstants<float>::pi/180.0f;
-                float a1=(angDeg+w*60.0f+30.0f)*juce::MathConstants<float>::pi/180.0f;
-                juce::Path wedge; wedge.startNewSubPath(cx,cy);
-                wedge.lineTo(cx+std::sin(a0)*sx(38),cy-std::cos(a0)*sy(38));
-                wedge.lineTo(cx+std::sin(a1)*sx(38),cy-std::cos(a1)*sy(38));
-                wedge.closeSubPath();
-                g.setColour(w%2?juce::Colour(0x12000000):juce::Colour(0x0dffffff));
-                g.fillPath(wedge);
-            }
-            g.restoreState();
-            g.setColour(juce::Colour(0x55ffffff));
-            g.drawEllipse(cx-sx(40),cy-sy(40),sx(80),sy(80),1.0f*u);
+        // HIS KNOB PIXELS: cap cropped from his TONE knob, rotated live
+        // inside his painted red ring + ticks (untouched). Dark gap circle
+        // r38.5 only covers old painted pointer tips in the gap.
+        g.setColour(juce::Colour(0xff121214));
+        g.fillEllipse(cx-sx(38.5f),cy-sy(38.5f),sx(77),sy(77));
+        if(knobCap.isValid()){
+            float ca=std::cos(angDeg*juce::MathConstants<float>::pi/180.0f);
+            float sa=std::sin(angDeg*juce::MathConstants<float>::pi/180.0f);
+            float kx=sx(74.0f)/knobCap.getWidth(), ky=sy(74.0f)/knobCap.getHeight();
+            float hc=knobCap.getWidth()*0.5f;
+            juce::AffineTransform t(kx*ca, -kx*sa, cx-(kx*ca-kx*sa)*hc,
+                                    ky*sa,  ky*ca, cy-(ky*sa+ky*ca)*hc);
+            g.drawImageTransformed(knobCap,t);
         }
         // pointer: strictly inside disc (r 22..32, disc r 36)
         float a=angDeg*juce::MathConstants<float>::pi/180.0f;
@@ -275,28 +277,16 @@ void FinalBossEditor::paint (juce::Graphics& g)
         pp.lineTo(cx+std::sin(a)*sx(33),cy-std::cos(a)*sy(33));
         g.strokePath(pp,juce::PathStrokeType(3.0f*u,juce::PathStrokeType::curved,
                                              juce::PathStrokeType::rounded));
-        // NUMBERS UP TOP: negative left, 0 top centre, positive right.
-        // Painted bottom scale (0..10 / - / + corners) covered, no black box.
-        if(face.isValid()){
-            for(int side=0;side<2;side++){ // side patches only: never cut knob bottom
-                auto d=R(knobX[i]+(side?36.0f:-76.0f),656,side?62.0f:40.0f,30);
-                g.saveState(); g.reduceClipRegion(d.toNearestInt());
-                g.drawImage(face,(int)d.getX(),(int)d.getY(),(int)d.getWidth(),(int)d.getHeight(),
-                            255,660,40,26);
-                g.restoreState(); }
-            static const char* lo[5]={"-6.2","-6.4","-112","-2.8","-5.2"};
-            static const char* hi[5]={"+3.8","+3.6","+88","+9.2","+4.8"};
-            auto label=[&](const char* t,float lx,float ly,bool zero){
-                auto f=juce::Font(juce::FontOptions((zero?16.0f:12.5f)*u,juce::Font::bold));
-                g.setFont(f);
-                auto r=R(lx-24,ly,48,20);
-                g.setColour(juce::Colour(0xcc000000));
-                g.drawText(t,r.translated(0,1.5f*u),juce::Justification::centred);
-                g.setColour(zero?juce::Colours::white:juce::Colour(0xffc9ccd2));
-                g.drawText(t,r,juce::Justification::centred); };
-            label(lo[i],knobX[i]-52,592,false);
-            label("0",knobX[i],570,true);
-            label(hi[i],knobX[i]+52,592,false);
+        // ZERO AT TOP only: one small 0 top centre. No lo/hi clutter;
+        // his painted bottom scale stays literal.
+        {
+            auto f=juce::Font(juce::FontOptions(15.0f*u,juce::Font::bold));
+            g.setFont(f);
+            auto r=R(knobX[i]-24,566,48,20);
+            g.setColour(juce::Colour(0xcc000000));
+            g.drawText("0",r.translated(0,1.5f*u),juce::Justification::centred);
+            g.setColour(juce::Colours::white);
+            g.drawText("0",r,juce::Justification::centred);
         }
         // value always live (zero at open). NO black box: painted value
         // erased with a faceplate patch from the clean gap between knobs,
@@ -311,8 +301,12 @@ void FinalBossEditor::paint (juce::Graphics& g)
             g.restoreState();
             int colon=t.indexOfChar(':')+1;
             juce::String label=t.substring(0,colon), value=t.substring(colon);
-            auto font=juce::Font(juce::FontOptions(15.0f*u,juce::Font::bold));
+            float fs=15.0f*u;
+            auto font=juce::Font(juce::FontOptions(fs,juce::Font::bold));
+            while(fs>9.0f*u && juce::GlyphArrangement::getStringWidth(font,t)>dest.getWidth()-10*u){
+                fs-=0.5f*u; font=juce::Font(juce::FontOptions(fs,juce::Font::bold)); }
             g.setFont(font);
+            g.saveState(); g.reduceClipRegion(dest.toNearestInt());
             float lw=juce::GlyphArrangement::getStringWidth(font,label);
             float vw=juce::GlyphArrangement::getStringWidth(font,value);
             float tx=dest.getCentreX()- (lw+vw)/2.0f;
@@ -322,12 +316,13 @@ void FinalBossEditor::paint (juce::Graphics& g)
             g.setColour(juce::Colour(0xffff7a6e));
             g.drawText(value,juce::Rectangle<float>(tx+lw,dest.getY(),vw+2,dest.getHeight()),
                        juce::Justification::centredLeft);
+            g.restoreState();
         }
     }
     // ---- FINISH drawer (live, only when opened) ----
     if(drawerOpen){
-        auto d=R(820,120,470,300);
-        g.setColour(juce::Colour(0xf21a1d22)); g.fillRoundedRectangle(d,10*u);
+        auto d=R(920,118,370,352); // FINISH area, never middle/knobs
+        g.setColour(juce::Colour(0xff1a1d22)); g.fillRoundedRectangle(d,10*u);
         g.setColour(juce::Colour(0xff8a1a1a)); g.drawRoundedRectangle(d,10*u,2*u);
         const char* stem[3]={"MAIN","SHOW (vocal)","INST"};
         juce::String rows[7]={
@@ -341,50 +336,54 @@ void FinalBossEditor::paint (juce::Graphics& g)
             "Export: bounce from your DAW at STREAM -0.8 / CLUB -0.3.",
             "POCKET "+juce::String(get("pocket"),1)+"  WEIGHT "+juce::String(get("weight"),1)
                 +"  COLOR "+juce::String(get("color"),1)+"  (LEARN/profile driven)"};
-        g.setColour(juce::Colours::white); g.setFont(juce::Font(15*u));
-        for(int i=0;i<7;i++) g.drawText(rows[i],R(840,126+i*42,435,36),juce::Justification::left);
+        g.setColour(juce::Colours::white);
+        for(int i=0;i<7;i++){ float fs=13.5f*u;
+            auto font=juce::Font(juce::FontOptions(fs));
+            while(fs>9.0f*u && juce::GlyphArrangement::getStringWidth(font,rows[i])>sx(332)){
+                fs-=0.5f*u; font=juce::Font(juce::FontOptions(fs)); }
+            g.setFont(font);
+            g.saveState(); g.reduceClipRegion(R(936,124+i*50,338,42).toNearestInt());
+            g.drawText(rows[i],R(938,124+i*50,336,42),juce::Justification::left);
+            g.restoreState(); }
     }
     // ---- PRO STANDARDS card: HIS black card, exact 8 lines.
     // ONLY on orange FINISH press, never auto after LEARN. Tap -> drawer. ----
     if(standardsVisible){
-        auto d=R(422,28,500,700);
-        g.setColour(juce::Colour(0xff101010)); g.fillRoundedRectangle(d,18*u);
-        g.setColour(juce::Colour(0xff2c2c2c)); g.drawRoundedRectangle(d,18*u,1.5f*u);
-        float tx=sx(464), tw=sx(416);
+        // FINISH-AREA card: anchored under FINISH top-right over meter box
+        // only (920,118,370x352). Never middle, never EQ, never knobs.
+        auto d=R(920,118,370,352);
+        g.setColour(juce::Colour(0xff101010)); g.fillRoundedRectangle(d,14*u);
+        g.setColour(juce::Colour(0xff2c2c2c)); g.drawRoundedRectangle(d,14*u,1.5f*u);
+        float tx=sx(944), tw=sx(330);
         g.setColour(juce::Colours::white);
-        g.setFont(juce::Font(juce::FontOptions(43*u, juce::Font::bold)));
-        g.drawText(juce::String::fromUTF8("FINAL BOSS \u2014 PRO"), juce::Rectangle<float>(tx,sy(58),tw,sy(54)), juce::Justification::left);
-        g.drawText("STANDARDS", juce::Rectangle<float>(tx,sy(112),tw,sy(54)), juce::Justification::left);
-        // exact lines, bold numbers like his picture
+        g.setFont(juce::Font(juce::FontOptions(20*u, juce::Font::bold)));
+        g.saveState(); g.reduceClipRegion(d.toNearestInt());
+        g.drawText(juce::String::fromUTF8("FINAL BOSS \u2014 PRO STANDARDS"),
+                   juce::Rectangle<float>(tx,sy(130),tw,sy(30)), juce::Justification::left);
         struct Seg{const char* t; bool bold;};
-        struct Line{Seg segs[4]; int n; bool wrap;};
+        struct Line{Seg segs[4]; int n;};
         const Line lines[8]={
-            {{{"LUFS target: ",false},{"-13",true},{" streaming",false}},3,false},
-            {{{"Ceiling: ",false},{"-0.8 dBTP",true},{" STREAM / -0.3 CLUB",false}},3,false},
-            {{{"Glue compression: ",false},{"1\u20132 dB",true},{" GR, slow",false}},3,true},
-            {{{"Mud cut: ",false},{"200\u2013300 Hz",true},{" dynamic",false}},3,false},
-            {{{"Mono bass: ",false},{"below 90 Hz",true}},2,false},
-            {{{"High-pass: ",false},{"20\u201330 Hz",true}},2,false},
-            {{{"Air shelf: ",false},{"12\u201316 kHz",true},{" gentle",false}},3,false},
-            {{{"Harsh control: ",false},{"3\u20137 kHz",true},{" dynamic",false}},3,false}};
-        float y=196;
+            {{{"LUFS target: ",false},{"-13",true},{" streaming",false}},3},
+            {{{"Ceiling: ",false},{"-0.8 dBTP",true},{" STREAM / -0.3 CLUB",false}},3},
+            {{{"Glue compression: ",false},{"1\u20132 dB",true},{" GR, slow attack",false}},3},
+            {{{"Mud cut: ",false},{"200\u2013300 Hz",true},{" dynamic",false}},3},
+            {{{"Mono bass: ",false},{"below 90 Hz",true}},2},
+            {{{"High-pass: ",false},{"20\u201330 Hz",true}},2},
+            {{{"Air shelf: ",false},{"12\u201316 kHz",true},{" gentle",false}},3},
+            {{{"Harsh control: ",false},{"3\u20137 kHz",true},{" dynamic",false}},3}};
+        float y=172;
         for(int i=0;i<8;i++){
             float x=tx;
             for(int j=0;j<lines[i].n;j++){
-                auto f=juce::Font(juce::FontOptions(26*u, lines[i].segs[j].bold?juce::Font::bold:juce::Font::plain));
+                auto f=juce::Font(juce::FontOptions(15.5f*u, lines[i].segs[j].bold?juce::Font::bold:juce::Font::plain));
                 g.setFont(f); g.setColour(juce::Colours::white);
                 juce::String t=juce::String::fromUTF8(lines[i].segs[j].t);
                 float w=juce::GlyphArrangement::getStringWidth(f,t);
-                g.drawText(t, juce::Rectangle<float>(x,sy(y),w+4*u,sy(36)), juce::Justification::left);
+                g.drawText(t, juce::Rectangle<float>(x,sy(y),w+4*u,sy(26)), juce::Justification::left);
                 x+=w;
             }
-            y+=36;
-            if(lines[i].wrap){ // "attack" wraps like his card
-                g.setFont(juce::Font(juce::FontOptions(26*u, juce::Font::plain)));
-                g.drawText("attack", juce::Rectangle<float>(tx,sy(y),tw,sy(36)), juce::Justification::left);
-                y+=36;
-            }
-            y+=22;
+            y+=36; // 8 lines end 424, card bottom 470
         }
+        g.restoreState();
     }
 }

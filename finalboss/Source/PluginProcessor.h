@@ -3,13 +3,18 @@
 #include <array>
 #include <atomic>
 
-// GUTTA FINAL BOSS v2 — GOD MODE blueprint engine:
+// GUTTA FINAL BOSS v2 — blueprint engine:
 // 1 MASTER ENGINEER  2 MIXING ENGINEER  3 PRODUCER  4 FINAL MASTER
 // LEARN listens, solves, knobs glide. Cryo benchmark: ceiling -0.8, loudness ~-13 LUFS.
-class FinalBossProcessor : public juce::AudioProcessor
+class FinalBossProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
     FinalBossProcessor();
+    ~FinalBossProcessor() override;
+    // Message-thread service: applies LEARN result + knob glide.
+    // Audio thread NEVER calls setValueNotifyingHost (host automation
+    // flood / LUNA freeze in v3.1.0). Timer calls this; tests call it.
+    void serviceLearn();
     void prepareToPlay (double, int) override;
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout&) const override;
@@ -44,6 +49,9 @@ public:
     // (processor glides to these even with editor closed; editor mirrors)
     std::array<std::atomic<float>,9> learnTarget;
     std::atomic<bool> learnReady{false};
+    std::atomic<bool> learnStartPending{false}; // audio thread resets capture
+    std::atomic<bool> learnApplyPending{false}; // message thread applies result
+    std::atomic<int> learnAutoPreset{0}, learnAutoProfile{0};
 
     static constexpr const char* presetNames[7] = {
         "HEAVY 808","GUTTA RAP","GUTTA TRAP","GUTTA R&B",
@@ -58,6 +66,7 @@ public:
         {6.8f,8.0f,8.5f,5.0f,8.0f,-0.3f},
         {5.5f,5.0f,5.5f,5.0f,5.4f,-0.8f} };
 private:
+    void timerCallback() override { serviceLearn(); }
     struct Biquad {
         double b0=1,b1=0,b2=0,a1=0,a2=0,x1=0,x2=0,y1=0,y2=0;
         void set (double B0,double B1,double B2,double A1,double A2){b0=B0;b1=B1;b2=B2;a1=A1;a2=A2;}
