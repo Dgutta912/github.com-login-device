@@ -406,6 +406,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     float pushLin=db2lin (pushDb+0.65f); // +0.65dB chain makeup
     float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0,bSq=0;
     std::array<double,24> bandSq{}; bandSq.fill(0);
+    const int bandPhase=(bandBlockCounter++&1); // v332 analysis halves CPU
     std::array<double,24> outBandSq{}; outBandSq.fill(0);
     const float atk=std::exp(-1.0f/(0.003f*(float)sr)), rel=std::exp(-1.0f/(0.12f*(float)sr));
     const float gAtk=std::exp(-1.0f/(0.03f*(float)sr)), gRel=std::exp(-1.0f/(0.20f*(float)sr)); // pro glue slow 30ms/200ms
@@ -418,6 +419,14 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     const float vAtk=std::exp(-1.0f/(0.012f*(float)sr)), vRel=std::exp(-1.0f/(0.28f*(float)sr)); // v3.2.5 slow vocal env: pocket must not pump verse/ad-libs
 
     const float toneGain=db2lin(tone*0.35f); const float clipDrive=db2lin(clipDb*0.22f);
+    // v3.3.2 DROPOUT FIX (Gutta LUNA VST3: music cut, vocals cut, back):
+    // per-sample exp/log + APVTS string lookup (get("taste") EVERY sample)
+    // + editor full-face repaint starved his 2017 Air. Hoist all of it.
+    const float tasteBlk=juce::jmax(0.0f,get("taste"))/5.0f;
+    const float limAtkCoef=std::exp(-1.0f/(0.002f*(float)sr));
+    const float limRelCoef=std::exp(-1.0f/(0.18f*(float)sr));
+    const float glueMakeup=db2lin(0.5f);
+    float trimLin=db2lin(limTrimDb); float trimDbCached=limTrimDb; float glueGainHold=1.0f;
     const float clipComp=db2lin(-clipDb*0.18f); const float satC=0.01f+v[3]*0.03f;
     for (int i=0;i<n;i++){
         float dry[2]={buf.getSample(0,i), ch>1?buf.getSample(1,i):buf.getSample(0,i)};
@@ -426,8 +435,8 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         inSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
         float x[2]={dry[0],dry[1]};
         // analysis bands (always, for lanes + learn)
-        if((i&1)==0){ float monoIn=0.5f*(dry[0]+dry[1]);
-          for (int bI=0;bI<24;bI++){ float bb=bandF[bI][0].tick(monoIn); bandSq[bI]+=2.0*bb*bb; } }
+        if(bandPhase==0 && (i&1)==0){ float monoIn=0.5f*(dry[0]+dry[1]);
+          for (int bI=0;bI<24;bI++){ float bb=bandF[bI][0].tick(monoIn); bandSq[bI]+=2.0*bb*bb; } } // v332 alternate blocks
         if (learnState.load()==1){
             float lo=0,mid=0,hi=0;
             // cheap splits from band energies handled after block via bandSq
@@ -479,7 +488,8 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             // working range, never 5-6dB grabbing), +0.5 makeup
             float grDb=juce::jlimit(-1.8f,0.0f,(glueDb+13.0f)*-0.38f)*(0.50f+v[1]*0.04f)*glueScale;
             grDb=juce::jmax(grDb,-1.8f);
-            float glueGain=db2lin(grDb+0.5f); gr=juce::jmin(gr,grDb);
+            if((i&3)==0) glueGainHold=db2lin(grDb)*glueMakeup; // v332 exp/log quarter rate, env slow
+            float glueGain=glueGainHold; gr=juce::jmin(gr,grDb);
             // vocal + sub separation + weight
             float vox=0.5f*(voxBP[0].tick(x[0])+voxBP[1].tick(x[1]));
             float voxLvl=std::abs(vox)*1.8f; voxEnv=voxLvl>voxEnv? vAtk*voxEnv+(1-vAtk)*voxLvl:vRel*voxEnv+(1-vRel)*voxLvl;
@@ -516,7 +526,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             // entirely (dry, bit-exact chain). Gentle plate-ish verb +
             // soft dotted delay, ducked under vocal, before limiter
             // so ceiling still holds. LEARN never sets this value.
-            { float tasteT=juce::jmax(0.0f,get("taste"))/5.0f; // left of 0 = spill/less, dry
+            { float tasteT=tasteBlk; // left of 0 = spill/less, dry (cached per block v332)
               tasteSm+=0.0008f*(tasteT-tasteSm);
               if (tasteSm>0.0005f){
                 float wetG=tasteSm*0.42f*(1.0f-juce::jlimit(0.0f,0.45f,voxEnv*1.6f));
@@ -554,7 +564,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             // 4 FINAL MASTER: push + limiter + ceiling
             smoothPush+=0.001f*(pushLin-smoothPush);
             smoothCeil+=0.001f*(ceilLin-smoothCeil);
-            for(int c=0;c<2;c++) x[c]*=smoothPush*db2lin(limTrimDb); // v3.3.0 servo trim before limiter
+            for(int c=0;c<2;c++) x[c]*=smoothPush*trimLin; // servo trim, exp once/block v332
             if (clipDb>0.01f){ for(int c=0;c<2;c++) x[c]=std::tanh(x[c]*clipDrive)*clipComp; } // CLIP transient shave
             // true-peak STYLE: 4x cubic intersample peak estimate drives limiter (not certified BS.1770)
             float pk=juce::jmax(std::abs(x[0]),std::abs(x[1]));
@@ -571,8 +581,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             // v3.2.5 smooth limiter gain (fast-ish in, slow out) so GR
             // does not jump -6..-5 on every vocal hit; ceiling clamp
             // below still guarantees no overshoot while it settles.
-            float limCoef=limTgt<limGainSm? std::exp(-1.0f/(0.002f*(float)sr))
-                                          : std::exp(-1.0f/(0.18f*(float)sr));
+            float limCoef=limTgt<limGainSm? limAtkCoef : limRelCoef; // coeffs once/block v332
             limGainSm=limCoef*limGainSm+(1.0f-limCoef)*limTgt;
             float limGain=limGainSm;
             if(limGain<1) gr=juce::jmin(gr,lin2db(limGain));
@@ -585,7 +594,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
               float limDb=limGain<1?lin2db(limGain):0.0f;
               if(limDb<-1.8f) limTrimDb-=(-1.8f-limDb)/(0.10f*(float)sr); // v331 fast settle
               else if(limDb>-0.5f) limTrimDb+=(-limTrimDb)/(20.0f*(float)sr); // v331 hold trim, no pump-back
-              limTrimDb=juce::jlimit(-9.0f,0.0f,limTrimDb); }
+              limTrimDb=juce::jlimit(-9.0f,0.0f,limTrimDb); if(std::abs(limTrimDb-trimDbCached)>0.02f){trimDbCached=limTrimDb; trimLin=db2lin(limTrimDb);} } // v332 exp only on move
             for(int c=0;c<2;c++){
                 x[c]*=limGain;
                 x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]); // sample ceiling safety, no tanh squash (clarity)
@@ -606,8 +615,8 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                                  juce::jmax(1.0f,std::abs(dry[c])),a);
             x[c]=a*(1.0f-abFade)+x[c]*abFade; // 20ms crossfade, no pop
         }
-        if((i&1)==0){ float monoOut=0.5f*(x[0]+x[1]);
-          for (int bI=0;bI<24;bI++){ float bb=bandFout[bI][0].tick(monoOut); outBandSq[bI]+=2.0*bb*bb; } }
+        if(bandPhase==1 && (i&1)==0){ float monoOut=0.5f*(x[0]+x[1]);
+          for (int bI=0;bI<24;bI++){ float bb=bandFout[bI][0].tick(monoOut); outBandSq[bI]+=2.0*bb*bb; } } // v332
         // monitor
         if (monitor==1){ float m=0.5f*(x[0]+x[1]); x[0]=x[1]=m; }
         else if (monitor==2){ for(int c=0;c<2;c++) x[c]=monPhoneBP[c].tick(x[c])*1.4f; }
@@ -648,13 +657,13 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
       lufs.store(cur<-80.0f?tgt:cur+(tgt-cur)*a); }
     audioActive.store(inPeak>0.001f);
     if(restartFade>0) restartFade=juce::jmax(0,restartFade-n);
-    for(int bI=0;bI<24;bI++){
+    for(int bI=0;bI<24;bI++){ if(bandPhase!=0) break;
         float db=(float)(10*std::log10(bandSq[bI]/juce::jmax(1,n)+1e-12));
         float old=bands[bI].load();
         bands[bI].store(inPeak>0.001f?old*0.82f+db*0.18f:old); // hold shape in silence, no EQ collapse/glitch
     }
     { // after bands measured from real output + QC flags
-      for(int bI=0;bI<24;bI++){ float db=(float)(10*std::log10(outBandSq[bI]/juce::jmax(1,n)+1e-12));
+      for(int bI=0;bI<24;bI++){ if(bandPhase!=1) break; float db=(float)(10*std::log10(outBandSq[bI]/juce::jmax(1,n)+1e-12));
         float old=outBands[bI].load(); outBands[bI].store(inPeak>0.001f?old*0.82f+db*0.18f:old); }
       // v3.2.9 QC truth (Gutta photo): silence is NOT a QC fault and
       // floor numbers (LUFS -119 / TP -107) must never print idle.
@@ -669,7 +678,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         double lowE=0,midE=0,highE=0,mudE=0;
         for(int bI=0;bI<24;bI++){ double e=bandSq[bI]; if(bI<7)lowE+=e; else if(bI<16)midE+=e; else highE+=e;
             if(bI==7||bI==8) mudE+=e; } // 200-300Hz mud band, for the producer report
-        learnLow+=lowE; learnMid+=midE; learnHigh+=highE; learnMud+=mudE;
+        if(bandPhase==0){ learnLow+=lowE*2; learnMid+=midE*2; learnHigh+=highE*2; learnMud+=mudE*2; } // v332
         // LEARN ANYWHERE (Gutta): verse/hook/ad-libs all count. 8s of
         // music with 1s loud, or 12s total — quiet verse must finish,
         // not wait forever for hook-level loud samples.

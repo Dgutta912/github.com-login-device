@@ -128,7 +128,7 @@ private:
     int learnTimeout=0; int learnQuiet=0; // samples since last gated (loud) learn sample
     double learnRecentSq=0; // ~3s EMA mean-square: is the song still building?
     float smoothPush=1, smoothCeil=0.912f, limGainSm=1; float abMatchDb=0;
-    float limTrimDb=0; // v3.3.0 GR servo: slow pre-limiter trim so limiter GR stays gentle 1-2dB
+    float limTrimDb=0; int bandBlockCounter=0; // v332 // v3.3.0 GR servo: slow pre-limiter trim so limiter GR stays gentle 1-2dB
     // v3.1.4 anti-pop: A/B is a 20ms audio-thread crossfade (0=A, 1=B),
     // never a hard branch switch. aGainLin is the smoothed A loudmatch
     // gain; during LISTEN its target is exactly 1 (true original level).

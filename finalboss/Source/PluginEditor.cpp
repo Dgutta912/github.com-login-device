@@ -39,7 +39,7 @@ FinalBossEditor::FinalBossEditor (FinalBossProcessor& p)
     // 16:9 so the face never stretches; min 672x378 still readable.
     setResizeLimits (672,378,1152,648);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (16.0/9.0);
-    startTimerHz (10); // v3.1.6 anti-glitch: 10Hz dirty regions only
+    startTimerHz (8); // v332 dropout: 8Hz dirty only, EQ 4Hz (2017 Air)
 }
 FinalBossEditor::~FinalBossEditor(){ stopTimer(); }
 void FinalBossEditor::resized(){
@@ -68,8 +68,9 @@ void FinalBossEditor::timerCallback()
     int qcNow=proc.qcCount.load(); bool qcChanged=qcNow!=prevQc; prevQc=qcNow;
     if (learnChanged || abChanged || qcChanged || proc.learnReady.load() || lsNow==1)
         repaint(R(520,40,764,84).toNearestInt()); // pill/LEARN/A-B/FINISH full, no half-button ghost
+    static int eqTick=0; ++eqTick;
     if (proc.audioActive.load() || lsNow==1 || dispTp>-80.0f || dispLufs>-80.0f){ // decay meters, never frozen lit
-        repaint(R(90,140,830,330).toNearestInt());   // EQ plot only
+        if((eqTick&1)==0) repaint(R(90,140,830,330).toNearestInt());   // EQ 4Hz v332
         // Meter box is ONE state at a time: never repaint meters under
         // the black pro box / red numbers box (that was screen glitch /
         // overlay ghosting in LUNA).
@@ -224,7 +225,8 @@ void FinalBossEditor::paint (juce::Graphics& g)
     coverText(R(1097,490,151,26),juce::Colour(0xff571414), // his pill red, sampled
         (int)get("delivery")!=0?"CLUB - -0.3 dBTP":"STREAM - -0.8 dBTP",juce::Colours::white,13,true);
     // ---- EQ curve live inside his plot (154,185)-(901,433); idle = painted curve stays ----
-    bool eqLive=false; for(int i=0;i<24;i++) if(proc.outBands[i].load()>-65||proc.bands[i].load()>-65) eqLive=true;
+    auto clipB=g.getClipBounds();
+    bool eqLive=clipB.intersects(R(84,140,840,340).toNearestInt()); if(eqLive){ eqLive=false; for(int i=0;i<24;i++) if(proc.outBands[i].load()>-65||proc.bands[i].load()>-65) eqLive=true;
     if(eqLive){
         auto plot=R(118,163,789,287); // lined with painted EQ box inner frame
         g.saveState(); g.reduceClipRegion(R(84,150,840,312).toNearestInt());
@@ -297,6 +299,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
         g.restoreState();
     }
 
+    } // v332 clip guard
     { // Legend ALWAYS truthful, even idle: painted legend had After
       // lit on fresh open / A mashed (Gutta LUNA). Cover + redraw.
       bool isB=get("ab")>0.5f;
@@ -351,7 +354,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
     // corner/value patches = no red-white-red 3-line ghost. ONE red
     // pointer per knob, zero straight up at open.
     const float zeroNorm[6]={0.62f,0.64f,0.56f,0.233f,0.52f,0.5f};
-    for(int i=0;i<6;i++){
+    for(int i=0;i<6;i++){ if(!clipB.intersects(R(knobX[i]-90,530,180,195).toNearestInt())) continue; // v332 clip-aware
         float norm=knobNorm(proc,i);
         float angDeg = norm<zeroNorm[i]
             ? -135.0f + (norm/zeroNorm[i])*135.0f
