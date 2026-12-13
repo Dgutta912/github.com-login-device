@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.0)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.1)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -72,10 +72,10 @@ engineer takes the whole sound back and sets a new spot.
 
 Install clean (AU not showing?): the download folders are named
 "Final Boss" and "Final Boss 2" — no AU/VST3 folder names.
-Inside "Final Boss" is "Final Boss.component" — put that file
+Inside "Final Boss" is "GUTTA FINAL BOSS.component" — put that file
 itself (not the folder around it) in
 /Library/Audio/Plug-Ins/Components. Inside "Final Boss 2" is
-"Final Boss.vst3" — put that file itself in
+"GUTTA FINAL BOSS.vst3" — put that file itself in
 /Library/Audio/Plug-Ins/VST3. The .component/.vst3 endings stay
 on the files so LUNA can see them. First delete every old FINAL
 BOSS copy from BOTH /Library/Audio/Plug-Ins/Components AND
@@ -85,4 +85,4 @@ the email, restart the Mac, LUNA RESCAN ALL, search DGUTTA912. Old
 learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.0.
+Version check: this manual and the plugin face are v3.3.1.

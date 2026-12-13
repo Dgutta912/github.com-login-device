@@ -583,9 +583,9 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
               // sits gentle ~-2dB; slow release back toward 0 when
               // song is quiet. Ceiling clamp unchanged, no squash.
               float limDb=limGain<1?lin2db(limGain):0.0f;
-              if(limDb<-2.0f) limTrimDb-=(-2.0f-limDb)/(0.35f*(float)sr);
-              else if(limDb>-1.0f) limTrimDb+=(-limTrimDb)/(4.0f*(float)sr);
-              limTrimDb=juce::jlimit(-6.0f,0.0f,limTrimDb); }
+              if(limDb<-1.8f) limTrimDb-=(-1.8f-limDb)/(0.10f*(float)sr); // v331 fast settle
+              else if(limDb>-0.5f) limTrimDb+=(-limTrimDb)/(20.0f*(float)sr); // v331 hold trim, no pump-back
+              limTrimDb=juce::jlimit(-9.0f,0.0f,limTrimDb); }
             for(int c=0;c<2;c++){
                 x[c]*=limGain;
                 x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]); // sample ceiling safety, no tanh squash (clarity)
@@ -639,8 +639,8 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
     // meter ballistics: peak-hold with slow decay so bars stay filled
     float dt=(float)n/(float)juce::jmax(1.0,sr);
     outLevel.store(juce::jmax(-90.0f,juce::jmax(lin2db(outPeak), outLevel.load()-(inPeak<0.001f?30.0f:2.5f)*dt)));
-    { float a=juce::jmin(1.0f,dt/0.15f); // GR meter smoothed both ways, no jumping
-      grDb.store(grDb.load()+(gr-grDb.load())*a); }
+    { float cur=grDb.load(); float a=juce::jmin(1.0f,dt/(gr<cur?0.35f:0.60f)); // v331 GR meter slow both ways, holds steady
+      grDb.store(cur+(gr-cur)*a); }
     double rms=std::sqrt(outSq/juce::jmax(1,n));
     float lufsNow=(float)(20*std::log10(juce::jmax(1e-7,rms))-0.7);
     { float cur=lufs.load(); float a=juce::jmin(1.0f,dt/0.30f); // LUFS meter 300ms smooth
