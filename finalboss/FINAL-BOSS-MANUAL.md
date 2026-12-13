@@ -75,3 +75,5 @@ new .component/.vst3, run the Terminal quarantine line from the
 email, restart the Mac, LUNA RESCAN ALL, search DGUTTA912. Old
 learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
+
+Version check: this manual and the plugin face are v3.2.8.
