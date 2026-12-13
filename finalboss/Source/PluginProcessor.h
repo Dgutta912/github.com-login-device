@@ -110,15 +110,20 @@ private:
     Biquad bandF[24][2]; Biquad bandFout[24][2];
     float glueEnv=0, limEnv=0, transEnv=0, voxEnv=0, mudEnv=0, harshEnv=0;
     float haasBuf[64]={}; int haasPos=0;
+    // TASTE space state (his knob only, LEARN never touches)
+    std::vector<float> tasteComb[2][4], tasteAp[2][2], tasteDelay[2];
+    int tasteCombPos[2][4]={}, tasteApPos[2][2]={}, tasteDelayPos[2]={};
+    float tasteCombLp[2][4]={}, tasteDelayLp[2]={}, tasteSm=0;
     float lastVals[6]={-99,-99,-99,-99,-99,-99};
     void updateFilters (const float v[6]);
     // learn capture
     int learnSamples=0, learnLoudSamples=0; double learnSq=0, learnLoudSq=0, learnLow=0, learnMid=0, learnHigh=0, learnMud=0, learnPeak=0, learnSide=0, learnMidS=0;
     int learnTimeout=0; int learnQuiet=0; // samples since last gated (loud) learn sample
-    float smoothPush=1, smoothCeil=0.912f; float abMatchDb=0;
+    double learnRecentSq=0; // ~3s EMA mean-square: is the song still building?
+    float smoothPush=1, smoothCeil=0.912f, limGainSm=1; float abMatchDb=0;
     // v3.1.4 anti-pop: A/B is a 20ms audio-thread crossfade (0=A, 1=B),
     // never a hard branch switch. aGainLin is the smoothed A loudmatch
     // gain; during LISTEN its target is exactly 1 (true original level).
-    float abFade=0; float aGainLin=1; int restartFade=0;
+    float abFade=0; float aGainLin=1; double abInEma=0, abBEma=0; int restartFade=0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossProcessor)
 };

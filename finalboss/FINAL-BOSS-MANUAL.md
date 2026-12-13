@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS — simple manual
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.2.7)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -6,8 +6,10 @@ mastering engineer sitting beside you: one LEARN button, five powerful controls.
 It listens to the song, makes intelligent corrections, and lets you
 take control.
 
-Put it on your whole song (MP3 or WAV) in your DAW. Press LEARN, play
-the song. It listens to the loud parts, sets itself, knobs glide.
+Put it on your whole song (MP3 or WAV) in your DAW. Press LEARN and play the song from ANYWHERE — verse, hook, ad-libs.
+No limits: it catches everything present, brings low words/vocals
+up, tucks ad-libs, sets itself, knobs glide. No music = NO SIGNAL,
+no fake learn.
 Aim: about -13 LUFS, ceiling -0.8. No preset picking needed — LEARN
 auto-detects the GUTTA sound your song needs.
 
@@ -17,7 +19,13 @@ auto-detects the GUTTA sound your song needs.
   GUTTA TRAP, GUTTA R&B, GUTTA RADIO, GUTTA CLUB, GUTTA SWEET SPOT.
   LEARN never moves you off your workflow.
 - Five controls: TONE dark to bright. PUNCH hit and snap. WIDTH narrow
-  to wide. CLIP shaves peaks. PUSH loudness.
+  to wide. CLIP shaves peaks. PUSH loudness. TASTE (by PUSH, little
+spoon in it, TESTER under it): YOUR space knob for a dry song —
+reverb/delay blend. Starts at ZERO, LEARN never touches it, only
+you turn it. 0 = dry, spoon level. Turn RIGHT and the spoon lifts
+like a taste test — space comes in. Turn LEFT and it tips like
+spilling / taking less — stays dry. You're the taste tester.
+GUTTA FINAL BOSS aka DA KITCHEN.
 - A/B: opens on A, your original sound. Press LEARN and play the song —
   when it finishes it flips itself to B, the learned pro sound. Tap A/B
   anytime to compare. LEARN always turns loudness match ON first, so
@@ -36,10 +44,19 @@ auto-detects the GUTTA sound your song needs.
   to you plain: what he HEARD in your song, what he DID, and where
   he SET it — like a producer sitting beside you. Under that: stem
   pass, raw A/B, ceiling override, QC numbers. Before LEARN it just
-  says mash LEARN and play the loudest part — no fake findings. The
-  card never pops up on its own. The red box sits smaller inside
-  the meter box now, words big and clear. The EQ is one thick red
-  waterfall shape, Before grey, After bright — no thin red lines.
+  says mash LEARN and play the song anywhere (verse or hook) — no fake findings. The
+  card never pops up on its own. The black card is a little smaller
+  and the red box a little bigger now, both lined up inside the
+  meter box, words big and clear. The EQ is one thick red waterfall
+  shape — no thin red lines. A lights up BEFORE in the graph, B
+  lights up AFTER, truthful.
+- Meters sit DOWN when you open it. They only move when your song
+  plays. GR (gain reduction) should sit gentle, about 1-2 dB — if
+  it's grabbing 5-6 dB the song is being squashed, and this build
+  is tuned so LEARN won't do that to an already-mixed song: gentle
+  pocket, gentle presence, ad-libs tucked in, verse stays even
+  with the hook. LEARN from anywhere in the song, then compare A/B — B should
+  sound balanced, verse up, ad-libs tucked, not verse dropped.
 
 TAKE CONTROL: Before LEARN, grab any knob anytime — you're the boss.
 After LEARN finishes, the knobs are locked to the learned spot: quick

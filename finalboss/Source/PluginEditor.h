@@ -15,6 +15,11 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     bool isDrawerOpen() const { return drawerOpen; }
     bool isStandardsVisible() const { return standardsVisible; }
+    // FINISH box rects in 1344x756 design coords (tests measure these).
+    // v3.2.5 (Gutta LUNA): black Pro box was too big, red producer box
+    // a little too small -> both moved toward each other, inside frame.
+    static juce::Rectangle<float> proBoxRect()      { return {952,145,286,318}; }
+    static juce::Rectangle<float> producerBoxRect() { return {953,162,284,304}; }
 private:
     void timerCallback() override;
     float sx (float x) const { return x * getWidth() / 1344.0f; }
@@ -27,6 +32,6 @@ private:
     bool drawerOpen = false;
     bool standardsVisible = false; int prevLearnState = 0; float prevAb = 0; int prevQc = -1; // card ONLY via FINISH press
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
-    float prevKnobNorm[5] = {-1,-1,-1,-1,-1};
+    float prevKnobNorm[6] = {-1,-1,-1,-1,-1,-1};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossEditor)
 };

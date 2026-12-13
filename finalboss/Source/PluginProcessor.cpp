@@ -41,6 +41,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout FinalBossProcessor::layout()
         juce::ParameterID{"profile",1},"PROFILE",0,2,0)); //0 2-TRACK+VOX 1 FULL MIX 2 STEMS
     p.push_back (std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"ceiloverride",1},"CEILING OVERRIDE",false));
+    // TASTE (Gutta 2026-12-12): HIS space knob by PUSH. Starts ZERO
+    // always, LEARN/presets/lock NEVER touch it, only he turns it.
+    // 0 = dry/level spoon, right = lift/give a taste (space up),
+    // left = tip/spill, taking less (stays dry). He is the tester.
+    p.push_back (std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"taste",1},"TASTE",
+        juce::NormalisableRange<float>(-5,5,0.01f),0.0f));
     return { p.begin(), p.end() };
 }
 FinalBossProcessor::FinalBossProcessor()
@@ -167,7 +174,7 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
     // learned targets the chain is running. Nothing invented.
     int ls=learnState.load();
     if (ls==1) return {"Heard: listening now.",
-                       "Play the loudest part.",
+                       "Play the song, anywhere.",
                        "I will set it, then tell you."};
     if (ls==3) return {"Heard: no signal.",
                        "Play the song, mash LEARN.",
@@ -175,12 +182,12 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
     if (!reportValid.load()){
         int pick=reportPresetPick.load();
         if (pick>=0) return {juce::String("Preset you picked: ")+presetNames[pick]+".",
-                             "Mash LEARN, play loudest part.",
+                             "Mash LEARN, play the song.",
                              "Then I will tell you what I hear."};
         if (ls==2) return {"Learned before this report.",
-                           "Mash LEARN, play loudest part.",
+                           "Mash LEARN, play the song.",
                            "Then I will tell you what I did."};
-        return {"Mash LEARN, play loudest part.",
+        return {"Mash LEARN, play the song.",
                 "I listen first, then I set it.",
                 "No findings yet."};
     }
@@ -300,8 +307,19 @@ void FinalBossProcessor::prepareToPlay (double s,int)
     }
     for (int i=0;i<6;i++) lastVals[i]=-99;
     std::memset (haasBuf,0,sizeof haasBuf); haasPos=0;
+    { // TASTE space buffers, sized to sample rate, zero added latency
+      const int combBase[4]={1557,1617,1491,1422};
+      for(int c=0;c<2;c++){
+        for(int k=0;k<4;k++){ int len=(int)(combBase[k]*(sr/44100.0))+(c?23:0);
+          tasteComb[c][k].assign((size_t)juce::jmax(64,len),0.0f); tasteCombPos[c][k]=0; tasteCombLp[c][k]=0; }
+        const int apBase[2]={225,556};
+        for(int k=0;k<2;k++){ int len=(int)(apBase[k]*(sr/44100.0))+(c?17:0);
+          tasteAp[c][k].assign((size_t)juce::jmax(32,len),0.0f); tasteApPos[c][k]=0; }
+        tasteDelay[c].assign((size_t)juce::jmax(1024,(int)(sr*0.42)),0.0f); tasteDelayPos[c]=0;
+      }
+      tasteSm=0; }
     std::memset (tpHist,0,sizeof tpHist); std::memset (ringEnv,0,sizeof ringEnv);
-    abMatchDb=0;
+    abMatchDb=0; abInEma=abBEma=0;
     // v3.1.4: prepare (host restart/bounce) must not swell or pop:
     // push/ceiling smoothers start AT the current settings (was
     // smoothPush=1, so B swelled up by itself after every prepare),
@@ -309,7 +327,7 @@ void FinalBossProcessor::prepareToPlay (double s,int)
     // (no 20ms of the other side leaking into a bounce). Prepare
     // never starts LEARN and never flips A/B.
     { auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
-      smoothPush=db2lin((get("push")-5.2f)*2.1f+1.0f);
+      smoothPush=db2lin((get("push")-5.2f)*1.7f+0.65f); limGainSm=1.0f;
       float ceilDb=get("delivery")>0.5f?-0.3f:-0.8f;
       if(get("ceiloverride")>0.5f) ceilDb=get("ceiling");
       smoothCeil=db2lin(ceilDb);
@@ -332,7 +350,7 @@ void FinalBossProcessor::updateFilters (const float v[6])
     for (int c=0;c<2;c++){
         peaking (mud[c],sr,275,0.9, -0.7 - v[0]*0.06);           // mild static; dynamic mud below does the 200-300 work
         peaking (harsh[c],sr,4500,1.2, -0.4f);                   // static part only; dynamic harsh below does the work
-        shelf (presence[c],sr,3500, juce::jlimit(0.0,1.6,(double)(v[0]*0.18f)), true); // Cryo presence +1.1dB upper-mids
+        shelf (presence[c],sr,3500, juce::jlimit(0.0,1.0,(double)(v[0]*0.10f)), true); // v3.2.5 gentler: presence lift made ad-libs pop on already-mixed song
         peaking (weightF[c],sr,130,0.7, juce::jlimit(-3.0,4.3,(double)((v[2]-5)*0.86f))); // Cryo low 60-200Hz up to +4.3dB, no sub boost
         shelf (air[c],sr,12000, juce::jlimit(-2.0,2.2,(double)((v[3]-4.5f)*0.45f+1.0f)), true); // pro air shelf 12k
     }
@@ -343,8 +361,8 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     const int n=buf.getNumSamples(), ch=juce::jmin (2,buf.getNumChannels());
     if (ch==0||n==0) return;
     if (learnStartPending.exchange (false)){ // audio thread owns capture vars
-        learnSamples=0; learnLoudSamples=0; learnLoudSq=0; learnSq=learnLow=learnMid=learnHigh=learnMud=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0;
-        abMatchDb=0; // v3.1.4: no stale loudmatch gain on A during LISTEN
+        learnSamples=0; learnLoudSamples=0; learnLoudSq=0; learnSq=learnLow=learnMid=learnHigh=learnMud=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0; learnRecentSq=0;
+        abMatchDb=0; abInEma=abBEma=0; // v3.1.4: no stale loudmatch gain on A during LISTEN
     }
     // NO setValueNotifyingHost anywhere in processBlock (v3.1.0 freeze).
     auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
@@ -373,8 +391,8 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     if (get("ceiloverride")>0.5f) ceilDb=v[5]; // drawer override only
     float ceilLin=db2lin (ceilDb);
     float tone=get("tone"), widthPct=get("width"), clipDb=get("clip");
-    float pushDb=(v[4]-5.2f)*2.1f;                 // PUSH toward Cryo -13 LUFS
-    float pushLin=db2lin (pushDb+1.0f); // +1dB chain makeup: insert never makes a finished song quieter
+    float pushDb=(v[4]-5.2f)*1.7f;                 // v3.2.5 gentler PUSH slope: 2.1dB/unit drove limiter 5-6dB GR in LUNA
+    float pushLin=db2lin (pushDb+0.65f); // +0.65dB chain makeup
     float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0,bSq=0;
     std::array<double,24> bandSq{}; bandSq.fill(0);
     std::array<double,24> outBandSq{}; outBandSq.fill(0);
@@ -386,8 +404,9 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     const float mAtk=std::exp(-1.0f/(0.005f*(float)sr)), mRel=std::exp(-1.0f/(0.12f*(float)sr));
     const float hAtk=std::exp(-1.0f/(0.002f*(float)sr)), hRel=std::exp(-1.0f/(0.08f*(float)sr));
     const float rAtk=std::exp(-1.0f/(0.003f*(float)sr)), rRel=std::exp(-1.0f/(0.10f*(float)sr));
+    const float vAtk=std::exp(-1.0f/(0.012f*(float)sr)), vRel=std::exp(-1.0f/(0.28f*(float)sr)); // v3.2.5 slow vocal env: pocket must not pump verse/ad-libs
 
-    const float toneGain=db2lin(tone*0.55f); const float clipDrive=db2lin(clipDb*0.35f);
+    const float toneGain=db2lin(tone*0.35f); const float clipDrive=db2lin(clipDb*0.35f); // v3.2.5 gentler tilt, ad-libs tucked
     const float clipComp=db2lin(-clipDb*0.18f); const float satC=0.02f+v[3]*0.04f;
     for (int i=0;i<n;i++){
         float dry[2]={buf.getSample(0,i), ch>1?buf.getSample(1,i):buf.getSample(0,i)};
@@ -402,7 +421,8 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
             float lo=0,mid=0,hi=0;
             // cheap splits from band energies handled after block via bandSq
             if (std::abs(dry[0])>0.004f || std::abs(dry[1])>0.004f){ // v3.1.5 gate low: quiet songs still LEARN (was 0.04, LUNA LEARN never finished)
-              learnSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
+              double sqNow=0.5*(dry[0]*dry[0]+dry[1]*dry[1]); learnSq+=sqNow;
+              learnRecentSq += (sqNow-learnRecentSq)/(sr*3.0); // recent level EMA
               if (std::abs(dry[0])>0.04f || std::abs(dry[1])>0.04f){
                 learnLoudSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]); learnLoudSamples++; }
               { double ms=0.5*(dry[0]+dry[1]), ss=0.5*(dry[0]-dry[1]); learnMidS+=ms*ms; learnSide+=ss*ss; }
@@ -444,23 +464,24 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             float lvl=juce::jmax(std::abs(x[0]),std::abs(x[1]));
             glueEnv = lvl>glueEnv ? gAtk*glueEnv+(1-gAtk)*lvl : gRel*glueEnv+(1-gRel)*lvl;
             float glueDb=lin2db(glueEnv+1e-7f);
-            // pro glue: 2:1 above -16dB env, capped 2dB GR (1-2dB working range), +0.5 makeup
-            float grDb=juce::jlimit(-2.0f,0.0f,(glueDb+16.0f)*-0.5f)*(0.55f+v[1]*0.045f)*glueScale;
-            grDb=juce::jmax(grDb,-2.0f);
+            // pro glue v3.2.5: gentle slope, capped 1.6dB GR (1-2dB
+            // working range, never 5-6dB grabbing), +0.5 makeup
+            float grDb=juce::jlimit(-1.8f,0.0f,(glueDb+13.0f)*-0.38f)*(0.50f+v[1]*0.04f)*glueScale;
+            grDb=juce::jmax(grDb,-1.8f);
             float glueGain=db2lin(grDb+0.5f); gr=juce::jmin(gr,grDb);
             // vocal + sub separation + weight
             float vox=0.5f*(voxBP[0].tick(x[0])+voxBP[1].tick(x[1]));
-            float voxLvl=std::abs(vox)*1.8f; voxEnv=voxLvl>voxEnv? atk*voxEnv+(1-atk)*voxLvl:rel*voxEnv+(1-rel)*voxLvl;
+            float voxLvl=std::abs(vox)*1.8f; voxEnv=voxLvl>voxEnv? vAtk*voxEnv+(1-vAtk)*voxLvl:vRel*voxEnv+(1-vRel)*voxLvl;
             for(int c=0;c<2;c++){
                 float low=lowLP[c].tick(x[c]);
-                float duck=1.0f-juce::jlimit(0.0f,0.70f,voxEnv*4.2f)*(v[0]/10.0f)*pocketScale; // sub/pocket duck
+                float duck=1.0f-juce::jlimit(0.0f,0.38f,voxEnv*3.0f)*(v[0]/10.0f)*pocketScale; // v3.2.5 gentler sub duck (was 0.70 cap, verse died)
                 x[c]=x[c]-low+low*duck;
                 x[c]=presence[c].tick(x[c]); x[c]=weightF[c].tick(x[c]); x[c]=air[c].tick(x[c]);
                 x[c]*=glueGain;
             }
             // 3 PRODUCER: pocket (mid ducks under vocal), punch transient, color, depth
             float trans=lvl-transEnv; transEnv=0.995f*transEnv+0.005f*lvl;
-            float punchGain=1.0f+juce::jlimit(-0.3f,0.6f,trans*3.0f)*(v[1]/10.0f);
+            float punchGain=1.0f+juce::jlimit(-0.15f,0.3f,trans*2.0f)*(v[1]/10.0f); // v3.2.5 gentler transient pop
             float sat=satC;
             // haas depth on side
             float sideIn=0.5f*(x[0]-x[1]);
@@ -468,12 +489,46 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             float depthMix=v[3]/10.0f*0.35f;
             for(int c=0;c<2;c++){
                 float midC=midBP[c].tick(x[c]);
-                float pocketDuck=juce::jlimit(0.0f,0.65f,voxEnv*4.6f)*(v[0]/10.0f)*pocketScale;
+                float pocketDuck=juce::jlimit(0.0f,0.34f,voxEnv*3.2f)*(v[0]/10.0f)*pocketScale; // v3.2.5 gentler mid pocket
                 x[c]-=midC*pocketDuck;
                 x[c]*=punchGain;
                 x[c]=x[c]*(1.0f-sat*0.45f)+std::tanh(x[c]*(1.0f+sat))/(1.0f+sat)*sat*0.45f; // color, level-ish matched
             }
             x[0]+=delayed*depthMix; x[1]-=delayed*depthMix;
+            // TASTE: his space, only when HE dials it. 0 = skipped
+            // entirely (dry, bit-exact chain). Gentle plate-ish verb +
+            // soft dotted delay, ducked under vocal, before limiter
+            // so ceiling still holds. LEARN never sets this value.
+            { float tasteT=juce::jmax(0.0f,get("taste"))/5.0f; // left of 0 = spill/less, dry
+              tasteSm+=0.0008f*(tasteT-tasteSm);
+              if (tasteSm>0.0005f){
+                float wetG=tasteSm*0.42f*(1.0f-juce::jlimit(0.0f,0.45f,voxEnv*1.6f));
+                float inS[2]={x[0],x[1]};
+                for(int c=0;c<2;c++){
+                    float acc=0;
+                    for(int k=0;k<4;k++){
+                        auto& buf=tasteComb[c][k]; int& pos=tasteCombPos[c][k];
+                        float y=buf[(size_t)pos];
+                        tasteCombLp[c][k]+=0.28f*(y-tasteCombLp[c][k]); // damped tail, no harsh ring
+                        buf[(size_t)pos]=inS[c]*0.55f+tasteCombLp[c][k]*0.72f;
+                        pos=(pos+1)%(int)buf.size(); acc+=y; }
+                    float v=acc*0.25f;
+                    for(int k=0;k<2;k++){
+                        auto& buf=tasteAp[c][k]; int& pos=tasteApPos[c][k];
+                        float y=buf[(size_t)pos];
+                        float out=-v*0.5f+y;
+                        buf[(size_t)pos]=v+y*0.5f;
+                        pos=(pos+1)%(int)buf.size(); v=out; }
+                    // soft delay tap ~0.31s L / 0.38s R, lowpassed in loop
+                    auto& dbuf=tasteDelay[c]; int& dpos=tasteDelayPos[c];
+                    int tap=(int)(sr*(c?0.38:0.31));
+                    float dly=dbuf[(size_t)((dpos-tap+(int)dbuf.size())%(int)dbuf.size())];
+                    tasteDelayLp[c]+=0.22f*(dly-tasteDelayLp[c]);
+                    dbuf[(size_t)dpos]=inS[c]*0.5f+tasteDelayLp[c]*0.34f;
+                    dpos=(dpos+1)%(int)dbuf.size();
+                    x[c]+= (v*0.85f+tasteDelayLp[c]*0.55f)*wetG;
+                }
+              } }
             if (stem==1){ // SHOW vocal (dedicated filter, chain state untouched)
                 x[0]=stemBP[0].tick(dry[0])*1.6f; x[1]=stemBP[1].tick(dry[1])*1.6f;
             } else if (stem==2){ // INST: vocal notch
@@ -495,7 +550,14 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 tpHist[c][0]=p1; tpHist[c][1]=p2; tpHist[c][2]=p3;
             }
             limEnv=pk>limEnv? atk*limEnv+(1-atk)*pk : rel*limEnv+(1-rel)*pk;
-            float limGain=limEnv>smoothCeil? smoothCeil/juce::jmax(limEnv,1e-7f):1.0f;
+            float limTgt=limEnv>smoothCeil? smoothCeil/juce::jmax(limEnv,1e-7f):1.0f;
+            // v3.2.5 smooth limiter gain (fast-ish in, slow out) so GR
+            // does not jump -6..-5 on every vocal hit; ceiling clamp
+            // below still guarantees no overshoot while it settles.
+            float limCoef=limTgt<limGainSm? std::exp(-1.0f/(0.002f*(float)sr))
+                                          : std::exp(-1.0f/(0.18f*(float)sr));
+            limGainSm=limCoef*limGainSm+(1.0f-limCoef)*limTgt;
+            float limGain=limGainSm;
             if(limGain<1) gr=juce::jmin(gr,lin2db(limGain));
             for(int c=0;c<2;c++){
                 x[c]*=limGain;
@@ -535,21 +597,27 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         outPeak=juce::jmax(outPeak,std::abs(x[0]),std::abs(x[1]));
         outSq+=0.5*(x[0]*x[0]+x[1]*x[1]);
     }
-    { double iR=std::sqrt(inSq/juce::jmax(1,n)), bR=std::sqrt(bSq/juce::jmax(1,n));
-      // Loudmatch learns only while B is the audible side, from pure B
-      // level (not the crossfade/monitor output). Frozen on A/LISTEN.
-      if(targetB && iR>1e-5 && bR>1e-5){
-        float target=(float)(20*std::log10(bR/iR));
-        abMatchDb += 0.08f*(juce::jlimit(-12.0f,12.0f,target)-abMatchDb); } }
+    { // Loudmatch learns only while B is audible, from pure B level.
+      // v3.2.5: energy EMA ratio (per-block dB EMA was biased by
+      // quiet blocks = A/B off by ~1.4LU, verse/hook balance lied).
+      if(targetB && inSq>1e-10 && bSq>1e-10){
+        double dtb=(double)n/(double)juce::jmax(1.0,sr);
+        double a=1.0-std::exp(-dtb/1.5);
+        if(abInEma<=0){ abInEma=inSq; abBEma=bSq; }
+        else { abInEma+=a*(inSq-abInEma); abBEma+=a*(bSq-abBEma); }
+        abMatchDb=juce::jlimit(-12.0f,12.0f,
+            (float)(10*std::log10(abBEma/juce::jmax(1e-12,abInEma)))); } }
     if(abFade<0.5f) gr=0; // GR meter reports the side he hears
     inLevel.store(lin2db(inPeak));
     // meter ballistics: peak-hold with slow decay so bars stay filled
     float dt=(float)n/(float)juce::jmax(1.0,sr);
     outLevel.store(juce::jmax(lin2db(outPeak), outLevel.load()-2.5f*dt));
-    grDb.store(juce::jmin(gr, grDb.load()+3.0f*dt));
+    { float a=juce::jmin(1.0f,dt/0.15f); // GR meter smoothed both ways, no jumping
+      grDb.store(grDb.load()+(gr-grDb.load())*a); }
     double rms=std::sqrt(outSq/juce::jmax(1,n));
     float lufsNow=(float)(20*std::log10(juce::jmax(1e-7,rms))-0.7);
-    lufs.store(juce::jmax(lufsNow, lufs.load()-1.5f*dt));
+    { float cur=lufs.load(); float a=juce::jmin(1.0f,dt/0.30f); // LUFS meter 300ms smooth
+      lufs.store(cur<-80.0f?lufsNow:cur+(lufsNow-cur)*a); }
     audioActive.store(inPeak>0.001f);
     if(restartFade>0) restartFade=juce::jmax(0,restartFade-n);
     for(int bI=0;bI<24;bI++){
@@ -569,7 +637,24 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         for(int bI=0;bI<24;bI++){ double e=bandSq[bI]; if(bI<7)lowE+=e; else if(bI<16)midE+=e; else highE+=e;
             if(bI==7||bI==8) mudE+=e; } // 200-300Hz mud band, for the producer report
         learnLow+=lowE; learnMid+=midE; learnHigh+=highE; learnMud+=mudE;
-        bool enough=learnLoudSamples>=(int)(sr*6.0) || (learnSamples>=(int)(sr*6.0) && learnLoudSamples<(int)(sr*0.5)); // 6s loud: 3.5s misread Made For This -9.4 LUFS, reverted v3.1.7
+        // LEARN ANYWHERE (Gutta): verse/hook/ad-libs all count. 8s of
+        // music with 1s loud, or 12s total — quiet verse must finish,
+        // not wait forever for hook-level loud samples.
+        double loudRmsDb=learnLoudSamples>0?10*std::log10(learnLoudSq/learnLoudSamples):-90;
+        double recentDb=learnRecentSq>0?10*std::log10(learnRecentSq):-90;
+        // LEARN ANYWHERE: steady quiet verse/song finishes at 8s.
+        // Only a song still BUILDING (recent >> captured average,
+        // quiet intro into hook) keeps listening, max 16s, so it
+        // never solves hot off the intro and never waits forever.
+        bool building = recentDb > loudRmsDb + 4.0 && loudRmsDb < -18.0;
+        // Sparse quiet intro (few loud samples, hook still coming)
+        // is not the song yet: keep listening. Dense verse/hook/
+        // ad-libs finish at 8s from anywhere.
+        double loudDensity = learnTimeout>0 ? (double)learnLoudSamples/learnTimeout : 0; // of total time heard
+        bool sparseIntro = loudDensity < 0.30 && learnPeak >= 0.10;
+        bool enough=(learnSamples>=(int)(sr*8.0) && learnLoudSamples>=(int)(sr*1.0) && !building && !sparseIntro)
+                    || (learnSamples>=(int)(sr*8.0) && learnPeak<0.10) // genuinely quiet song
+                    || learnSamples>=(int)(sr*16.0);
         bool timeout=learnTimeout>=(int)(sr*20.0);
         // v3.1.4: timeout must not flip B on by itself long after the
         // click. <1s of loud audio in 20s = NO SIGNAL, stays on A.
@@ -581,7 +666,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         else if (solve || giveUp){
             double rmsIn=learnLoudSamples>=(int)(sr*0.5) ? std::sqrt(learnLoudSq/learnLoudSamples) : std::sqrt(learnSq/juce::jmax(1,learnSamples)); // loud-section RMS keeps -13 target; quiet songs use all
             if (rmsIn<0.002 && learnPeak>0.02 && learnQuiet<=(int)(sr*5.0)){ // music IS playing (meters jumping): keep listening, never NO SIGNAL
-                learnTimeout=0; learnSamples=0; learnLoudSamples=0; learnSq=learnLoudSq=0; learnLow=learnMid=learnHigh=learnMud=0; }
+                learnTimeout=0; learnSamples=0; learnLoudSamples=0; learnSq=learnLoudSq=0; learnLow=learnMid=learnHigh=learnMud=0; learnRecentSq=0; }
             else if (rmsIn<0.002){ failLearn(); }
             else{
                 double tot=learnLow+learnMid+learnHigh+1e-12;
@@ -589,14 +674,21 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 double inLufs=20*std::log10(juce::jmax(1e-7,rmsIn))-0.7;
                 // 2-TRACK pocket carve eats ~0.9dB: engineer compensates
                 // PUSH so LEARN still lands ~-13 LUFS in his workflow.
-                float profComp = (int)get("profile")==0 ? 0.50f : (int)get("profile")==2 ? -0.20f : 0.0f;
+                float profComp = (int)get("profile")==0 ? 0.75f : (int)get("profile")==2 ? -0.20f : 0.0f;
                 float pushT=juce::jlimit(3.2f,9.5f,(float)(5.2+(-13.0-(inLufs+1.2))/2.1)+profComp); // Cryo target -13 LUFS, ceiling -0.8
+                { // v3.2.5 peak-aware cap: quiet main-out made LEARN solve
+                  // PUSH +3.4 in LUNA -> limiter grabbed 5-6dB, balance
+                  // broke. Drive into ceiling capped ~3dB over peak.
+                  float peakDb=lin2db((float)juce::jmax(0.01,learnPeak));
+                  float maxDrive=(-0.8f-peakDb)+3.2f; // v3.2.7 verse-start reserve: hook still to come, do not solve hot off quiet verse
+                  float cap=5.2f+(maxDrive-0.65f)/1.7f;
+                  pushT=juce::jmin(pushT,juce::jmax(5.2f,cap)); }
                 float weightT=juce::jlimit(2.0f,9.0f,(float)(7.5-lowR*6.0));
                 float colorT=juce::jlimit(2.0f,8.0f,(float)(6.5-highR*7.0));
                 learnTarget[0].store(lowR>0.55?6.8f:5.8f); learnTarget[1].store(lowR>0.55?6.8f:5.8f);
                 learnTarget[2].store(weightT); learnTarget[3].store(colorT);
                 learnTarget[4].store(pushT); learnTarget[5].store(-0.8f);
-                learnTarget[6].store(juce::jlimit(-0.5f,2.5f,(float)(1.2+(0.18-highR)*4.0))); // TONE from brightness
+                learnTarget[6].store(juce::jlimit(-0.5f,2.0f,(float)(1.2+(0.18-highR)*2.5))); // TONE from brightness, gentler (ad-libs)
                 { double sideR=learnSide/(learnMidS+learnSide+1e-12); learnTarget[7].store(sideR>0.18?92.0f:100.0f); } learnTarget[8].store(2.8f); // Cryo narrow image; CLIP ready-go
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.

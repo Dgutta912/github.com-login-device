@@ -1,25 +1,29 @@
 #include "PluginEditor.h"
 #include "FaceImage.h"
+#include "KitchenFont.h"
 #include <cmath>
-// Knobs in his picture (1344x756): TONE PUNCH WIDTH CLIP PUSH
-static const float knobX[5] = {181,377,574,770,967}; // his knob centers in 1344x756 picture
-static const char* knobId[5] = {"tone","punch","width","clip","push"};
-static const char* knobName[5] = {"TONE","PUNCH","WIDTH","CLIP","PUSH"};
+// Knobs in his picture (1344x756): TONE PUNCH WIDTH CLIP PUSH + TASTE
+// TASTE (Gutta 2026-12-12): his space knob right by PUSH, starts ZERO,
+// LEARN never touches it, only he turns it. He is the taste tester.
+static const float knobX[6] = {181,377,574,770,967,1150};
+static const char* knobId[6] = {"tone","punch","width","clip","push","taste"};
+static const char* knobName[6] = {"TONE","PUNCH","WIDTH","CLIP","PUSH","TASTE"};
 static float knobNorm (FinalBossProcessor& p,int i){
     float v=p.apvts.getRawParameterValue(knobId[i])->load();
-    if(i==0) return (v+5)/10.0f; if(i==2) return v/200.0f; if(i==3) return v/12.0f; return v/10.0f; }
+    if(i==0||i==5) return (v+5)/10.0f; if(i==2) return v/200.0f; if(i==3) return v/12.0f; return v/10.0f; }
 static void setKnobNorm (FinalBossProcessor& p,int i,float n){
-    n=juce::jlimit(0.0f,1.0f,n); float v = i==0? n*10-5 : i==2? n*200 : i==3? n*12 : n*10;
+    n=juce::jlimit(0.0f,1.0f,n); float v = (i==0||i==5)? n*10-5 : i==2? n*200 : i==3? n*12 : n*10;
     if(auto*par=p.apvts.getParameter(knobId[i])) par->setValueNotifyingHost(par->convertTo0to1(v)); }
 // ZERO LINEUP: ready-go default = 0 on the face, pointer straight up (top,
 // never a corner). Display is zero-relative; engine values unchanged.
-static const float knobZero[5] = {1.2f,6.4f,112.0f,2.8f,5.2f};
+static const float knobZero[6] = {1.2f,6.4f,112.0f,2.8f,5.2f,0.0f};
 static juce::String knobText (FinalBossProcessor& p,int i){
     float v=p.apvts.getRawParameterValue(knobId[i])->load()-knobZero[i];
     if(std::abs(v)<0.05f) v=0.0f;
     juce::String sign=v>0?"+":"";
     if(i==2) return "WIDTH: "+sign+juce::String((int)std::round(v))+"%";
     if(i==3) return "CLIP: "+sign+juce::String(v,1)+" dB";
+    if(i==5) return "TESTER: "+sign+juce::String(v,1); // smaller TESTER under knob (Gutta)
     return juce::String(knobName[i])+": "+sign+juce::String(v,1); }
 
 FinalBossEditor::FinalBossEditor (FinalBossProcessor& p)
@@ -51,9 +55,9 @@ void FinalBossEditor::timerCallback()
     // Glide/LEARN-apply owned by processor message-thread timer (single
     // owner). Editor only repaints dirty regions: v3.1.0 repainted the
     // whole 1344px face 20x/sec on a 2017 Air = stuck / could not hold up.
-    dispTp   = juce::jmax (proc.outLevel.load(), dispTp   - 0.12f);
-    dispLufs = juce::jmax (proc.lufs.load(),     dispLufs - 0.08f);
-    dispGr   = juce::jmin (proc.grDb.load(),     dispGr   + 0.08f);
+    dispTp   = juce::jmax (proc.outLevel.load(), dispTp   - 0.25f);
+    dispLufs = juce::jmax (proc.lufs.load(),     dispLufs - 0.15f);
+    dispGr   = juce::jmin (proc.grDb.load(),     dispGr   + 0.30f);
     int lsNow=proc.learnState.load();
     bool learnChanged = lsNow!=prevLearnState; prevLearnState=lsNow;
     // v3.1.5: A/B flip + FINISH badge repaint race: flip lands after
@@ -73,9 +77,9 @@ void FinalBossEditor::timerCallback()
             repaint(R(945,138,300,332).toNearestInt());  // meter box only
     }
     bool knobsMoved=false;
-    for(int i=0;i<5;i++){ float nn=knobNorm(proc,i);
+    for(int i=0;i<6;i++){ float nn=knobNorm(proc,i);
         if(std::abs(nn-prevKnobNorm[i])>0.0005f){ prevKnobNorm[i]=nn; knobsMoved=true; } }
-    if (knobsMoved) repaint(R(60,545,1030,180).toNearestInt()); // knob row only
+    if (knobsMoved) repaint(R(60,530,1180,195).toNearestInt()); // knob row only
     if (drawerOpen) repaint(R(945,138,300,332).toNearestInt()); // red box numbers, same meter box
     // standards card is static: no repaint while it sits there
 }
@@ -108,7 +112,7 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
             else { bool o=proc.apvts.getRawParameterValue("ceiloverride")->load()>0.5f; setParam(proc,"ceiloverride",o?0:1); } }
         repaint(); return;
     }
-    for(int i=0;i<5;i++) if(hit(knobX[i]-62,585,124,140)){
+    for(int i=0;i<6;i++) if(hit(knobX[i]-62,585,124,140)){
         dragKnob=i; dragStartY=pos.y; dragStartVal=knobNorm(proc,i); return; }
     if(hit(540,64,250,44)){ // profile pill: menu = input type + vibe presets
         juce::PopupMenu m;
@@ -278,13 +282,34 @@ void FinalBossEditor::paint (juce::Graphics& g)
         const char* hz[5]={"20Hz","100Hz","1kHz","5kHz","20kHz"};
         const float hzx[5]={152,300,590,760,858};
         for(int i=0;i<5;i++) g.drawText(hz[i],R(hzx[i]-24,426,64,20),juce::Justification::centred);
-        // legend: thick swatches, bold words
-        g.setColour(juce::Colour(0xff7d97b0)); g.drawLine(sx(792),sy(198),sx(820),sy(198),3.0f*u);
-        g.setColour(juce::Colour(0xffd8f4ff)); g.drawLine(sx(792),sy(220),sx(820),sy(220),3.5f*u);
+        // legend truthful (Gutta LUNA v3.2.4: A mashed, After still
+        // lit, Before never lit): A lights Before, B lights After.
+        bool isB=get("ab")>0.5f;
+        g.setColour(isB?juce::Colour(0xff46586a):juce::Colour(0xffcfe6ff));
+        g.drawLine(sx(792),sy(198),sx(820),sy(198),isB?2.2f*u:4.0f*u);
+        g.setColour(isB?juce::Colour(0xffd8f4ff):juce::Colour(0xff46586a));
+        g.drawLine(sx(792),sy(220),sx(820),sy(220),isB?4.0f*u:2.2f*u);
         g.setFont(juce::Font(juce::FontOptions(15.0f*u,juce::Font::bold)));
-        g.setColour(juce::Colour(0xffaebfd0)); g.drawText("Before",R(826,188,80,20),juce::Justification::left);
-        g.setColour(juce::Colours::white);     g.drawText("After",R(826,210,80,20),juce::Justification::left);
+        g.setColour(isB?juce::Colour(0xff5a6b7a):juce::Colours::white);
+        g.drawText("Before",R(826,188,80,20),juce::Justification::left);
+        g.setColour(isB?juce::Colours::white:juce::Colour(0xff5a6b7a));
+        g.drawText("After",R(826,210,80,20),juce::Justification::left);
         g.restoreState();
+    }
+
+    { // Legend ALWAYS truthful, even idle: painted legend had After
+      // lit on fresh open / A mashed (Gutta LUNA). Cover + redraw.
+      bool isB=get("ab")>0.5f;
+      g.setColour(juce::Colour(0xff0a0e13)); g.fillRect(R(786,182,126,50));
+      g.setColour(isB?juce::Colour(0xff46586a):juce::Colour(0xffcfe6ff));
+      g.drawLine(sx(792),sy(198),sx(820),sy(198),isB?2.2f*u:4.0f*u);
+      g.setColour(isB?juce::Colour(0xffd8f4ff):juce::Colour(0xff46586a));
+      g.drawLine(sx(792),sy(220),sx(820),sy(220),isB?4.0f*u:2.2f*u);
+      g.setFont(juce::Font(juce::FontOptions(15.0f*u,juce::Font::bold)));
+      g.setColour(isB?juce::Colour(0xff5a6b7a):juce::Colours::white);
+      g.drawText("Before",R(826,188,80,20),juce::Justification::left);
+      g.setColour(isB?juce::Colours::white:juce::Colour(0xff5a6b7a));
+      g.drawText("After",R(826,210,80,20),juce::Justification::left);
     }
     // ---- meter bars live in his columns only; idle = painted bars stay ----
     // His painted formation (sampled pixel-for-pixel): 31 segments, pitch 8,
@@ -294,7 +319,10 @@ void FinalBossEditor::paint (juce::Graphics& g)
     // level above scale floor. Colors his formation: top 2 lit red, next 4
     // orange, rest base (GR amber, TP white, LUFS cream-white).
     float tpV=juce::jmax(dispTp,proc.outLevel.load()), luV=juce::jmax(dispLufs,proc.lufs.load());
-    if(tpV>-89.0f || luV>-89.0f){
+    // v3.2.5: ALWAYS draw live meter columns (unlit in silence).
+    // Painted bars in his picture sat lit into the red on fresh open
+    // with no signal (Gutta LUNA) = ghost. Live columns cover them.
+    if(!standardsVisible && !drawerOpen){
         struct M{float x,frac; juce::Colour low;};
         float grV=juce::jmin(dispGr,proc.grDb.load());
         M ms[3]={{1005,juce::jlimit(0.0f,1.0f,-grV/6.0f),juce::Colour(0xfff6bd7d)},
@@ -322,8 +350,8 @@ void FinalBossEditor::paint (juce::Graphics& g)
     // No painted knob under it, no cap overlay, no erase line, no
     // corner/value patches = no red-white-red 3-line ghost. ONE red
     // pointer per knob, zero straight up at open.
-    const float zeroNorm[5]={0.62f,0.64f,0.56f,0.233f,0.52f};
-    for(int i=0;i<5;i++){
+    const float zeroNorm[6]={0.62f,0.64f,0.56f,0.233f,0.52f,0.5f};
+    for(int i=0;i<6;i++){
         float norm=knobNorm(proc,i);
         float angDeg = norm<zeroNorm[i]
             ? -135.0f + (norm/zeroNorm[i])*135.0f
@@ -353,6 +381,51 @@ void FinalBossEditor::paint (juce::Graphics& g)
         g.setColour(juce::Colour(0xffff4038));
         g.drawLine(cx+std::sin(a)*sx(24),cy-std::cos(a)*sy(24),
                    cx+std::sin(a)*sx(38),cy-std::cos(a)*sy(38),4.6f*u);
+        if(i==5){
+            // BLACK LADLE sideways inside knob (his reference picture:
+            // round bowl, long handle, hanging hole, dipping handle).
+            // ROTATES with value: 0 level, right lifts (giving a taste),
+            // left tips (spilling / taking less). Fully inside disc.
+            float tasteV=get("taste");
+            float spoonAng=tasteV/5.0f*28.0f*juce::MathConstants<float>::pi/180.0f;
+            g.saveState();
+            g.addTransform(juce::AffineTransform::rotation(spoonAng,cx,cy+sy(10)));
+            float by=cy+sy(10);
+            // long dipping handle: neck at bowl, dips, rises to tip
+            juce::Path handle;
+            handle.startNewSubPath(cx-sx(10),by-sy(2));
+            handle.cubicTo(cx+sx(6),by+sy(8), cx+sx(20),by+sy(8),
+                           cx+sx(33),by-sy(3));
+            g.setColour(juce::Colour(0xff0d0d0f)); // black ladle
+            g.strokePath(handle,juce::PathStrokeType(7.0f*u,juce::PathStrokeType::curved,
+                                                     juce::PathStrokeType::rounded));
+            g.setColour(juce::Colour(0xffc9ced6)); // light edge, visible on dark knob
+            juce::Path edge;
+            edge.startNewSubPath(cx-sx(10),by-sy(5.2f));
+            edge.cubicTo(cx+sx(6),by+sy(4.6f), cx+sx(20),by+sy(4.6f),
+                         cx+sx(33),by-sy(6.2f));
+            g.strokePath(edge,juce::PathStrokeType(1.7f*u,juce::PathStrokeType::curved,
+                                                   juce::PathStrokeType::rounded));
+            // hanging hole near handle tip
+            g.setColour(juce::Colour(0xff232529));
+            g.fillEllipse(cx+sx(28.5f),by-sy(6.5f),sx(6),sy(6));
+            g.setColour(juce::Colour(0xffc9ced6));
+            g.drawEllipse(cx+sx(28.5f),by-sy(6.5f),sx(6),sy(6),1.4f*u);
+            // round bowl left, black with light rim + hollow dip
+            g.setColour(juce::Colour(0xff0d0d0f));
+            g.fillEllipse(cx-sx(38),by-sy(12),sx(36),sy(24));
+            juce::ColourGradient hollow(juce::Colour(0xff050506),cx-sx(36),by-sy(10),
+                                        juce::Colour(0xff3a3f47),cx-sx(6),by+sy(10),false);
+            g.setGradientFill(hollow);
+            g.fillEllipse(cx-sx(34),by-sy(9),sx(28),sy(18));
+            g.setColour(juce::Colour(0xffe2e6ec));
+            g.drawEllipse(cx-sx(38),by-sy(12),sx(36),sy(24),1.8f*u);
+            g.setColour(juce::Colour(0x99ffffff)); // bowl shine
+            g.fillEllipse(cx-sx(31),by-sy(8),sx(12),sy(5));
+            g.restoreState();
+            g.setFont(juce::Font(juce::FontOptions(17.0f*u,juce::Font::bold)));
+            g.setColour(juce::Colour(0xffe8e8ec));
+            g.drawText("TASTE",R(knobX[i]-60,540,120,22),juce::Justification::centred); }
         // 0 at top centre only
         g.setFont(juce::Font(juce::FontOptions(16.0f*u,juce::Font::bold)));
         g.setColour(juce::Colours::white);
@@ -362,7 +435,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
         auto dest=R(knobX[i]-78,686,156,24);
         int colon=t.indexOfChar(':')+1;
         juce::String label=t.substring(0,colon), value=t.substring(colon);
-        float fs=16.5f*u;
+        float fs=(i==5?14.5f:16.5f)*u; // TESTER smaller under knob
         auto font=juce::Font(juce::FontOptions(fs,juce::Font::bold));
         while(fs>9.0f*u && juce::GlyphArrangement::getStringWidth(font,t)>dest.getWidth()-10*u){
             fs-=0.5f*u; font=juce::Font(juce::FontOptions(fs,juce::Font::bold)); }
@@ -377,12 +450,33 @@ void FinalBossEditor::paint (juce::Graphics& g)
         g.drawText(value,juce::Rectangle<float>(tx+lw,dest.getY(),vw+2,dest.getHeight()),
                    juce::Justification::centredLeft);
     }
+    // aka Da Kitchen: RED FANCY letters as part of the logo
+    // (Gutta: small red italic was ugly). Elegant script (Great Vibes,
+    // OFL, embedded subset = identical Mac/Windows), sized to read
+    // beside GUTTA FINAL BOSS, clear of the EQ box below (top y=138).
+    { static juce::Typeface::Ptr kitchenFace = []{
+          juce::MemoryOutputStream mos;
+          juce::Base64::convertFromBase64(mos,kitchenFontBase64);
+          return juce::Typeface::createSystemTypefaceFor(mos.getData(),mos.getDataSize()); }();
+      if(kitchenFace!=nullptr){
+        float fs=46.0f*u;
+        auto font=juce::Font(juce::FontOptions(kitchenFace).withHeight(fs));
+        const juce::String words="aka Da Kitchen";
+        while(fs>20.0f*u && juce::GlyphArrangement::getStringWidth(font,words)>sx(238)){
+            fs-=1.0f*u; font=juce::Font(juce::FontOptions(kitchenFace).withHeight(fs)); }
+        auto box=R(288,52,244,62);
+        g.setFont(font);
+        g.setColour(juce::Colour(0x99000000)); // soft shadow, letters pop off plate
+        g.drawText(words,box.translated(sx(1.6f),sy(1.6f)),juce::Justification::centredLeft);
+        g.setColour(juce::Colour(0xffff2e2e));
+        g.drawText(words,box,juce::Justification::centredLeft);
+      } }
     // ---- FINISH drawer (live, only when opened) ----
     // v3.2.2 PRODUCER IN THE ROOM: red box now TALKS first (what he
     // heard, what he did, where it is set) in plain English, numbers
     // and tap rows under it. Same meter box, one state at a time.
     if(drawerOpen){
-        auto d=R(961,168,268,300); // v3.2.4 red box slid down a lil (+14 design = ~10px at 1000 wide), still inside meter frame (bottom 468<470)
+        auto pr=producerBoxRect(); auto d=R(pr.getX(),pr.getY(),pr.getWidth(),pr.getHeight()); // v3.2.5 a little bigger (was 268x300, too small), inside frame
         g.setColour(juce::Colour(0xff5a1010)); g.fillRoundedRectangle(d,10*u); // RED box
         g.setColour(juce::Colour(0xff8a1a1a)); g.drawRoundedRectangle(d,10*u,2*u);
         g.saveState(); g.reduceClipRegion(d.toNearestInt());
@@ -445,17 +539,17 @@ void FinalBossEditor::paint (juce::Graphics& g)
     // ---- PRO STANDARDS card: HIS black card, exact 8 lines.
     // ONLY on orange FINISH press, never auto after LEARN. Tap -> drawer. ----
     if(standardsVisible){
-        // Black pro box: EXACT meter box (945,138,300x332), replaces
-        // meters one-for-one. Never middle, never EQ, never knobs.
-        auto d=R(945,138,300,332);
+        // Black pro box: v3.2.5 a little smaller (300x332 was too
+        // big), inset in meter frame. Never middle/EQ/knobs.
+        auto pb=proBoxRect(); auto d=R(pb.getX(),pb.getY(),pb.getWidth(),pb.getHeight());
         g.setColour(juce::Colour(0xff101010)); g.fillRoundedRectangle(d,14*u);
         g.setColour(juce::Colour(0xff2c2c2c)); g.drawRoundedRectangle(d,14*u,1.5f*u);
-        float tx=sx(965), tw=sx(262);
+        float tx=sx(968), tw=sx(258);
         g.setColour(juce::Colours::white);
-        g.setFont(juce::Font(juce::FontOptions(18*u, juce::Font::bold)));
+        g.setFont(juce::Font(juce::FontOptions(16.5f*u, juce::Font::bold)));
         g.saveState(); g.reduceClipRegion(d.toNearestInt());
         g.drawText(juce::String::fromUTF8("FINAL BOSS \u2014 PRO STANDARDS"),
-                   juce::Rectangle<float>(tx,sy(150),tw,sy(28)), juce::Justification::left);
+                   juce::Rectangle<float>(tx,sy(157),tw,sy(28)), juce::Justification::left);
         struct Seg{const char* t; bool bold;};
         struct Line{Seg segs[4]; int n;};
         const Line lines[8]={
@@ -467,7 +561,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
             {{{"High-pass: ",false},{"20\u201330 Hz",true}},2},
             {{{"Air shelf: ",false},{"12\u201316 kHz",true},{" gentle",false}},3},
             {{{"Harsh control: ",false},{"3\u20137 kHz",true},{" dynamic",false}},3}};
-        float y=192;
+        float y=199;
         for(int i=0;i<8;i++){
             float x=tx;
             for(int j=0;j<lines[i].n;j++){
@@ -478,7 +572,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
                 g.drawText(t, juce::Rectangle<float>(x,sy(y),w+4*u,sy(26)), juce::Justification::left);
                 x+=w;
             }
-            y+=33; // 8 lines end ~456, meter-box bottom 470
+            y+=31; // 8 lines end ~442, black box bottom 463
         }
         g.restoreState();
     }
