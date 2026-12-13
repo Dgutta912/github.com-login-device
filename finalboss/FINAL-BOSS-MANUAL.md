@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.2.8)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.2.9)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -43,7 +43,9 @@ GUTTA FINAL BOSS aka DA KITCHEN.
   the card and the red PRODUCER IN THE ROOM box is under it. It talks
   to you plain: what he HEARD in your song, what he DID, and where
   he SET it — like a producer sitting beside you. Under that: stem
-  pass, raw A/B, ceiling override, QC numbers. Before LEARN it just
+  pass, raw A/B, ceiling override, QC numbers. The I DID line tells
+  the whole job plain (vocal tucked, 808, harsh, mud, loudness).
+  Nothing playing = QC -- NO SIGNAL, no fake floor numbers. Before LEARN it just
   says mash LEARN and play the song anywhere (verse or hook) — no fake findings. The
   card never pops up on its own. The black card is a little smaller
   and the red box a little bigger now, both lined up inside the
@@ -68,12 +70,19 @@ waits for you, and never fights your hand while you hold it). That knob stays wh
 control. The other knobs still roll home. Press LEARN again and the
 engineer takes the whole sound back and sets a new spot.
 
-Install clean (AU not showing?): delete GUTTA FINAL BOSS from BOTH
-/Library/Audio/Plug-Ins/Components AND ~/Library/Audio/Plug-Ins/
-Components, same for VST3 folders, empty Trash, then install the
-new .component/.vst3, run the Terminal quarantine line from the
-email, restart the Mac, LUNA RESCAN ALL, search DGUTTA912. Old
+Install clean (AU not showing?): the download folders are named
+"Final Boss" and "Final Boss 2" — no AU/VST3 folder names.
+Inside "Final Boss" is "Final Boss.component" — put that file
+itself (not the folder around it) in
+/Library/Audio/Plug-Ins/Components. Inside "Final Boss 2" is
+"Final Boss.vst3" — put that file itself in
+/Library/Audio/Plug-Ins/VST3. The .component/.vst3 endings stay
+on the files so LUNA can see them. First delete every old FINAL
+BOSS copy from BOTH /Library/Audio/Plug-Ins/Components AND
+~/Library/Audio/Plug-Ins/Components, same for the VST3 folders,
+empty Trash, then install, run the Terminal quarantine line from
+the email, restart the Mac, LUNA RESCAN ALL, search DGUTTA912. Old
 learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.2.8.
+Version check: this manual and the plugin face are v3.2.9.

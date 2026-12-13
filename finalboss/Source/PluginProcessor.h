@@ -59,7 +59,7 @@ public:
     std::atomic<float> confidence{-1};
     std::array<std::atomic<float>, 24> bands; // before
     std::array<std::atomic<float>, 24> outBands; // after
-    std::atomic<int> qcCount{2};
+    std::atomic<int> qcCount{0}; // idle = 0, silence is not a fault (v3.2.9)
     std::atomic<bool> audioActive{false};
     // learn targets: pocket punch weight color push ceiling tone width clip
     // (processor glides to these even with editor closed; editor mirrors)

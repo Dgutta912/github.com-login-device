@@ -105,9 +105,9 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
     // box; the tap rows sit under it (same box, no new buttons).
     if (drawerOpen && hit(945,138,300,332)){
         float y=pos.y/sy(1.0f); // back to 1344x756 picture coords
-        if(y>=326&&y<349){ int s=((int)proc.apvts.getRawParameterValue("stempass")->load()+1)%3; setParam(proc,"stempass",(float)s); }
-        else if(y>=349&&y<372){ bool lm=proc.apvts.getRawParameterValue("loudmatch")->load()>0.5f; setParam(proc,"loudmatch",lm?0:1); }
-        else if(y>=372&&y<395){
+        if(y>=332&&y<353){ int s=((int)proc.apvts.getRawParameterValue("stempass")->load()+1)%3; setParam(proc,"stempass",(float)s); }
+        else if(y>=353&&y<374){ bool lm=proc.apvts.getRawParameterValue("loudmatch")->load()>0.5f; setParam(proc,"loudmatch",lm?0:1); }
+        else if(y>=374&&y<395){
             if(pos.x>sx(1095)){ float c=proc.apvts.getRawParameterValue("ceiling")->load(); c=c>=-0.31f?-2.0f:c+0.3f; setParam(proc,"ceiling",c); }
             else { bool o=proc.apvts.getRawParameterValue("ceiloverride")->load()>0.5f; setParam(proc,"ceiloverride",o?0:1); } }
         repaint(); return;
@@ -511,11 +511,11 @@ void FinalBossEditor::paint (juce::Graphics& g)
                            juce::Justification::centredLeft);
         };
         auto report=proc.producerReportLines();
-        wrap(report[0],204,42);
-        wrap(report[1],248,42);
-        wrap(report[2],292,34);
+        wrap(report[0],200,38);
+        wrap(report[1],240,54); // v3.2.9 complete I-did (up to 5 jobs, 4 lines)
+        wrap(report[2],296,32);
         g.setColour(juce::Colour(0x66ffffff));
-        g.drawLine(sx(977),sy(324),sx(1213),sy(324),1.0f*u);
+        g.drawLine(sx(977),sy(330),sx(1213),sy(330),1.0f*u);
         const char* stem[3]={"MAIN","SHOW (vocal)","INST"};
         juce::String rows[5]={
             "Stem pass: "+juce::String(stem[(int)get("stempass")])+"  (tap)",
@@ -524,8 +524,11 @@ void FinalBossEditor::paint (juce::Graphics& g)
                 +"  "+juce::String(get("ceiling"),1)+" dB (tap right)",
             "POCKET "+juce::String(get("pocket"),1)+"  WEIGHT "+juce::String(get("weight"),1)
                 +"  COLOR "+juce::String(get("color"),1),
-            "QC "+juce::String(proc.qcCount.load())+"  LUFS "+juce::String(proc.lufs.load(),1)
-                +"  TP "+juce::String(proc.outLevel.load(),1)+"  GR "+juce::String(proc.grDb.load(),1)};
+            // v3.2.9: idle prints truth, not floor numbers (-119/-107)
+            (!proc.audioActive.load() && proc.lufs.load()<-40.0f)
+                ? juce::String("QC --  NO SIGNAL")
+                : "QC "+juce::String(proc.qcCount.load())+"  LUFS "+juce::String(proc.lufs.load(),1)
+                    +"  TP "+juce::String(proc.outLevel.load(),1)+"  GR "+juce::String(proc.grDb.load(),1)};
         for(int i=0;i<5;i++){ bool tap=i<3;
             float fs=(tap?13.5f:12.5f)*u;
             auto font=juce::Font(juce::FontOptions(fs,tap?juce::Font::bold:juce::Font::plain));
@@ -533,7 +536,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
                 fs-=0.5f*u; font=juce::Font(juce::FontOptions(fs,tap?juce::Font::bold:juce::Font::plain)); }
             g.setFont(font);
             g.setColour(tap?juce::Colours::white:juce::Colour(0xffe8d8d8));
-            g.drawText(rows[i],R(977,326+i*23,236,23),juce::Justification::centredLeft); }
+            g.drawText(rows[i],R(977,332+i*21,236,21),juce::Justification::centredLeft); }
         g.restoreState();
     }
     // ---- PRO STANDARDS card: HIS black card, exact 8 lines.

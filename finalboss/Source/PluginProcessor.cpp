@@ -210,20 +210,27 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
     if (sideR>0.18f) heard.add("wide stereo");
     if (heard.isEmpty()) heard.add("balanced song");
     while (heard.size()>3) heard.remove(heard.size()-1);
+    // v3.2.9 (Gutta photo 01:19): "I did: kept 808 weight" alone was
+    // incomplete -- pocket 4.2 missed the old >=5.8 gate, so vocal
+    // tuck / harsh / mud / loudness work the chain ALWAYS does went
+    // unreported. Report the whole job, each phrase tied to a real
+    // stage + learned value: vocal tuck (pocket), 808 weight,
+    // dynamic harsh guard, dynamic mud, loudness/width move.
     juce::StringArray did;
-    if (mudR>0.10f) did.add("cut the mud");
-    if (learnTarget[0].load()>=5.8f) did.add("carved room for the voice");
+    did.add(learnTarget[0].load()>=2.0f ? "tucked vocal in the beat"
+                                        : "left vocal where it sat");
     float weight=learnTarget[2].load();
     if (weight>5.5f) did.add(lowR<0.30f?"added low weight":"kept 808 weight");
     else if (weight<4.5f) did.add("tamed the low end");
-    float tone=learnTarget[6].load();
-    if (tone>1.6f) did.add("lifted voice and air");
-    else if (tone<0.8f) did.add("softened the top");
+    else did.add("held low end steady");
+    did.add(highR>0.28f ? "tamed harsh top" : "guarded harsh top");
+    did.add(mudR>0.10f ? "cut the mud" : "cleaned low-mids");
     if (learnTarget[4].load()>5.7f) did.add("pushed loudness up");
     else if (learnTarget[4].load()<4.7f) did.add("pulled loudness back");
-    if (learnTarget[7].load()<=92.0f) did.add("pulled width in");
-    if (did.isEmpty()) did.add("glued it gentle");
-    while (did.size()>3) did.remove(did.size()-1);
+    else if (learnTarget[7].load()>114.0f) did.add("opened width a little");
+    else if (learnTarget[7].load()<=92.0f) did.add("pulled width in");
+    else did.add("held loudness steady");
+    while (did.size()>5) did.remove(did.size()-1);
     float ceilDb = apvts.getRawParameterValue("delivery")->load()>0.5f ? -0.3f : -0.8f;
     if (apvts.getRawParameterValue("ceiloverride")->load()>0.5f)
         ceilDb=apvts.getRawParameterValue("ceiling")->load();
@@ -621,13 +628,14 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
     inLevel.store(lin2db(inPeak));
     // meter ballistics: peak-hold with slow decay so bars stay filled
     float dt=(float)n/(float)juce::jmax(1.0,sr);
-    outLevel.store(juce::jmax(lin2db(outPeak), outLevel.load()-2.5f*dt));
+    outLevel.store(juce::jmax(-90.0f,juce::jmax(lin2db(outPeak), outLevel.load()-(inPeak<0.001f?30.0f:2.5f)*dt)));
     { float a=juce::jmin(1.0f,dt/0.15f); // GR meter smoothed both ways, no jumping
       grDb.store(grDb.load()+(gr-grDb.load())*a); }
     double rms=std::sqrt(outSq/juce::jmax(1,n));
     float lufsNow=(float)(20*std::log10(juce::jmax(1e-7,rms))-0.7);
     { float cur=lufs.load(); float a=juce::jmin(1.0f,dt/0.30f); // LUFS meter 300ms smooth
-      lufs.store(cur<-80.0f?lufsNow:cur+(lufsNow-cur)*a); }
+      float tgt=inPeak<0.001f?-90.0f:juce::jmax(-90.0f,lufsNow); // silence decays to floor, never -119
+      lufs.store(cur<-80.0f?tgt:cur+(tgt-cur)*a); }
     audioActive.store(inPeak>0.001f);
     if(restartFade>0) restartFade=juce::jmax(0,restartFade-n);
     for(int bI=0;bI<24;bI++){
@@ -638,8 +646,13 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
     { // after bands measured from real output + QC flags
       for(int bI=0;bI<24;bI++){ float db=(float)(10*std::log10(outBandSq[bI]/juce::jmax(1,n)+1e-12));
         float old=outBands[bI].load(); outBands[bI].store(inPeak>0.001f?old*0.82f+db*0.18f:old); }
-      int qc=0; if(outPeak>ceilLin*0.99f) qc++; if(lufsNow>-8.5f) qc++;
-      if(gr<-6.0f) qc++; if(inPeak<0.001f) qc++; qcCount.store(qc); }
+      // v3.2.9 QC truth (Gutta photo): silence is NOT a QC fault and
+      // floor numbers (LUFS -119 / TP -107) must never print idle.
+      // No signal = QC 0, badge 0, editor shows QC -- NO SIGNAL.
+      int qc=0;
+      if(inPeak>=0.001f){ if(outPeak>ceilLin*0.99f) qc++;
+        if(lufsNow>-8.5f) qc++; if(gr<-6.0f) qc++; }
+      qcCount.store(qc); }
     // LEARN solve after ~3s or timeout
     if (learnState.load()==1 && !learnApplyPending.load() && !learnReady.load()){ // no re-solve during glide
         learnTimeout+=n;
@@ -726,7 +739,7 @@ void FinalBossProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::Mi
 juce::AudioProcessorEditor* FinalBossProcessor::createEditor(){ return new FinalBossEditor(*this); }
 void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     auto state=apvts.copyState();
-    state.setProperty("stateVersion",328,nullptr); // v3.2.8 stamp
+    state.setProperty("stateVersion",329,nullptr); // v3.2.9 stamp (328 state still restores)
     state.setProperty("learnState",learnState.load(),nullptr);
     state.setProperty("confidence",confidence.load(),nullptr);
     // LEARN-LOCK spot persists: a restored LEARNED session must roll
