@@ -300,7 +300,7 @@ void FinalBossProcessor::bandpass (Biquad& b,double s,double f,double q){
 
 void FinalBossProcessor::prepareToPlay (double s,int)
 {
-    sr=s; setLatencySamples(0); glueEnv=limEnv=transEnv=voxEnv=mudEnv=harshEnv=0;
+    sr=s; setLatencySamples(0); glueEnv=limEnv=transEnv=voxEnv=mudEnv=harshEnv=0; limTrimDb=0;
     for (int c=0;c<2;c++){
         highpass (hpf[c],sr,25); // pro: sub-rumble HPF 25Hz
         lowpass (monoLP[c],sr,90); lowpass (monoLP2[c],sr,90);
@@ -554,7 +554,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             // 4 FINAL MASTER: push + limiter + ceiling
             smoothPush+=0.001f*(pushLin-smoothPush);
             smoothCeil+=0.001f*(ceilLin-smoothCeil);
-            for(int c=0;c<2;c++) x[c]*=smoothPush;
+            for(int c=0;c<2;c++) x[c]*=smoothPush*db2lin(limTrimDb); // v3.3.0 servo trim before limiter
             if (clipDb>0.01f){ for(int c=0;c<2;c++) x[c]=std::tanh(x[c]*clipDrive)*clipComp; } // CLIP transient shave
             // true-peak STYLE: 4x cubic intersample peak estimate drives limiter (not certified BS.1770)
             float pk=juce::jmax(std::abs(x[0]),std::abs(x[1]));
@@ -576,6 +576,16 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             limGainSm=limCoef*limGainSm+(1.0f-limCoef)*limTgt;
             float limGain=limGainSm;
             if(limGain<1) gr=juce::jmin(gr,lin2db(limGain));
+            { // v3.3.0 GR SERVO (Gutta industry mastered song: GR jumping
+              // -5/-6): limiter was truthfully grabbing because chain
+              // makeup+push drove mastered peaks ~5dB into ceiling.
+              // Slow integrator trims drive BEFORE limiter until GR
+              // sits gentle ~-2dB; slow release back toward 0 when
+              // song is quiet. Ceiling clamp unchanged, no squash.
+              float limDb=limGain<1?lin2db(limGain):0.0f;
+              if(limDb<-2.0f) limTrimDb-=(-2.0f-limDb)/(0.35f*(float)sr);
+              else if(limDb>-1.0f) limTrimDb+=(-limTrimDb)/(4.0f*(float)sr);
+              limTrimDb=juce::jlimit(-6.0f,0.0f,limTrimDb); }
             for(int c=0;c<2;c++){
                 x[c]*=limGain;
                 x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]); // sample ceiling safety, no tanh squash (clarity)
@@ -704,9 +714,9 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   // PUSH +3.4 in LUNA -> limiter grabbed 5-6dB, balance
                   // broke. Drive into ceiling capped ~3dB over peak.
                   float peakDb=lin2db((float)juce::jmax(0.01,learnPeak));
-                  float maxDrive=(-0.8f-peakDb)+3.2f; // v3.2.7 verse-start reserve: hook still to come, do not solve hot off quiet verse
-                  float cap=5.2f+(maxDrive-0.65f)/1.7f;
-                  pushT=juce::jmin(pushT,juce::jmax(5.2f,cap)); }
+                  float maxDrive=(-0.8f-peakDb)+2.9f; // v3.3.0: limiter only ~1dB over peak; mastered song must not solve hot
+                  float cap=5.2f+(maxDrive-1.0f)/1.7f; // 1.4dB chain peak boost counted; GR servo trims rest gentle
+                  pushT=juce::jmin(pushT,juce::jmax(4.6f,cap)); } // PUSH may go negative on already-mastered song
                 float weightT=juce::jlimit(6.2f,9.0f,(float)(7.5-lowR*6.0)); // v3.2.8 floor: cutting 808 weight thinned beat, vocal floated above
                 float colorT=juce::jlimit(2.0f,6.0f,(float)(6.0-highR*7.0)); // v328 air/color cap, harsh guard
                 learnTarget[0].store(lowR>0.55?4.2f:4.0f); learnTarget[1].store(lowR>0.55?5.6f:5.2f); // v3.2.8 pocket/punch down: vocal was above beat
@@ -739,7 +749,7 @@ void FinalBossProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::Mi
 juce::AudioProcessorEditor* FinalBossProcessor::createEditor(){ return new FinalBossEditor(*this); }
 void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     auto state=apvts.copyState();
-    state.setProperty("stateVersion",329,nullptr); // v3.2.9 stamp (328 state still restores)
+    state.setProperty("stateVersion",330,nullptr); // v3.3.0 stamp (328/329 state still restores)
     state.setProperty("learnState",learnState.load(),nullptr);
     state.setProperty("confidence",confidence.load(),nullptr);
     // LEARN-LOCK spot persists: a restored LEARNED session must roll
