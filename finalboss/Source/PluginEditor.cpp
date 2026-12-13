@@ -151,7 +151,7 @@ void FinalBossEditor::mouseDoubleClick (const juce::MouseEvent& e){
     for(int i=0;i<5;i++) if(R(knobX[i]-62,585,124,140).contains(e.position)){
         if(proc.takeControlKnob(i)){ dragKnob=-1; repaint(); } return; } }
 void FinalBossEditor::mouseDrag (const juce::MouseEvent& e){
-    if(dragKnob>=0){ setKnobNorm(proc,dragKnob,dragStartVal+(dragStartY-e.position.y)/180.0f); repaint(); } }
+    if(dragKnob>=0){ setKnobNorm(proc,dragKnob,dragStartVal+(dragStartY-e.position.y)/180.0f); repaint(R(60,530,1180,195).toNearestInt()); } } // CLEAN knob row only, not full face per drag event
 
 
 void FinalBossEditor::paint (juce::Graphics& g)
@@ -284,18 +284,6 @@ void FinalBossEditor::paint (juce::Graphics& g)
         const char* hz[5]={"20Hz","100Hz","1kHz","5kHz","20kHz"};
         const float hzx[5]={152,300,590,760,858};
         for(int i=0;i<5;i++) g.drawText(hz[i],R(hzx[i]-24,426,64,20),juce::Justification::centred);
-        // legend truthful (Gutta LUNA v3.2.4: A mashed, After still
-        // lit, Before never lit): A lights Before, B lights After.
-        bool isB=get("ab")>0.5f;
-        g.setColour(isB?juce::Colour(0xff46586a):juce::Colour(0xffcfe6ff));
-        g.drawLine(sx(792),sy(198),sx(820),sy(198),isB?2.2f*u:4.0f*u);
-        g.setColour(isB?juce::Colour(0xffd8f4ff):juce::Colour(0xff46586a));
-        g.drawLine(sx(792),sy(220),sx(820),sy(220),isB?4.0f*u:2.2f*u);
-        g.setFont(juce::Font(juce::FontOptions(15.0f*u,juce::Font::bold)));
-        g.setColour(isB?juce::Colour(0xff5a6b7a):juce::Colours::white);
-        g.drawText("Before",R(826,188,80,20),juce::Justification::left);
-        g.setColour(isB?juce::Colours::white:juce::Colour(0xff5a6b7a));
-        g.drawText("After",R(826,210,80,20),juce::Justification::left);
         g.restoreState();
     }
 
@@ -338,10 +326,9 @@ void FinalBossEditor::paint (juce::Graphics& g)
             g.setColour(juce::Colour(0xff0b0e11));
             g.fillRect(R(m.x-3,182,33,252));
             for(int sgi=0;sgi<segs;sgi++){ // sgi 0 = bottom segment
-                int fromTop=lit-1-sgi; // 0 = top lit segment
                 juce::Colour c=sgi>=29?juce::Colour(0xffff3b30)
                               :sgi>=25?juce::Colour(0xfff5a94b)
-                              :m.low; (void)fromTop;
+                              :m.low;
                 if(sgi>=lit) c=juce::Colour(0xff14100e); // unlit near-black, lit pops (photo: all dark brown)
                 float cy=427.0f-8.0f*sgi; // his segment centers
                 g.setColour(c);

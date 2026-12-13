@@ -307,13 +307,13 @@ void FinalBossProcessor::prepareToPlay (double s,int)
         highpass (monoHP[c],sr,90); highpass (monoHP2[c],sr,90);
         bandpass (harshBP[c],sr,6500,1.4);
         lowpass (lowLP[c],sr,120); bandpass (midBP[c],sr,800,0.7);
-        bandpass (voxBP[c],sr,1700,1.0); lowpass (toneLP[c],sr,900); // v328 tuck band below presence bandpass (phoneBP[c],sr,1800,0.6);
+        bandpass (voxBP[c],sr,1700,1.0); lowpass (toneLP[c],sr,900); // v328 tuck band below presence
         bandpass (mudBP[c],sr,275,0.9);
         { const double rf[4]={926,138,186,249}; for(int r=0;r<4;r++) bandpass(ringBP[r][c],sr,rf[r],18.0); }
         bandpass (stemBP[c],sr,2500,0.8); bandpass (monPhoneBP[c],sr,1800,0.6); lowpass (monLowLP[c],sr,120);
-        for (int i=0;i<24;i++){
+        if(c==0) for (int i=0;i<24;i++){ // mono analysis bands, once
             double f=30*std::pow (16000.0/30,i/23.0);
-            bandpass (bandF[i][c],sr,f,2.2); bandpass (bandFout[i][c],sr,f,2.2);
+            bandpass (bandF[i],sr,f,2.2); bandpass (bandFout[i],sr,f,2.2);
         }
     }
     for (int i=0;i<6;i++) lastVals[i]=-99;
@@ -347,11 +347,11 @@ void FinalBossProcessor::prepareToPlay (double s,int)
       restartFade=64; } // 1.3ms click-guard, never silence-then-pop
     auto rst=[](Biquad& b){ b.reset(); };
     for (int c=0;c<2;c++){ rst(hpf[c]);rst(mud[c]);rst(harsh[c]);rst(presence[c]);rst(weightF[c]);rst(air[c]);
-        rst(lowLP[c]);rst(midBP[c]);rst(voxBP[c]);rst(phoneBP[c]);rst(toneLP[c]);rst(stemBP[c]);
+        rst(lowLP[c]);rst(midBP[c]);rst(voxBP[c]);rst(toneLP[c]);rst(stemBP[c]);
         rst(monPhoneBP[c]);rst(monLowLP[c]);rst(mudBP[c]);rst(monoLP[c]);rst(monoLP2[c]);
         rst(monoHP[c]);rst(monoHP2[c]);rst(harshBP[c]);
         for(int r=0;r<4;r++) rst(ringBP[r][c]);
-        for(int i=0;i<24;i++){ rst(bandF[i][c]); rst(bandFout[i][c]); } }
+        if(c==0) for(int i=0;i<24;i++){ rst(bandF[i]); rst(bandFout[i]); } }
     // NOTE: learnState deliberately NOT reset here: host prepare calls
     // (bounce/restart) must not turn LEARNED off.
 }
@@ -436,10 +436,9 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         float x[2]={dry[0],dry[1]};
         // analysis bands (always, for lanes + learn)
         if(bandPhase==0 && (i&1)==0){ float monoIn=0.5f*(dry[0]+dry[1]);
-          for (int bI=0;bI<24;bI++){ float bb=bandF[bI][0].tick(monoIn); bandSq[bI]+=2.0*bb*bb; } } // v332 alternate blocks
+          for (int bI=0;bI<24;bI++){ float bb=bandF[bI].tick(monoIn); bandSq[bI]+=2.0*bb*bb; } } // v332 alternate blocks
         if (learnState.load()==1){
-            float lo=0,mid=0,hi=0;
-            // cheap splits from band energies handled after block via bandSq
+            // band splits handled after block via bandSq
             if (std::abs(dry[0])>0.004f || std::abs(dry[1])>0.004f){ // v3.1.5 gate low: quiet songs still LEARN (was 0.04, LUNA LEARN never finished)
               double sqNow=0.5*(dry[0]*dry[0]+dry[1]*dry[1]); learnSq+=sqNow;
               learnRecentSq += (sqNow-learnRecentSq)/(sr*3.0); // recent level EMA
@@ -448,7 +447,6 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
               { double ms=0.5*(dry[0]+dry[1]), ss=0.5*(dry[0]-dry[1]); learnMidS+=ms*ms; learnSide+=ss*ss; }
               learnPeak=juce::jmax(learnPeak,(double)std::abs(dry[0]));
               learnSamples++; learnQuiet=0; } else learnQuiet++;
-            (void)lo;(void)mid;(void)hi;
         }
         { // B chain always runs (even while hearing A) so its filters/
           // envelopes are warm at the flip: v3.1.3 froze it on A, then
@@ -483,13 +481,14 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             // 2 MIXING ENGINEER: glue comp
             float lvl=juce::jmax(std::abs(x[0]),std::abs(x[1]));
             glueEnv = lvl>glueEnv ? gAtk*glueEnv+(1-gAtk)*lvl : gRel*glueEnv+(1-gRel)*lvl;
-            float glueDb=lin2db(glueEnv+1e-7f);
-            // pro glue v3.2.5: gentle slope, capped 1.6dB GR (1-2dB
-            // working range, never 5-6dB grabbing), +0.5 makeup
-            float grDb=juce::jlimit(-1.8f,0.0f,(glueDb+13.0f)*-0.38f)*(0.50f+v[1]*0.04f)*glueScale;
-            grDb=juce::jmax(grDb,-1.8f);
-            if((i&3)==0) glueGainHold=db2lin(grDb)*glueMakeup; // v332 exp/log quarter rate, env slow
-            float glueGain=glueGainHold; gr=juce::jmin(gr,grDb);
+            // pro glue v3.2.5: gentle slope, capped 1.8dB GR (1-2dB
+            // working range, never 5-6dB grabbing), +0.5 makeup.
+            // CLEAN: log/exp quarter-rate only (env is 30/200ms slow);
+            // per-sample log was dropout pile on his 2017 Air.
+            if((i&3)==0){ float glueDb=lin2db(glueEnv+1e-7f);
+              float grDb=juce::jmax(-1.8f,juce::jlimit(-1.8f,0.0f,(glueDb+13.0f)*-0.38f)*(0.50f+v[1]*0.04f)*glueScale);
+              glueGainHold=db2lin(grDb)*glueMakeup; gr=juce::jmin(gr,grDb); }
+            float glueGain=glueGainHold;
             // vocal + sub separation + weight
             float vox=0.5f*(voxBP[0].tick(x[0])+voxBP[1].tick(x[1]));
             float voxLvl=std::abs(vox)*1.8f; voxEnv=voxLvl>voxEnv? vAtk*voxEnv+(1-vAtk)*voxLvl:vRel*voxEnv+(1-vRel)*voxLvl;
@@ -584,17 +583,18 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             float limCoef=limTgt<limGainSm? limAtkCoef : limRelCoef; // coeffs once/block v332
             limGainSm=limCoef*limGainSm+(1.0f-limCoef)*limTgt;
             float limGain=limGainSm;
-            if(limGain<1) gr=juce::jmin(gr,lin2db(limGain));
+            if(limGain<1 && (i&3)==0) gr=juce::jmin(gr,lin2db(limGain)); // CLEAN quarter-rate log
             { // v3.3.0 GR SERVO (Gutta industry mastered song: GR jumping
               // -5/-6): limiter was truthfully grabbing because chain
               // makeup+push drove mastered peaks ~5dB into ceiling.
               // Slow integrator trims drive BEFORE limiter until GR
               // sits gentle ~-2dB; slow release back toward 0 when
               // song is quiet. Ceiling clamp unchanged, no squash.
-              float limDb=limGain<1?lin2db(limGain):0.0f;
-              if(limDb<-1.8f) limTrimDb-=(-1.8f-limDb)/(0.10f*(float)sr); // v331 fast settle
-              else if(limDb>-0.5f) limTrimDb+=(-limTrimDb)/(20.0f*(float)sr); // v331 hold trim, no pump-back
-              limTrimDb=juce::jlimit(-9.0f,0.0f,limTrimDb); if(std::abs(limTrimDb-trimDbCached)>0.02f){trimDbCached=limTrimDb; trimLin=db2lin(limTrimDb);} } // v332 exp only on move
+              if((i&3)==0){ float limDb=limGain<1?lin2db(limGain):0.0f; // CLEAN quarter-rate, 4x step = same servo trajectory
+                if(limDb<-1.8f) limTrimDb-=4.0f*(-1.8f-limDb)/(0.10f*(float)sr); // v331 fast settle
+                else if(limDb>-0.5f) limTrimDb+=4.0f*(-limTrimDb)/(20.0f*(float)sr); // v331 hold trim, no pump-back
+                limTrimDb=juce::jlimit(-9.0f,0.0f,limTrimDb);
+                if(std::abs(limTrimDb-trimDbCached)>0.02f){trimDbCached=limTrimDb; trimLin=db2lin(limTrimDb);} } }
             for(int c=0;c<2;c++){
                 x[c]*=limGain;
                 x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]); // sample ceiling safety, no tanh squash (clarity)
@@ -616,7 +616,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             x[c]=a*(1.0f-abFade)+x[c]*abFade; // 20ms crossfade, no pop
         }
         if(bandPhase==1 && (i&1)==0){ float monoOut=0.5f*(x[0]+x[1]);
-          for (int bI=0;bI<24;bI++){ float bb=bandFout[bI][0].tick(monoOut); outBandSq[bI]+=2.0*bb*bb; } } // v332
+          for (int bI=0;bI<24;bI++){ float bb=bandFout[bI].tick(monoOut); outBandSq[bI]+=2.0*bb*bb; } } // v332
         // monitor
         if (monitor==1){ float m=0.5f*(x[0]+x[1]); x[0]=x[1]=m; }
         else if (monitor==2){ for(int c=0;c<2;c++) x[c]=monPhoneBP[c].tick(x[c])*1.4f; }
@@ -644,7 +644,6 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         abMatchDb=juce::jlimit(-12.0f,12.0f,
             (float)(10*std::log10(abBEma/juce::jmax(1e-12,abInEma)))); } }
     if(abFade<0.5f) gr=0; // GR meter reports the side he hears
-    inLevel.store(lin2db(inPeak));
     // meter ballistics: peak-hold with slow decay so bars stay filled
     float dt=(float)n/(float)juce::jmax(1.0,sr);
     outLevel.store(juce::jmax(-90.0f,juce::jmax(lin2db(outPeak), outLevel.load()-(inPeak<0.001f?30.0f:2.5f)*dt)));

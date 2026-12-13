@@ -54,7 +54,7 @@ public:
     std::atomic<float> reportInLufs{-90}, reportLowR{0}, reportMudR{0},
                        reportHighR{0}, reportSideR{0}, reportPeak{0};
     // live state for editor
-    std::atomic<float> inLevel{-90}, outLevel{-90}, grDb{0}, lufs{-90};
+    std::atomic<float> outLevel{-90}, grDb{0}, lufs{-90}; // inLevel removed: dead, never read
     std::atomic<int> learnState{0}; //0 idle 1 listening 2 learned 3 no-signal
     std::atomic<float> confidence{-1};
     std::array<std::atomic<float>, 24> bands; // before
@@ -108,13 +108,13 @@ private:
     double sr=44100;
     // per-channel filters [2]
     Biquad hpf[2], mud[2], harsh[2], presence[2], weightF[2], air[2];
-    Biquad lowLP[2], midBP[2], voxBP[2], phoneBP[2], toneLP[2];
+    Biquad lowLP[2], midBP[2], voxBP[2], toneLP[2]; // phoneBP removed: dead, never ticked (monPhoneBP is the monitor one)
     Biquad stemBP[2], monPhoneBP[2], monLowLP[2]; // dedicated: never re-tick chain filters
     Biquad mudBP[2]; // dynamic mud detector 200-300Hz
     Biquad ringBP[4][2]; float ringEnv[4]={}; // Cryo ringing detectors 926/138/186/249Hz
     Biquad monoLP[2], monoLP2[2], monoHP[2], monoHP2[2], harshBP[2]; // LR crossover mono bass <90Hz
     float tpHist[2][3]{}; // true-peak-style intersample estimation history
-    Biquad bandF[24][2]; Biquad bandFout[24][2];
+    Biquad bandF[24]; Biquad bandFout[24]; // mono analysis: second channel was dead pile
     float glueEnv=0, limEnv=0, transEnv=0, voxEnv=0, mudEnv=0, harshEnv=0;
     float haasBuf[64]={}; int haasPos=0;
     // TASTE space state (his knob only, LEARN never touches)

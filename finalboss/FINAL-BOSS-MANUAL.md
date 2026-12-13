@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.2)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.3)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -70,24 +70,22 @@ waits for you, and never fights your hand while you hold it). That knob stays wh
 control. The other knobs still roll home. Press LEARN again and the
 engineer takes the whole sound back and sets a new spot.
 
-Install clean — EASIEST: unzip, DOUBLE-CLICK "Install Final Boss.command"
-(top of the unzipped folder, black icon). Type Mac password once.
-It removes old copies, puts AU+VST3 in, clears quarantine, resets
-AU cache. If Mac blocks it: right-click it, Open, Open. No dragging,
-no Terminal copying. Then RESTART Mac, LUNA RESCAN ALL, search
-DGUTTA912. Manual way: the download folders are named
-"Final Boss" and "Final Boss 2" — no AU/VST3 folder names.
-Inside "Final Boss" is "GUTTA FINAL BOSS.component" — put that file
-itself (not the folder around it) in
-/Library/Audio/Plug-Ins/Components. Inside "Final Boss 2" is
-"GUTTA FINAL BOSS.vst3" — put that file itself in
-/Library/Audio/Plug-Ins/VST3. The .component/.vst3 endings stay
-on the files so LUNA can see them. First delete every old FINAL
-BOSS copy from BOTH /Library/Audio/Plug-Ins/Components AND
-~/Library/Audio/Plug-Ins/Components, same for the VST3 folders,
-empty Trash, then install, run the Terminal quarantine line from
-the email, restart the Mac, LUNA RESCAN ALL, search DGUTTA912. Old
-learned numbers from an old version will not ghost into this one:
+Install clean (Mac) — ONE step: unzip the whole download, then
+DOUBLE-CLICK "Install Final Boss.command" at the top of the unzipped
+folder. Type your Mac password once. It removes old FINAL BOSS copies
+(both Library locations, both old bundle names), installs
+"GUTTA FINAL BOSS.component" and "GUTTA FINAL BOSS.vst3" with their
+real names into /Library/Audio/Plug-Ins, clears quarantine, resets
+the AU cache, and checks the bundles actually landed — it says FAILED
+loud if they did not, never a fake DONE. If Mac blocks it (ad-hoc
+signed, not notarized): right-click "Install Final Boss.command",
+choose Open, then Open again. No dragging bundles, no Terminal
+copying, do not drag the installer into Components. Then RESTART the
+Mac, open LUNA, RESCAN ALL, search DGUTTA912 / FINAL BOSS.
+Install clean (Windows): unzip, put "GUTTA FINAL BOSS.vst3" from the
+"Final Boss 2" folder into C:\Program Files\Common Files\VST3,
+restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
+Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.2.
+Version check: this manual and the plugin face are v3.3.3.
