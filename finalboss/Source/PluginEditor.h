@@ -11,7 +11,9 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override { dragKnob = -1; }
+    void mouseUp (const juce::MouseEvent&) override {
+        if (dragKnob>=0&&dragKnob<5) proc.knobReleased (dragKnob); // 3s double-click window
+        proc.dragFaceKnob.store (-1); dragKnob = -1; }
     void mouseDoubleClick (const juce::MouseEvent&) override;
     bool isDrawerOpen() const { return drawerOpen; }
     bool isStandardsVisible() const { return standardsVisible; }

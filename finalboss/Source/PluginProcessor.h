@@ -85,6 +85,13 @@ public:
         {6.8f,8.0f,8.5f,5.0f,8.0f,-0.3f, 1.0f,110.0f,4.2f},
         {5.5f,5.0f,5.5f,5.0f,5.4f,-0.8f, 1.2f,112.0f,2.8f} };
     std::array<std::atomic<bool>,9> knobUnlocked{}; // taken-control knobs
+    // v3.2.8 take-control usability: lock never fights his hand and
+    // waits out a double-click window after a twist before rolling.
+    std::atomic<int> dragFaceKnob{-1};
+    std::array<std::atomic<double>,9> lockGraceUntilMs{};
+    void knobReleased (int faceKnob){ const int idx[5]={6,1,7,8,4};
+        if(faceKnob>=0&&faceKnob<5) lockGraceUntilMs[idx[faceKnob]].store(
+            juce::Time::getMillisecondCounterHiRes()+3000.0); }
 private:
     void timerCallback() override { serviceLearn(); }
     struct Biquad {

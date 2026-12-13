@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.2.7)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.2.8)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -62,7 +62,16 @@ TAKE CONTROL: Before LEARN, grab any knob anytime — you're the boss.
 After LEARN finishes, the knobs are locked to the learned spot: quick
 twist one and you'll hear the song mess up, then it rolls slowly right
 back home by itself, so you can't mess up the learned sound.
-Want YOUR spot instead? Twist the knob where you want it, then
-DOUBLE-CLICK that knob. That knob stays where you put it — you took
+Want YOUR spot instead? Twist the knob where you want it, let go,
+then DOUBLE-CLICK that knob within a few seconds (the roll-back
+waits for you, and never fights your hand while you hold it). That knob stays where you put it — you took
 control. The other knobs still roll home. Press LEARN again and the
 engineer takes the whole sound back and sets a new spot.
+
+Install clean (AU not showing?): delete GUTTA FINAL BOSS from BOTH
+/Library/Audio/Plug-Ins/Components AND ~/Library/Audio/Plug-Ins/
+Components, same for VST3 folders, empty Trash, then install the
+new .component/.vst3, run the Terminal quarantine line from the
+email, restart the Mac, LUNA RESCAN ALL, search DGUTTA912. Old
+learned numbers from an old version will not ghost into this one:
+it opens at zero on A. Vocal should sit IN the beat, not above it.

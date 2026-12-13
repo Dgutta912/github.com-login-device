@@ -113,7 +113,7 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
         repaint(); return;
     }
     for(int i=0;i<6;i++) if(hit(knobX[i]-62,585,124,140)){
-        dragKnob=i; dragStartY=pos.y; dragStartVal=knobNorm(proc,i); return; }
+        dragKnob=i; proc.dragFaceKnob.store(i<5?i:-1); dragStartY=pos.y; dragStartVal=knobNorm(proc,i); return; }
     if(hit(540,64,250,44)){ // profile pill: menu = input type + vibe presets
         juce::PopupMenu m;
         m.addItem(1,"2-TRACK+VOX (auto)"); m.addItem(2,"FULL MIX (auto)"); m.addItem(3,"STEMS");

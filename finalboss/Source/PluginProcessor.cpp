@@ -112,6 +112,10 @@ void FinalBossProcessor::serviceLearn()
         for(int i=0;i<9;i++){
             if(i==5) continue; // ceiling: delivery owns it
             if(knobUnlocked[i].load()) continue; // he took control of this knob: it stays where he put it
+            { const int faceOf[9]={-1,1,-1,-1,4,-1,0,2,3};
+              if(faceOf[i]>=0 && dragFaceKnob.load()==faceOf[i]) continue; // never fight his hand
+              if(juce::Time::getMillisecondCounterHiRes()<lockGraceUntilMs[i].load()) continue; // double-click window after twist
+            }
             float cur=apvts.getRawParameterValue(ids[i])->load();
             float tgt=learnTarget[i].load();
             float tol=(i==7?0.5f:0.02f);
@@ -260,7 +264,7 @@ void FinalBossProcessor::startLearn()
     // vars at the next block (no cross-thread writes to learn counters).
     // Only his LEARN click calls this: LEARN never starts by itself.
     learnReady.store (false); learnApplyPending.store (false);
-    for (auto& u: knobUnlocked) u.store (false); // re-LEARN: engineer takes the whole sound back
+    for (auto& u: knobUnlocked) u.store (false); for(auto&g:lockGraceUntilMs) g.store(0); dragFaceKnob.store(-1); // re-LEARN: engineer takes whole sound back, lock live again
     learnStartPending.store (true); learnState.store (1);
     // v3.1.4: LISTEN hears A original. Re-LEARN from B returns to A
     // (audio thread crossfades, no pop) instead of staying on processed
@@ -294,9 +298,9 @@ void FinalBossProcessor::prepareToPlay (double s,int)
         highpass (hpf[c],sr,25); // pro: sub-rumble HPF 25Hz
         lowpass (monoLP[c],sr,90); lowpass (monoLP2[c],sr,90);
         highpass (monoHP[c],sr,90); highpass (monoHP2[c],sr,90);
-        bandpass (harshBP[c],sr,5500,1.0);
+        bandpass (harshBP[c],sr,6500,1.4);
         lowpass (lowLP[c],sr,120); bandpass (midBP[c],sr,800,0.7);
-        bandpass (voxBP[c],sr,2500,0.8); lowpass (toneLP[c],sr,900); bandpass (phoneBP[c],sr,1800,0.6);
+        bandpass (voxBP[c],sr,1700,1.0); lowpass (toneLP[c],sr,900); // v328 tuck band below presence bandpass (phoneBP[c],sr,1800,0.6);
         bandpass (mudBP[c],sr,275,0.9);
         { const double rf[4]={926,138,186,249}; for(int r=0;r<4;r++) bandpass(ringBP[r][c],sr,rf[r],18.0); }
         bandpass (stemBP[c],sr,2500,0.8); bandpass (monPhoneBP[c],sr,1800,0.6); lowpass (monLowLP[c],sr,120);
@@ -348,11 +352,11 @@ void FinalBossProcessor::updateFilters (const float v[6])
 {
     // v: pocket punch weight color push ceiling
     for (int c=0;c<2;c++){
-        peaking (mud[c],sr,275,0.9, -0.7 - v[0]*0.06);           // mild static; dynamic mud below does the 200-300 work
-        peaking (harsh[c],sr,4500,1.2, -0.4f);                   // static part only; dynamic harsh below does the work
-        shelf (presence[c],sr,3500, juce::jlimit(0.0,1.0,(double)(v[0]*0.10f)), true); // v3.2.5 gentler: presence lift made ad-libs pop on already-mixed song
+        peaking (mud[c],sr,275,0.9, -0.45 - v[0]*0.04);           // mild static; dynamic mud below does the 200-300 work
+        peaking (harsh[c],sr,6000,1.2, -0.4f);                   // static part only; dynamic harsh below does the work
+        shelf (presence[c],sr,3500, juce::jlimit(0.0,0.45,(double)(v[0]*0.08f)), true); // v3.2.8 vocal sat ABOVE beat in LUNA: presence lift nearly gone, pocket tucks not pops
         peaking (weightF[c],sr,130,0.7, juce::jlimit(-3.0,4.3,(double)((v[2]-5)*0.86f))); // Cryo low 60-200Hz up to +4.3dB, no sub boost
-        shelf (air[c],sr,12000, juce::jlimit(-2.0,2.2,(double)((v[3]-4.5f)*0.45f+1.0f)), true); // pro air shelf 12k
+        shelf (air[c],sr,12000, juce::jlimit(-2.0,0.9,(double)((v[3]-4.5f)*0.35f+0.55f)), true); // v3.2.8 air base +1.0 lifted vocal off beat; gentle now
     }
 }
 void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)
@@ -406,8 +410,8 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     const float rAtk=std::exp(-1.0f/(0.003f*(float)sr)), rRel=std::exp(-1.0f/(0.10f*(float)sr));
     const float vAtk=std::exp(-1.0f/(0.012f*(float)sr)), vRel=std::exp(-1.0f/(0.28f*(float)sr)); // v3.2.5 slow vocal env: pocket must not pump verse/ad-libs
 
-    const float toneGain=db2lin(tone*0.35f); const float clipDrive=db2lin(clipDb*0.35f); // v3.2.5 gentler tilt, ad-libs tucked
-    const float clipComp=db2lin(-clipDb*0.18f); const float satC=0.02f+v[3]*0.04f;
+    const float toneGain=db2lin(tone*0.35f); const float clipDrive=db2lin(clipDb*0.22f);
+    const float clipComp=db2lin(-clipDb*0.18f); const float satC=0.01f+v[3]*0.03f;
     for (int i=0;i<n;i++){
         float dry[2]={buf.getSample(0,i), ch>1?buf.getSample(1,i):buf.getSample(0,i)};
         if(!std::isfinite(dry[0])) dry[0]=0; if(!std::isfinite(dry[1])) dry[1]=0;
@@ -442,8 +446,8 @@ mudEnv=std::abs(mb)>mudEnv? mAtk*mudEnv+(1-mAtk)*std::abs(mb) : mRel*mudEnv+(1-m
               x[0]-=mb*cut; x[1]-=mb*cut; }
             { float hb=0.5f*(harshBP[0].tick(x[0])+harshBP[1].tick(x[1]));
 harshEnv=std::abs(hb)>harshEnv? hAtk*harshEnv+(1-hAtk)*std::abs(hb) : hRel*harshEnv+(1-hRel)*std::abs(hb);
-              float over=juce::jlimit(0.0f,1.0f,(harshEnv/0.050f-1.0f)*0.38f); // ~-26dB thresh
-              float cut=over*0.45f; // up to ~-5dB in harsh band, only on peaks
+              float over=juce::jlimit(0.0f,1.0f,(harshEnv/0.025f-1.0f)*0.35f); // v328 lower thresh: harsh on other songs
+              float cut=over*0.58f; // v328 deeper dynamic harsh cut, peaks only
               // subtract band component proportionally (hb is mono sum of band; apply half per ch approx via re-deriving sign)
               x[0]-=hb*cut; x[1]-=hb*cut; }
             { // Cryo ringing: dynamic narrow cuts only when each band is hot (926 deepest)
@@ -474,7 +478,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             float voxLvl=std::abs(vox)*1.8f; voxEnv=voxLvl>voxEnv? vAtk*voxEnv+(1-vAtk)*voxLvl:vRel*voxEnv+(1-vRel)*voxLvl;
             for(int c=0;c<2;c++){
                 float low=lowLP[c].tick(x[c]);
-                float duck=1.0f-juce::jlimit(0.0f,0.38f,voxEnv*3.0f)*(v[0]/10.0f)*pocketScale; // v3.2.5 gentler sub duck (was 0.70 cap, verse died)
+                float duck=1.0f-juce::jlimit(0.0f,0.12f,voxEnv*1.6f)*(v[0]/10.0f)*pocketScale; // v3.2.8 beat stays under vocal, not hollowed out
                 x[c]=x[c]-low+low*duck;
                 x[c]=presence[c].tick(x[c]); x[c]=weightF[c].tick(x[c]); x[c]=air[c].tick(x[c]);
                 x[c]*=glueGain;
@@ -487,9 +491,15 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             float sideIn=0.5f*(x[0]-x[1]);
             float delayed=haasBuf[haasPos]; haasBuf[haasPos]=sideIn; haasPos=(haasPos+1)%28;
             float depthMix=v[3]/10.0f*0.35f;
+            { // v3.2.8 VOCAL TUCK: loud vocal band rides DOWN ~1dB so
+              // it sits IN the beat; quiet/low words under threshold
+              // untouched (push still brings them up). No new knob.
+              float over=juce::jlimit(0.0f,1.0f,(voxEnv-0.06f)*3.0f);
+              float tuck=over*1.45f*(v[0]/10.0f)*pocketScale;
+              x[0]-=vox*tuck; x[1]-=vox*tuck; }
             for(int c=0;c<2;c++){
                 float midC=midBP[c].tick(x[c]);
-                float pocketDuck=juce::jlimit(0.0f,0.34f,voxEnv*3.2f)*(v[0]/10.0f)*pocketScale; // v3.2.5 gentler mid pocket
+                float pocketDuck=juce::jlimit(0.0f,0.10f,voxEnv*1.8f)*(v[0]/10.0f)*pocketScale; // v3.2.8 mid pocket halved: vocal IN beat
                 x[c]-=midC*pocketDuck;
                 x[c]*=punchGain;
                 x[c]=x[c]*(1.0f-sat*0.45f)+std::tanh(x[c]*(1.0f+sat))/(1.0f+sat)*sat*0.45f; // color, level-ish matched
@@ -675,7 +685,8 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // 2-TRACK pocket carve eats ~0.9dB: engineer compensates
                 // PUSH so LEARN still lands ~-13 LUFS in his workflow.
                 float profComp = (int)get("profile")==0 ? 0.75f : (int)get("profile")==2 ? -0.20f : 0.0f;
-                float pushT=juce::jlimit(3.2f,9.5f,(float)(5.2+(-13.0-(inLufs+1.2))/2.1)+profComp); // Cryo target -13 LUFS, ceiling -0.8
+                float pushT=juce::jlimit(3.2f,7.7f, // v328 PUSH display cap +2.5: +3.5 shot vocals high/harsh multi-song
+                (float)(5.2+(-13.0-(inLufs+1.2))/2.1)+profComp); // Cryo target -13 LUFS, ceiling -0.8
                 { // v3.2.5 peak-aware cap: quiet main-out made LEARN solve
                   // PUSH +3.4 in LUNA -> limiter grabbed 5-6dB, balance
                   // broke. Drive into ceiling capped ~3dB over peak.
@@ -683,13 +694,13 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   float maxDrive=(-0.8f-peakDb)+3.2f; // v3.2.7 verse-start reserve: hook still to come, do not solve hot off quiet verse
                   float cap=5.2f+(maxDrive-0.65f)/1.7f;
                   pushT=juce::jmin(pushT,juce::jmax(5.2f,cap)); }
-                float weightT=juce::jlimit(2.0f,9.0f,(float)(7.5-lowR*6.0));
-                float colorT=juce::jlimit(2.0f,8.0f,(float)(6.5-highR*7.0));
-                learnTarget[0].store(lowR>0.55?6.8f:5.8f); learnTarget[1].store(lowR>0.55?6.8f:5.8f);
+                float weightT=juce::jlimit(6.2f,9.0f,(float)(7.5-lowR*6.0)); // v3.2.8 floor: cutting 808 weight thinned beat, vocal floated above
+                float colorT=juce::jlimit(2.0f,6.0f,(float)(6.0-highR*7.0)); // v328 air/color cap, harsh guard
+                learnTarget[0].store(lowR>0.55?4.2f:4.0f); learnTarget[1].store(lowR>0.55?5.6f:5.2f); // v3.2.8 pocket/punch down: vocal was above beat
                 learnTarget[2].store(weightT); learnTarget[3].store(colorT);
                 learnTarget[4].store(pushT); learnTarget[5].store(-0.8f);
-                learnTarget[6].store(juce::jlimit(-0.5f,2.0f,(float)(1.2+(0.18-highR)*2.5))); // TONE from brightness, gentler (ad-libs)
-                { double sideR=learnSide/(learnMidS+learnSide+1e-12); learnTarget[7].store(sideR>0.18?92.0f:100.0f); } learnTarget[8].store(2.8f); // Cryo narrow image; CLIP ready-go
+                learnTarget[6].store(juce::jlimit(-0.5f,1.3f,(float)(0.95+(0.18-highR)*1.6))); // v3.2.8 TONE display ~-0.25..+0.1, no vocal lift
+                { double sideR=learnSide/(learnMidS+learnSide+1e-12); learnTarget[7].store(sideR>0.18?112.0f:118.0f); } learnTarget[8].store(2.8f); // v3.2.8 WIDTH never narrows beat around vocal (was -12% display = vocal on top)
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
                 int autoPreset = lowR>0.55?0 : highR>0.28?4 : lowR<0.30?3 : 1; // HEAVY808/RADIO/R&B/RAP
@@ -715,6 +726,7 @@ void FinalBossProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::Mi
 juce::AudioProcessorEditor* FinalBossProcessor::createEditor(){ return new FinalBossEditor(*this); }
 void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     auto state=apvts.copyState();
+    state.setProperty("stateVersion",328,nullptr); // v3.2.8 stamp
     state.setProperty("learnState",learnState.load(),nullptr);
     state.setProperty("confidence",confidence.load(),nullptr);
     // LEARN-LOCK spot persists: a restored LEARNED session must roll
@@ -734,7 +746,34 @@ void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
 void FinalBossProcessor::setStateInformation (const void* data,int size){
     if(auto xml=getXmlFromBinary(data,size)){
         auto state=juce::ValueTree::fromXml(*xml);
-        if(state.isValid()){ apvts.replaceState(state);
+        if(state.isValid()){
+            // v3.2.8: legacy state (pre-stamp, e.g. v3.2.4 learned
+            // TONE+0.4/WIDTH-12/PUSH+3.4) must NOT ghost into the new
+            // build on insert: he saw old numbers on the new face.
+            // Legacy = fresh zero/A/idle, re-LEARN anywhere in seconds.
+            // Same-version saved LEARNED session still restores on B.
+            if((int)state.getProperty("stateVersion",0)<328){
+                const struct{const char* id;float v;} defs[]={
+                  {"pocket",6.2f},{"punch",6.4f},{"weight",7.1f},{"color",4.5f},
+                  {"push",5.2f},{"ceiling",-0.8f},{"preset",0},{"ab",0},
+                  {"loudmatch",1},{"monitor",0},{"delivery",0},{"stempass",0},
+                  {"tone",1.2f},{"width",112.0f},{"clip",2.8f},{"profile",0},
+                  {"ceiloverride",0},{"taste",0.0f}};
+                for(auto&d:defs) if(auto*par=apvts.getParameter(d.id))
+                    par->setValueNotifyingHost(par->convertTo0to1(d.v));
+                learnState.store(0); confidence.store(-1);
+                learnReady.store(false); learnApplyPending.store(false);
+                learnStartPending.store(false); reportValid.store(false);
+                reportPresetPick.store(-1);
+                for(auto&u:knobUnlocked) u.store(false);
+                learnTarget[0].store(6.2f);learnTarget[1].store(6.4f);
+                learnTarget[2].store(7.1f);learnTarget[3].store(4.5f);
+                learnTarget[4].store(5.2f);learnTarget[5].store(-0.8f);
+                learnTarget[6].store(1.2f);learnTarget[7].store(112.0f);
+                learnTarget[8].store(2.8f);
+                return;
+            }
+            apvts.replaceState(state);
             int ls=(int)state.getProperty("learnState",0);
             learnState.store(ls==1?0:ls); // never restore stuck LISTENING
             // v3.1.4: a session saved mid-LISTEN must not come back
