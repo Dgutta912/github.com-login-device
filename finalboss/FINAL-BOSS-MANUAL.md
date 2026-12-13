@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.3)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.4)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -71,21 +71,20 @@ control. The other knobs still roll home. Press LEARN again and the
 engineer takes the whole sound back and sets a new spot.
 
 Install clean (Mac) — ONE step: unzip the whole download, then
-DOUBLE-CLICK "Install Final Boss.command" at the top of the unzipped
-folder. Type your Mac password once. It removes old FINAL BOSS copies
-(both Library locations, both old bundle names), installs
-"GUTTA FINAL BOSS.component" and "GUTTA FINAL BOSS.vst3" with their
-real names into /Library/Audio/Plug-Ins, clears quarantine, resets
-the AU cache, and checks the bundles actually landed — it says FAILED
-loud if they did not, never a fake DONE. If Mac blocks it (ad-hoc
-signed, not notarized): right-click "Install Final Boss.command",
-choose Open, then Open again. No dragging bundles, no Terminal
-copying, do not drag the installer into Components. Then RESTART the
-Mac, open LUNA, RESCAN ALL, search DGUTTA912 / FINAL BOSS.
+DOUBLE-CLICK "GUTTA FINAL BOSS Installer.pkg". Apple's Installer
+opens — click Continue, Install, type your Mac password once.
+It removes old FINAL BOSS copies (both Library locations, both old
+bundle names), installs "GUTTA FINAL BOSS.component" and
+"GUTTA FINAL BOSS.vst3" with their real names into
+/Library/Audio/Plug-Ins, clears quarantine, resets the AU cache.
+If Mac warns it cannot verify the developer (ad-hoc signed, not
+notarized): right-click the .pkg, choose Open, then Open again.
+No dragging bundles, no Terminal. Then RESTART the Mac, open LUNA,
+RESCAN ALL, search DGUTTA912 / FINAL BOSS.
 Install clean (Windows): unzip, put "GUTTA FINAL BOSS.vst3" from the
 "Final Boss 2" folder into C:\Program Files\Common Files\VST3,
 restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.3.
+Version check: this manual and the plugin face are v3.3.4.
