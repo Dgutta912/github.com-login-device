@@ -22,7 +22,7 @@ private:
     juce::Rectangle<float> R (float x,float y,float w,float h) const
         { return { sx(x), sy(y), sx(w), sy(h) }; }
     FinalBossProcessor& proc;
-    juce::Image face, scaledFace, knobCap; // knobCap = his knob pixels // cached at editor size: no full-face rescale per paint
+    juce::Image face, scaledFace; // clean plate, cached at editor size: no full-face rescale per paint
     float dispTp = -90, dispLufs = -90, dispGr = 0; // meter peak-hold display
     bool drawerOpen = false;
     bool standardsVisible = false; int prevLearnState = 0; float prevAb = 0; int prevQc = -1; // card ONLY via FINISH press

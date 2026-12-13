@@ -16,7 +16,8 @@ public:
     // flood / LUNA freeze in v3.1.0). Timer calls this; tests call it.
     void serviceLearn();
     void prepareToPlay (double, int) override;
-    void releaseResources() override {}
+    void releaseResources() override;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     juce::AudioProcessorEditor* createEditor() override;
@@ -36,7 +37,22 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     void applyPreset (int idx);
-    void startLearn();
+    // TAKE CONTROL (goal pictures 2026-12-12): quick twist after LEARN
+    // rolls home (LEARN-LOCK), but double-clicking a face knob keeps
+    // THAT knob at the spot he put it. faceKnob 0..4 = TONE..PUSH.
+    bool takeControlKnob (int faceKnob);
+    bool knobTakenControl (int faceKnob) const;
+    void startLearn(); void failLearn(); int prevLearnState=0; bool prevAb=false; int listenWallTicks=0;
+    // PRODUCER IN THE ROOM (v3.2.2): plain-English report of what
+    // LEARN actually heard and did, shown in the red FINISH box.
+    // Lines are built ONLY from the stored analysis values below
+    // (truth rule: no fake findings). Before LEARN / after a preset
+    // pick it says so plainly instead of claiming LEARN did it.
+    juce::StringArray producerReportLines() const;
+    std::atomic<bool> reportValid{false};
+    std::atomic<int> reportPresetPick{-1}; // preset he picked himself
+    std::atomic<float> reportInLufs{-90}, reportLowR{0}, reportMudR{0},
+                       reportHighR{0}, reportSideR{0}, reportPeak{0};
     // live state for editor
     std::atomic<float> inLevel{-90}, outLevel{-90}, grDb{0}, lufs{-90};
     std::atomic<int> learnState{0}; //0 idle 1 listening 2 learned 3 no-signal
@@ -53,18 +69,22 @@ public:
     std::atomic<bool> learnApplyPending{false}; // message thread applies result
     std::atomic<int> learnAutoPreset{0}, learnAutoProfile{0};
 
+    // GUTTA sound presets (goal row: competition No, GUTTA vision Yes).
+    // Every preset is GUTTA-named and sets the whole sound, face knobs
+    // included. Picking one is OPTIONAL: LEARN auto-detects by itself.
     static constexpr const char* presetNames[7] = {
-        "HEAVY 808","GUTTA RAP","GUTTA TRAP","GUTTA R&B",
+        "GUTTA HEAVY 808","GUTTA RAP","GUTTA TRAP","GUTTA R&B",
         "GUTTA RADIO","GUTTA CLUB","GUTTA SWEET SPOT" };
-    // pocket punch weight color push ceiling
-    static constexpr float presetVals[7][6] = {
-        {6.2f,6.8f,7.1f,4.5f,5.4f,-0.8f},
-        {6.5f,6.0f,5.5f,5.0f,5.8f,-0.8f},
-        {7.0f,7.5f,8.0f,4.0f,6.5f,-0.8f},
-        {5.0f,4.0f,4.5f,6.5f,4.5f,-0.8f},
-        {6.0f,5.5f,5.0f,5.5f,6.0f,-0.8f},
-        {6.8f,8.0f,8.5f,5.0f,8.0f,-0.3f},
-        {5.5f,5.0f,5.5f,5.0f,5.4f,-0.8f} };
+    // pocket punch weight color push ceiling tone width clip
+    static constexpr float presetVals[7][9] = {
+        {6.2f,6.8f,7.1f,4.5f,5.4f,-0.8f, 1.0f, 92.0f,3.2f},
+        {6.5f,6.0f,5.5f,5.0f,5.8f,-0.8f, 1.4f,100.0f,2.8f},
+        {7.0f,7.5f,8.0f,4.0f,6.5f,-0.8f, 0.8f, 96.0f,3.8f},
+        {5.0f,4.0f,4.5f,6.5f,4.5f,-0.8f, 1.8f,118.0f,1.8f},
+        {6.0f,5.5f,5.0f,5.5f,6.0f,-0.8f, 2.2f,104.0f,3.0f},
+        {6.8f,8.0f,8.5f,5.0f,8.0f,-0.3f, 1.0f,110.0f,4.2f},
+        {5.5f,5.0f,5.5f,5.0f,5.4f,-0.8f, 1.2f,112.0f,2.8f} };
+    std::array<std::atomic<bool>,9> knobUnlocked{}; // taken-control knobs
 private:
     void timerCallback() override { serviceLearn(); }
     struct Biquad {
@@ -93,12 +113,12 @@ private:
     float lastVals[6]={-99,-99,-99,-99,-99,-99};
     void updateFilters (const float v[6]);
     // learn capture
-    int learnSamples=0, learnLoudSamples=0; double learnSq=0, learnLoudSq=0, learnLow=0, learnMid=0, learnHigh=0, learnPeak=0, learnSide=0, learnMidS=0;
+    int learnSamples=0, learnLoudSamples=0; double learnSq=0, learnLoudSq=0, learnLow=0, learnMid=0, learnHigh=0, learnMud=0, learnPeak=0, learnSide=0, learnMidS=0;
     int learnTimeout=0; int learnQuiet=0; // samples since last gated (loud) learn sample
     float smoothPush=1, smoothCeil=0.912f; float abMatchDb=0;
     // v3.1.4 anti-pop: A/B is a 20ms audio-thread crossfade (0=A, 1=B),
     // never a hard branch switch. aGainLin is the smoothed A loudmatch
     // gain; during LISTEN its target is exactly 1 (true original level).
-    float abFade=0; float aGainLin=1;
+    float abFade=0; float aGainLin=1; int restartFade=0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossProcessor)
 };

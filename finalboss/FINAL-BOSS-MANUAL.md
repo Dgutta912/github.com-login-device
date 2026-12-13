@@ -1,11 +1,51 @@
 # GUTTA FINAL BOSS — simple manual
-Put it on your whole song (MP3 or WAV) in your DAW. Press LEARN, play the song.
-It listens to the loud parts, sets itself, knobs glide. Aim: about -13 LUFS, ceiling -0.8.
-- Profile pill (top): 2-TRACK+VOX / FULL MIX / STEMS + preset. LEARN auto-detects.
-- TONE: dark to bright. PUNCH: hit and snap. WIDTH: narrow to wide.
-- CLIP: shaves peaks. PUSH: loudness.
-- A/B: opens on A, your original sound. Press LEARN and play the song — when it finishes it flips itself to B, the learned pro sound. Tap A/B anytime to compare (loudness matched).
+
+This is a one of a kind plugin. No less. It ain't another complicated
+mastering plugin and it ain't a clone of anybody else's. It's a
+mastering engineer sitting beside you: one LEARN button, five powerful controls.
+It listens to the song, makes intelligent corrections, and lets you
+take control.
+
+Put it on your whole song (MP3 or WAV) in your DAW. Press LEARN, play
+the song. It listens to the loud parts, sets itself, knobs glide.
+Aim: about -13 LUFS, ceiling -0.8. No preset picking needed — LEARN
+auto-detects the GUTTA sound your song needs.
+
+- Home workflow: 2-TRACK+VOX (beat + vocal, pocket carves room for the
+  voice). Tap the top pill only if you want FULL MIX / STEMS, or to
+  pick a GUTTA sound preset yourself: GUTTA HEAVY 808, GUTTA RAP,
+  GUTTA TRAP, GUTTA R&B, GUTTA RADIO, GUTTA CLUB, GUTTA SWEET SPOT.
+  LEARN never moves you off your workflow.
+- Five controls: TONE dark to bright. PUNCH hit and snap. WIDTH narrow
+  to wide. CLIP shaves peaks. PUSH loudness.
+- A/B: opens on A, your original sound. Press LEARN and play the song —
+  when it finishes it flips itself to B, the learned pro sound. Tap A/B
+  anytime to compare. LEARN always turns loudness match ON first, so
+  louder B can't trick your ear — honest check, like an engineer.
+  Want raw A/B with no matching? FINISH drawer, tap the loudness
+  match row to OFF after LEARN starts.
+- Window: opens whole at 1000x562. Drag the corner bigger or smaller
+  if you want — it stops at 1152x648 so it never runs off your
+  1280x800 screen or under the LUNA strips, and the face never
+  stretches.
 - MONITOR: click to cycle MAIN/MONO/PHONE/CAR/DELTA. Double-click = MAIN.
+  LEARN always resets MONITOR to MAIN so you hear the real song.
 - STREAM/CLUB: delivery owns the ceiling (-0.8 / -0.3).
-- FINISH (orange, corner): press it to see the PRO STANDARDS card. Tap the card and the drawer is under it: QC flags, stem pass, raw A/B, ceiling override. The card never pops up on its own.
-Grab any knob anytime — you're the boss.
+- FINISH (orange, corner): press it to see the PRO STANDARDS card. Tap
+  the card and the red PRODUCER IN THE ROOM box is under it. It talks
+  to you plain: what he HEARD in your song, what he DID, and where
+  he SET it — like a producer sitting beside you. Under that: stem
+  pass, raw A/B, ceiling override, QC numbers. Before LEARN it just
+  says mash LEARN and play the loudest part — no fake findings. The
+  card never pops up on its own. The red box sits smaller inside
+  the meter box now, words big and clear. The EQ is one thick red
+  waterfall shape, Before grey, After bright — no thin red lines.
+
+TAKE CONTROL: Before LEARN, grab any knob anytime — you're the boss.
+After LEARN finishes, the knobs are locked to the learned spot: quick
+twist one and you'll hear the song mess up, then it rolls slowly right
+back home by itself, so you can't mess up the learned sound.
+Want YOUR spot instead? Twist the knob where you want it, then
+DOUBLE-CLICK that knob. That knob stays where you put it — you took
+control. The other knobs still roll home. Press LEARN again and the
+engineer takes the whole sound back and sets a new spot.
