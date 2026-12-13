@@ -139,7 +139,7 @@ void FinalBossProcessor::bandpass (Biquad& b,double s,double f,double q){
 
 void FinalBossProcessor::prepareToPlay (double s,int)
 {
-    sr=s; glueEnv=limEnv=transEnv=voxEnv=mudEnv=harshEnv=0;
+    sr=s; setLatencySamples(0); glueEnv=limEnv=transEnv=voxEnv=mudEnv=harshEnv=0;
     for (int c=0;c<2;c++){
         highpass (hpf[c],sr,25); // pro: sub-rumble HPF 25Hz
         lowpass (monoLP[c],sr,90); lowpass (monoLP2[c],sr,90);
@@ -235,6 +235,12 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     std::array<double,24> outBandSq{}; outBandSq.fill(0);
     const float atk=std::exp(-1.0f/(0.003f*(float)sr)), rel=std::exp(-1.0f/(0.12f*(float)sr));
     const float gAtk=std::exp(-1.0f/(0.03f*(float)sr)), gRel=std::exp(-1.0f/(0.20f*(float)sr)); // pro glue slow 30ms/200ms
+    // v3.1.6 CPU: envelope coeffs ONCE per block. v3.1.5 computed
+    // std::exp + log10 PER SAMPLE (mud/harsh/ringing) = power-on
+    // dropout / LEARN sticking / screen glitch on his 2017 Air.
+    const float mAtk=std::exp(-1.0f/(0.005f*(float)sr)), mRel=std::exp(-1.0f/(0.12f*(float)sr));
+    const float hAtk=std::exp(-1.0f/(0.002f*(float)sr)), hRel=std::exp(-1.0f/(0.08f*(float)sr));
+    const float rAtk=std::exp(-1.0f/(0.003f*(float)sr)), rRel=std::exp(-1.0f/(0.10f*(float)sr));
 
     for (int i=0;i<n;i++){
         float dry[2]={buf.getSample(0,i), ch>1?buf.getSample(1,i):buf.getSample(0,i)};
@@ -243,10 +249,8 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         inSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
         float x[2]={dry[0],dry[1]};
         // analysis bands (always, for lanes + learn)
-        for (int bI=0;bI<24;bI++){
-            float bb=0.5f*(bandF[bI][0].tick(dry[0])+bandF[bI][1].tick(dry[1]));
-            bandSq[bI]+=bb*bb;
-        }
+        { float monoIn=0.5f*(dry[0]+dry[1]);
+          for (int bI=0;bI<24;bI++){ float bb=bandF[bI][0].tick(monoIn); bandSq[bI]+=bb*bb; } }
         if (learnState.load()==1){
             float lo=0,mid=0,hi=0;
             // cheap splits from band energies handled after block via bandSq
@@ -265,24 +269,21 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
             // 1 MASTER ENGINEER: HPF25 -> mud -2@275 -> dynamic harsh (only when 5.5k band is hot)
             for(int c=0;c<2;c++){ x[c]=hpf[c].tick(x[c]); x[c]=mud[c].tick(x[c]); x[c]=harsh[c].tick(x[c]); }
             { float mb=0.5f*(mudBP[0].tick(x[0])+mudBP[1].tick(x[1])); // DYNAMIC mud 200-300Hz: cuts only when band is hot
-              float mAtk=std::exp(-1.0f/(0.005f*(float)sr)), mRel=std::exp(-1.0f/(0.12f*(float)sr));
-              mudEnv=std::abs(mb)>mudEnv? mAtk*mudEnv+(1-mAtk)*std::abs(mb) : mRel*mudEnv+(1-mRel)*std::abs(mb);
-              float over=juce::jlimit(0.0f,1.0f,(lin2db(mudEnv+1e-7f)+24.0f)/16.0f);
+mudEnv=std::abs(mb)>mudEnv? mAtk*mudEnv+(1-mAtk)*std::abs(mb) : mRel*mudEnv+(1-mRel)*std::abs(mb);
+              float over=juce::jlimit(0.0f,1.0f,(mudEnv/0.063f-1.0f)*0.34f); // ~-24dB thresh, linear (no log/sample)
               float cut=over*0.38f*(0.4f+v[0]/10.0f*0.6f);
               x[0]-=mb*cut; x[1]-=mb*cut; }
             { float hb=0.5f*(harshBP[0].tick(x[0])+harshBP[1].tick(x[1]));
-              float hAtk=std::exp(-1.0f/(0.002f*(float)sr)), hRel=std::exp(-1.0f/(0.08f*(float)sr));
-              harshEnv=std::abs(hb)>harshEnv? hAtk*harshEnv+(1-hAtk)*std::abs(hb) : hRel*harshEnv+(1-hRel)*std::abs(hb);
-              float over=juce::jlimit(0.0f,1.0f,(lin2db(harshEnv+1e-7f)+26.0f)/14.0f); // 0 below -26dB band level
+harshEnv=std::abs(hb)>harshEnv? hAtk*harshEnv+(1-hAtk)*std::abs(hb) : hRel*harshEnv+(1-hRel)*std::abs(hb);
+              float over=juce::jlimit(0.0f,1.0f,(harshEnv/0.050f-1.0f)*0.38f); // ~-26dB thresh
               float cut=over*0.45f; // up to ~-5dB in harsh band, only on peaks
               // subtract band component proportionally (hb is mono sum of band; apply half per ch approx via re-deriving sign)
               x[0]-=hb*cut; x[1]-=hb*cut; }
             { // Cryo ringing: dynamic narrow cuts only when each band is hot (926 deepest)
               const float caps[4]={0.65f,0.37f,0.17f,0.12f}; // approx -9.2/-4/-1.6/-1.1dB at full over
               for(int r=0;r<4;r++){ float rb=0.5f*(ringBP[r][0].tick(x[0])+ringBP[r][1].tick(x[1]));
-                float rAtk=std::exp(-1.0f/(0.003f*(float)sr)), rRel=std::exp(-1.0f/(0.10f*(float)sr));
-                ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel*ringEnv[r]+(1-rRel)*std::abs(rb);
-                float over=juce::jlimit(0.0f,1.0f,(lin2db(ringEnv[r]+1e-7f)+28.0f)/16.0f);
+ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel*ringEnv[r]+(1-rRel)*std::abs(rb);
+                float over=juce::jlimit(0.0f,1.0f,(ringEnv[r]/0.040f-1.0f)*0.34f); // ~-28dB thresh
                 float cut=over*caps[r]; x[0]-=rb*cut; x[1]-=rb*cut; } }
             { float tg=db2lin(tone*0.55f); for(int c=0;c<2;c++){ float hi=x[c]-toneLP[c].tick(x[c]); x[c]=x[c]+hi*(tg-1.0f)*0.7f; } } // TONE tilt
             // stereo width (WIDTH knob, mono-safe)
@@ -369,10 +370,8 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
                                  juce::jmax(1.0f,std::abs(dry[c])),a);
             x[c]=a*(1.0f-abFade)+x[c]*abFade; // 20ms crossfade, no pop
         }
-        for (int bI=0;bI<24;bI++){ // REAL after spectrum (was fake scaled copy of before)
-            float bb=0.5f*(bandFout[bI][0].tick(x[0])+bandFout[bI][1].tick(x[1]));
-            outBandSq[bI]+=bb*bb;
-        }
+        { float monoOut=0.5f*(x[0]+x[1]); // REAL after spectrum, mono analysis
+          for (int bI=0;bI<24;bI++){ float bb=bandFout[bI][0].tick(monoOut); outBandSq[bI]+=bb*bb; } }
         // monitor
         if (monitor==1){ float m=0.5f*(x[0]+x[1]); x[0]=x[1]=m; }
         else if (monitor==2){ for(int c=0;c<2;c++) x[c]=monPhoneBP[c].tick(x[c])*1.4f; }
@@ -423,7 +422,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         double lowE=0,midE=0,highE=0;
         for(int bI=0;bI<24;bI++){ double e=bandSq[bI]; if(bI<7)lowE+=e; else if(bI<16)midE+=e; else highE+=e; }
         learnLow+=lowE; learnMid+=midE; learnHigh+=highE;
-        bool enough=learnLoudSamples>=(int)(sr*6.0) || (learnTimeout>=(int)(sr*12.0) && learnSamples>=(int)(sr*3.0) && learnLoudSamples<(int)(sr*0.5)); // loud songs: 6s loud (intro-proof); quiet songs: 6s audible
+        bool enough=learnLoudSamples>=(int)(sr*6.0) || (learnSamples>=(int)(sr*6.0) && learnLoudSamples<(int)(sr*0.5)); // 6s loud representative (intro-proof, -13 LUFS); sticking was CPU, fixed v3.1.6; quiet: 6s audible
         bool timeout=learnTimeout>=(int)(sr*20.0);
         // v3.1.4: timeout must not flip B on by itself long after the
         // click. <1s of loud audio in 20s = NO SIGNAL, stays on A.
@@ -431,10 +430,12 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         // and solve when the song plays again, never during silence.
         bool giveUp=timeout && !enough && learnSamples<(int)(sr*0.5);
         bool solve=enough || (timeout && learnQuiet<=(int)(sr*2.0));
-        if (giveUp){ learnState.store(3); confidence.store(0); }
-        else if (solve){
+        if (giveUp && (learnPeak<0.01 || learnQuiet>(int)(sr*5.0))){ learnState.store(3); confidence.store(0); }
+        else if (solve || giveUp){
             double rmsIn=learnLoudSamples>=(int)(sr*0.5) ? std::sqrt(learnLoudSq/learnLoudSamples) : std::sqrt(learnSq/juce::jmax(1,learnSamples)); // loud-section RMS keeps -13 target; quiet songs use all
-            if (rmsIn<0.002){ learnState.store(3); confidence.store(0); }
+            if (rmsIn<0.002 && learnPeak>0.02 && learnQuiet<=(int)(sr*5.0)){ // music IS playing (meters jumping): keep listening, never NO SIGNAL
+                learnTimeout=0; learnSamples=0; learnLoudSamples=0; learnSq=learnLoudSq=0; learnLow=learnMid=learnHigh=0; }
+            else if (rmsIn<0.002){ learnState.store(3); confidence.store(0); }
             else{
                 double tot=learnLow+learnMid+learnHigh+1e-12;
                 double lowR=learnLow/tot, highR=learnHigh/tot;
