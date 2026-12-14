@@ -7,14 +7,10 @@ on:
   workflow_dispatch:
 jobs:
   build:
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: badtakerescue/libs/JUCE
-          key: juce-8.0.4-windows
       - name: Configure
         run: cmake -S badtakerescue -B build -G "Visual Studio 17 2022" -A x64
       - name: Build VST3
