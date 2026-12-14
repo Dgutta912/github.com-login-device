@@ -52,7 +52,10 @@ public:
     std::atomic<bool> reportValid{false};
     std::atomic<int> reportPresetPick{-1}; // preset he picked himself
     std::atomic<float> reportInLufs{-90}, reportLowR{0}, reportMudR{0},
-                       reportHighR{0}, reportSideR{0}, reportPeak{0};
+                       reportHighR{0}, reportSideR{0}, reportPeak{0}, reportBLufs{-90}, reportAimDb{-12}, reportInIntDb{-90};
+    // v3.3.5 VOLUME ONLY: internal learned makeup (dB) after limiter,
+    // auto-trimmed to integrated aim. No new knob, face untouched.
+    std::atomic<float> learnGainDb{0}, trimMeasDb{-90}; std::atomic<int> learnDelivery{0};
     // live state for editor
     std::atomic<float> outLevel{-90}, grDb{0}, lufs{-90}; // inLevel removed: dead, never read
     std::atomic<int> learnState{0}; //0 idle 1 listening 2 learned 3 no-signal
@@ -124,11 +127,13 @@ private:
     float lastVals[6]={-99,-99,-99,-99,-99,-99};
     void updateFilters (const float v[6]);
     // learn capture
-    int learnSamples=0, learnLoudSamples=0; double learnSq=0, learnLoudSq=0, learnLow=0, learnMid=0, learnHigh=0, learnMud=0, learnPeak=0, learnSide=0, learnMidS=0;
+    int learnSamples=0, learnLoudSamples=0, learnTotalSamples=0; double learnSq=0, learnLoudSq=0, learnBSq=0, learnBIntSq=0, learnLow=0, learnMid=0, learnHigh=0, learnMud=0, learnPeak=0, learnSide=0, learnMidS=0;
     int learnTimeout=0; int learnQuiet=0; // samples since last gated (loud) learn sample
     double learnRecentSq=0; // ~3s EMA mean-square: is the song still building?
+    bool learnDelayLatch=false; // v335 quiet building/sparse/rising delay, latched
     float smoothPush=1, smoothCeil=0.912f, limGainSm=1; float abMatchDb=0;
-    float limTrimDb=0; int bandBlockCounter=0; // v332 // v3.3.0 GR servo: slow pre-limiter trim so limiter GR stays gentle 1-2dB
+    float limTrimDb=0; float learnGainSm=1, prevLearnGainDb=0;
+    double trimSq=0, trimRecentSq=0, trimCnt=0; long trimEvalCnt=0; float trimInitGainDb=0, trimUpCapDb=4.0f, trimAimOffsetDb=0.35f; int trimAdjusts=0; int bandBlockCounter=0; // v332 // v3.3.0 GR servo: slow pre-limiter trim so limiter GR stays gentle 1-2dB
     // v3.1.4 anti-pop: A/B is a 20ms audio-thread crossfade (0=A, 1=B),
     // never a hard branch switch. aGainLin is the smoothed A loudmatch
     // gain; during LISTEN its target is exactly 1 (true original level).

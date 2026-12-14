@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.4)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.5)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -10,7 +10,7 @@ Put it on your whole song (MP3 or WAV) in your DAW. Press LEARN and play the son
 No limits: it catches everything present, brings low words/vocals
 up, tucks ad-libs, sets itself, knobs glide. No music = NO SIGNAL,
 no fake learn.
-Aim: about -13 LUFS, ceiling -0.8. No preset picking needed — LEARN
+Aim: -12 LUFS STREAM / -10 CLUB integrated, ceiling -0.8 / -0.3. A song already louder is never turned down. Let B play through once after LEARN so the level settles, then bounce. No preset picking needed — LEARN
 auto-detects the GUTTA sound your song needs.
 
 - Home workflow: 2-TRACK+VOX (beat + vocal, pocket carves room for the
@@ -87,4 +87,4 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.4.
+Version check: this manual and the plugin face are v3.3.5.

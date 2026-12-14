@@ -546,7 +546,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
         struct Seg{const char* t; bool bold;};
         struct Line{Seg segs[4]; int n;};
         const Line lines[8]={
-            {{{"LUFS target: ",false},{"-13",true},{" streaming",false}},3},
+            {{{"LUFS target: ",false},{"-12",true},{" streaming",false}},3},
             {{{"Ceiling: ",false},{"-0.8 dBTP",true},{" STREAM / -0.3 CLUB",false}},3},
             {{{"Glue compression: ",false},{"1\u20132 dB",true},{" GR, slow attack",false}},3},
             {{{"Mud cut: ",false},{"200\u2013300 Hz",true},{" dynamic",false}},3},

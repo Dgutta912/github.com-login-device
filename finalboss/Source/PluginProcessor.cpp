@@ -149,7 +149,7 @@ void FinalBossProcessor::applyPreset (int idx)
             par->setValueNotifyingHost (par->convertTo0to1 (presetVals[idx][i])); }
     if (auto* par=apvts.getParameter ("preset"))
         par->setValueNotifyingHost (par->convertTo0to1 ((float)idx));
-    learnState.store (0); confidence.store (-1); learnReady.store(false); learnApplyPending.store(false);
+    learnState.store (0); learnGainDb.store(0); confidence.store (-1); learnReady.store(false); learnApplyPending.store(false);
     reportValid.store(false); reportPresetPick.store(idx); // preset is HIS pick, never a stale LEARN report
 }
 bool FinalBossProcessor::takeControlKnob (int faceKnob)
@@ -234,8 +234,12 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
     float ceilDb = apvts.getRawParameterValue("delivery")->load()>0.5f ? -0.3f : -0.8f;
     if (apvts.getRawParameterValue("ceiloverride")->load()>0.5f)
         ceilDb=apvts.getRawParameterValue("ceiling")->load();
+    float aimDb = reportAimDb.load()
+        + ((apvts.getRawParameterValue("delivery")->load()>0.5f?1:0)-learnDelivery.load())*2.0f;
+    juce::String aimStr = std::abs(aimDb-std::round(aimDb))<0.05f
+        ? juce::String((int)std::round(aimDb)) : juce::String(aimDb,1);
     juce::String ready="Set: "+juce::String(presetNames[juce::jlimit(0,6,learnAutoPreset.load())])
-        +", aim -13 LUFS, ceiling "+juce::String(ceilDb,1)+".";
+        +", aim "+aimStr+" LUFS, ceiling "+juce::String(ceilDb,1)+".";
     const char* faceNames[5]={"TONE","PUNCH","WIDTH","CLIP","PUSH"};
     const int faceIdx[5]={6,1,7,8,4};
     juce::StringArray yours;
@@ -248,14 +252,14 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
 void FinalBossProcessor::failLearn(){
     // Green LEARNED -> NO SIGNAL was the bug: failed re-learn restores
     // the previous learned state/B. Only a first-ever learn shows NO SIGNAL.
-    if(prevLearnState==2){ learnState.store(2);
+    if(prevLearnState==2){ learnState.store(2); learnGainDb.store(prevLearnGainDb);
         if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(prevAb?1.0f:0.0f); }
     else { learnState.store(3); confidence.store(0); reportValid.store(false); }
 }
 void FinalBossProcessor::startLearn()
 {
     if(learnState.load()==1) return; // mash LEARN: never reset capture (stuck)
-    prevLearnState=learnState.load(); prevAb=apvts.getRawParameterValue("ab")->load()>0.5f;
+    prevLearnState=learnState.load(); prevLearnGainDb=learnGainDb.load(); learnGainDb.store(0); prevAb=apvts.getRawParameterValue("ab")->load()>0.5f;
     // Video proof: MONITOR was DELTA during LEARN = near-silence, then
     // sound popped in when learned/flipped. LEARN always hears MAIN.
     if(apvts.getRawParameterValue("monitor")->load()>0.5f)
@@ -338,7 +342,7 @@ void FinalBossProcessor::prepareToPlay (double s,int)
     // (no 20ms of the other side leaking into a bounce). Prepare
     // never starts LEARN and never flips A/B.
     { auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
-      smoothPush=db2lin((get("push")-5.2f)*1.7f+0.65f); limGainSm=1.0f;
+      smoothPush=db2lin((get("push")-5.2f)*1.7f+0.65f); limGainSm=1.0f; learnGainSm=db2lin(learnGainDb.load()); trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0;
       float ceilDb=get("delivery")>0.5f?-0.3f:-0.8f;
       if(get("ceiloverride")>0.5f) ceilDb=get("ceiling");
       smoothCeil=db2lin(ceilDb);
@@ -372,7 +376,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     const int n=buf.getNumSamples(), ch=juce::jmin (2,buf.getNumChannels());
     if (ch==0||n==0) return;
     if (learnStartPending.exchange (false)){ // audio thread owns capture vars
-        learnSamples=0; learnLoudSamples=0; learnLoudSq=0; learnSq=learnLow=learnMid=learnHigh=learnMud=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0; learnRecentSq=0;
+        learnSamples=0; learnLoudSamples=0; learnTotalSamples=0; learnLoudSq=0; learnBSq=0; learnBIntSq=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimAdjusts=0; learnSq=learnLow=learnMid=learnHigh=learnMud=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0; learnRecentSq=0; learnDelayLatch=false;
         abMatchDb=0; abInEma=abBEma=0; // v3.1.4: no stale loudmatch gain on A during LISTEN
     }
     // NO setValueNotifyingHost anywhere in processBlock (v3.1.0 freeze).
@@ -438,6 +442,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         if(bandPhase==0 && (i&1)==0){ float monoIn=0.5f*(dry[0]+dry[1]);
           for (int bI=0;bI<24;bI++){ float bb=bandF[bI].tick(monoIn); bandSq[bI]+=2.0*bb*bb; } } // v332 alternate blocks
         if (learnState.load()==1){
+            if (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f) learnTotalSamples++;
             // band splits handled after block via bandSq
             if (std::abs(dry[0])>0.004f || std::abs(dry[1])>0.004f){ // v3.1.5 gate low: quiet songs still LEARN (was 0.04, LUNA LEARN never finished)
               double sqNow=0.5*(dry[0]*dry[0]+dry[1]*dry[1]); learnSq+=sqNow;
@@ -599,8 +604,52 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 x[c]*=limGain;
                 x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]); // sample ceiling safety, no tanh squash (clarity)
             }
+            // v3.3.5 VOLUME ONLY makeup: learned gain AFTER limiter so
+            // GR servo cannot trim the loudness back down (the "little
+            // too low"). Soft knee only above 85% of ceiling, asymptote at ceiling.
+            learnGainSm+=0.001f*(db2lin(learnGainDb.load())-learnGainSm);
+            if(std::abs(learnGainSm-1.0f)>0.0005f){
+                float knee=0.85f*smoothCeil, span=0.15f*smoothCeil;
+                for(int c=0;c<2;c++){ float y=x[c]*learnGainSm; float ay=std::abs(y);
+                    if(ay>knee) y=(y<0?-1.0f:1.0f)*(knee+span*std::tanh((ay-knee)/span));
+                    x[c]=y; } }
         }
         bSq+=0.5*(x[0]*x[0]+x[1]*x[1]); // pure B level, for loudmatch learning
+        // v3.3.5 closed loop: LEARN hears the actual B chain (it always
+        // runs warm) on the same loud samples, so PUSH solves from real
+        // output loudness, not a guessed chain gain per song.
+        if(listening && (std::abs(dry[0])>0.04f || std::abs(dry[1])>0.04f))
+            learnBSq+=0.5*(x[0]*x[0]+x[1]*x[1]);
+        if(listening && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f))
+            learnBIntSq+=0.5*(x[0]*x[0]+x[1]*x[1]); // true integrated denominator
+        // v3.3.5 auto-trim: after LEARNED flip, measure B integrated
+        // and nudge makeup to aim. Paused while he twists PUSH, if he
+        // took PUSH control, on TASTE/monitor/stem, or hearing A.
+        if(learnState.load()==2 && targetB && monitor==0 && stem==0
+           && std::abs(get("taste"))<0.01f && !knobUnlocked[4].load()
+           && std::abs(v[4]-learnTarget[4].load())<0.05f
+           && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
+            trimSq+=0.5*(x[0]*x[0]+x[1]*x[1]); trimCnt++; trimEvalCnt++;
+            // Cumulative integrated since flip, gain-normalized.
+            // Eval every 0.25s: hook after quiet capture blasted
+            // ~15s under 1s eval. Down fast, up gentle, 90s freeze.
+            if(trimCnt>0 && trimEvalCnt>=(long)(sr*0.5) && trimEvalCnt<=(long)(sr*90.0)
+               && (trimEvalCnt%(long)(sr/4))==0){
+                double meas=10*std::log10(trimSq/trimCnt)-0.7; trimMeasDb.store((float)meas);
+                double aim=reportAimDb.load()+(delivery-learnDelivery.load())*2.0;
+                double err=(aim-trimAimOffsetDb)-meas; // bounce calibration; high-crest dynamic capture targets lower (hook blast energy escapes meas)
+                if(std::abs(err)>0.10){
+                    double step=juce::jlimit(-2.0,0.5,err*0.9);
+                    float ng=juce::jlimit(trimInitGainDb-10.0f,trimInitGainDb+trimUpCapDb,
+                                           learnGainDb.load()+(float)step);
+                    double applied=ng-learnGainDb.load();
+                    if(std::abs(applied)>0.01){
+                        learnGainDb.store(juce::jlimit(-6.0f,12.0f,ng));
+                        trimSq*=std::pow(10.0,applied*0.09);
+                        trimAdjusts++;
+                    }
+                }
+            } }
         // A side: original. Loudness-matched only when not listening;
         // LISTEN/raw A is dry at exactly true level (no clamp squash).
         if(listening&&aGainLin<0.5f) aGainLin=1.0f; // never silent during LISTEN
@@ -693,9 +742,19 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         // ad-libs finish at 8s from anywhere.
         double loudDensity = learnTimeout>0 ? (double)learnLoudSamples/learnTimeout : 0; // of total time heard
         bool sparseIntro = loudDensity < 0.30 && learnPeak >= 0.10;
-        bool enough=(learnSamples>=(int)(sr*8.0) && learnLoudSamples>=(int)(sr*1.0) && !building && !sparseIntro)
-                    || (learnSamples>=(int)(sr*8.0) && learnPeak<0.10) // genuinely quiet song
-                    || learnSamples>=(int)(sr*16.0);
+        double capturedDb = learnTotalSamples>0 ? 10*std::log10(learnSq/learnTotalSamples)-0.7 : -90;
+        bool quietCapture = capturedDb < -18.0;
+        // v3.3.5: quiet capture alone does NOT delay LEARN. A steady
+        // quiet song/verse solves at 8s like any other; only a quiet
+        // capture that is still BUILDING / SPARSE / RISING (hook still
+        // coming) keeps listening, max 19s, so it never solves hot
+        // off an intro and never waits on a steady quiet take.
+        bool rising = recentDb-0.7 > capturedDb + 3.0;
+        if(learnSamples>=(int)(sr*4.0) && quietCapture && (building || sparseIntro || rising)) learnDelayLatch=true;
+        bool quietDelay = learnDelayLatch;
+        bool enough=(learnSamples>=(int)(sr*(quietDelay?12.0:8.0)) && learnLoudSamples>=(int)(sr*1.0) && !building && !sparseIntro && !quietDelay)
+                    || (learnSamples>=(int)(sr*8.0) && learnPeak<0.10) // genuinely quiet song: steady, no hook evidence, never delayed
+                    || learnSamples>=(int)(sr*((sparseIntro||quietDelay||building)?19.0:16.0));
         bool timeout=learnTimeout>=(int)(sr*20.0);
         // v3.1.4: timeout must not flip B on by itself long after the
         // click. <1s of loud audio in 20s = NO SIGNAL, stays on A.
@@ -707,24 +766,60 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         else if (solve || giveUp){
             double rmsIn=learnLoudSamples>=(int)(sr*0.5) ? std::sqrt(learnLoudSq/learnLoudSamples) : std::sqrt(learnSq/juce::jmax(1,learnSamples)); // loud-section RMS keeps -13 target; quiet songs use all
             if (rmsIn<0.002 && learnPeak>0.02 && learnQuiet<=(int)(sr*5.0)){ // music IS playing (meters jumping): keep listening, never NO SIGNAL
-                learnTimeout=0; learnSamples=0; learnLoudSamples=0; learnSq=learnLoudSq=0; learnLow=learnMid=learnHigh=learnMud=0; learnRecentSq=0; }
+                learnTimeout=0; learnSamples=0; learnLoudSamples=0; learnSq=learnLoudSq=learnBSq=learnBIntSq=0; learnLow=learnMid=learnHigh=learnMud=0; learnRecentSq=0; }
             else if (rmsIn<0.002){ failLearn(); }
             else{
                 double tot=learnLow+learnMid+learnHigh+1e-12;
                 double lowR=learnLow/tot, highR=learnHigh/tot;
                 double inLufs=20*std::log10(juce::jmax(1e-7,rmsIn))-0.7;
-                // 2-TRACK pocket carve eats ~0.9dB: engineer compensates
-                // PUSH so LEARN still lands ~-13 LUFS in his workflow.
-                float profComp = (int)get("profile")==0 ? 0.75f : (int)get("profile")==2 ? -0.20f : 0.0f;
-                float pushT=juce::jlimit(3.2f,7.7f, // v328 PUSH display cap +2.5: +3.5 shot vocals high/harsh multi-song
-                (float)(5.2+(-13.0-(inLufs+1.2))/2.1)+profComp); // Cryo target -13 LUFS, ceiling -0.8
-                { // v3.2.5 peak-aware cap: quiet main-out made LEARN solve
-                  // PUSH +3.4 in LUNA -> limiter grabbed 5-6dB, balance
-                  // broke. Drive into ceiling capped ~3dB over peak.
-                  float peakDb=lin2db((float)juce::jmax(0.01,learnPeak));
-                  float maxDrive=(-0.8f-peakDb)+2.9f; // v3.3.0: limiter only ~1dB over peak; mastered song must not solve hot
-                  float cap=5.2f+(maxDrive-1.0f)/1.7f; // 1.4dB chain peak boost counted; GR servo trims rest gentle
-                  pushT=juce::jmin(pushT,juce::jmax(4.6f,cap)); } // PUSH may go negative on already-mastered song
+                // v3.3.5 LOW FIX (Gutta: certain songs a little too low):
+                // STREAM aim -12 LUFS, CLUB aim -10. A song already loud
+                // is never turned down below -11 STREAM (-9 CLUB).
+                // PUSH slope calibrated: chain plays (push-5.2)*1.7 dB,
+                // so LEARN must solve with 1.7 too -- the old 2.1 divisor
+                // undershot every quiet song (the "little too low").
+                // v3.3.5 VOLUME ONLY: aim is INTEGRATED loudness, not
+                // loud-section (dynamic songs landed -14..-16). STREAM
+                // -12 / CLUB -10; a song already louder is never turned
+                // down below where it came in (cap -9 STREAM/-7 CLUB).
+                double inInt = learnSamples>0
+                    ? 10*std::log10(learnSq/juce::jmax(1,learnTotalSamples))-0.7 : inLufs;
+                double baseAim = (int)get("delivery")==1 ? -10.0 : -12.0;
+                double aimDb = juce::jmax(baseAim, juce::jmin(inInt, baseAim+3.0));
+                double bLufs = learnBSq>0 && learnLoudSamples>0
+                    ? 10*std::log10(learnBSq/learnLoudSamples)-0.7 : inLufs+1.2;
+                double bInt = learnSamples>0 && learnBIntSq>0
+                    ? 10*std::log10(learnBIntSq/juce::jmax(1,learnTotalSamples))-0.7 : bLufs;
+                reportBLufs.store((float)bLufs);
+                reportAimDb.store((float)aimDb); reportInIntDb.store((float)inInt);
+                learnDelivery.store((int)get("delivery"));
+                // PUSH knob stays in his familiar range (display max
+                // +2.5); any remaining loudness is internal makeup
+                // after the limiter + auto-trim, no peak cap starving.
+                double needDb = aimDb-bInt;
+                // Dynamic/intro guard: loud sections must not blast
+                // past aim+1.5 even if integrated capture was quiet.
+                needDb = juce::jmin(needDb, (aimDb+2.0)-bLufs);
+                // Peak-crest guard (Pull Up / Rather Be): quiet-body
+                // capture, hot peaks = loud hook likely coming. Cap
+                // initial need by peak headroom +3dB limiter shave,
+                // minus extra for very high crest, and cap trim-up
+                // so quiet intro cannot wind gain back up pre-hook.
+                { double peakDb=20*std::log10(juce::jmax(1e-4,learnPeak));
+                  double ceilDb=(int)get("delivery")==1?-0.3:-0.8;
+                  double crest=peakDb-inInt;
+                  needDb=juce::jmin(needDb, ceilDb-peakDb+3.0);
+                  if(crest>16.0) needDb-=(crest-16.0)*0.30;
+                  trimUpCapDb=crest>18.0?0.75f:4.0f;
+                  trimAimOffsetDb=crest>18.0?1.30f:0.30f;
+                  // Quiet capture, loud sections >> integrated, low
+                  // crest: gated loudness reads ~1.2dB hotter than
+                  // ungated trim meas (Rather Be quiet) -- aim lower.
+                  if(bLufs-inInt>7.5 && inInt<-24.0 && crest<17.0) trimAimOffsetDb=1.50f; }
+                float pushT=juce::jlimit(2.2f,7.7f,(float)(v[4]+needDb/1.7));
+                double pushDbDone=(pushT-v[4])*1.7;
+                float gainDb=(float)juce::jlimit(-6.0,12.0,needDb-pushDbDone);
+                learnGainDb.store(gainDb); trimInitGainDb=gainDb; trimAdjusts=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimEvalCnt=0;
                 float weightT=juce::jlimit(6.2f,9.0f,(float)(7.5-lowR*6.0)); // v3.2.8 floor: cutting 808 weight thinned beat, vocal floated above
                 float colorT=juce::jlimit(2.0f,6.0f,(float)(6.0-highR*7.0)); // v328 air/color cap, harsh guard
                 learnTarget[0].store(lowR>0.55?4.2f:4.0f); learnTarget[1].store(lowR>0.55?5.6f:5.2f); // v3.2.8 pocket/punch down: vocal was above beat
@@ -772,6 +867,10 @@ void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     state.setProperty("reportHighR",reportHighR.load(),nullptr);
     state.setProperty("reportSideR",reportSideR.load(),nullptr);
     state.setProperty("reportPeak",reportPeak.load(),nullptr);
+    state.setProperty("learnGainDb",learnGainDb.load(),nullptr);
+    state.setProperty("reportAimDb",reportAimDb.load(),nullptr);
+    state.setProperty("reportInIntDb",reportInIntDb.load(),nullptr);
+    state.setProperty("learnDelivery",learnDelivery.load(),nullptr);
     if(auto xml=state.createXml()) copyXmlToBinary(*xml,d);
 }
 void FinalBossProcessor::setStateInformation (const void* data,int size){
@@ -792,7 +891,7 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
                   {"ceiloverride",0},{"taste",0.0f}};
                 for(auto&d:defs) if(auto*par=apvts.getParameter(d.id))
                     par->setValueNotifyingHost(par->convertTo0to1(d.v));
-                learnState.store(0); confidence.store(-1);
+                learnState.store(0); confidence.store(-1); learnGainDb.store(0);
                 learnReady.store(false); learnApplyPending.store(false);
                 learnStartPending.store(false); reportValid.store(false);
                 reportPresetPick.store(-1);
@@ -832,7 +931,12 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
             reportMudR.store((float)state.getProperty("reportMudR",0.0f));
             reportHighR.store((float)state.getProperty("reportHighR",0.0f));
             reportSideR.store((float)state.getProperty("reportSideR",0.0f));
-            reportPeak.store((float)state.getProperty("reportPeak",0.0f)); }
+            reportPeak.store((float)state.getProperty("reportPeak",0.0f));
+            learnGainDb.store((float)state.getProperty("learnGainDb",0.0f));
+            trimInitGainDb=learnGainDb.load();
+            reportAimDb.store((float)state.getProperty("reportAimDb",-12.0f));
+            reportInIntDb.store((float)state.getProperty("reportInIntDb",-90.0f));
+            learnDelivery.store((int)state.getProperty("learnDelivery",0)); }
     }
 }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){ return new FinalBossProcessor(); }
