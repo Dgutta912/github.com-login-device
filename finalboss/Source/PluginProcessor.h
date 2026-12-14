@@ -71,7 +71,7 @@ public:
     std::atomic<bool> learnStartPending{false}; // audio thread resets capture
     std::atomic<bool> learnApplyPending{false}; // message thread applies result
     // v3.3.10 measure-before-flip: after knobs land (still hearing
-    // A), audio thread measures the real B chain ~1.25s so makeup
+    // A), audio thread measures the real B chain ~4s (v3311 turtle) so makeup
     // is set to settled level BEFORE B pops on (no loud grab,
     // no cool-off walk). Results via atomics, message thread flips.
     std::atomic<bool> measActive{false}, measResetPending{false}, trimResetPending{false}, snapGainPending{false};

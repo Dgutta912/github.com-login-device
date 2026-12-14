@@ -87,7 +87,12 @@ void FinalBossProcessor::serviceLearn()
         for(int i=0;i<9;i++){
             float cur=apvts.getRawParameterValue(ids[i])->load();
             float tgt=learnTarget[i].load();
-            float nxt=cur+(tgt-cur)*0.30f; // ~0.5s glide at 25Hz, before the flip
+            // v3311 turtle glide ~1.5s at 25Hz, before the flip.
+            // Final <=0.09 lands direct: a pure 0.12 exponential
+            // stalls one 0.01 param step short and never flips
+            // (caught in turtle probe: PUSH stuck 6.43 vs 6.47).
+            float nxt=std::abs(tgt-cur)<=(i==7?1.5f:0.09f) ? tgt
+                      : cur+(tgt-cur)*0.12f;
             if (std::abs(tgt-cur)>(i==7?0.5f:0.02f)) done=false; else nxt=tgt;
             if(auto*par=apvts.getParameter(ids[i])) par->setValueNotifyingHost(par->convertTo0to1(nxt));
         }
@@ -102,9 +107,9 @@ void FinalBossProcessor::serviceLearn()
         }
     }
     if (learnMeasuring.load()){
-        // ~1.25s of B audio, or 60 wall ticks (~2.4s) fallback if
+        // v3311 turtle: ~4s of B audio, or 150 wall ticks (~6s) fallback if
         // transport stopped / no audio (never stuck LISTENING).
-        if (measSamples.load()>=(int)(sr*1.25) || ++measWallTicks>60){
+        if (measSamples.load()>=(int)(sr*4.0) || ++measWallTicks>150){
             measActive.store(false); learnMeasuring.store(false);
             if (measSamples.load()>(int)(sr*0.5)){
                 // Section-normalized: predicted integrated B =
@@ -112,7 +117,14 @@ void FinalBossProcessor::serviceLearn()
                 // a quiet/loud window does not set makeup wrong.
                 double aim=reportAimDb.load();
                 double predB=measBDb.load()+(reportInIntDb.load()-measInDb.load());
-                double delta=juce::jlimit(-4.0,4.0,(aim-trimAimOffsetDb)-predB);
+                // v3311 turtle: measure window can sit in a quiet
+                // verse while the hook is coming -- a big UP
+                // correction there blasts red at flip (probe: gain
+                // +4.00, first10 -7.3). Pulling down is safe,
+                // pushing up is capped +1, and a window much
+                // quieter than the capture never pushes up at all.
+                double delta=juce::jlimit(-4.0,1.0,(aim-trimAimOffsetDb)-predB);
+                if(measInDb.load()<reportInIntDb.load()-6.0f) delta=juce::jmin(delta,0.0);
                 float ng=juce::jlimit(-6.0f,12.0f,learnGainDb.load()+(float)delta);
                 learnGainDb.store(ng); trimInitGainDb=ng;
             }
@@ -644,7 +656,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         if(measActive.load() && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
             measBSq+=0.5*(x[0]*x[0]+x[1]*x[1]);
             measInSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
-            if(++measCnt>=(long)(sr*1.25)){
+            if(++measCnt>=(long)(sr*4.0)){
                 measBDb.store((float)(10*std::log10(measBSq/measCnt)-0.7));
                 measInDb.store((float)(10*std::log10(measInSq/measCnt)-0.7));
                 measSamples.store((int)measCnt); measActive.store(false);
@@ -805,10 +817,15 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         bool rising = recentDb-0.7 > capturedDb + 3.0;
         if(learnSamples>=(int)(sr*4.0) && quietCapture && (building || sparseIntro || rising)) learnDelayLatch=true;
         bool quietDelay = learnDelayLatch;
-        bool enough=(learnSamples>=(int)(sr*(quietDelay?12.0:8.0)) && learnLoudSamples>=(int)(sr*1.0) && !building && !sparseIntro && !quietDelay)
-                    || (learnSamples>=(int)(sr*8.0) && learnPeak<0.10) // genuinely quiet song: steady, no hook evidence, never delayed
-                    || learnSamples>=(int)(sr*((sparseIntro||quietDelay||building)?19.0:16.0));
-        bool timeout=learnTimeout>=(int)(sr*20.0);
+        // v3311 TURTLE LEARN (Gutta: snail-walk, read it slow or you
+        // miss it): 8s read solved off a quiet verse (Play House
+        // inInt -16.6) then the hook blasted red at PUSH +1.3.
+        // Now minimum 14s audible read, building/sparse/quiet-delay
+        // keeps listening to 20s, timeout 24s. Nothing else changed.
+        bool enough=(learnSamples>=(int)(sr*14.0) && learnLoudSamples>=(int)(sr*1.0) && !building && !sparseIntro && !quietDelay)
+                    || (learnSamples>=(int)(sr*14.0) && learnPeak<0.10) // genuinely quiet song: steady, no hook evidence
+                    || learnSamples>=(int)(sr*((sparseIntro||quietDelay||building)?20.0:18.0));
+        bool timeout=learnTimeout>=(int)(sr*24.0);
         // v3.1.4: timeout must not flip B on by itself long after the
         // click. <1s of loud audio in 20s = NO SIGNAL, stays on A.
         // >=1s heard but song now paused/quiet >2s: keep LISTENING

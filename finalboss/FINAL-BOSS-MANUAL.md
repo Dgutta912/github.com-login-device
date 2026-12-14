@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.10)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.11)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -6,7 +6,7 @@ mastering engineer sitting beside you: one LEARN button, five powerful controls.
 It listens to the song, makes intelligent corrections, and lets you
 take control.
 
-Put it on your whole song (MP3 or WAV) in your DAW. Press LEARN and play the song from ANYWHERE — verse, hook, ad-libs.
+Put it on your whole song (MP3 or WAV) in your DAW. Press LEARN and play the song from ANYWHERE — verse, hook, ad-libs. LEARN turtle-walks: it listens slow (about 14 seconds, longer if the song is still building) so it reads the song right and walks in smooth, no blast into the red.
 No limits: it catches everything present, brings low words/vocals
 up, tucks ad-libs, sets itself, knobs glide. No music = NO SIGNAL,
 no fake learn.
@@ -90,4 +90,4 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.10.
+Version check: this manual and the plugin face are v3.3.11.
