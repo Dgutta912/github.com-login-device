@@ -175,7 +175,14 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         juce::PopupMenu m;
         for (int i = 0; i < BadTakeRescueProcessor::numPresets; ++i)
             m.addItem(i + 1, BadTakeRescueProcessor::presetNames(i));
-        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        // Anchor menu UNDER the preset box (target-component alone
+        // detached to bottom-left corner in LUNA, his photo 2026-12-13).
+        auto anchor = localAreaToGlobal(presetBounds().toNearestInt());
+        m.showMenuAsync(juce::PopupMenu::Options()
+                            .withTargetComponent(this)
+                            .withTargetScreenArea(anchor)
+                            .withPreferredPopupDirection(
+                                juce::PopupMenu::Options::PopupDirection::downwards),
             [this](int choice) {
                 if (choice <= 0) return;
                 int idx = choice - 1;
