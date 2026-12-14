@@ -1,0 +1,34 @@
+name: Build GUTTA BAD TAKE RESCUE (Windows)
+on:
+  push:
+    paths:
+      - ".github/workflows/build-badtakerescue-windows.yml"
+      - "badtakerescue/**"
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: badtakerescue/libs/JUCE
+          key: juce-8.0.4-windows
+      - name: Configure
+        run: cmake -S badtakerescue -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build VST3
+        run: cmake --build build --config Release --target BadTakeRescue_VST3
+      - name: Stage artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "build/BadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" dist/ -Recurse
+          Copy-Item badtakerescue/BAD-TAKE-RESCUE-MANUAL.md dist/
+          Get-ChildItem dist -Recurse | ForEach-Object { $_.FullName }
+          if (-not (Get-ChildItem dist -Recurse -Filter "*.vst3" -File)) { throw "No VST3 binary staged" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-BAD-TAKE-RESCUE-Windows
+          path: dist/
+          if-no-files-found: error
