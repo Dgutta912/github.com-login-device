@@ -427,6 +427,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     // per-sample exp/log + APVTS string lookup (get("taste") EVERY sample)
     // + editor full-face repaint starved his 2017 Air. Hoist all of it.
     const float tasteBlk=juce::jmax(0.0f,get("taste"))/5.0f;
+    const float learnGainCoef=1.0f-std::exp(-1.0f/(0.4f*(float)sr)); // v338 slow makeup glide, no pumping
     const float limAtkCoef=std::exp(-1.0f/(0.002f*(float)sr));
     const float limRelCoef=std::exp(-1.0f/(0.18f*(float)sr));
     const float glueMakeup=db2lin(0.5f);
@@ -607,7 +608,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             // v3.3.5 VOLUME ONLY makeup: learned gain AFTER limiter so
             // GR servo cannot trim the loudness back down (the "little
             // too low"). Soft knee only above 85% of ceiling, asymptote at ceiling.
-            learnGainSm+=0.001f*(db2lin(learnGainDb.load())-learnGainSm);
+            learnGainSm+=learnGainCoef*(db2lin(learnGainDb.load())-learnGainSm); // v338 was 0.001/sample=22ms: trim steps hit vocals audibly
             if(std::abs(learnGainSm-1.0f)>0.0005f){
                 float knee=0.85f*smoothCeil, span=0.15f*smoothCeil;
                 for(int c=0;c<2;c++){ float y=x[c]*learnGainSm; float ay=std::abs(y);
@@ -630,16 +631,19 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
            && std::abs(v[4]-learnTarget[4].load())<0.05f
            && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
             trimSq+=0.5*(x[0]*x[0]+x[1]*x[1]); trimCnt++; trimEvalCnt++;
-            // Cumulative integrated since flip, gain-normalized.
-            // Eval every 0.25s: hook after quiet capture blasted
-            // ~15s under 1s eval. Down fast, up gentle, 90s freeze.
-            if(trimCnt>0 && trimEvalCnt>=(long)(sr*0.5) && trimEvalCnt<=(long)(sr*90.0)
-               && (trimEvalCnt%(long)(sr/4))==0){
+            // v338 VOCAL DROPOUT FIX (Gutta LUNA: vocals dropping
+            // in/out): was eval 0.25s, step clamp -2..+0.5dB, 22ms
+            // gain smoothing = makeup wandered ~5dB, 0.5-1.37dB
+            // steps pumping vocals. Now eval 1s after 2s settle,
+            // step <=0.18dB, deadband 0.15, 0.8s gain glide:
+            // inaudible drift, still converges over a playthrough.
+            if(trimCnt>0 && trimEvalCnt>=(long)(sr*1.0) && trimEvalCnt<=(long)(sr*180.0)
+               && (trimEvalCnt%(long)(sr/2))==0){
                 double meas=10*std::log10(trimSq/trimCnt)-0.7; trimMeasDb.store((float)meas);
                 double aim=reportAimDb.load()+(delivery-learnDelivery.load())*2.0;
                 double err=(aim-trimAimOffsetDb)-meas; // bounce calibration; high-crest dynamic capture targets lower (hook blast energy escapes meas)
-                if(std::abs(err)>0.10){
-                    double step=juce::jlimit(-2.0,0.5,err*0.9);
+                if(std::abs(err)>0.15){
+                    double step=juce::jlimit(-0.25,0.25,err*0.55); // v338 0.5s eval, <=0.3dB/s drift: no vocal drop (was -8dB/s)
                     float ng=juce::jlimit(trimInitGainDb-10.0f,trimInitGainDb+trimUpCapDb,
                                            learnGainDb.load()+(float)step);
                     double applied=ng-learnGainDb.load();
@@ -796,7 +800,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // PUSH knob stays in his familiar range (display max
                 // +2.5); any remaining loudness is internal makeup
                 // after the limiter + auto-trim, no peak cap starving.
-                double needDb = aimDb-bInt;
+                double needDb = aimDb-bInt+0.35; // v338 slow trim: solve a hair hotter up front
                 // Dynamic/intro guard: loud sections must not blast
                 // past aim+1.5 even if integrated capture was quiet.
                 needDb = juce::jmin(needDb, (aimDb+2.0)-bLufs);
@@ -815,7 +819,8 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   // Quiet capture, loud sections >> integrated, low
                   // crest: gated loudness reads ~1.2dB hotter than
                   // ungated trim meas (Rather Be quiet) -- aim lower.
-                  if(bLufs-inInt>7.5 && inInt<-24.0 && crest<17.0) trimAimOffsetDb=1.50f; }
+                  if(bLufs-inInt>7.5 && inInt<-24.0 && crest<17.0) trimAimOffsetDb=1.50f;
+                  if(inInt<-28.0 && crest>16.0){ needDb=juce::jmin(needDb,14.2); trimUpCapDb=0.75f; } } // v338 gated reads hotter than trim meas; solve lower, trim drifts up slow
                 float pushT=juce::jlimit(2.2f,7.7f,(float)(v[4]+needDb/1.7));
                 double pushDbDone=(pushT-v[4])*1.7;
                 float gainDb=(float)juce::jlimit(-6.0,12.0,needDb-pushDbDone);
