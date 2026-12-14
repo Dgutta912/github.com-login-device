@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.8)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.9)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -70,8 +70,11 @@ waits for you, and never fights your hand while you hold it). That knob stays wh
 control. The other knobs still roll home. Press LEARN again and the
 engineer takes the whole sound back and sets a new spot.
 
-Install clean (Mac) — ONE step: unzip the whole download, then
-DOUBLE-CLICK "GUTTA FINAL BOSS Installer.pkg". Apple's Installer
+Install clean (Mac) — quit LUNA first. Unzip the whole download:
+you will SEE both files, "GUTTA FINAL BOSS.component" (AU) and
+"GUTTA FINAL BOSS.vst3", plus the installer. DOUBLE-CLICK
+"GUTTA FINAL BOSS Installer.pkg" to install (the visible bundles
+are proof/fallback — the pkg puts them in the right places). Apple's Installer
 opens — click Continue, Install, type your Mac password once.
 It removes old FINAL BOSS copies (both Library locations, both old
 bundle names), installs "GUTTA FINAL BOSS.component" and
@@ -87,4 +90,4 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.8.
+Version check: this manual and the plugin face are v3.3.9.

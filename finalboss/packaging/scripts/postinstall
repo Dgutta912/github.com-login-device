@@ -2,15 +2,19 @@
 # Clear quarantine, reset ALL AU caches (incl com.apple.audiounits.cache
 # where a failed scan persists), touch plug-in dirs, kill registrar so
 # LUNA rescans and the AU registers. Never fail install.
-chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component" "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3" 2>/dev/null
+AU_BUNDLE="/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component"
+VST3_BUNDLE="/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"
+chown -R root:wheel "$AU_BUNDLE" "$VST3_BUNDLE" 2>/dev/null
+chmod -R a+rX "$AU_BUNDLE" "$VST3_BUNDLE" 2>/dev/null
+chmod 755 "$AU_BUNDLE/Contents/MacOS/"* "$VST3_BUNDLE/Contents/MacOS/"* 2>/dev/null
 xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component" "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3" 2>/dev/null
 CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
   if [ -n "$USER_HOME" ]; then
-    rm -rf "$USER_HOME/Library/Caches/AudioUnitCache" "$USER_HOME/Library/Caches/com.apple.audiounits.cache"
+    rm -rf "$USER_HOME/Library/Caches/AudioUnitCache" "$USER_HOME/Library/Caches/com.apple.audiounits.cache" "/Library/Caches/com.apple.audiounits.cache"
   fi
 fi
-touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
+touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" "$AU_BUNDLE" "$VST3_BUNDLE" 2>/dev/null
 killall -9 AudioComponentRegistrar 2>/dev/null
 exit 0

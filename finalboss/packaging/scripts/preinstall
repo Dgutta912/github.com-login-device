@@ -7,6 +7,7 @@ USER_HOME=""
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
 fi
+mkdir -p "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
 for base in "/Library/Audio/Plug-Ins" ${USER_HOME:+"$USER_HOME/Library/Audio/Plug-Ins"}; do
   for pat in "*FINAL*BOSS*.component" "*Final*Boss*.component"; do
     rm -rf "$base/Components/"$pat 2>/dev/null
