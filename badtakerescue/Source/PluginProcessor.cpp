@@ -40,6 +40,21 @@ BadTakeRescueProcessor::BadTakeRescueProcessor()
     for (auto& a : waveIn) a.store(0);
     for (auto& a : waveOut) a.store(0);
 }
+BadTakeRescueProcessor::~BadTakeRescueProcessor() { cancelPendingUpdate(); }
+
+// Message thread only. v1.0.2 set host parameters from the audio thread when
+// LEARN finished; hosts may ignore/revert that, so knobs/numbers/A-B did not
+// reliably change in LUNA. Audio thread now only stores + triggers this.
+void BadTakeRescueProcessor::handleAsyncUpdate() {
+    auto set = [&](const char* id, float v) {
+        if (auto* par = apvts.getParameter(id))
+            par->setValueNotifyingHost(par->convertTo0to1(v));
+    };
+    set("clean", pendingClean.load()); set("debox", pendingDebox.load());
+    set("clear", pendingClear.load()); set("level", pendingLevel.load());
+    if (auto* par = apvts.getParameter("sideB"))
+        par->setValueNotifyingHost(1.0f); // flip to rescued B, exclusively
+}
 
 void BadTakeRescueProcessor::prepareToPlay(double sr, int) {
     engine.prepare(sr);
@@ -74,13 +89,11 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
 
     if (engine.learnJustFinished) {
         engine.learnJustFinished = false;
-        auto set = [&](const char* id, float v) {
-            if (auto* par = apvts.getParameter(id))
-                par->setValueNotifyingHost(par->convertTo0to1(v));
-        };
-        set("clean", engine.learned.clean); set("debox", engine.learned.debox);
-        set("clear", engine.learned.clear); set("level", engine.learned.level);
-        set("sideB", 1.0f); // flip to rescued B
+        pendingClean.store(engine.learned.clean);
+        pendingDebox.store(engine.learned.debox);
+        pendingClear.store(engine.learned.clear);
+        pendingLevel.store(engine.learned.level);
+        triggerAsyncUpdate(); // params applied on message thread, never here
     }
     learnState.store(engine.learnState);
     learnProgress.store(engine.learnProgress);

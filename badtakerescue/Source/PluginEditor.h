@@ -13,6 +13,7 @@ public:
 private:
     void timerCallback() override;
     juce::Rectangle<float> knobBounds(int i) const;
+    juce::Rectangle<float> knobCellBounds(int i) const; // knob + ticks + name + number + sub
     juce::Rectangle<float> lifesaverBounds() const;
     juce::Rectangle<float> presetBounds() const;
     juce::Rectangle<float> abBounds(bool b) const;
@@ -23,5 +24,7 @@ private:
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     float smoothIn = 0, smoothOut = 0;
     int lastLearnState = -1; float lastProgress = -1;
+    float lastKnob[4] = {999.0f, 999.0f, 999.0f, 999.0f};
+    int lastSideB = -1; int lastPreset = -1;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueEditor)
 };

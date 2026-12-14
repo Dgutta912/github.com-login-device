@@ -4,9 +4,11 @@
 #include <atomic>
 #include <array>
 
-class BadTakeRescueProcessor : public juce::AudioProcessor {
+class BadTakeRescueProcessor : public juce::AudioProcessor,
+                               private juce::AsyncUpdater {
 public:
     BadTakeRescueProcessor();
+    ~BadTakeRescueProcessor() override;
     void prepareToPlay(double, int) override;
     void releaseResources() override {}
     bool isBusesLayoutSupported(const BusesLayout&) const override;
@@ -40,6 +42,8 @@ public:
     static rescue::Params presetParams(int i);
     static constexpr int numPresets = 4;
 private:
+    void handleAsyncUpdate() override; // LEARN result -> params, message thread only
+    std::atomic<float> pendingClean{0}, pendingDebox{0}, pendingClear{0}, pendingLevel{0};
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     double waveAccumIn = 0, waveAccumOut = 0; int waveCount = 0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueProcessor)

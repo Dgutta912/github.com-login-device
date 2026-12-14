@@ -82,6 +82,14 @@ juce::Rectangle<float> BadTakeRescueEditor::knobBounds(int i) const {
     const float cx[4] = {200, 380, 620, 800};
     return scaled({cx[i] - 62, 168, 124, 124}, sx, sy);
 }
+juce::Rectangle<float> BadTakeRescueEditor::knobCellBounds(int i) const {
+    // Whole cell: 0 tick (y~138) through name/number/sub (y~366).
+    // v1.0.2 repaint box ended at y322, but the number sits at
+    // y326-348, so numbers NEVER redrew in LUNA.
+    float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
+    const float cx[4] = {200, 380, 620, 800};
+    return scaled({cx[i] - 84, 134, 168, 236}, sx, sy);
+}
 juce::Rectangle<float> BadTakeRescueEditor::lifesaverBounds() const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
     return scaled({456, 286, 88, 88}, sx, sy);
@@ -105,7 +113,7 @@ float BadTakeRescueEditor::knobValue(int i) const {
 void BadTakeRescueEditor::setKnob(int i, float v) {
     if (auto* par = proc.apvts.getParameter(knobIds[i]))
         par->setValueNotifyingHost(par->convertTo0to1(juce::jlimit(-5.0f, 5.0f, v)));
-    repaint(knobBounds(i).expanded(30).toNearestInt());
+    repaint(knobCellBounds(i).toNearestInt()); // includes the number
 }
 
 void BadTakeRescueEditor::timerCallback() {
@@ -121,8 +129,31 @@ void BadTakeRescueEditor::timerCallback() {
     if (ls != lastLearnState || std::abs(pr - lastProgress) > 0.02f) {
         lastLearnState = ls; lastProgress = pr;
         repaint(lifesaverBounds().expanded(24, 40).toNearestInt());
-        for (int i = 0; i < 4; ++i) repaint(knobBounds(i).expanded(34).toNearestInt());
-        repaint(abBounds(false).toNearestInt()); repaint(abBounds(true).toNearestInt());
+        for (int i = 0; i < 4; ++i) repaint(knobCellBounds(i).toNearestInt());
+        repaint(abBounds(false).expanded(10).toNearestInt());
+        repaint(abBounds(true).expanded(10).toNearestInt());
+        repaint(juce::Rectangle<int>(0, (int)(540 * getHeight() / 620.0f),
+                                     getWidth(), (int)(44 * getHeight() / 620.0f)));
+    }
+    // Poll every displayed value: host automation, LEARN, preset, A/B clicks
+    // all redraw their own cell. Nothing on the face can freeze stale.
+    for (int i = 0; i < 4; ++i) {
+        float v = knobValue(i);
+        if (std::abs(v - lastKnob[i]) > 0.001f) {
+            lastKnob[i] = v;
+            repaint(knobCellBounds(i).toNearestInt());
+        }
+    }
+    int sideB = proc.apvts.getRawParameterValue("sideB")->load() > 0.5f ? 1 : 0;
+    if (sideB != lastSideB) {
+        lastSideB = sideB;
+        repaint(abBounds(false).expanded(10).toNearestInt());
+        repaint(abBounds(true).expanded(10).toNearestInt());
+    }
+    int preset = (int)proc.apvts.getRawParameterValue("preset")->load();
+    if (preset != lastPreset) {
+        lastPreset = preset;
+        repaint(presetBounds().expanded(10).toNearestInt());
     }
 }
 
@@ -136,7 +167,8 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         bool b = abBounds(true).contains(pos);
         if (auto* par = proc.apvts.getParameter("sideB"))
             par->setValueNotifyingHost(b ? 1.0f : 0.0f);
-        repaint(abBounds(false).toNearestInt()); repaint(abBounds(true).toNearestInt());
+        repaint(abBounds(false).expanded(10).toNearestInt());
+        repaint(abBounds(true).expanded(10).toNearestInt());
         return;
     }
     if (presetBounds().contains(pos)) {
@@ -213,17 +245,24 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(15.0f * sy, juce::Font::bold)));
     g.drawText("PRESET", S({38, 92, 120, 42}), juce::Justification::centred);
 
-    // A original / B rescued
+    // A original / B rescued — EXCLUSIVE: exactly one red, the other
+    // near-black with a grey letter/border. Never both red, never both lit.
     bool sideB = proc.apvts.getRawParameterValue("sideB")->load() > 0.5f;
     for (int i = 0; i < 2; ++i) {
         auto r = abBounds(i == 1);
         bool active = (i == 1) == sideB;
         g.setColour(juce::Colours::black.withAlpha(0.6f)); g.fillRoundedRectangle(r.translated(0,3*sy),9);
-        juce::ColourGradient abg(active?juce::Colour(0xffe83a40):juce::Colour(0xff2c2c31),r.getX(),r.getY(),
-                                 active?juce::Colour(0xff8f1218):juce::Colour(0xff101012),r.getX(),r.getBottom(),false);
-        g.setGradientFill(abg); g.fillRoundedRectangle(r, 9);
-        g.setColour(gold); g.drawRoundedRectangle(r, 9, 1.6f);
-        g.setColour(active ? juce::Colours::white : cream);
+        if (active) {
+            juce::ColourGradient abg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
+                                     juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
+            g.setGradientFill(abg);
+        } else {
+            g.setColour(juce::Colour(0xff17171a)); // dead black, no red in it
+        }
+        g.fillRoundedRectangle(r, 9);
+        g.setColour(active ? gold : juce::Colour(0xff4a4a4a));
+        g.drawRoundedRectangle(r, 9, active ? 2.0f : 1.2f);
+        g.setColour(active ? juce::Colours::white : juce::Colour(0xff777777));
         g.setFont(juce::Font(juce::FontOptions(24.0f * sy, juce::Font::bold)));
         g.drawText(i == 0 ? "A" : "B", r, juce::Justification::centred);
     }
@@ -269,7 +308,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.drawText(knobNames[i], S({kb.getX() / sx - 20, 300, 164, 26}), juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(16.0f * sy, juce::Font::bold)));
         g.setColour(gold);
-        g.drawText(juce::String(v, 1), S({kb.getX() / sx - 20, 326, 164, 22}), juce::Justification::centred);
+        float shown = std::abs(v) < 0.05f ? 0.0f : v; // never "-0.0"
+        g.drawText(juce::String::formatted("%+.1f", shown),
+                   S({kb.getX() / sx - 20, 326, 164, 22}), juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(12.5f * sy)));
         g.setColour(grey);
         g.drawText(knobSub[i], S({kb.getX() / sx - 20, 348, 164, 18}), juce::Justification::centred);
