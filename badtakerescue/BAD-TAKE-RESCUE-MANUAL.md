@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.0 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.1 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a

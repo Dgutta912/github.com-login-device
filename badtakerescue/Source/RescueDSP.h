@@ -38,7 +38,7 @@ inline void coeffsBP(double sr,double f,double q,double c[5]){ // constant 0 dB 
 }
 
 struct Params { // all -5..+5, 0 at top of knob
-    float clean=2.0f, debox=2.5f, clear=1.5f, level=0.0f;
+    float clean=0.5f, debox=1.0f, clear=0.5f, level=0.0f; // v1.0.1 gentle factory: dry survives
 };
 
 struct Engine {
@@ -47,7 +47,7 @@ struct Engine {
     // per channel: hp, debox peak, harsh peak, presence shelf, air shelf
     Biquad hp[2], box[2], harsh[2], pres[2], air[2]; float lpState[2]={0,0};
     Biquad anaBox[2], anaHarsh[2], anaBright[2]; // analysis bandpasses (input)
-    float env=0, envPow=0, peakEnv=0, gateGain=1, rideGain=1, matchGain=1;
+    float env=0, envPow=0, peakEnv=0, gateGain=1, rideGain=1, matchGain=1; int holdSamples=0;
     float inRms=0, outRms=0;          // slow RMS (power) for A/B match + meters
     float peakIn=0, peakOut=0;
     // LEARN analysis
@@ -77,10 +77,10 @@ struct Engine {
         double c[5];
         float clean01=(p.clean+5)/10.0f, debox01=(p.debox+5)/10.0f, clear01=(p.clear+5)/10.0f;
         coeffsHP(sr,55+70*clean01,0.707,c);            for(int ch=0;ch<2;++ch) hp[ch].set(c);
-        coeffsPeak(sr,280,0.6,-(debox01*16.0f+dynBox),c);for(int ch=0;ch<2;++ch) box[ch].set(c);
-        coeffsPeak(sr,3400,1.1,-(clean01*2.0f+dynHarsh),c);for(int ch=0;ch<2;++ch) harsh[ch].set(c);
-        coeffsPeak(sr,6000,0.8,(clear01-0.35f)*28.0f,c);for(int ch=0;ch<2;++ch) pres[ch].set(c);
-        coeffsHighShelf(sr,10500,(clear01-0.4f)*6.0f,c);for(int ch=0;ch<2;++ch) air[ch].set(c);
+        coeffsPeak(sr,280,0.6,-(debox01*12.0f+dynBox),c);for(int ch=0;ch<2;++ch) box[ch].set(c);
+        coeffsPeak(sr,3400,1.1,-(clean01*1.2f+dynHarsh),c);for(int ch=0;ch<2;++ch) harsh[ch].set(c);
+        coeffsPeak(sr,6000,0.8,(clear01-0.5f)*18.0f,c);for(int ch=0;ch<2;++ch) pres[ch].set(c);
+        coeffsHighShelf(sr,10500,(clear01-0.5f)*3.0f,c);for(int ch=0;ch<2;++ch) air[ch].set(c);
     }
 
     void startLearn(){
@@ -99,14 +99,14 @@ struct Engine {
         double brightRatio=std::sqrt(sumBright/n)/std::max(1e-9,rms);
         double noiseDb=20*std::log10(std::max(1e-6,(double)noiseFloor));
         // CLEAN from noise floor: quiet room -> gentle, hissy phone -> strong
-        learned.clean=(float)std::clamp(1.0+(noiseDb+55.0)*0.12,-1.0,4.5);
+        learned.clean=(float)std::clamp(0.2+(noiseDb+55.0)*0.05,-0.5,1.5); // capped: never gate words
         // DE-BOX from 340Hz band share
-        learned.debox=(float)std::clamp((boxRatio-0.35)*9.0,-2.0,4.8);
+        learned.debox=(float)std::clamp((boxRatio-0.35)*5.0,-1.0,2.5);
         // CLEAR: dull take gets presence, already-harsh take gets less
-        learned.clear=(float)std::clamp(2.2-brightRatio*4.0-harshRatio*2.0,-2.5,4.0);
+        learned.clear=(float)std::clamp(1.2-brightRatio*2.0-harshRatio*1.0,-1.5,1.5);
         // LEVEL: bring RMS toward -18 dBFS, capped
         double rmsDb=20*std::log10(std::max(1e-9,rms));
-        learned.level=(float)std::clamp((-20.0-rmsDb)/1.6,-4.0,3.0);
+        learned.level=(float)std::clamp((-20.0-rmsDb)/2.2,-1.0,1.5);
         p=learned;
     }
 
@@ -127,8 +127,8 @@ struct Engine {
         double blkRms=std::sqrt(blkPow/std::max(1,n));
         double boxR=blkRms>1e-6?std::sqrt(blkBox/n)/blkRms:0;
         double harshR=blkRms>1e-6?std::sqrt(blkHarsh/n)/blkRms:0;
-        float dynBox=(float)std::clamp((boxR-0.55)*8.0,0.0,6.0)*((p.debox+5)/10.0f);
-        float dynHarsh=(float)std::clamp((harshR-0.45)*7.0,0.0,5.0)*clean01;
+        float dynBox=(float)std::clamp((boxR-0.55)*5.0,0.0,3.5)*((p.debox+5)/10.0f);
+        float dynHarsh=(float)std::clamp((harshR-0.45)*3.5,0.0,2.5)*clean01;
         updateCoeffs(dynBox,dynHarsh);
 
         if(learning){
@@ -138,7 +138,7 @@ struct Engine {
                 voicedTime+=n/sr; sumPow+=blkPow; sumBox+=blkBox;
                 sumHarsh+=blkHarsh; sumBright+=blkBright; frames+=n;
             } else if(blkRms>1e-6){
-                noiseFloor=std::max(noiseFloor,(float)blkRms); // loudest gap = floor estimate
+                if(noiseFloor<=1.1e-4f) noiseFloor=(float)blkRms; else noiseFloor=std::min(noiseFloor,(float)blkRms*1.5f); // quiet-gap floor
             }
             learnProgress=(float)std::clamp(voicedTime/3.0,0.0,1.0);
             if(voicedTime>=3.0) finishLearn();
@@ -154,35 +154,38 @@ struct Engine {
         }
 
         // gate/expander + ride targets (block rate, smoothed per sample)
-        float threshStatic=std::pow(10.0f,(-44.0f+clean01*22.0f)/20.0f);
-        float thresh=std::clamp(peakEnv*0.18f,0.002f,threshStatic);
+        float threshStatic=std::pow(10.0f,(-46.0f+clean01*16.0f)/20.0f); // v1.0.1: was -28dB at factory, ate quiet words
+        float thresh=std::clamp(peakEnv*0.05f,0.0008f,threshStatic);
         float levelGain=std::pow(10.0f,(p.level*1.6f)/20.0f);
         float rideTarget=1.0f;
-        if(blkRms>0.01){
+        if(blkRms>0.008){
             double want=std::pow(10.0,-20.0/20.0)/blkRms;
-            rideTarget=(float)std::clamp(want,0.5,5.0);
+            rideTarget=(float)std::clamp(want,0.92,blkRms<0.03?4.0:3.0); // lift quiet only, never pull loud MP3 down
         }
         float aEnvA=(float)std::exp(-1.0/(sr*0.004)), aEnvR=(float)std::exp(-1.0/(sr*0.140));
         float aGate=(float)std::exp(-1.0/(sr*0.030));
-        if(blkRms>0.01){ float aRide=(float)std::exp(-(double)n/(sr*1.2));
-            rideGain=aRide*rideGain+(1-aRide)*rideTarget; }
+        if(blkRms>0.008){ float aRide=(float)std::exp(-(double)n/(sr*1.2));
+            rideGain=aRide*rideGain+(1-aRide)*rideTarget; } else { float aD=(float)std::exp(-(double)n/(sr*0.4)); rideGain=aD*rideGain+(1-aD)*1.0f; } // ride home in gaps, no hiss boost
         // A/B match: B loudness tracks A (slow), LEVEL knob sits after match
-        if(outRms>1e-8f && inRms>1e-8f){
+        if(blkRms>0.02 && outRms>1e-8f && inRms>1e-8f){ // match freezes in gaps
             float want=std::sqrt(inRms)>0.063f
-                ? std::clamp(matchGain*std::clamp(std::sqrt(inRms/outRms),0.8f,1.25f),0.45f,std::sqrt(inRms)>0.20f?1.0f:2.4f) : 1.0f;
+                ? std::clamp(matchGain*std::clamp(std::sqrt(inRms/outRms),0.8f,1.25f),0.55f,1.8f) : 1.0f;
             float aM=(float)std::exp(-(double)n/(sr*0.8));
             matchGain=aM*matchGain+(1-aM)*want;
         }
-        float floorGain=std::pow(1.0f-clean01,2.2f)*0.85f+0.03f; // deepest duck, voice never killed
+        float floorGain=0.12f+0.50f*std::pow(1.0f-clean01,2.0f);
+        if(peakEnv>0.30f) floorGain=std::max(floorGain,0.78f); // loud whole MP3: gate barely acts, no cutout
         double outPow=0;
         for(int i=0;i<n;++i){
             float m=0; for(int ch=0;ch<numCh;++ch) m+=chans[ch][i]; m/=numCh;
             float am=std::abs(m);
-            float aP=(float)std::exp(-1.0/(sr*(m*m>envPow?0.005:0.012)));
+            float aP=(float)std::exp(-1.0/(sr*(m*m>envPow?0.010:0.060))); // slow env release: breath tails survive
             envPow=aP*envPow+(1-aP)*m*m; env=std::sqrt(envPow);
             peakEnv=std::max(am,peakEnv*(float)std::exp(-1.0/(sr*4.0)));
-            float gTarget=env>=thresh?1.0f:std::max(floorGain,std::pow(env/thresh,1.0f+clean01*1.5f));
-            gateGain=aGate*gateGain+(1-aGate)*gTarget;
+            if(env>=thresh*1.6f) holdSamples=(int)(sr*0.120); else if(holdSamples>0) --holdSamples;
+            float gTarget=(env>=thresh||holdSamples>0)?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f));
+            float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.050:0.150))); // fast open, slow close on tails, quicker in true gaps
+            gateGain=aG*gateGain+(1-aG)*gTarget;
             for(int ch=0;ch<numCh;++ch){
                 float x=chans[ch][i];
                 x=hp[ch].process(x);
@@ -191,9 +194,9 @@ struct Engine {
                 x=pres[ch].process(x);
                 x=air[ch].process(x);
                 // hiss duck: when gate closes, top end closes with it
-                float alpha=0.12f+0.88f*gateGain*gateGain;
+                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=0.02f+0.98f*er*er*er*gateGain; // hiss top closes in gaps, words open it // hiss duck never muffles words shut
                 lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
-                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,((p.debox+5)/10.0f*3.5f)/20.0f);
+                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,((p.debox+5)/10.0f*3.0f)/20.0f);
                 // soft ceiling -1 dBFS, never clip ugly
                 const float ceil=0.891f;
                 if(x>ceil) x=ceil+(x-ceil)*0.08f;
