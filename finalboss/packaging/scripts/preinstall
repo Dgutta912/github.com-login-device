@@ -1,17 +1,17 @@
 #!/bin/bash
-# Clean plate: remove EVERY old FINAL BOSS copy (any name variant) and
-# stray BAD TAKE RESCUE bundles mixed into the same folders, system +
-# user Library, before payload lands. Never fail install.
+# Clean plate: remove EVERY old FINAL BOSS copy (any name variant),
+# system + user Library, before payload lands. ONLY Final Boss:
+# never touch Bad Take Rescue or any other plugin. Never fail install.
 CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
 USER_HOME=""
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
 fi
 for base in "/Library/Audio/Plug-Ins" ${USER_HOME:+"$USER_HOME/Library/Audio/Plug-Ins"}; do
-  for pat in "*FINAL*BOSS*.component" "*Final*Boss*.component" "*BAD*TAKE*RESCUE*.component" "*Bad*Take*Rescue*.component"; do
+  for pat in "*FINAL*BOSS*.component" "*Final*Boss*.component"; do
     rm -rf "$base/Components/"$pat 2>/dev/null
   done
-  for pat in "*FINAL*BOSS*.vst3" "*Final*Boss*.vst3" "*BAD*TAKE*RESCUE*.vst3" "*Bad*Take*Rescue*.vst3"; do
+  for pat in "*FINAL*BOSS*.vst3" "*Final*Boss*.vst3"; do
     rm -rf "$base/VST3/"$pat 2>/dev/null
   done
 done

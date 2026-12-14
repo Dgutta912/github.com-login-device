@@ -33,9 +33,9 @@ cat > "$STAGE/components.plist" <<'PLIST'
 		<key>BundleIsRelocatable</key>
 		<false/>
 		<key>BundleIsVersionChecked</key>
-		<true/>
+		<false/>
 		<key>BundleOverwriteAction</key>
-		<string>upgrade</string>
+		<string>update</string>
 		<key>RootRelativeBundlePath</key>
 		<string>Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component</string>
 	</dict>
@@ -45,9 +45,9 @@ cat > "$STAGE/components.plist" <<'PLIST'
 		<key>BundleIsRelocatable</key>
 		<false/>
 		<key>BundleIsVersionChecked</key>
-		<true/>
+		<false/>
 		<key>BundleOverwriteAction</key>
-		<string>upgrade</string>
+		<string>update</string>
 		<key>RootRelativeBundlePath</key>
 		<string>Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3</string>
 	</dict>
@@ -55,7 +55,7 @@ cat > "$STAGE/components.plist" <<'PLIST'
 </plist>
 PLIST
 chmod +x "$PACKAGING/scripts/preinstall" "$PACKAGING/scripts/postinstall"
-pkgbuild --root "$STAGE/root" \
+pkgbuild --ownership recommended --root "$STAGE/root" \
          --identifier "com.dgutta912.finalboss.pkg" \
          --version "$VERSION" \
          --install-location "/" \
