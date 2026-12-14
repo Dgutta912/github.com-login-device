@@ -93,8 +93,30 @@ void FinalBossProcessor::serviceLearn()
         }
         if(done){
             learnReady.store(false);
-            // Targets landed: NOW flip ITSELF to B (learned pro sound).
-            // Audio thread crossfades A->B over 20ms, no pop.
+            // v3.3.10: targets landed, still hearing A. Measure the
+            // real B chain (learned knobs/PUSH into the limiter --
+            // the solve estimate missed that by ~1.3dB on Additup,
+            // so trim wound makeup up past settled then cooled).
+            measResetPending.store(true); measActive.store(true);
+            learnMeasuring.store(true); measWallTicks=0;
+        }
+    }
+    if (learnMeasuring.load()){
+        // ~1.25s of B audio, or 60 wall ticks (~2.4s) fallback if
+        // transport stopped / no audio (never stuck LISTENING).
+        if (measSamples.load()>=(int)(sr*1.25) || ++measWallTicks>60){
+            measActive.store(false); learnMeasuring.store(false);
+            if (measSamples.load()>(int)(sr*0.5)){
+                // Section-normalized: predicted integrated B =
+                // measured B + (capture input - window input), so
+                // a quiet/loud window does not set makeup wrong.
+                double aim=reportAimDb.load();
+                double predB=measBDb.load()+(reportInIntDb.load()-measInDb.load());
+                double delta=juce::jlimit(-4.0,4.0,(aim-trimAimOffsetDb)-predB);
+                float ng=juce::jlimit(-6.0f,12.0f,learnGainDb.load()+(float)delta);
+                learnGainDb.store(ng); trimInitGainDb=ng;
+            }
+            trimResetPending.store(true); snapGainPending.store(true); // makeup lands while still on A, no swell after flip
             if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
             learnState.store (2); // after flip: editor repaint sees B lit
         }
@@ -274,7 +296,7 @@ void FinalBossProcessor::startLearn()
     // Message thread only flags it; audio thread resets its own capture
     // vars at the next block (no cross-thread writes to learn counters).
     // Only his LEARN click calls this: LEARN never starts by itself.
-    learnReady.store (false); learnApplyPending.store (false);
+    learnReady.store (false); learnApplyPending.store (false); learnMeasuring.store(false); measActive.store(false);
     for (auto& u: knobUnlocked) u.store (false); for(auto&g:lockGraceUntilMs) g.store(0); dragFaceKnob.store(-1); // re-LEARN: engineer takes whole sound back, lock live again
     learnStartPending.store (true); learnState.store (1);
     // v3.1.4: LISTEN hears A original. Re-LEARN from B returns to A
@@ -375,6 +397,9 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     juce::ScopedNoDenormals nd;
     const int n=buf.getNumSamples(), ch=juce::jmin (2,buf.getNumChannels());
     if (ch==0||n==0) return;
+    if (measResetPending.exchange (false)){ measBSq=0; measInSq=0; measCnt=0; measSamples.store(0); }
+    if (trimResetPending.exchange (false)){ trimSq=0; trimCnt=0; trimEvalCnt=0; trimAdjusts=0; }
+    if (snapGainPending.exchange (false)) learnGainSm=db2lin(learnGainDb.load());
     if (learnStartPending.exchange (false)){ // audio thread owns capture vars
         learnSamples=0; learnLoudSamples=0; learnTotalSamples=0; learnLoudSq=0; learnBSq=0; learnBIntSq=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimAdjusts=0; learnSq=learnLow=learnMid=learnHigh=learnMud=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0; learnRecentSq=0; learnDelayLatch=false;
         abMatchDb=0; abInEma=abBEma=0; // v3.1.4: no stale loudmatch gain on A during LISTEN
@@ -616,6 +641,14 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                     x[c]=y; } }
         }
         bSq+=0.5*(x[0]*x[0]+x[1]*x[1]); // pure B level, for loudmatch learning
+        if(measActive.load() && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
+            measBSq+=0.5*(x[0]*x[0]+x[1]*x[1]);
+            measInSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
+            if(++measCnt>=(long)(sr*1.25)){
+                measBDb.store((float)(10*std::log10(measBSq/measCnt)-0.7));
+                measInDb.store((float)(10*std::log10(measInSq/measCnt)-0.7));
+                measSamples.store((int)measCnt); measActive.store(false);
+            } }
         // v3.3.5 closed loop: LEARN hears the actual B chain (it always
         // runs warm) on the same loud samples, so PUSH solves from real
         // output loudness, not a guessed chain gain per song.
@@ -630,26 +663,42 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
            && std::abs(get("taste"))<0.01f && !knobUnlocked[4].load()
            && std::abs(v[4]-learnTarget[4].load())<0.05f
            && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
-            trimSq+=0.5*(x[0]*x[0]+x[1]*x[1]); trimCnt++; trimEvalCnt++;
-            // v338 VOCAL DROPOUT FIX (Gutta LUNA: vocals dropping
-            // in/out): was eval 0.25s, step clamp -2..+0.5dB, 22ms
-            // gain smoothing = makeup wandered ~5dB, 0.5-1.37dB
-            // steps pumping vocals. Now eval 1s after 2s settle,
-            // step <=0.18dB, deadband 0.15, 0.8s gain glide:
-            // inaudible drift, still converges over a playthrough.
-            if(trimCnt>0 && trimEvalCnt>=(long)(sr*1.0) && trimEvalCnt<=(long)(sr*180.0)
+            trimEvalCnt++;
+            // v3.3.10 ADDITUP JUMP-THEN-COOL FIX (Gutta LUNA v3.3.9:
+            // B pops on loud, then gradually cools/walks into the
+            // song, knob numbers staying the same). Bench probe
+            // (test-results/additup-jump-probe-v339.txt): makeup
+            // started 0.00, trim wound it UP at max rate to
+            // +2.00/+2.20dB, overshot settled +1.29, then cooled
+            // slow. Cause: cumulative-since-flip measurement
+            // included the flip ramp + quiet bins, so trim kept
+            // repaying that early deficit at 0.5dB/s until the
+            // cumulative average hit aim -- instantaneous level
+            // hot, then a long cool-off, all invisible (PUSH
+            // number never moves). Fix volume-only: 2s settle
+            // with NO accumulation (flip ramp/quiet bins never
+            // enter the measurement), first eval at 8s so the
+            // cumulative average is the song, not the flip,
+            // step <=0.12dB/0.5s. v338 vocal
+            // dropout guards kept: 0.4s makeup glide, deadband.
+            if(trimEvalCnt>(long)(sr*2.0)){
+                const double leak=1.0; // cumulative integrated anchor (recent-window chased sections, broke pullup/rather)
+                trimSq=trimSq*leak+0.5*(x[0]*x[0]+x[1]*x[1]);
+                trimCnt=trimCnt*leak+1.0;
+            }
+            if(trimCnt>sr*4.0 && trimEvalCnt>=(long)(sr*8.0) && trimEvalCnt<=(long)(sr*180.0)
                && (trimEvalCnt%(long)(sr/2))==0){
                 double meas=10*std::log10(trimSq/trimCnt)-0.7; trimMeasDb.store((float)meas);
                 double aim=reportAimDb.load()+(delivery-learnDelivery.load())*2.0;
                 double err=(aim-trimAimOffsetDb)-meas; // bounce calibration; high-crest dynamic capture targets lower (hook blast energy escapes meas)
                 if(std::abs(err)>0.15){
-                    double step=juce::jlimit(-0.25,0.25,err*0.55); // v338 0.5s eval, <=0.3dB/s drift: no vocal drop (was -8dB/s)
+                    double step=juce::jlimit(-0.12,0.12,err*0.35); // <=0.24dB/s drift, no jump/cool walk
                     float ng=juce::jlimit(trimInitGainDb-10.0f,trimInitGainDb+trimUpCapDb,
                                            learnGainDb.load()+(float)step);
                     double applied=ng-learnGainDb.load();
                     if(std::abs(applied)>0.01){
                         learnGainDb.store(juce::jlimit(-6.0f,12.0f,ng));
-                        trimSq*=std::pow(10.0,applied*0.09);
+                        trimSq*=std::pow(10.0,applied*0.10); // full anti-windup rescale
                         trimAdjusts++;
                     }
                 }
@@ -725,7 +774,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         if(lufsNow>-8.5f) qc++; if(gr<-6.0f) qc++; }
       qcCount.store(qc); }
     // LEARN solve after ~3s or timeout
-    if (learnState.load()==1 && !learnApplyPending.load() && !learnReady.load()){ // no re-solve during glide
+    if (learnState.load()==1 && !learnApplyPending.load() && !learnReady.load() && !learnMeasuring.load()){ // no re-solve during glide/measure
         learnTimeout+=n;
         double lowE=0,midE=0,highE=0,mudE=0;
         for(int bI=0;bI<24;bI++){ double e=bandSq[bI]; if(bI<7)lowE+=e; else if(bI<16)midE+=e; else highE+=e;
