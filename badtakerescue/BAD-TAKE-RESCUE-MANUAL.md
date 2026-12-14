@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.1 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.2 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
@@ -30,3 +30,12 @@ Unzip, right-click "GUTTA BAD TAKE RESCUE Installer.pkg", choose Open
 Continue, Install, type your Mac password once. Restart LUNA, RESCAN ALL,
 search DGUTTA912. No dragging, no Terminal.
 Windows: put "GUTTA BAD TAKE RESCUE.vst3" in C:\Program Files\Common Files\VST3, restart, rescan.
+
+## v1.0.2 pro standard
+Checked against finished professional songs before it left the kitchen:
+a song that is already right comes out near-untouched (B within half a dB
+of A, no cutouts). LEARN never turns a finished song down. Bad takes still
+get rescued: box out, hiss ducked, quiet words lifted.
+Genre-tested inside the kitchen before it went out the door: rap/trap,
+R&B/soul, pop, rock, country, gospel, dance/EDM, acoustic — male and
+female, loud and quiet, MP3 and WAV. Finished songs stay near-untouched.

@@ -10,7 +10,7 @@ rescue::Params BadTakeRescueProcessor::presetParams(int i) {
         case 1: return {1.0f, 2.5f, 0.5f, 0.0f};   // closet: de-box, gentle clean
         case 2: return {1.5f, 1.5f, 1.0f, 1.0f};   // 1am: clean + lift, no cutout
         case 3: return {0.5f, 0.5f, 0.5f, 0.0f};   // clean mic: gentle
-        default: return {0.5f, 1.0f, 0.5f, 0.0f};  // phone take gentle factory
+        default: return {0.5f, 1.0f, 0.25f, 0.0f};  // phone take gentle factory
     }
 }
 
@@ -23,7 +23,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
     };
     knob("clean", "CLEAN", 0.5f);
     knob("debox", "DE-BOX", 1.0f);
-    knob("clear", "CLEAR", 0.5f);
+    knob("clear", "CLEAR", 0.25f);
     knob("level", "LEVEL", 0.0f);
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"sideB", 1}, "B Rescued", true));
