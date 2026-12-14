@@ -38,16 +38,17 @@ inline void coeffsBP(double sr,double f,double q,double c[5]){ // constant 0 dB 
 }
 
 struct Params { // all -5..+5, 0 at top of knob
-    float clean=1.2f, debox=2.0f, clear=1.2f, level=0.0f; // v1.0.4 factory = audible rescue, loudness matched
+    float clean=0.5f, debox=0.5f, clear=0.5f, level=0.0f; // v1.0.7 factory = GUTTA CLEAN MIC (his order: always start clean mic)
 };
 
 struct Engine {
     double sr=48000;
-    Params p;
+    Params p; Params pSm; // pSm glides to p: LEARN/preset knobs walk in, never zip/duck
     // per channel: hp, debox peak, harsh peak, presence shelf, air shelf
     Biquad hp[2], box[2], harsh[2], pres[2], air[2]; float lpState[2]={0,0};
     Biquad anaBox[2], anaHarsh[2], anaBright[2]; // analysis bandpasses (input)
     float env=0, envPow=0, peakEnv=0, gateGain=1, rideGain=1, matchGain=1; int holdSamples=0;
+    float dynBoxSm=0, dynHarshSm=0; // v1.0.7 turtle-smoothed dynamic cuts (no zip/duck)
     float inRms=0, outRms=0;          // slow RMS (power) for A/B match + meters
     float peakIn=0, peakOut=0;
     // LEARN analysis
@@ -64,7 +65,7 @@ struct Engine {
         sr=sampleRate;
         for(auto*b:{hp,box,harsh,pres,air,anaBox,anaHarsh,anaBright})
             for(int ch=0;ch<2;++ch) b[ch].reset();
-        env=0;gateGain=1;rideGain=1;matchGain=1;inRms=outRms=0;
+        env=0;gateGain=1;rideGain=1;matchGain=1;inRms=outRms=0; pSm=p; dynBoxSm=dynHarshSm=0;
         double c[5];
         coeffsBP(sr,340,0.9,c);  for(int ch=0;ch<2;++ch) anaBox[ch].set(c);
         coeffsBP(sr,3800,0.8,c); for(int ch=0;ch<2;++ch) anaHarsh[ch].set(c);
@@ -75,12 +76,12 @@ struct Engine {
     // dynBox/dynHarsh: extra dynamic cut dB from analysis (0..)
     void updateCoeffs(float dynBox,float dynHarsh){
         double c[5];
-        float cleanPos=std::clamp(p.clean,0.0f,5.0f), deboxPos=std::clamp(p.debox,0.0f,5.0f);
-        coeffsHP(sr,28+cleanPos*14.0f,0.707,c); // trap 808 sub survives        for(int ch=0;ch<2;++ch) hp[ch].set(c); // factory 46Hz: bass survives
-        coeffsPeak(sr,280,0.6,-std::min(12.0f,deboxPos*4.6f+dynBox),c);for(int ch=0;ch<2;++ch) box[ch].set(c); // factory -4.6dB + dynamic, cap -12
-        coeffsPeak(sr,3400,1.1,-(cleanPos*0.5f+dynHarsh),c);for(int ch=0;ch<2;++ch) harsh[ch].set(c);
-        coeffsPeak(sr,6000,0.8,p.clear*2.6f,c);for(int ch=0;ch<2;++ch) pres[ch].set(c); // 0 = neutral
-        coeffsHighShelf(sr,10500,p.clear*0.9f,c);for(int ch=0;ch<2;++ch) air[ch].set(c);
+        float cleanPos=std::clamp(pSm.clean,0.0f,5.0f), deboxPos=std::clamp(pSm.debox,0.0f,5.0f);
+        coeffsHP(sr,24+cleanPos*8.0f,0.707,c); // v1.0.7 gentler HP: beat body survives // trap 808 sub survives        for(int ch=0;ch<2;++ch) hp[ch].set(c); // factory 46Hz: bass survives
+        coeffsPeak(sr,300,0.55,-std::min(7.5f,deboxPos*2.9f+dynBox),c);for(int ch=0;ch<2;++ch) box[ch].set(c); // v1.0.7: was -9..-12dB = thin beat; now gentle, cap -7
+        coeffsPeak(sr,3400,1.1,-(cleanPos*0.35f+dynHarsh),c);for(int ch=0;ch<2;++ch) harsh[ch].set(c);
+        coeffsPeak(sr,6000,0.8,pSm.clear*2.4f,c);for(int ch=0;ch<2;++ch) pres[ch].set(c); // 0 = neutral
+        coeffsHighShelf(sr,10500,pSm.clear*0.8f,c);for(int ch=0;ch<2;++ch) air[ch].set(c);
     }
 
     void startLearn(){
@@ -103,13 +104,13 @@ struct Engine {
         // LEARN must audibly rescue on ANY source incl. whole MP3/WAV.
         // Floors guarantee de-box/clear/clean actually engage; caps keep
         // words safe. Never negative from LEARN.
-        learned.clean=(float)std::clamp(1.2+(noiseDb+55.0)*0.05,1.2,2.4);
-        learned.debox=(float)std::clamp(2.0+(boxRatio-0.35)*5.0,2.0,3.4);
-        learned.clear=(float)std::clamp(1.4-brightRatio*1.2-harshRatio*0.6,1.2,2.2);
+        learned.clean=(float)std::clamp(0.9+(noiseDb+55.0)*0.04,0.9,1.9); // v1.0.7 audible but no duck/thin
+        learned.debox=(float)std::clamp(1.5+(boxRatio-0.35)*3.5,1.5,2.6);
+        learned.clear=(float)std::clamp(1.1-brightRatio*1.2-harshRatio*0.6,0.9,1.8);
         // LEVEL: lift quiet takes toward -20 dBFS; NEVER turn down (v1.0.2:
         // LEARN level -1 made finished-song B -1.1dB quieter than A).
         double rmsDb=20*std::log10(std::max(1e-9,rms));
-        learned.level=(float)std::clamp((-20.0-rmsDb)/2.2,0.0,0.6); // lift, but B stays loudness-matched
+        learned.level=(float)std::clamp((-20.0-rmsDb)/2.2,0.0,0.5); // lift, but B stays loudness-matched
         // PRO-LIKE: loud finished programme + quiet gaps (no hiss floor) =
         // already rescued by somebody. Stay near-untouched, gentle knobs only.
         // Loud finished programme: rescue stays audible (floors above) but
@@ -121,7 +122,10 @@ struct Engine {
     // in/out interleaved-free: process block in place, 1 or 2 channels.
     // bypass=true is side A (original, untouched).
     void process(float* const* chans,int numCh,int n,bool bypass){
-        float clean01=(p.clean+5)/10.0f;
+        { float aK=(float)std::exp(-(double)n/(sr*0.9)); // knob turtle glide ~seconds
+          pSm.clean=aK*pSm.clean+(1-aK)*p.clean; pSm.debox=aK*pSm.debox+(1-aK)*p.debox;
+          pSm.clear=aK*pSm.clear+(1-aK)*p.clear; pSm.level=aK*pSm.level+(1-aK)*p.level; }
+        float clean01=(pSm.clean+5)/10.0f;
         // analysis for dynamic cuts (block rate, from input)
         double blkPow=0,blkBox=0,blkHarsh=0,blkBright=0;
         for(int i=0;i<n;++i){
@@ -135,23 +139,30 @@ struct Engine {
         double blkRms=std::sqrt(blkPow/std::max(1,n));
         double boxR=blkRms>1e-6?std::sqrt(blkBox/n)/blkRms:0;
         double harshR=blkRms>1e-6?std::sqrt(blkHarsh/n)/blkRms:0;
-        float dynBox=(float)std::clamp((boxR-0.38)*14.0,0.0,7.0)*std::clamp(p.debox,0.0f,5.0f)/2.2f;
-        float dynHarsh=(float)std::clamp((harshR-0.38)*5.0,0.0,3.5)*std::clamp(p.clean,0.0f,5.0f)/2.2f;
-        updateCoeffs(dynBox,dynHarsh);
+        float dynBoxT=(float)std::clamp((boxR-0.42)*8.0,0.0,2.5)*std::clamp(pSm.debox,0.0f,5.0f)/2.2f;
+        float dynHarshT=(float)std::clamp((harshR-0.42)*3.0,0.0,1.5)*std::clamp(pSm.clean,0.0f,5.0f)/2.2f;
+        { float aD=(float)std::exp(-(double)n/(sr*0.9)); // ~1s glide: cuts walk, never zip on words
+          dynBoxSm=aD*dynBoxSm+(1-aD)*dynBoxT; dynHarshSm=aD*dynHarshSm+(1-aD)*dynHarshT; }
+        updateCoeffs(dynBoxSm,dynHarshSm);
 
         if(learning){
             learnTime+=n/sr;
             peakBlk=std::max(peakBlk,(float)blkRms);
-            if(blkRms>std::max(0.012,peakBlk*0.18)){ // voiced
+            if(blkRms>std::max(0.008,peakBlk*0.10)){ // audible programme (words or beat)
                 voicedTime+=n/sr; sumPow+=blkPow; sumBox+=blkBox;
                 sumHarsh+=blkHarsh; sumBright+=blkBright; frames+=n;
             } else if(blkRms>1e-6 && blkRms<peakBlk*0.15 && blkRms<0.04 && (std::sqrt(blkBright/std::max(1,n))/blkRms>0.22 || blkRms<peakBlk*0.05)){
                 // true gap only: continuous pro programme between kicks is NOT hiss
                 if(noiseFloor<=0) noiseFloor=(float)blkRms; else noiseFloor=std::min(noiseFloor,(float)blkRms*1.5f);
             }
-            learnProgress=(float)std::clamp(voicedTime/3.0,0.0,1.0);
-            if(voicedTime>=3.0) finishLearn();
-            else if(learnTime>12.0) cancelLearn(); // no signal: back to red, never stuck
+            // v1.0.7 TURTLE LEARN (his spec 15-20s): feel the words + beat
+            // a full 16s of audible programme before deciding. Sparse take:
+            // after 32s with >=6s heard, finish with what it caught. Pure
+            // silence 32s -> red. Never clicks off mid-song.
+            learnProgress=(float)std::clamp(learnTime/17.0,0.0,1.0);
+            if(learnTime>=17.0 && voicedTime>=6.0) finishLearn();
+            else if(learnTime>32.0 && voicedTime>=4.0) finishLearn();
+            else if(learnTime>32.0) cancelLearn();
         }
 
         // slow RMS tracking for A/B loudness match
@@ -165,27 +176,27 @@ struct Engine {
         // gate/expander + ride targets (block rate, smoothed per sample)
         float threshStatic=std::pow(10.0f,(-46.0f+clean01*16.0f)/20.0f); // quiet words above gate // v1.0.1: was -28dB at factory, ate quiet words
         float thresh=std::clamp(peakEnv*0.05f,0.0008f,threshStatic);
-        float levelGain=std::pow(10.0f,(p.level*1.6f)/20.0f);
+        float levelGain=std::pow(10.0f,(pSm.level*1.6f)/20.0f);
         float rideTarget=1.0f;
-        if(blkRms>0.008){
+        if(blkRms>0.008 && std::sqrt(inRms)<0.035f){ // v1.0.7 ride lifts QUIET takes only; loud MP3 gaps never wind it up (duck/fight)
             double want=std::pow(10.0,-20.0/20.0)/blkRms;
-            rideTarget=(float)std::clamp(want,1.0,blkRms<0.03?5.0:3.0); // lift quiet only, NEVER pull loud/pro down
+            rideTarget=(float)std::clamp(want,1.0,blkRms<0.03?2.5:2.0); // v1.0.7 capped lift, vocals never pumped // lift quiet only, NEVER pull loud/pro down
         }
         float aEnvA=(float)std::exp(-1.0/(sr*0.004)), aEnvR=(float)std::exp(-1.0/(sr*0.140));
         float aGate=(float)std::exp(-1.0/(sr*0.030));
-        if(blkRms>0.008){ float aRide=(float)std::exp(-(double)n/(sr*0.5));
-            rideGain=aRide*rideGain+(1-aRide)*rideTarget; } else { float aD=(float)std::exp(-(double)n/(sr*0.12)); rideGain=aD*rideGain+(1-aD)*1.0f; }
+        if(blkRms>0.008){ float aRide=(float)std::exp(-(double)n/(sr*2.5)); // v1.0.7 turtle ride
+            rideGain=aRide*rideGain+(1-aRide)*rideTarget; } else { float aD=(float)std::exp(-(double)n/(sr*1.2)); rideGain=aD*rideGain+(1-aD)*1.0f; } // v1.0.7 slow home, no duck
         // A/B match: B loudness tracks A (slow), LEVEL knob sits after match
         if(blkRms>0.008 && outRms>1e-8f && inRms>1e-8f){ // match freezes in true gaps only
             float want=std::sqrt(inRms)>0.035f // quiet takes keep their lift; match only guards loud programme
-                ? std::clamp(matchGain*std::clamp(std::sqrt(inRms/outRms),0.8f,1.35f),0.55f,2.6f) : 1.0f;
-            float aM=(float)std::exp(-(double)n/(sr*0.8));
+                ? std::clamp(matchGain*std::clamp(std::sqrt(inRms/outRms),0.90f,1.10f),0.55f,1.35f) : 1.0f;
+            float aM=(float)std::exp(-(double)n/(sr*0.9)); // v1.0.7 smooth match, no pumping
             matchGain=aM*matchGain+(1-aM)*want;
         }
         if(std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
             matchGain=aQ*matchGain+(1-aQ)*1.0f; } // quiet take: match never eats the lift
         float floorGain=0.08f+0.35f*std::pow(1.0f-clean01,2.0f);
-        if(peakEnv>0.30f) floorGain=std::max(floorGain,0.92f); // loud/pro programme: gate barely acts, no cutout/duck
+        if(peakEnv>0.30f && blkRms>0.02) floorGain=std::max(floorGain,0.95f); // loud programme present: no duck; true gaps still duck hiss
         double outPow=0;
         for(int i=0;i<n;++i){
             float m=0; for(int ch=0;ch<numCh;++ch) m+=chans[ch][i]; m/=numCh;
@@ -205,12 +216,12 @@ struct Engine {
                 x=pres[ch].process(x);
                 x=air[ch].process(x);
                 // hiss duck: when gate closes, top end closes with it
-                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=0.02f+0.98f*er*er*er*gateGain; // hiss top closes in gaps, words open it // hiss duck never muffles words shut
+                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=0.02f+0.98f*er*er*er*gateGain; if(peakEnv>0.30f && blkRms>0.02) alpha=std::max(alpha,0.92f); // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
                 lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
-                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(p.debox,0.0f,5.0f)*0.62f )/20.0f);
+                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f);
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
                 // finished songs come back quieter than A; rescue is not mastering)
-                const float ceil=0.95f;
+                const float ceil=0.96f;
                 if(x>ceil) x=ceil+(x-ceil)*0.25f;
                 if(x<-ceil) x=-ceil+(x+ceil)*0.25f;
                 x=std::clamp(x,-0.98f,0.98f);

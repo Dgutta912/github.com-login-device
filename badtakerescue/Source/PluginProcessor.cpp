@@ -2,15 +2,15 @@
 #include "PluginEditor.h"
 
 const char* BadTakeRescueProcessor::presetNames(int i) {
-    static const char* n[] = {"GUTTA PHONE TAKE", "GUTTA CLOSET", "GUTTA 1AM DEMO", "GUTTA CLEAN MIC"};
+    static const char* n[] = {"GUTTA CLEAN MIC", "GUTTA PHONE TAKE", "GUTTA CLOSET BOX", "GUTTA 1AM DEMO"}; // v1.0.7 always starts CLEAN MIC
     return n[juce::jlimit(0, numPresets - 1, i)];
 }
 rescue::Params BadTakeRescueProcessor::presetParams(int i) {
     switch (i) {
-        case 1: return {1.0f, 2.5f, 0.5f, 0.0f};   // closet: de-box, gentle clean
-        case 2: return {1.5f, 1.5f, 1.0f, 1.0f};   // 1am: clean + lift, no cutout
-        case 3: return {0.5f, 0.5f, 0.5f, 0.0f};   // clean mic: gentle
-        default: return {1.2f, 2.0f, 1.2f, 0.0f};   // phone take: audible rescue factory
+        case 1: return {1.2f, 1.8f, 1.2f, 0.0f};   // phone take
+        case 2: return {1.0f, 2.2f, 0.6f, 0.0f};   // closet box: de-box
+        case 3: return {1.4f, 1.4f, 1.0f, 0.8f};   // 1am: clean + lift, no cutout
+        default: return {0.5f, 0.5f, 0.5f, 0.0f};   // clean mic factory start
     }
 }
 
@@ -21,9 +21,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
             juce::ParameterID{id, 1}, name,
             juce::NormalisableRange<float>(-5.0f, 5.0f, 0.1f), def));
     };
-    knob("clean", "CLEAN", 1.2f);
-    knob("debox", "DE-BOX", 2.0f);
-    knob("clear", "CLEAR", 1.2f);
+    knob("clean", "CLEAN", 0.5f);
+    knob("debox", "DE-BOX", 0.5f);
+    knob("clear", "CLEAR", 0.5f);
     knob("level", "LEVEL", 0.0f);
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"sideB", 1}, "B Rescued", false));

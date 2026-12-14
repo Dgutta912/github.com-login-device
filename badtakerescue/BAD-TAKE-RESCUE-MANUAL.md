@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.6 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.7 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
@@ -8,7 +8,9 @@ track in your DAW — everybody eats.
 1. Put it on the vocal track, before GUTTA FINAL BOSS aka DA KITCHEN.
    Whole MP3/WAV song or demo? Same thing: file on a track, plugin on
    that track, mash the lifesaver, play the loudest part, bounce/export.
-2. Mash the lifesaver (LEARN). Play the vocal / file.
+2. Mash the lifesaver (LEARN). Play the vocal / file and let it turtle-walk:
+   it listens a full 15-20 seconds, feeling the words and the beat, before
+   it decides. Keep playing till green. It will not click off mid-song.
    - Red = waiting. Orange = learning. Green RESCUED = done, knobs set themselves.
 3. A = your original take. B = rescued take. B is loudness-matched so you hear the rescue, not just louder.
 4. No signal? It goes back to red by itself. It never gets stuck.
@@ -21,7 +23,7 @@ track in your DAW — everybody eats.
 Double-click a knob to put it back to 0.
 
 ## Presets
-GUTTA PHONE TAKE (factory) / GUTTA CLOSET / GUTTA 1AM DEMO / GUTTA CLEAN MIC.
+GUTTA CLEAN MIC (factory start, always) / GUTTA PHONE TAKE / GUTTA CLOSET BOX / GUTTA 1AM DEMO.
 LEARN overrides any preset after listening to your actual take.
 
 ## Install (Mac)
