@@ -397,7 +397,7 @@ void FinalBossProcessor::updateFilters (const float v[6])
 {
     // v: pocket punch weight color push ceiling
     for (int c=0;c<2;c++){
-        peaking (mud[c],sr,275,0.9, -0.45 - v[0]*0.04);           // mild static; dynamic mud below does the 200-300 work
+        peaking (mud[c],sr,275,0.9, -0.50 - v[0]*0.04); // v3312 mud clarity a tab more (Gutta)           // mild static; dynamic mud below does the 200-300 work
         peaking (harsh[c],sr,6000,1.2, -0.4f);                   // static part only; dynamic harsh below does the work
         shelf (presence[c],sr,3500, juce::jlimit(0.0,0.45,(double)(v[0]*0.08f)), true); // v3.2.8 vocal sat ABOVE beat in LUNA: presence lift nearly gone, pocket tucks not pops
         peaking (weightF[c],sr,130,0.7, juce::jlimit(-3.0,4.3,(double)((v[2]-5)*0.86f))); // Cryo low 60-200Hz up to +4.3dB, no sub boost
@@ -498,8 +498,8 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
             for(int c=0;c<2;c++){ x[c]=hpf[c].tick(x[c]); x[c]=mud[c].tick(x[c]); x[c]=harsh[c].tick(x[c]); }
             { float mb=0.5f*(mudBP[0].tick(x[0])+mudBP[1].tick(x[1])); // DYNAMIC mud 200-300Hz: cuts only when band is hot
 mudEnv=std::abs(mb)>mudEnv? mAtk*mudEnv+(1-mAtk)*std::abs(mb) : mRel*mudEnv+(1-mRel)*std::abs(mb);
-              float over=juce::jlimit(0.0f,1.0f,(mudEnv/0.063f-1.0f)*0.34f); // ~-24dB thresh, linear (no log/sample)
-              float cut=over*0.38f*(0.4f+v[0]/10.0f*0.6f);
+              float over=juce::jlimit(0.0f,1.0f,(mudEnv/0.058f-1.0f)*0.34f); // v3312 ~-25dB thresh, mud clarity tab more
+              float cut=over*0.42f*(0.4f+v[0]/10.0f*0.6f); // v3312 deeper dynamic mud cut, band-hot only
               x[0]-=mb*cut; x[1]-=mb*cut; }
             { float hb=0.5f*(harshBP[0].tick(x[0])+harshBP[1].tick(x[1]));
 harshEnv=std::abs(hb)>harshEnv? hAtk*harshEnv+(1-hAtk)*std::abs(hb) : hRel*harshEnv+(1-hRel)*std::abs(hb);
@@ -870,6 +870,13 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // Dynamic/intro guard: loud sections must not blast
                 // past aim+1.5 even if integrated capture was quiet.
                 needDb = juce::jmin(needDb, (aimDb+2.0)-bLufs);
+                // v3312 BEAT-ONLY guard (Gutta: beat-only LEARN jumped,
+                // bass muddy/blown; words read right at +2.5/-12..-13):
+                // bass-heavy capture with few words heard solves 1dB
+                // safer and trim cannot wind up before the words land.
+                // First-pass anywhere, no re-LEARN needed.
+                bool beatOnly = lowR>0.40 && highR<0.08 && needDb>1.5 && aimDb<=-11.9; // loud bass-heavy full songs untouched
+                if(beatOnly){ needDb-=1.0; trimUpCapDb=juce::jmin(trimUpCapDb,0.75f); }
                 // Peak-crest guard (Pull Up / Rather Be): quiet-body
                 // capture, hot peaks = loud hook likely coming. Cap
                 // initial need by peak headroom +3dB limiter shave,
@@ -886,7 +893,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   // crest: gated loudness reads ~1.2dB hotter than
                   // ungated trim meas (Rather Be quiet) -- aim lower.
                   if(bLufs-inInt>7.5 && inInt<-24.0 && crest<17.0) trimAimOffsetDb=1.50f;
-                  if(inInt<-28.0 && crest>16.0){ needDb=juce::jmin(needDb,14.2); trimUpCapDb=0.75f; } } // v338 gated reads hotter than trim meas; solve lower, trim drifts up slow
+                  if(inInt<-28.0 && crest>16.0){ needDb=juce::jmin(needDb,14.2); trimUpCapDb=0.75f; } if(beatOnly) trimUpCapDb=juce::jmin(trimUpCapDb,0.75f); } // v3312 beat-only cap survives crest block // v338 gated reads hotter than trim meas; solve lower, trim drifts up slow
                 float pushT=juce::jlimit(2.2f,7.7f,(float)(v[4]+needDb/1.7));
                 double pushDbDone=(pushT-v[4])*1.7;
                 float gainDb=(float)juce::jlimit(-6.0,12.0,needDb-pushDbDone);
