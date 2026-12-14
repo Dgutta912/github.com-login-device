@@ -53,6 +53,7 @@ struct Engine {
     float peakIn=0, peakOut=0;
     // LEARN analysis
     bool learning=false;
+    bool freezeDynamics=false; // v1.0.8 bounce guard: offline render freezes ride/match/gate, no reset-state ducking
     double learnTime=0, voicedTime=0;
     double sumPow=0,sumBox=0,sumHarsh=0,sumBright=0; long frames=0;
     float noiseFloor=0.0f; float peakBlk=0; // 0 = no true gap heard
@@ -90,6 +91,7 @@ struct Engine {
         learnProgress=0; learnJustFinished=false;
     }
     void cancelLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; }
+    void freezeLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; } // bounce: freeze current knobs, never finish/flip mid-file
 
     void finishLearn(){
         learning=false; learnState=2; learnProgress=1; learnJustFinished=true;
@@ -145,7 +147,7 @@ struct Engine {
           dynBoxSm=aD*dynBoxSm+(1-aD)*dynBoxT; dynHarshSm=aD*dynHarshSm+(1-aD)*dynHarshT; }
         updateCoeffs(dynBoxSm,dynHarshSm);
 
-        if(learning){
+        if(learning && !freezeDynamics){
             learnTime+=n/sr;
             peakBlk=std::max(peakBlk,(float)blkRms);
             if(blkRms>std::max(0.008,peakBlk*0.10)){ // audible programme (words or beat)
@@ -184,16 +186,18 @@ struct Engine {
         }
         float aEnvA=(float)std::exp(-1.0/(sr*0.004)), aEnvR=(float)std::exp(-1.0/(sr*0.140));
         float aGate=(float)std::exp(-1.0/(sr*0.030));
-        if(blkRms>0.008){ float aRide=(float)std::exp(-(double)n/(sr*2.5)); // v1.0.7 turtle ride
+        if(freezeDynamics){ /* ride frozen for bounce */ }
+        else if(blkRms>0.008){ float aRide=(float)std::exp(-(double)n/(sr*2.5)); // v1.0.7 turtle ride
             rideGain=aRide*rideGain+(1-aRide)*rideTarget; } else { float aD=(float)std::exp(-(double)n/(sr*1.2)); rideGain=aD*rideGain+(1-aD)*1.0f; } // v1.0.7 slow home, no duck
         // A/B match: B loudness tracks A (slow), LEVEL knob sits after match
-        if(blkRms>0.008 && outRms>1e-8f && inRms>1e-8f){ // match freezes in true gaps only
+        if(freezeDynamics){ /* match frozen for bounce */ }
+        else if(blkRms>0.008 && outRms>1e-8f && inRms>1e-8f){ // match freezes in true gaps only
             float want=std::sqrt(inRms)>0.035f // quiet takes keep their lift; match only guards loud programme
                 ? std::clamp(matchGain*std::clamp(std::sqrt(inRms/outRms),0.90f,1.10f),0.55f,1.35f) : 1.0f;
             float aM=(float)std::exp(-(double)n/(sr*0.9)); // v1.0.7 smooth match, no pumping
             matchGain=aM*matchGain+(1-aM)*want;
         }
-        if(std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
+        if(!freezeDynamics && std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
             matchGain=aQ*matchGain+(1-aQ)*1.0f; } // quiet take: match never eats the lift
         float floorGain=0.08f+0.35f*std::pow(1.0f-clean01,2.0f);
         if(peakEnv>0.30f && blkRms>0.02) floorGain=std::max(floorGain,0.95f); // loud programme present: no duck; true gaps still duck hiss
@@ -207,7 +211,7 @@ struct Engine {
             if(env>=thresh*1.6f) holdSamples=(int)(sr*0.120); else if(holdSamples>0) --holdSamples;
             float gTarget=(env>=thresh||holdSamples>0)?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f));
             float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.050:0.150))); // fast open, slow close on tails, quicker in true gaps
-            gateGain=aG*gateGain+(1-aG)*gTarget;
+            gateGain=freezeDynamics?1.0f:aG*gateGain+(1-aG)*gTarget;
             for(int ch=0;ch<numCh;++ch){
                 float x=chans[ch][i];
                 x=hp[ch].process(x);
@@ -221,10 +225,10 @@ struct Engine {
                 x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f);
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
                 // finished songs come back quieter than A; rescue is not mastering)
-                const float ceil=0.96f;
+                const float ceil=0.89f; // v1.0.8: TP ceiling holds -0.8 even Rescue-last after Da Kitchen
                 if(x>ceil) x=ceil+(x-ceil)*0.25f;
                 if(x<-ceil) x=-ceil+(x+ceil)*0.25f;
-                x=std::clamp(x,-0.98f,0.98f);
+                x=std::clamp(x,-0.894f,0.894f);
                 chans[ch][i]=x;
                 if(ch==0){ outPow+=x*x; peakOut=std::max(peakOut,std::abs(x)); }
             }

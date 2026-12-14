@@ -69,7 +69,10 @@ bool BadTakeRescueProcessor::isBusesLayoutSupported(const BusesLayout& l) const 
 void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples(), ch = buffer.getNumChannels();
-    if (learnRequest.exchange(false)) engine.startLearn();
+    const bool offline = isNonRealtime();
+    engine.freezeDynamics = offline; // v1.0.8 bounce guard (Move On intro eaten)
+    if (offline && engine.learning) engine.freezeLearn(); // never finish/flip mid-bounce
+    if (learnRequest.exchange(false) && !offline) engine.startLearn();
 
     engine.p.clean = apvts.getRawParameterValue("clean")->load();
     engine.p.debox = apvts.getRawParameterValue("debox")->load();

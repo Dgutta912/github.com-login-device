@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.7 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.8 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
@@ -41,3 +41,9 @@ get rescued: box out, hiss ducked, quiet words lifted.
 Genre-tested inside the kitchen before it went out the door: rap/trap,
 R&B/soul, pop, rock, country, gospel, dance/EDM, acoustic — male and
 female, loud and quiet, MP3 and WAV. Finished songs stay near-untouched.
+
+## Bounce fix (v1.0.8)
+Bounce/export is safe both ways: A bounces your original, B bounces the
+rescued sound frozen from the first sample — LEARN never starts, finishes,
+or flips mid-bounce, ride/match/gate hold still, so the beginning can't
+duck in and out. Either order with Da Kitchen works.

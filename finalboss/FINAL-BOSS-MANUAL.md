@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.12)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.13)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -90,4 +90,10 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.12.
+Version check: this manual and the plugin face are v3.3.13.
+
+## Bounce fix (v3.3.13)
+Bounce/export is safe both ways: A bounces your original, B bounces the
+learned sound frozen from the first sample — LEARN never starts, flips, or
+trims mid-bounce, so the beginning can't get eaten/ducking. Either order
+with Bad Take Rescue works.

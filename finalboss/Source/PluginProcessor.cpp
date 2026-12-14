@@ -65,6 +65,7 @@ FinalBossProcessor::FinalBossProcessor()
 FinalBossProcessor::~FinalBossProcessor(){ stopTimer(); }
 void FinalBossProcessor::serviceLearn()
 {
+    if (isNonRealtime()) return; // SHOP bounce guard: message-thread glide/flip must never land mid-bounce (Move On intro eaten)
     if(learnState.load()==1 && !audioActive.load()){
         if(++listenWallTicks>25*25){ listenWallTicks=0; failLearn(); } // transport stopped: never stuck LISTENING
     } else listenWallTicks=0;
@@ -292,6 +293,7 @@ void FinalBossProcessor::failLearn(){
 }
 void FinalBossProcessor::startLearn()
 {
+    if (isNonRealtime()) return; // never start LEARN during offline bounce
     if(learnState.load()==1) return; // mash LEARN: never reset capture (stuck)
     prevLearnState=learnState.load(); prevLearnGainDb=learnGainDb.load(); learnGainDb.store(0); prevAb=apvts.getRawParameterValue("ab")->load()>0.5f;
     // Video proof: MONITOR was DELTA during LEARN = near-silence, then
@@ -421,10 +423,14 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     float v[6]={get("pocket"),get("punch"),get("weight"),get("color"),get("push"),get("ceiling")};
     bool changed=false; for(int i=0;i<6;i++) if(std::abs(v[i]-lastVals[i])>0.001f) changed=true;
     if (changed){ updateFilters(v); for(int i=0;i<6;i++) lastVals[i]=v[i]; }
-    const bool listening=learnState.load()==1;
+    const bool offline=isNonRealtime();
+    // SHOP bounce guard (Move On 2026-12-14): LEARN transition must never
+    // be baked into a bounce. Offline: no capture, no A-forced intro;
+    // freeze on B chain at current/learned settings for the whole file.
+    const bool listening=learnState.load()==1 && !offline;
     // A=original, B=processed. While LISTEN the audible side is forced
     // to A true original, whatever the A/B param says.
-    const bool targetB=!listening && get("ab")>0.5f;
+    const bool targetB=offline ? (get("ab")>0.5f || learnState.load()==1) : (!listening && get("ab")>0.5f);
     const bool loudMatch=get("loudmatch")>0.5f;
     // v3.1.4 anti-pop: 20ms linear crossfade between A and B in the
     // audio thread (was a hard branch switch = pop on every flip).
@@ -653,7 +659,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                     x[c]=y; } }
         }
         bSq+=0.5*(x[0]*x[0]+x[1]*x[1]); // pure B level, for loudmatch learning
-        if(measActive.load() && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
+        if(!offline && measActive.load() && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
             measBSq+=0.5*(x[0]*x[0]+x[1]*x[1]);
             measInSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
             if(++measCnt>=(long)(sr*4.0)){
@@ -671,7 +677,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         // v3.3.5 auto-trim: after LEARNED flip, measure B integrated
         // and nudge makeup to aim. Paused while he twists PUSH, if he
         // took PUSH control, on TASTE/monitor/stem, or hearing A.
-        if(learnState.load()==2 && targetB && monitor==0 && stem==0
+        if(!offline && learnState.load()==2 && targetB && monitor==0 && stem==0
            && std::abs(get("taste"))<0.01f && !knobUnlocked[4].load()
            && std::abs(v[4]-learnTarget[4].load())<0.05f
            && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
