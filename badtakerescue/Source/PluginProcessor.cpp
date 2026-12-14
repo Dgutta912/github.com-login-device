@@ -10,7 +10,7 @@ rescue::Params BadTakeRescueProcessor::presetParams(int i) {
         case 1: return {1.0f, 2.5f, 0.5f, 0.0f};   // closet: de-box, gentle clean
         case 2: return {1.5f, 1.5f, 1.0f, 1.0f};   // 1am: clean + lift, no cutout
         case 3: return {0.5f, 0.5f, 0.5f, 0.0f};   // clean mic: gentle
-        default: return {0.9f, 1.5f, 0.8f, 0.0f};   // phone take: audible rescue factory
+        default: return {1.2f, 2.0f, 1.2f, 0.0f};   // phone take: audible rescue factory
     }
 }
 
@@ -21,12 +21,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
             juce::ParameterID{id, 1}, name,
             juce::NormalisableRange<float>(-5.0f, 5.0f, 0.1f), def));
     };
-    knob("clean", "CLEAN", 0.9f);
-    knob("debox", "DE-BOX", 1.5f);
-    knob("clear", "CLEAR", 0.8f);
+    knob("clean", "CLEAN", 1.2f);
+    knob("debox", "DE-BOX", 2.0f);
+    knob("clear", "CLEAR", 1.2f);
     knob("level", "LEVEL", 0.0f);
     p.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID{"sideB", 1}, "B Rescued", true));
+        juce::ParameterID{"sideB", 1}, "B Rescued", false));
     p.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{"preset", 1}, "Preset", 0, numPresets - 1, 0));
     return {p.begin(), p.end()};
@@ -123,8 +123,9 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         waveCount = 0;
         int pos = wavePos.load();
         double d = std::max(1L, waveSamples);
-        waveIn[(size_t)pos].store((float)std::min(1.0, std::sqrt(waveAccumIn / d) * 2.6));
-        waveOut[(size_t)pos].store((float)std::min(1.0, std::sqrt(waveAccumOut / d) * 2.6));
+        auto dbScale=[](double rms){ double db=20.0*std::log10(std::max(1e-6,rms)); return (float)std::clamp((db+48.0)/42.0,0.0,1.0); };
+        waveIn[(size_t)pos].store(dbScale(std::sqrt(waveAccumIn / d)));
+        waveOut[(size_t)pos].store(dbScale(std::sqrt(waveAccumOut / d)));
         wavePos.store((pos + 1) % 160);
         waveAccumIn = waveAccumOut = 0; waveSamples = 0;
     }

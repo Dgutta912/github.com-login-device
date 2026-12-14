@@ -92,7 +92,7 @@ juce::Rectangle<float> BadTakeRescueEditor::knobCellBounds(int i) const {
 }
 juce::Rectangle<float> BadTakeRescueEditor::lifesaverBounds() const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({456, 286, 88, 88}, sx, sy);
+    return scaled({440, 252, 120, 120}, sx, sy);
 }
 juce::Rectangle<float> BadTakeRescueEditor::presetBounds() const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;

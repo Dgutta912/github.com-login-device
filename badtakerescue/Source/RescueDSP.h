@@ -38,7 +38,7 @@ inline void coeffsBP(double sr,double f,double q,double c[5]){ // constant 0 dB 
 }
 
 struct Params { // all -5..+5, 0 at top of knob
-    float clean=0.9f, debox=1.5f, clear=0.8f, level=0.0f; // v1.0.4 factory = audible rescue, loudness matched
+    float clean=1.2f, debox=2.0f, clear=1.2f, level=0.0f; // v1.0.4 factory = audible rescue, loudness matched
 };
 
 struct Engine {
@@ -103,9 +103,9 @@ struct Engine {
         // LEARN must audibly rescue on ANY source incl. whole MP3/WAV.
         // Floors guarantee de-box/clear/clean actually engage; caps keep
         // words safe. Never negative from LEARN.
-        learned.clean=(float)std::clamp(0.9+(noiseDb+55.0)*0.05,0.9,2.2);
-        learned.debox=(float)std::clamp(1.5+(boxRatio-0.35)*5.0,1.5,3.2);
-        learned.clear=(float)std::clamp(1.1-brightRatio*1.2-harshRatio*0.6,0.8,2.0);
+        learned.clean=(float)std::clamp(1.2+(noiseDb+55.0)*0.05,1.2,2.4);
+        learned.debox=(float)std::clamp(2.0+(boxRatio-0.35)*5.0,2.0,3.4);
+        learned.clear=(float)std::clamp(1.4-brightRatio*1.2-harshRatio*0.6,1.2,2.2);
         // LEVEL: lift quiet takes toward -20 dBFS; NEVER turn down (v1.0.2:
         // LEARN level -1 made finished-song B -1.1dB quieter than A).
         double rmsDb=20*std::log10(std::max(1e-9,rms));
@@ -207,7 +207,7 @@ struct Engine {
                 // hiss duck: when gate closes, top end closes with it
                 float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=0.02f+0.98f*er*er*er*gateGain; // hiss top closes in gaps, words open it // hiss duck never muffles words shut
                 lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
-                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(p.debox,0.0f,5.0f)*0.48f )/20.0f);
+                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(p.debox,0.0f,5.0f)*0.62f )/20.0f);
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
                 // finished songs come back quieter than A; rescue is not mastering)
                 const float ceil=0.95f;

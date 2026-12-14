@@ -1,6 +1,7 @@
 #!/bin/bash
 # Clear quarantine, reset AU caches, touch plug-in dirs and restart the
 # registrar so LUNA rescans and finds the AU. Never fail the install.
+chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" 2>/dev/null
 xattr -dr com.apple.quarantine \
   "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
   "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" 2>/dev/null
