@@ -38,7 +38,7 @@ inline void coeffsBP(double sr,double f,double q,double c[5]){ // constant 0 dB 
 }
 
 struct Params { // all -5..+5, 0 at top of knob
-    float clean=0.5f, debox=1.0f, clear=0.25f, level=0.0f; // v1.0.2 gentle factory: pro song near-untouched
+    float clean=0.9f, debox=1.5f, clear=0.8f, level=0.0f; // v1.0.4 factory = audible rescue, loudness matched
 };
 
 struct Engine {
@@ -99,32 +99,22 @@ struct Engine {
         double brightRatio=std::sqrt(sumBright/n)/std::max(1e-9,rms);
         double noiseDb=noiseFloor>0?20*std::log10(std::max(1e-6,(double)noiseFloor)):-60.0; // no gap heard: don't invent hiss
         // CLEAN from noise floor: quiet room -> gentle, hissy phone -> strong
-        learned.clean=(float)std::clamp(0.2+(noiseDb+55.0)*0.05,-0.5,1.5); // capped: never gate words
-        // DE-BOX from 340Hz band share
-        learned.debox=(float)std::clamp((boxRatio-0.35)*5.0,-1.0,2.5);
-        // CLEAR: dull take gets presence, already-harsh take gets less
-        learned.clear=(float)std::clamp(1.2-brightRatio*2.0-harshRatio*1.0,-1.5,1.5);
+        // v1.0.4 (his LUNA video: LEARN -0.1/-0.4/+0.4 = B sounded like A):
+        // LEARN must audibly rescue on ANY source incl. whole MP3/WAV.
+        // Floors guarantee de-box/clear/clean actually engage; caps keep
+        // words safe. Never negative from LEARN.
+        learned.clean=(float)std::clamp(0.9+(noiseDb+55.0)*0.05,0.9,2.2);
+        learned.debox=(float)std::clamp(1.5+(boxRatio-0.35)*5.0,1.5,3.2);
+        learned.clear=(float)std::clamp(1.1-brightRatio*1.2-harshRatio*0.6,0.8,2.0);
         // LEVEL: lift quiet takes toward -20 dBFS; NEVER turn down (v1.0.2:
         // LEARN level -1 made finished-song B -1.1dB quieter than A).
         double rmsDb=20*std::log10(std::max(1e-9,rms));
-        learned.level=(float)std::clamp((-20.0-rmsDb)/2.2,0.0,1.5);
+        learned.level=(float)std::clamp((-20.0-rmsDb)/2.2,0.0,0.6); // lift, but B stays loudness-matched
         // PRO-LIKE: loud finished programme + quiet gaps (no hiss floor) =
         // already rescued by somebody. Stay near-untouched, gentle knobs only.
-        bool proLike = rmsDb>-18.0 && noiseDb<-48.0 && brightRatio<0.45 && harshRatio<0.60;
-        if(proLike){
-            learned.clean=std::min(learned.clean,0.5f);
-            learned.debox=std::clamp(learned.debox,-0.5f,0.5f);
-            learned.clear=std::clamp(learned.clear,-0.5f,0.35f);
-            learned.level=0.0f;
-        }
-        bool finishedQuiet = noiseFloor<=0 && rmsDb>-28.0 && rmsDb<=-18.0
-            && boxRatio<0.85 && harshRatio<0.50 && brightRatio<0.40;
-        if(finishedQuiet){
-            learned.clean=std::min(learned.clean,0.5f);
-            learned.debox=std::clamp(learned.debox,-0.5f,0.5f);
-            learned.clear=std::clamp(learned.clear,-0.5f,0.5f);
-            learned.level=0.0f;
-        }
+        // Loud finished programme: rescue stays audible (floors above) but
+        // LEVEL stays 0 and A/B match holds loudness — better, not louder.
+        if(rmsDb>-18.0) learned.level=0.0f;
         p=learned;
     }
 
@@ -145,8 +135,8 @@ struct Engine {
         double blkRms=std::sqrt(blkPow/std::max(1,n));
         double boxR=blkRms>1e-6?std::sqrt(blkBox/n)/blkRms:0;
         double harshR=blkRms>1e-6?std::sqrt(blkHarsh/n)/blkRms:0;
-        float dynBox=(float)std::clamp((boxR-0.45)*10.0,0.0,6.0)*std::clamp(p.debox,0.0f,5.0f)/1.6f;
-        float dynHarsh=(float)std::clamp((harshR-0.45)*3.5,0.0,2.5)*std::clamp(p.clean,0.0f,5.0f)/2.5f;
+        float dynBox=(float)std::clamp((boxR-0.38)*14.0,0.0,7.0)*std::clamp(p.debox,0.0f,5.0f)/2.2f;
+        float dynHarsh=(float)std::clamp((harshR-0.38)*5.0,0.0,3.5)*std::clamp(p.clean,0.0f,5.0f)/2.2f;
         updateCoeffs(dynBox,dynHarsh);
 
         if(learning){
@@ -173,25 +163,27 @@ struct Engine {
         }
 
         // gate/expander + ride targets (block rate, smoothed per sample)
-        float threshStatic=std::pow(10.0f,(-46.0f+clean01*16.0f)/20.0f); // v1.0.1: was -28dB at factory, ate quiet words
+        float threshStatic=std::pow(10.0f,(-46.0f+clean01*16.0f)/20.0f); // quiet words above gate // v1.0.1: was -28dB at factory, ate quiet words
         float thresh=std::clamp(peakEnv*0.05f,0.0008f,threshStatic);
         float levelGain=std::pow(10.0f,(p.level*1.6f)/20.0f);
         float rideTarget=1.0f;
         if(blkRms>0.008){
             double want=std::pow(10.0,-20.0/20.0)/blkRms;
-            rideTarget=(float)std::clamp(want,1.0,blkRms<0.03?4.0:3.0); // lift quiet only, NEVER pull loud/pro down
+            rideTarget=(float)std::clamp(want,1.0,blkRms<0.03?5.0:3.0); // lift quiet only, NEVER pull loud/pro down
         }
         float aEnvA=(float)std::exp(-1.0/(sr*0.004)), aEnvR=(float)std::exp(-1.0/(sr*0.140));
         float aGate=(float)std::exp(-1.0/(sr*0.030));
-        if(blkRms>0.008){ float aRide=(float)std::exp(-(double)n/(sr*1.2));
-            rideGain=aRide*rideGain+(1-aRide)*rideTarget; } else { float aD=(float)std::exp(-(double)n/(sr*0.4)); rideGain=aD*rideGain+(1-aD)*1.0f; } // ride home in gaps, no hiss boost
+        if(blkRms>0.008){ float aRide=(float)std::exp(-(double)n/(sr*0.5));
+            rideGain=aRide*rideGain+(1-aRide)*rideTarget; } else { float aD=(float)std::exp(-(double)n/(sr*0.12)); rideGain=aD*rideGain+(1-aD)*1.0f; }
         // A/B match: B loudness tracks A (slow), LEVEL knob sits after match
-        if(blkRms>0.02 && outRms>1e-8f && inRms>1e-8f){ // match freezes in gaps
-            float want=std::sqrt(inRms)>0.04f
+        if(blkRms>0.008 && outRms>1e-8f && inRms>1e-8f){ // match freezes in true gaps only
+            float want=std::sqrt(inRms)>0.035f // quiet takes keep their lift; match only guards loud programme
                 ? std::clamp(matchGain*std::clamp(std::sqrt(inRms/outRms),0.8f,1.35f),0.55f,2.6f) : 1.0f;
             float aM=(float)std::exp(-(double)n/(sr*0.8));
             matchGain=aM*matchGain+(1-aM)*want;
         }
+        if(std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
+            matchGain=aQ*matchGain+(1-aQ)*1.0f; } // quiet take: match never eats the lift
         float floorGain=0.08f+0.35f*std::pow(1.0f-clean01,2.0f);
         if(peakEnv>0.30f) floorGain=std::max(floorGain,0.92f); // loud/pro programme: gate barely acts, no cutout/duck
         double outPow=0;
@@ -215,7 +207,7 @@ struct Engine {
                 // hiss duck: when gate closes, top end closes with it
                 float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=0.02f+0.98f*er*er*er*gateGain; // hiss top closes in gaps, words open it // hiss duck never muffles words shut
                 lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
-                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(p.debox,0.0f,5.0f)*0.35f)/20.0f);
+                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(p.debox,0.0f,5.0f)*0.48f )/20.0f);
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
                 // finished songs come back quieter than A; rescue is not mastering)
                 const float ceil=0.95f;

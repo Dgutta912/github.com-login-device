@@ -245,16 +245,20 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(15.0f * sy, juce::Font::bold)));
     g.drawText("PRESET", S({38, 92, 120, 42}), juce::Justification::centred);
 
-    // A original / B rescued — EXCLUSIVE: exactly one red, the other
-    // near-black with a grey letter/border. Never both red, never both lit.
+    // A = RED Before / B = GREEN After — EXCLUSIVE (his order 2026-12-13):
+    // exactly one lit in its colour, the other dead black/grey. Never both.
     bool sideB = proc.apvts.getRawParameterValue("sideB")->load() > 0.5f;
     for (int i = 0; i < 2; ++i) {
         auto r = abBounds(i == 1);
         bool active = (i == 1) == sideB;
         g.setColour(juce::Colours::black.withAlpha(0.6f)); g.fillRoundedRectangle(r.translated(0,3*sy),9);
-        if (active) {
+        if (active && i == 0) { // A Before: red
             juce::ColourGradient abg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
                                      juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
+            g.setGradientFill(abg);
+        } else if (active) { // B After: green, matches RESCUED
+            juce::ColourGradient abg(juce::Colour(0xff35e065),r.getX(),r.getY(),
+                                     juce::Colour(0xff127a34),r.getX(),r.getBottom(),false);
             g.setGradientFill(abg);
         } else {
             g.setColour(juce::Colour(0xff17171a)); // dead black, no red in it
@@ -335,11 +339,12 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         for(int gl=1;gl<4;++gl) g.drawHorizontalLine((int)(wb.getY()+wb.getHeight()*gl/4),wb.getX()+6,wb.getRight()-6);
         g.setColour(juce::Colour(0xff2c2c30)); g.drawRoundedRectangle(wb, 8, 1.2f);
         g.setFont(juce::Font(juce::FontOptions(14.0f * sy, juce::Font::bold)));
-        g.setColour(side == 0 ? grey : red);
+        g.setColour(side == 0 ? red : juce::Colour(0xff2ecc71));
         g.drawText(side == 0 ? "BEFORE - INPUT - messy" : "AFTER - OUTPUT - clean",
                    juce::Rectangle<float>(wb.getX(), wb.getY() - 24 * sy, wb.getWidth(), 20 * sy),
                    side == 0 ? juce::Justification::centredLeft : juce::Justification::centredRight);
         int pos = proc.wavePos.load();
+        // filled mirrored RMS wave — dimension, not a thin spiky line
         juce::Path path;
         for (int i = 0; i < 160; ++i) {
             float v = (side == 0 ? proc.waveIn : proc.waveOut)[(size_t)((pos + i) % 160)].load();
@@ -347,8 +352,17 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
             float y = wb.getCentreY() - juce::jlimit(0.0f, 1.0f, v) * wb.getHeight() * 0.46f;
             if (i == 0) path.startNewSubPath(x, y); else path.lineTo(x, y);
         }
-        g.setColour(side == 0 ? grey : red);
-        g.strokePath(path, juce::PathStrokeType(1.8f));
+        for (int i = 159; i >= 0; --i) {
+            float v = (side == 0 ? proc.waveIn : proc.waveOut)[(size_t)((pos + i) % 160)].load();
+            float x = wb.getX() + wb.getWidth() * i / 159.0f;
+            float y = wb.getCentreY() + juce::jlimit(0.0f, 1.0f, v) * wb.getHeight() * 0.46f;
+            path.lineTo(x, y);
+        }
+        path.closeSubPath();
+        g.setColour((side == 0 ? red : juce::Colour(0xff2ecc71)).withAlpha(0.40f));
+        g.fillPath(path);
+        g.setColour(side == 0 ? red : juce::Colour(0xff2ecc71));
+        g.strokePath(path, juce::PathStrokeType(1.4f));
         // meter
         float lvl = side == 0 ? smoothIn : smoothOut;
         auto meter = juce::Rectangle<float>(side == 0 ? wb.getX() - 34 * sx : wb.getRight() + 12 * sx,

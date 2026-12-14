@@ -10,7 +10,7 @@ rescue::Params BadTakeRescueProcessor::presetParams(int i) {
         case 1: return {1.0f, 2.5f, 0.5f, 0.0f};   // closet: de-box, gentle clean
         case 2: return {1.5f, 1.5f, 1.0f, 1.0f};   // 1am: clean + lift, no cutout
         case 3: return {0.5f, 0.5f, 0.5f, 0.0f};   // clean mic: gentle
-        default: return {0.5f, 1.0f, 0.25f, 0.0f};  // phone take gentle factory
+        default: return {0.9f, 1.5f, 0.8f, 0.0f};   // phone take: audible rescue factory
     }
 }
 
@@ -21,9 +21,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
             juce::ParameterID{id, 1}, name,
             juce::NormalisableRange<float>(-5.0f, 5.0f, 0.1f), def));
     };
-    knob("clean", "CLEAN", 0.5f);
-    knob("debox", "DE-BOX", 1.0f);
-    knob("clear", "CLEAR", 0.25f);
+    knob("clean", "CLEAN", 0.9f);
+    knob("debox", "DE-BOX", 1.5f);
+    knob("clear", "CLEAR", 0.8f);
     knob("level", "LEVEL", 0.0f);
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"sideB", 1}, "B Rescued", true));
@@ -81,11 +81,29 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     float inPeak = 0;
     for (int c = 0; c < ch; ++c) inPeak = std::max(inPeak, buffer.getMagnitude(c, 0, n));
 
-    float* chans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
-    engine.process(chans, ch, n, !sideB);
-
-    float outPeak = 0;
-    for (int c = 0; c < ch; ++c) outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));
+    // Engine always runs the rescue. On B it writes the output; on A the
+    // output stays bit-identical original and the rescue runs on a scratch
+    // copy so AFTER waveform/meter truthfully show what B will sound like.
+    float outPeak = 0; double inSq = 0, outSq = 0;
+    for (int c = 0; c < ch; ++c) inSq += buffer.getRMSLevel(c, 0, n) * buffer.getRMSLevel(c, 0, n);
+    if (sideB) {
+        float* chans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
+        engine.process(chans, ch, n, false);
+        for (int c = 0; c < ch; ++c) {
+            outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));
+            double r = buffer.getRMSLevel(c, 0, n); outSq += r * r;
+        }
+    } else {
+        if (scratch.getNumChannels() < ch || scratch.getNumSamples() < n)
+            scratch.setSize(ch, n, false, false, true);
+        for (int c = 0; c < ch; ++c) scratch.copyFrom(c, 0, buffer, c, 0, n);
+        float* chans[2] = {scratch.getWritePointer(0), ch > 1 ? scratch.getWritePointer(1) : nullptr};
+        engine.process(chans, ch, n, false);
+        for (int c = 0; c < ch; ++c) {
+            outPeak = std::max(outPeak, scratch.getMagnitude(c, 0, n));
+            double r = scratch.getRMSLevel(c, 0, n); outSq += r * r;
+        }
+    }
 
     if (engine.learnJustFinished) {
         engine.learnJustFinished = false;
@@ -99,15 +117,16 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     learnProgress.store(engine.learnProgress);
     inLevel.store(inPeak); outLevel.store(outPeak);
 
-    waveAccumIn = std::max(waveAccumIn, (double)inPeak);
-    waveAccumOut = std::max(waveAccumOut, (double)outPeak);
+    // RMS history (not raw peaks): filled wave reads clean vs messy truthfully
+    waveAccumIn += inSq; waveAccumOut += outSq; waveSamples += n;
     if (++waveCount >= 6) {
         waveCount = 0;
         int pos = wavePos.load();
-        waveIn[(size_t)pos].store((float)waveAccumIn);
-        waveOut[(size_t)pos].store((float)waveAccumOut);
+        double d = std::max(1L, waveSamples);
+        waveIn[(size_t)pos].store((float)std::min(1.0, std::sqrt(waveAccumIn / d) * 2.6));
+        waveOut[(size_t)pos].store((float)std::min(1.0, std::sqrt(waveAccumOut / d) * 2.6));
         wavePos.store((pos + 1) % 160);
-        waveAccumIn = waveAccumOut = 0;
+        waveAccumIn = waveAccumOut = 0; waveSamples = 0;
     }
 }
 

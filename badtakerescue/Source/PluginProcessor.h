@@ -45,6 +45,7 @@ private:
     void handleAsyncUpdate() override; // LEARN result -> params, message thread only
     std::atomic<float> pendingClean{0}, pendingDebox{0}, pendingClear{0}, pendingLevel{0};
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
-    double waveAccumIn = 0, waveAccumOut = 0; int waveCount = 0;
+    double waveAccumIn = 0, waveAccumOut = 0; long waveSamples = 0; int waveCount = 0;
+    juce::AudioBuffer<float> scratch; // B-preview copy while A plays (wave truth)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueProcessor)
 };
