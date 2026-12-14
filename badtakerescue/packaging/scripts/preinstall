@@ -1,21 +1,15 @@
 #!/bin/bash
-# Remove old BAD TAKE RESCUE copies before payload lands: renamed bundles
-# (Bad Take Rescue.component/.vst3 broke LUNA AU validation), user-Library
-# copies (dragged/quarantined), and prior /Library copies so no stale
-# quarantine attributes survive. Never fail the install.
+# Remove ALL old BAD TAKE RESCUE copies (any name variant) before payload
+# lands, so no duplicate VST3 survives and no stale AU blocks rescan.
+# Never fail the install.
 CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
 USER_HOME=""
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
 fi
-rm -rf "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
-       "/Library/Audio/Plug-Ins/Components/Bad Take Rescue.component" \
-       "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
-       "/Library/Audio/Plug-Ins/VST3/Bad Take Rescue.vst3"
-if [ -n "$USER_HOME" ]; then
-  rm -rf "$USER_HOME/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
-         "$USER_HOME/Library/Audio/Plug-Ins/Components/Bad Take Rescue.component" \
-         "$USER_HOME/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
-         "$USER_HOME/Library/Audio/Plug-Ins/VST3/Bad Take Rescue.vst3"
-fi
+for DIR in "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" \
+           "$USER_HOME/Library/Audio/Plug-Ins/Components" "$USER_HOME/Library/Audio/Plug-Ins/VST3"; do
+  [ -n "$DIR" ] && [ -d "$DIR" ] || continue
+  rm -rf "$DIR"/*BAD*TAKE*RESCUE* "$DIR"/*Bad*Take*Rescue* "$DIR"/*bad*take*rescue* 2>/dev/null
+done
 exit 0
