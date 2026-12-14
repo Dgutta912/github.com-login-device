@@ -1,21 +1,18 @@
 #!/bin/bash
-# Remove old FINAL BOSS copies before payload lands: renamed bundles
-# (Final Boss.component/.vst3 broke LUNA AU validation), user-Library
-# copies (dragged/quarantined), and prior /Library copies so no stale
-# quarantine attributes survive. Never fail the install.
+# Clean plate: remove EVERY old FINAL BOSS copy (any name variant) and
+# stray BAD TAKE RESCUE bundles mixed into the same folders, system +
+# user Library, before payload lands. Never fail install.
 CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
 USER_HOME=""
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
 fi
-rm -rf "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component" \
-       "/Library/Audio/Plug-Ins/Components/Final Boss.component" \
-       "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3" \
-       "/Library/Audio/Plug-Ins/VST3/Final Boss.vst3"
-if [ -n "$USER_HOME" ]; then
-  rm -rf "$USER_HOME/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component" \
-         "$USER_HOME/Library/Audio/Plug-Ins/Components/Final Boss.component" \
-         "$USER_HOME/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3" \
-         "$USER_HOME/Library/Audio/Plug-Ins/VST3/Final Boss.vst3"
-fi
+for base in "/Library/Audio/Plug-Ins" ${USER_HOME:+"$USER_HOME/Library/Audio/Plug-Ins"}; do
+  for pat in "*FINAL*BOSS*.component" "*Final*Boss*.component" "*BAD*TAKE*RESCUE*.component" "*Bad*Take*Rescue*.component"; do
+    rm -rf "$base/Components/"$pat 2>/dev/null
+  done
+  for pat in "*FINAL*BOSS*.vst3" "*Final*Boss*.vst3" "*BAD*TAKE*RESCUE*.vst3" "*Bad*Take*Rescue*.vst3"; do
+    rm -rf "$base/VST3/"$pat 2>/dev/null
+  done
+done
 exit 0
