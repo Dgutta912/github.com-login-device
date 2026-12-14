@@ -1,13 +1,14 @@
 # GUTTA BAD TAKE RESCUE v1.0.0 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
-
-## MP3 / WAV whole-file tracks in your DAW
-Yes — it works on MP3 and WAV files too. Import the whole MP3 or WAV file onto a track in your DAW (the whole file, start to end, on one track), then put GUTTA BAD TAKE RESCUE on that whole track as a track insert — not just on one short clip. Play the whole track through LEARN so it hears the full file, then render/export the whole track. Once your DAW has imported the file, MP3 and WAV tracks are rescued the same way as a recorded vocal track.
+Works on a live vocal track AND on whole MP3 / WAV files dropped on a
+track in your DAW — everybody eats.
 
 ## Use it
 1. Put it on the vocal track, before GUTTA FINAL BOSS aka DA KITCHEN.
-2. Mash the lifesaver (LEARN). Play the vocal.
+   Whole MP3/WAV song or demo? Same thing: file on a track, plugin on
+   that track, mash the lifesaver, play the loudest part, bounce/export.
+2. Mash the lifesaver (LEARN). Play the vocal / file.
    - Red = waiting. Orange = learning. Green RESCUED = done, knobs set themselves.
 3. A = your original take. B = rescued take. B is loudness-matched so you hear the rescue, not just louder.
 4. No signal? It goes back to red by itself. It never gets stuck.
@@ -18,3 +19,14 @@ Yes — it works on MP3 and WAV files too. Import the whole MP3 or WAV file onto
 - CLEAR — words clear. Presence so every word cuts through.
 - LEVEL — level steady. Quiet words up, loud parts held.
 Double-click a knob to put it back to 0.
+
+## Presets
+GUTTA PHONE TAKE (factory) / GUTTA CLOSET / GUTTA 1AM DEMO / GUTTA CLEAN MIC.
+LEARN overrides any preset after listening to your actual take.
+
+## Install (Mac)
+Unzip, right-click "GUTTA BAD TAKE RESCUE Installer.pkg", choose Open
+(double-click may hit the unidentified-developer warning — it is not notarized yet).
+Continue, Install, type your Mac password once. Restart LUNA, RESCAN ALL,
+search DGUTTA912. No dragging, no Terminal.
+Windows: put "GUTTA BAD TAKE RESCUE.vst3" in C:\Program Files\Common Files\VST3, restart, rescan.

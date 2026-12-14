@@ -252,8 +252,10 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         }
         g.setFont(juce::Font(juce::FontOptions(14.0f * sy, juce::Font::bold)));
         g.setColour(grey);
-        g.drawText("-5", juce::Rectangle<float>(c.x - R - 28 * sx, c.y + R * 0.55f, 26 * sx, 18 * sy), juce::Justification::centred);
-        g.drawText("+5", juce::Rectangle<float>(c.x + R + 2 * sx, c.y + R * 0.55f, 26 * sx, 18 * sy), juce::Justification::centred);
+        // -5/+5 inside each knob's own footprint: adjacent knobs can
+        // never crowd each other's labels (fault caught in proof).
+        g.drawText("-5", juce::Rectangle<float>(c.x - R - 4 * sx, c.y + R * 0.78f, 30 * sx, 18 * sy), juce::Justification::centredLeft);
+        g.drawText("+5", juce::Rectangle<float>(c.x + R - 26 * sx, c.y + R * 0.78f, 30 * sx, 18 * sy), juce::Justification::centredRight);
         g.setColour(gold);
         g.drawText("0", juce::Rectangle<float>(c.x - 15 * sx, c.y - R - 30 * sy, 30 * sx, 18 * sy), juce::Justification::centred);
         float pa = ang - juce::MathConstants<float>::halfPi;
