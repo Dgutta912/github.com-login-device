@@ -1,0 +1,15 @@
+#!/bin/bash
+# Clear quarantine on installed bundles + reset AU cache so LUNA
+# rescans clean. Never fail the install.
+xattr -dr com.apple.quarantine \
+  "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
+  "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" 2>/dev/null
+CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+  if [ -n "$USER_HOME" ]; then
+    rm -rf "$USER_HOME/Library/Caches/AudioUnitCache"
+  fi
+fi
+killall -9 AudioComponentRegistrar 2>/dev/null
+exit 0

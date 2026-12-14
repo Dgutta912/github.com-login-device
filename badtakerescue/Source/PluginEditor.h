@@ -1,0 +1,27 @@
+#pragma once
+#include "PluginProcessor.h"
+
+class BadTakeRescueEditor : public juce::AudioProcessorEditor, private juce::Timer {
+public:
+    explicit BadTakeRescueEditor(BadTakeRescueProcessor&);
+    ~BadTakeRescueEditor() override;
+    void paint(juce::Graphics&) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseDoubleClick(const juce::MouseEvent&) override;
+private:
+    void timerCallback() override;
+    juce::Rectangle<float> knobBounds(int i) const;
+    juce::Rectangle<float> lifesaverBounds() const;
+    juce::Rectangle<float> presetBounds() const;
+    juce::Rectangle<float> abBounds(bool b) const;
+    juce::Rectangle<float> waveBounds(bool after) const;
+    float knobValue(int i) const;
+    void setKnob(int i, float v);
+    BadTakeRescueProcessor& proc;
+    int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
+    float smoothIn = 0, smoothOut = 0;
+    int lastLearnState = -1; float lastProgress = -1;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueEditor)
+};
