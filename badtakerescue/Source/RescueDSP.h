@@ -277,11 +277,11 @@ struct Engine {
 // Buttons OFF = dry rescued signal, bit-unchanged (crossfade out).
 // Solo listen carries ~1024-sample analysis delay; full mix does not.
 struct MonitorSplit {
-    static constexpr int N=1024, H=256, BINS=N/2+1;
+    static constexpr int N=2048, H=512, BINS=N/2+1; // v1.0.15 surgical: finer bins dissect beat/vocal
     double sr=48000;
     float inMid[N]={}, inSide[N]={}; int fill=0;
-    float olaWords[N]={}, olaBeat[N]={}, olaSide[N]={}, olaNorm[N]={};
-    float outWords[H]={}, outBeat[H]={}, outSide[H]={}; int outPos=H;
+    float olaWords[N]={}, olaBeat[N]={}, olaSide[N]={}, olaWordSide[N]={}, olaNorm[N]={};
+    float outWords[H]={}, outBeat[H]={}, outSide[H]={}, outWordSide[H]={}; int outPos=H;
     float bg[BINS]={}; bool bgInit=false;
     float maskSm[BINS]={};
     float soloGain=0.0f; // crossfade dry<->solo
@@ -292,7 +292,7 @@ struct MonitorSplit {
         sr=sampleRate;
         for(int i=0;i<N;++i) win[i]=0.5f-0.5f*std::cos(2.0*M_PI*i/N);
         fill=0; outPos=H; bgInit=false; soloGain=0.0f;
-        for(int i=0;i<N;++i) inMid[i]=inSide[i]=olaWords[i]=olaBeat[i]=olaSide[i]=olaNorm[i]=0;
+        for(int i=0;i<N;++i) inMid[i]=inSide[i]=olaWords[i]=olaBeat[i]=olaSide[i]=olaWordSide[i]=olaNorm[i]=0;
         for(int i=0;i<BINS;++i) bg[i]=maskSm[i]=0;
     }
     void fft(Cpx* x,bool inverse){
@@ -314,67 +314,49 @@ struct MonitorSplit {
     }
     // one hop: analyze inMid/inSide, emit H samples into out*
     void hop(){
-        static thread_local Cpx M[N], S[N], W[N], Bt[N];
+        static thread_local Cpx M[N], S[N], W[N], Bt[N], WS[N];
         for(int i=0;i<N;++i){ M[i]={inMid[i]*win[i],0}; S[i]={inSide[i]*win[i],0}; }
         fft(M,false); fft(S,false);
         for(int b=0;b<BINS;++b){
             float mag=std::sqrt(M[b].re*M[b].re+M[b].im*M[b].im);
             float smag=std::sqrt(S[b].re*S[b].re+S[b].im*S[b].im);
             if(!bgInit) bg[b]=mag;
-            else { float coef = mag<bg[b] ? 0.05f : 0.002f; bg[b]+=(mag-bg[b])*coef; } // v1.0.14 bg learns loop in ~3s, was ~12s
+            else { float coef = mag<bg[b] ? 0.08f : 0.010f; bg[b]+=(mag-bg[b])*coef; } // surgical fast beat-loop learn
             float freq=(float)(b*sr/N);
-            float band=std::clamp((freq-180.0f)/120.0f,0.0f,1.0f)
-                      *std::clamp((3400.0f-freq)/1000.0f,0.0f,1.0f);
-            float res=std::max(mag-1.6f*bg[b],0.0f); // v1.0.14 oversubtract repeating beat toward silent
+            // v1.0.15 un-box vocals: wide open band (was 180-3400 =
+            // boxed/muddy solo), gentle slopes, air survives.
+            float band=std::clamp((freq-90.0f)/90.0f,0.0f,1.0f)
+                      *std::clamp((5600.0f-freq)/1800.0f,0.0f,1.0f);
+            float res=std::max(mag-2.7f*bg[b],0.0f); // oversubtract repeating beat harder
             float vm=res/(mag+1e-9f);
             float dom=mag/(mag+smag+1e-9f);
-            vm=std::pow(std::clamp(vm*1.5f,0.0f,1.0f),2.2f)*band*(0.20f+0.80f*dom);
-            if(vm<0.12f) vm=0.0f; // v1.0.14 gate faint bleed to silent
-            maskSm[b]+=(vm>maskSm[b]?0.50f:0.18f)*(vm-maskSm[b]); // v1.0.14 fast word attack, slow bleed return
+            vm=std::pow(std::clamp(vm*1.9f,0.0f,1.0f),3.0f)*band*(0.18f+0.82f*dom);
+            // stem inside a stem: second surgical pass on the mask
+            // itself — faint residual beat inside the vocal mask dies.
+            vm*=std::clamp((vm-0.16f)/0.40f,0.0f,1.0f);
+            if(vm<0.22f) vm=0.0f; // gate bleed to silent
+            maskSm[b]+=(vm>maskSm[b]?0.55f:0.12f)*(vm-maskSm[b]); // fast word attack, bleed returns slow
             float m=std::clamp(maskSm[b],0.0f,1.0f);
-            W[b]={M[b].re*m,M[b].im*m};
+            W[b]={M[b].re*m,M[b].im*m}; WS[b]={S[b].re*m*0.6f,S[b].im*m*0.6f}; // vocal stereo width survives, beat side cut
             Bt[b]={M[b].re*(1.0f-m),M[b].im*(1.0f-m)};
-            if(b>0&&b<N/2){ W[N-b]={W[b].re,-W[b].im}; Bt[N-b]={Bt[b].re,-Bt[b].im}; }
+            if(b>0&&b<N/2){ W[N-b]={W[b].re,-W[b].im}; Bt[N-b]={Bt[b].re,-Bt[b].im}; WS[N-b]={WS[b].re,-WS[b].im}; }
         }
         bgInit=true;
-        fft(W,true); fft(Bt,true); fft(S,true);
+        fft(W,true); fft(Bt,true); fft(S,true); fft(WS,true);
         for(int i=0;i<N;++i){
             olaWords[i]+=W[i].re*win[i]; olaBeat[i]+=Bt[i].re*win[i];
-            olaSide[i]+=S[i].re*win[i]; olaNorm[i]+=win[i]*win[i];
+            olaSide[i]+=S[i].re*win[i]; olaWordSide[i]+=WS[i].re*win[i]; olaNorm[i]+=win[i]*win[i];
         }
         for(int i=0;i<H;++i){
             float norm=olaNorm[i]>1e-8f?olaNorm[i]:1.0f;
-            outWords[i]=olaWords[i]/norm; outBeat[i]=olaBeat[i]/norm; outSide[i]=olaSide[i]/norm;
+            outWords[i]=olaWords[i]/norm; outBeat[i]=olaBeat[i]/norm; outSide[i]=olaSide[i]/norm; outWordSide[i]=olaWordSide[i]/norm;
         }
         // shift OLA + input by hop
         for(int i=0;i<N-H;++i){ olaWords[i]=olaWords[i+H]; olaBeat[i]=olaBeat[i+H];
-            olaSide[i]=olaSide[i+H]; olaNorm[i]=olaNorm[i+H];
+            olaSide[i]=olaSide[i+H]; olaWordSide[i]=olaWordSide[i+H]; olaNorm[i]=olaNorm[i+H];
             inMid[i]=inMid[i+H]; inSide[i]=inSide[i+H]; }
-        for(int i=N-H;i<N;++i) olaWords[i]=olaBeat[i]=olaSide[i]=olaNorm[i]=0;
+        for(int i=N-H;i<N;++i) olaWords[i]=olaBeat[i]=olaSide[i]=olaWordSide[i]=olaNorm[i]=0;
         fill=N-H; outPos=0;
-    }
-    void process(float* const* chans,int numCh,int n,bool muteBeat,bool muteWords){
-        const bool solo=muteBeat||muteWords;
-        const float target=solo?1.0f:0.0f;
-        const float a=(float)std::exp(-1.0/(sr*0.015));
-        for(int i=0;i<n;++i){
-            soloGain=a*soloGain+(1-a)*target;
-            float L=chans[0][i]; float R=numCh>1?chans[1][i]:L;
-            float mid=0.5f*(L+R), side=0.5f*(L-R);
-            inMid[fill]=mid; inSide[fill]=side; ++fill;
-            if(fill>=N) hop();
-            float w=0,b=0,s=0;
-            if(outPos<H){ w=outWords[outPos]; b=outBeat[outPos]; s=outSide[outPos]; ++outPos; }
-            float soloL = muteBeat ? w : (b+s);   // mute beat -> words; mute words -> beat
-            float soloR = muteBeat ? w : (b-s);
-            if(muteBeat&&muteWords) soloL=soloR=0;
-            auto ceil=[](float x){ const float c=0.89f;
-                if(x>c) x=c+(x-c)*0.25f; if(x<-c) x=-c+(x+c)*0.25f;
-                return std::clamp(x,-0.894f,0.894f); };
-            float oL=L*(1.0f-soloGain)+ceil(soloL)*soloGain;
-            float oR=R*(1.0f-soloGain)+ceil(soloR)*soloGain;
-            chans[0][i]=oL; if(numCh>1) chans[1][i]=oR;
-        }
     }
     // v1.0.14 two-knobs-in-one: emit words and beat stems separately
     // so each stem runs its own remembered knob settings, then sum.
@@ -383,9 +365,9 @@ struct MonitorSplit {
             float L=chans[0][i]; float R=numCh>1?chans[1][i]:L;
             inMid[fill]=0.5f*(L+R); inSide[fill]=0.5f*(L-R); ++fill;
             if(fill>=N) hop();
-            float w=0,b=0,s=0;
-            if(outPos<H){ w=outWords[outPos]; b=outBeat[outPos]; s=outSide[outPos]; ++outPos; }
-            wL[i]=w; wR[i]=w; bL[i]=b+s; bR[i]=b-s;
+            float w=0,b=0,s=0,ws=0;
+            if(outPos<H){ w=outWords[outPos]; b=outBeat[outPos]; s=outSide[outPos]; ws=outWordSide[outPos]; ++outPos; }
+            wL[i]=w+ws; wR[i]=w-ws; bL[i]=b+(s-ws); bR[i]=b-(s-ws);
         }
     }
 };

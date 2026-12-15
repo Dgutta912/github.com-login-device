@@ -147,10 +147,15 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         const bool soloWords = muteBeatP && !offline;
         for (int c = 0; c < ch; ++c)
             for (int i = 0; i < n; ++i) {
-                float v = soloWords ? wordsBuf.getSample(c, i)
+                // solo vocals zoned up +2dB to hunt remaining beat;
+                // summed stems soft ceiling (was hard clamp = red flash)
+                float v = soloWords ? wordsBuf.getSample(c, i) * 1.26f
                         : soloBeat ? beatBuf.getSample(c, i)
                         : wordsBuf.getSample(c, i) + beatBuf.getSample(c, i);
-                buffer.setSample(c, i, juce::jlimit(-0.894f, 0.894f, v));
+                const float ceil = 0.82f;
+                if (v > ceil) v = ceil + (v - ceil) * 0.20f;
+                if (v < -ceil) v = -ceil + (v + ceil) * 0.20f;
+                buffer.setSample(c, i, juce::jlimit(-0.89f, 0.89f, v));
             }
         for (int c = 0; c < ch; ++c) {
             outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));
@@ -159,18 +164,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     } else if (sideB) {
         float* chans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
         engine.process(chans, ch, n, false);
-        // v1.0.12 MUTE BEAT / MUTE WORDS: monitor solo on B only, after
-        // LEARN, so he can work each side with the existing knobs.
-        // Offline bounce NEVER solos: the bounce always carries full mix
-        // even if a mute button was left lit.
-        if (!offline) {
-            const bool muteBeat = apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
-            const bool muteWords = apvts.getRawParameterValue("muteWords")->load() > 0.5f;
-            // Always run the split on B realtime (filters stay warm, no
-            // toggle transient); both buttons off = words+beat = the
-            // rescued signal unchanged.
-            monitor.process(chans, ch, n, muteBeat, muteWords);
-        }
+        // clean plates: dead monitor path removed; stem split above is the only mute path.
         for (int c = 0; c < ch; ++c) {
             outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));
             double r = buffer.getRMSLevel(c, 0, n); outSq += r * r;

@@ -581,8 +581,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         auto meter = juce::Rectangle<float>(side == 0 ? wb.getX() - 34 * sx : wb.getRight() + 12 * sx,
                                             wb.getY(), 16 * sx, wb.getHeight());
         g.setColour(juce::Colour(0xff26262a)); g.fillRect(meter);
-        float h = juce::jlimit(0.0f, 1.0f, lvl) * meter.getHeight();
-        g.setColour(lvl > 0.89f ? red : juce::Colour(0xff7ac74f));
+        float db = 20.0f * std::log10(std::max(1e-6f, lvl));
+        float h = juce::jlimit(0.0f, 1.0f, (db + 36.0f) / 36.0f) * meter.getHeight(); // dB scale, no jumping to top
+        g.setColour(db > -1.0f ? red : juce::Colour(0xff7ac74f)); // red only true ceiling
         g.fillRect(meter.withTop(meter.getBottom() - h));
         g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(12.0f * sy, juce::Font::bold)));
         g.drawText(side == 0 ? "IN" : "OUT",
