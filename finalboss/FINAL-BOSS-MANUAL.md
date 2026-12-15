@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.14)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.15)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -90,9 +90,9 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.14.
+Version check: this manual and the plugin face are v3.3.15.
 
-## Knob MUTE buttons (v3.3.14, your idea)
+## Knob MUTE buttons (v3.3.15, your idea)
 Small screw-size MUTE button outside every knob (right side): TONE / PUNCH / WIDTH / CLIP / PUSH /
 TASTE. Tap one and ONLY that knob goes silent (true bypass: TONE flat,
 PUNCH no hit, WIDTH 100%, CLIP off, PUSH at zero, TASTE dry) so you can
@@ -108,3 +108,10 @@ Bounce/export is safe both ways: A bounces your original, B bounces the
 learned sound frozen from the first sample — LEARN never starts, flips, or
 trims mid-bounce, so the beginning can't get eaten/ducking. Either order
 with Bad Take Rescue works.
+
+## Clean push (v3.3.15)
+Makeup now sits before the limiter, so the push stays clean, the GR
+meter moves and tells the truth, and the STREAM ceiling is -1.0.
+Pulling your beat fader down stays down — the plugin no longer winds
+itself back up fighting you. Screw-size knob mutes unchanged; while
+any mute is lit, loudness trim pauses so you hear that knob alone.

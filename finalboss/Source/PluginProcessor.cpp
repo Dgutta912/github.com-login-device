@@ -273,7 +273,7 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
     else if (learnTarget[7].load()<=92.0f) did.add("pulled width in");
     else did.add("held loudness steady");
     while (did.size()>5) did.remove(did.size()-1);
-    float ceilDb = apvts.getRawParameterValue("delivery")->load()>0.5f ? -0.3f : -0.8f;
+    float ceilDb = apvts.getRawParameterValue("delivery")->load()>0.5f ? -0.3f : -1.0f;
     if (apvts.getRawParameterValue("ceiloverride")->load()>0.5f)
         ceilDb=apvts.getRawParameterValue("ceiling")->load();
     float aimDb = reportAimDb.load()
@@ -458,7 +458,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     const int profile=(int)get("profile"); // 0 2-TRACK+VOX carve hard, 1 FULL MIX gentler, 2 STEMS lightest
     const float pocketScale = profile==1?0.55f : profile==2?0.25f : 1.0f;
     const float glueScale   = profile==1?0.80f : profile==2?0.60f : 1.0f;
-    float ceilDb = delivery==1 ? -0.3f : -0.8f; // DELIVERY owns ceiling; Cryo TP -0.8
+    float ceilDb = delivery==1 ? -0.3f : -1.0f; // v3.3.15 clean push: STREAM ceiling -1.0
     if (get("ceiloverride")>0.5f) ceilDb=v[5]; // drawer override only
     float ceilLin=db2lin (ceilDb);
     float tone=muteTone?0.0f:get("tone"), widthPct=muteWidth?100.0f:get("width"), clipDb=muteClip?0.0f:get("clip");
@@ -627,6 +627,15 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             smoothCeil+=0.001f*(ceilLin-smoothCeil);
             for(int c=0;c<2;c++) x[c]*=smoothPush*trimLin; // servo trim, exp once/block v332
             if (clipDb>0.01f){ for(int c=0;c<2;c++) x[c]=std::tanh(x[c]*clipDrive)*clipComp; } // CLIP transient shave
+            // v3.3.15 CLEAN PUSH (Gutta LUNA v3.3.14: jumping loud,
+            // distorted pushing too hard, GR did not move, beat at
+            // -17 still loud / -28 comfortable but too low): learned
+            // makeup was AFTER the limiter into a tanh knee, so it
+            // saturated peaks invisibly and GR never showed it.
+            // Makeup now goes BEFORE the limiter: limiter does clean
+            // gain reduction, GR meter tells the truth, ceiling -1.
+            learnGainSm+=learnGainCoef*(db2lin(learnGainDb.load())-learnGainSm);
+            if(std::abs(learnGainSm-1.0f)>0.0005f) for(int c=0;c<2;c++) x[c]*=learnGainSm;
             // true-peak STYLE: 4x cubic intersample peak estimate drives limiter (not certified BS.1770)
             float pk=juce::jmax(std::abs(x[0]),std::abs(x[1]));
             for(int c=0;c<2;c++){
@@ -653,7 +662,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
               // sits gentle ~-2dB; slow release back toward 0 when
               // song is quiet. Ceiling clamp unchanged, no squash.
               if((i&3)==0){ float limDb=limGain<1?lin2db(limGain):0.0f; // CLEAN quarter-rate, 4x step = same servo trajectory
-                if(limDb<-1.8f) limTrimDb-=4.0f*(-1.8f-limDb)/(0.10f*(float)sr); // v331 fast settle
+                if(limDb<-4.5f) limTrimDb-=4.0f*(-4.5f-limDb)/(0.10f*(float)sr); // v3.3.15 servo only rescues excessive GR; clean 1-3dB push stays and GR shows it
                 else if(limDb>-0.5f) limTrimDb+=4.0f*(-limTrimDb)/(20.0f*(float)sr); // v331 hold trim, no pump-back
                 limTrimDb=juce::jlimit(-9.0f,0.0f,limTrimDb);
                 if(std::abs(limTrimDb-trimDbCached)>0.02f){trimDbCached=limTrimDb; trimLin=db2lin(limTrimDb);} } }
@@ -661,15 +670,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 x[c]*=limGain;
                 x[c]=juce::jlimit(-smoothCeil,smoothCeil,x[c]); // sample ceiling safety, no tanh squash (clarity)
             }
-            // v3.3.5 VOLUME ONLY makeup: learned gain AFTER limiter so
-            // GR servo cannot trim the loudness back down (the "little
-            // too low"). Soft knee only above 85% of ceiling, asymptote at ceiling.
-            learnGainSm+=learnGainCoef*(db2lin(learnGainDb.load())-learnGainSm); // v338 was 0.001/sample=22ms: trim steps hit vocals audibly
-            if(std::abs(learnGainSm-1.0f)>0.0005f){
-                float knee=0.85f*smoothCeil, span=0.15f*smoothCeil;
-                for(int c=0;c<2;c++){ float y=x[c]*learnGainSm; float ay=std::abs(y);
-                    if(ay>knee) y=(y<0?-1.0f:1.0f)*(knee+span*std::tanh((ay-knee)/span));
-                    x[c]=y; } }
+            // v3.3.15: no post-limiter makeup (see clean push above).
         }
         bSq+=0.5*(x[0]*x[0]+x[1]*x[1]); // pure B level, for loudmatch learning
         if(!offline && measActive.load() && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
@@ -691,7 +692,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         // and nudge makeup to aim. Paused while he twists PUSH, if he
         // took PUSH control, on TASTE/monitor/stem, or hearing A.
         if(!offline && learnState.load()==2 && targetB && monitor==0 && stem==0
-           && std::abs(get("taste"))<0.01f && !mutePush && !knobUnlocked[4].load()
+           && std::abs(get("taste"))<0.01f && !muteTone && !mutePunch && !muteWidth && !muteClip && !mutePush && !muteTaste && !knobUnlocked[4].load()
            && std::abs(v[4]-learnTarget[4].load())<0.05f
            && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
             trimEvalCnt++;
@@ -722,7 +723,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 double meas=10*std::log10(trimSq/trimCnt)-0.7; trimMeasDb.store((float)meas);
                 double aim=reportAimDb.load()+(delivery-learnDelivery.load())*2.0;
                 double err=(aim-trimAimOffsetDb)-meas; // bounce calibration; high-crest dynamic capture targets lower (hook blast energy escapes meas)
-                if(std::abs(err)>0.15){
+                if(std::abs(err)>0.15 && err<3.0){ // v3.3.15 err>3dB under aim = fader pulled down on purpose, do not fight him back up
                     double step=juce::jlimit(-0.12,0.12,err*0.35); // <=0.24dB/s drift, no jump/cool walk
                     float ng=juce::jlimit(trimInitGainDb-10.0f,trimInitGainDb+trimUpCapDb,
                                            learnGainDb.load()+(float)step);
@@ -874,7 +875,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 double inInt = learnSamples>0
                     ? 10*std::log10(learnSq/juce::jmax(1,learnTotalSamples))-0.7 : inLufs;
                 double baseAim = (int)get("delivery")==1 ? -10.0 : -12.0;
-                double aimDb = juce::jmax(baseAim, juce::jmin(inInt, baseAim+3.0));
+                double aimDb = juce::jmax(baseAim, juce::jmin(inInt, baseAim+1.0)); // v3.3.15 clean push: already-loud cap -11 STREAM, was -9 blast
                 double bLufs = learnBSq>0 && learnLoudSamples>0
                     ? 10*std::log10(learnBSq/learnLoudSamples)-0.7 : inLufs+1.2;
                 double bInt = learnSamples>0 && learnBIntSq>0
@@ -902,11 +903,11 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // minus extra for very high crest, and cap trim-up
                 // so quiet intro cannot wind gain back up pre-hook.
                 { double peakDb=20*std::log10(juce::jmax(1e-4,learnPeak));
-                  double ceilDb=(int)get("delivery")==1?-0.3:-0.8;
+                  double ceilDb=(int)get("delivery")==1?-0.3:-1.0;
                   double crest=peakDb-inInt;
                   needDb=juce::jmin(needDb, ceilDb-peakDb+3.0);
                   if(crest>16.0) needDb-=(crest-16.0)*0.30;
-                  trimUpCapDb=crest>18.0?0.75f:4.0f;
+                  trimUpCapDb=crest>18.0?0.75f:1.0f; // v3.3.15 trim is a correction, not a fader fighter (was +4 windup)
                   trimAimOffsetDb=crest>18.0?1.30f:0.30f;
                   // Quiet capture, loud sections >> integrated, low
                   // crest: gated loudness reads ~1.2dB hotter than
@@ -921,7 +922,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 float colorT=juce::jlimit(2.0f,6.0f,(float)(6.0-highR*7.0)); // v328 air/color cap, harsh guard
                 learnTarget[0].store(lowR>0.55?4.2f:4.0f); learnTarget[1].store(lowR>0.55?5.6f:5.2f); // v3.2.8 pocket/punch down: vocal was above beat
                 learnTarget[2].store(weightT); learnTarget[3].store(colorT);
-                learnTarget[4].store(pushT); learnTarget[5].store(-0.8f);
+                learnTarget[4].store(pushT); learnTarget[5].store(-1.0f);
                 learnTarget[6].store(juce::jlimit(-0.5f,1.3f,(float)(0.95+(0.18-highR)*1.6))); // v3.2.8 TONE display ~-0.25..+0.1, no vocal lift
                 { double sideR=learnSide/(learnMidS+learnSide+1e-12); learnTarget[7].store(sideR>0.18?112.0f:118.0f); } learnTarget[8].store(2.8f); // v3.2.8 WIDTH never narrows beat around vocal (was -12% display = vocal on top)
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));

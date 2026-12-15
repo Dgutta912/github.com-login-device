@@ -141,7 +141,7 @@ private:
     bool learnDelayLatch=false; // v335 quiet building/sparse/rising delay, latched
     float smoothPush=1, smoothCeil=0.912f, limGainSm=1; float abMatchDb=0;
     float limTrimDb=0; float learnGainSm=1, prevLearnGainDb=0;
-    double trimSq=0, trimRecentSq=0, trimCnt=0; double measBSq=0, measInSq=0; long measCnt=0; long trimEvalCnt=0; float trimInitGainDb=0, trimUpCapDb=4.0f, trimAimOffsetDb=0.35f; int trimAdjusts=0; int bandBlockCounter=0; // v332 // v3.3.0 GR servo: slow pre-limiter trim so limiter GR stays gentle 1-2dB
+    double trimSq=0, trimRecentSq=0, trimCnt=0; double measBSq=0, measInSq=0; long measCnt=0; long trimEvalCnt=0; float trimInitGainDb=0, trimUpCapDb=1.0f, trimAimOffsetDb=0.35f; int trimAdjusts=0; int bandBlockCounter=0; // v332 // v3.3.0 GR servo: slow pre-limiter trim so limiter GR stays gentle 1-2dB
     // v3.1.4 anti-pop: A/B is a 20ms audio-thread crossfade (0=A, 1=B),
     // never a hard branch switch. aGainLin is the smoothed A loudmatch
     // gain; during LISTEN its target is exactly 1 (true original level).
