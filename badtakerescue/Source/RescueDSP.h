@@ -277,7 +277,7 @@ struct Engine {
 // Buttons OFF = dry rescued signal, bit-unchanged (crossfade out).
 // Solo listen carries ~1024-sample analysis delay; full mix does not.
 struct MonitorSplit {
-    static constexpr int N=2048, H=512, BINS=N/2+1; // v1.0.15 surgical: finer bins dissect beat/vocal
+    static constexpr int N=2048, H=512, BINS=N/2+1; // v1.0.16 surgical: finer bins dissect beat/vocal
     double sr=48000;
     float inMid[N]={}, inSide[N]={}; int fill=0;
     float olaWords[N]={}, olaBeat[N]={}, olaSide[N]={}, olaWordSide[N]={}, olaNorm[N]={};
@@ -323,18 +323,18 @@ struct MonitorSplit {
             if(!bgInit) bg[b]=mag;
             else { float coef = mag<bg[b] ? 0.08f : 0.010f; bg[b]+=(mag-bg[b])*coef; } // surgical fast beat-loop learn
             float freq=(float)(b*sr/N);
-            // v1.0.15 un-box vocals: wide open band (was 180-3400 =
+            // v1.0.16 un-box vocals: wide open band (was 180-3400 =
             // boxed/muddy solo), gentle slopes, air survives.
             float band=std::clamp((freq-90.0f)/90.0f,0.0f,1.0f)
                       *std::clamp((5600.0f-freq)/1800.0f,0.0f,1.0f);
-            float res=std::max(mag-2.7f*bg[b],0.0f); // oversubtract repeating beat harder
+            float res=std::max(mag-1.9f*bg[b],0.0f); // v1.0.16: 2.7x sounded worse (hollow); 1.9x keeps words
             float vm=res/(mag+1e-9f);
             float dom=mag/(mag+smag+1e-9f);
-            vm=std::pow(std::clamp(vm*1.9f,0.0f,1.0f),3.0f)*band*(0.18f+0.82f*dom);
+            vm=std::pow(std::clamp(vm*1.9f,0.0f,1.0f),2.4f)*band*(0.18f+0.82f*dom);
             // stem inside a stem: second surgical pass on the mask
             // itself — faint residual beat inside the vocal mask dies.
-            vm*=std::clamp((vm-0.16f)/0.40f,0.0f,1.0f);
-            if(vm<0.22f) vm=0.0f; // gate bleed to silent
+            vm*=std::clamp((vm-0.10f)/0.40f,0.0f,1.0f);
+            if(vm<0.14f) vm=0.0f; // gate bleed, not words
             maskSm[b]+=(vm>maskSm[b]?0.55f:0.12f)*(vm-maskSm[b]); // fast word attack, bleed returns slow
             float m=std::clamp(maskSm[b],0.0f,1.0f);
             W[b]={M[b].re*m,M[b].im*m}; WS[b]={S[b].re*m*0.6f,S[b].im*m*0.6f}; // vocal stereo width survives, beat side cut

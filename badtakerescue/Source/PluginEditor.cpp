@@ -115,15 +115,14 @@ juce::Rectangle<float> BadTakeRescueEditor::waveBounds(bool after) const {
 }
 
 juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
-    // v1.0.14 EYE buttons (his LUNA photo correction 2026-12-14):
-    // old rectangles DELETED, never return. Two small sideways oval
-    // eyes like eyelids, both corners, sitting ON the top line of
-    // the wave panel (y=404) right above the meter/wave boxes, in
-    // the gap between plugin edge and box end. Left eye = treble
-    // clef MUTE BEAT, right eye = speaking head MUTE VOCALS.
-    // Not middle, not under LEARN, not rectangle, smaller (56x26).
+    // v1.0.16 SYMBOLS ONLY (his photo/order 2026-12-14): eyes,
+    // ovals, circles, rectangles, names and old paints DELETED.
+    // Treble clef right above the lit IN on the meter line (left),
+    // speaking head same spot right above OUT. Same size, fully
+    // inside the face, above the box, push lights up. They speak
+    // for themselves.
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({words ? 934.0f : 10.0f, 391, 56, 26}, sx, sy);
+    return scaled({words ? 916.0f : 36.0f, 364, 40, 38}, sx, sy);
 }
 
 float BadTakeRescueEditor::knobValue(int i) const {
@@ -176,17 +175,20 @@ void BadTakeRescueEditor::timerCallback() {
     float pr = proc.learnProgress.load();
     // dirty regions only — play well with others, idle sits still
     if (smoothIn > 0.001f || smoothOut > 0.001f) {
-        repaint(waveBounds(false).expanded(46, 26).toNearestInt());
-        repaint(waveBounds(true).expanded(46, 26).toNearestInt());
+        // Whole wave row only (y404-542): old expanded region sliced
+        // through BEFORE/AFTER/IN/OUT and bottom status letters =
+        // letters jumping/flickering in his LUNA test.
+        repaint(juce::Rectangle<int>(0, (int)(404 * getHeight() / 620.0f),
+                                     getWidth(), (int)(138 * getHeight() / 620.0f)));
     }
     if (ls != lastLearnState || std::abs(pr - lastProgress) > 0.02f) {
         lastLearnState = ls; lastProgress = pr;
-        repaint(lifesaverBounds().expanded(24, 40).toNearestInt());
+        repaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f), (int)(240 * getHeight() / 620.0f), (int)(200 * getWidth() / 1000.0f), (int)(172 * getHeight() / 620.0f))); // whole LEARN row, no sliced letters
         for (int i = 0; i < 4; ++i) repaint(knobCellBounds(i).toNearestInt());
         repaint(abBounds(false).expanded(10).toNearestInt());
         repaint(abBounds(true).expanded(10).toNearestInt());
-        repaint(juce::Rectangle<int>(0, (int)(540 * getHeight() / 620.0f),
-                                     getWidth(), (int)(44 * getHeight() / 620.0f)));
+        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+                                     getWidth(), (int)(48 * getHeight() / 620.0f)));
     }
     // Poll every displayed value: host automation, LEARN, preset, A/B clicks
     // all redraw their own cell. Nothing on the face can freeze stale.
@@ -209,8 +211,8 @@ void BadTakeRescueEditor::timerCallback() {
         lastMute = mute;
         repaint(muteBounds(false).expanded(8).toNearestInt());
         repaint(muteBounds(true).expanded(8).toNearestInt());
-        repaint(juce::Rectangle<int>(0, (int)(540 * getHeight() / 620.0f),
-                                     getWidth(), (int)(44 * getHeight() / 620.0f)));
+        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+                                     getWidth(), (int)(48 * getHeight() / 620.0f)));
     }
     int preset = (int)proc.apvts.getRawParameterValue("preset")->load();
     if (preset != lastPreset) {
@@ -229,9 +231,7 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
     // v1.0.12 side mute buttons first (side margins, never a knob grab).
     // Toggle one, the other clears (solo one side at a time). Pressing a
     // mute also flips to B rescued, where the solo listen lives.
-    for (int side = 0; side < 2; ++side) if ([&]{ auto r=muteBounds(side==1);
-        float dx=(pos.x-r.getCentreX())/(r.getWidth()*0.5f), dy=(pos.y-r.getCentreY())/(r.getHeight()*0.5f);
-        return dx*dx+dy*dy<=1.0f; }()) { // eye-shape hit, corners dead
+    for (int side = 0; side < 2; ++side) if (muteBounds(side==1).expanded(6).contains(pos)) { // symbol hit
         const char* id = side == 1 ? "muteWords" : "muteBeat";
         const char* other = side == 1 ? "muteBeat" : "muteWords";
         bool now = proc.apvts.getRawParameterValue(id)->load() <= 0.5f;
@@ -380,7 +380,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
 
     // A = RED Before / B = GREEN After — EXCLUSIVE (his order 2026-12-13):
     // exactly one lit in its colour, the other dead black/grey. Never both.
-    bool sideB = proc.apvts.getRawParameterValue("sideB")->load() > 0.5f;
+    bool sideB = proc.apvts.getRawParameterValue("sideB")->load() > 0.5f
+              || proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f
+              || proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f; // mute lives on B: face must show B lit, never A (his photo)
     for (int i = 0; i < 2; ++i) {
         auto r = abBounds(i == 1);
         bool active = (i == 1) == sideB;
@@ -394,12 +396,12 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                                      juce::Colour(0xff127a34),r.getX(),r.getBottom(),false);
             g.setGradientFill(abg);
         } else {
-            g.setColour(juce::Colour(0xff17171a)); // dead black, no red in it
+            g.setColour(juce::Colour(0xff232328)); // inactive but VISIBLE (B vanished in his photo)
         }
         g.fillRoundedRectangle(r, 9);
-        g.setColour(active ? gold : juce::Colour(0xff4a4a4a));
+        g.setColour(active ? gold : juce::Colour(0xff8a7a52));
         g.drawRoundedRectangle(r, 9, active ? 2.0f : 1.2f);
-        g.setColour(active ? juce::Colours::white : juce::Colour(0xff777777));
+        g.setColour(active ? juce::Colours::white : juce::Colour(0xffc9c2b2));
         g.setFont(juce::Font(juce::FontOptions(24.0f * sy, juce::Font::bold)));
         g.drawText(i == 0 ? "A" : "B", r, juce::Justification::centred);
     }
@@ -453,83 +455,59 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.drawText(knobSub[i], S({kb.getX() / sx - 20, 348, 164, 18}), juce::Justification::centred);
     }
 
-    // v1.0.14 EYE mute buttons: sideways oval eyelids at both
-    // corners on the wave-panel top line. Symbols only inside
-    // (treble clef BEAT left, speaking head VOCALS right), no text
-    // to truncate. Old rectangles deleted.
+    // v1.0.16 SYMBOLS ONLY: no eyes/circles/rectangles/names.
+    // Treble clef above IN (left), speaking head above OUT (right),
+    // same size, fully inside, push lights red. Old paints deleted.
     for (int side = 0; side < 2; ++side) {
         auto r = muteBounds(side == 1);
         bool lit = proc.apvts.getRawParameterValue(side == 1 ? "muteWords" : "muteBeat")->load() > 0.5f;
-        auto eyePath = [&](juce::Rectangle<float> e){
-            juce::Path eye;
-            eye.startNewSubPath(e.getX(), e.getCentreY());
-            eye.quadraticTo(e.getCentreX(), e.getY() - e.getHeight() * 0.42f, e.getRight(), e.getCentreY());
-            eye.quadraticTo(e.getCentreX(), e.getBottom() + e.getHeight() * 0.42f, e.getX(), e.getCentreY());
-            eye.closeSubPath(); return eye; };
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
-        g.fillPath(eyePath(r.translated(0, 2 * sy)));
-        if (lit) {
-            juce::ColourGradient mg(juce::Colour(0xffe83a40), r.getX(), r.getY(),
-                                    juce::Colour(0xff8f1218), r.getX(), r.getBottom(), false);
-            g.setGradientFill(mg);
-        } else {
-            juce::ColourGradient mg(juce::Colour(0xff2a2a2f), r.getX(), r.getY(),
-                                    juce::Colour(0xff101012), r.getX(), r.getBottom(), false);
-            g.setGradientFill(mg);
-        }
-        g.fillPath(eyePath(r));
-        g.setColour(lit ? gold : juce::Colour(0xff6a5a34));
-        g.strokePath(eyePath(r), juce::PathStrokeType(lit ? 2.2f : 1.4f));
-        // eyelid crease line across the top of the eye
-        juce::Path lid;
-        lid.startNewSubPath(r.getX() + 7 * sx, r.getCentreY() - 3 * sy);
-        lid.quadraticTo(r.getCentreX(), r.getY() - 2 * sy, r.getRight() - 7 * sx, r.getCentreY() - 3 * sy);
-        g.setColour((lit ? juce::Colours::white : gold).withAlpha(0.55f));
-        g.strokePath(lid, juce::PathStrokeType(1.2f));
-        float cx = r.getCentreX() - (side == 1 ? 4 * sx : 0.0f), top = r.getY() - 4 * sy;
-        float u = 0.52f; // symbol scale inside the small eye
-        g.setColour(lit ? juce::Colours::white : gold);
-        if (side == 0) { // treble clef on staff lines
-            g.setColour((lit ? juce::Colours::white : gold).withAlpha(0.45f));
-            for (int ln = 0; ln < 5; ++ln)
-                g.drawLine(r.getX() + 4 * sx, top + (8 + ln * 7) * u * sy,
-                           r.getX() + 34 * sx, top + (8 + ln * 7) * u * sy, 1.0f);
-            g.setColour(lit ? juce::Colours::white : gold);
-            juce::Path clef;
-            clef.startNewSubPath(cx + 2 * u * sx, top + 44 * u * sy);
-            clef.cubicTo(cx - 12 * u * sx, top + 44 * u * sy, cx - 13 * u * sx, top + 30 * u * sy, cx - 4 * u * sx, top + 24 * u * sy);
-            clef.cubicTo(cx + 6 * u * sx, top + 17 * u * sy, cx + 10 * u * sx, top + 10 * u * sy, cx + 6 * u * sx, top + 3 * u * sy);
-            clef.cubicTo(cx + 2 * u * sx, top - 3 * u * sy, cx - 3 * u * sx, top + 2 * u * sy, cx - 2 * u * sx, top + 12 * u * sy);
-            clef.cubicTo(cx - 1 * u * sx, top + 24 * u * sy, cx + 3 * u * sx, top + 34 * u * sy, cx + 4 * u * sx, top + 44 * u * sy);
-            clef.cubicTo(cx + 5 * u * sx, top + 52 * u * sy, cx - 2 * u * sx, top + 55 * u * sy, cx - 6 * u * sx, top + 51 * u * sy);
-            g.strokePath(clef, juce::PathStrokeType(2.6f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            juce::Path spiral;
-            spiral.addArc(cx - 10 * u * sx, top + 24 * u * sy, 20 * u * sx, 17 * u * sy, 0.4f, 5.6f, true);
-            g.strokePath(spiral, juce::PathStrokeType(2.2f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            g.fillEllipse(cx - 9 * u * sx, top + 46 * u * sy, 8 * u * sx, 8 * u * sy);
-        } else { // speaking head silhouette + rays
-            juce::Path head;
-            head.startNewSubPath(cx - 14 * u * sx, top + 52 * u * sy);
-            head.lineTo(cx - 11 * u * sx, top + 38 * u * sy);
-            head.cubicTo(cx - 20 * u * sx, top + 30 * u * sy, cx - 20 * u * sx, top + 8 * u * sy, cx - 9 * u * sx, top + 3 * u * sy);
-            head.cubicTo(cx + 1 * u * sx, top - 1 * u * sy, cx + 9 * u * sx, top + 2 * u * sy, cx + 10 * u * sx, top + 9 * u * sy);
-            head.lineTo(cx + 9 * u * sx, top + 16 * u * sy);
-            head.lineTo(cx + 14 * u * sx, top + 24 * u * sy);
-            head.lineTo(cx + 9 * u * sx, top + 27 * u * sy);
-            head.lineTo(cx + 11 * u * sx, top + 31 * u * sy);
-            head.lineTo(cx + 7 * u * sx, top + 34 * u * sy);
-            head.lineTo(cx + 11 * u * sx, top + 37 * u * sy);
-            head.cubicTo(cx + 10 * u * sx, top + 43 * u * sy, cx + 6 * u * sx, top + 45 * u * sy, cx + 2 * u * sx, top + 45 * u * sy);
-            head.lineTo(cx + 2 * u * sx, top + 52 * u * sy);
-            head.closeSubPath(); g.fillPath(head);
-            for (int ray = 0; ray < 3; ++ray) {
-                float ry = top + (24 + ray * 8) * u * sy;
-                juce::Path tri;
-                tri.startNewSubPath(cx + 13 * u * sx, ry);
-                tri.lineTo(cx + 23 * u * sx, ry + (ray - 1) * 6 * u * sy - 2.5f * u * sy);
-                tri.lineTo(cx + 23 * u * sx, ry + (ray - 1) * 6 * u * sy + 2.5f * u * sy);
-                tri.closeSubPath(); g.fillPath(tri);
+        float cx = r.getCentreX(), top = r.getY();
+        float u = 0.72f; // symbol fills its 40x38 spot, same both sides
+        auto drawSymbol = [&](juce::Colour col, float dx, float dy) {
+            g.setColour(col);
+            if (side == 0) { // treble clef (backward S), no staff/box
+                juce::Path clef;
+                clef.startNewSubPath(cx + dx + 2 * u * sx, top + dy + 40 * u * sy);
+                clef.cubicTo(cx + dx - 13 * u * sx, top + dy + 40 * u * sy, cx + dx - 14 * u * sx, top + dy + 27 * u * sy, cx + dx - 4 * u * sx, top + dy + 21 * u * sy);
+                clef.cubicTo(cx + dx + 7 * u * sx, top + dy + 15 * u * sy, cx + dx + 11 * u * sx, top + dy + 8 * u * sy, cx + dx + 6 * u * sx, top + dy + 2 * u * sy);
+                clef.cubicTo(cx + dx + 2 * u * sx, top + dy - 3 * u * sy, cx + dx - 4 * u * sx, top + dy + 1 * u * sy, cx + dx - 2 * u * sx, top + dy + 11 * u * sy);
+                clef.cubicTo(cx + dx - 1 * u * sx, top + dy + 22 * u * sy, cx + dx + 3 * u * sx, top + dy + 31 * u * sy, cx + dx + 4 * u * sx, top + dy + 40 * u * sy);
+                clef.cubicTo(cx + dx + 5 * u * sx, top + dy + 48 * u * sy, cx + dx - 2 * u * sx, top + dy + 51 * u * sy, cx + dx - 7 * u * sx, top + dy + 47 * u * sy);
+                g.strokePath(clef, juce::PathStrokeType(3.0f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                juce::Path spiral;
+                spiral.addArc(cx + dx - 11 * u * sx, top + dy + 21 * u * sy, 22 * u * sx, 18 * u * sy, 0.4f, 5.6f, true);
+                g.strokePath(spiral, juce::PathStrokeType(2.6f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.fillEllipse(cx + dx - 10 * u * sx, top + dy + 42 * u * sy, 9 * u * sx, 9 * u * sy);
+            } else { // speaking head + word lines, no box
+                juce::Path head;
+                head.startNewSubPath(cx + dx - 15 * u * sx, top + dy + 50 * u * sy);
+                head.lineTo(cx + dx - 12 * u * sx, top + dy + 37 * u * sy);
+                head.cubicTo(cx + dx - 21 * u * sx, top + dy + 29 * u * sy, cx + dx - 21 * u * sx, top + dy + 7 * u * sy, cx + dx - 10 * u * sx, top + dy + 2 * u * sy);
+                head.cubicTo(cx + dx + 0 * u * sx, top + dy - 2 * u * sy, cx + dx + 8 * u * sx, top + dy + 1 * u * sy, cx + dx + 9 * u * sx, top + dy + 8 * u * sy);
+                head.lineTo(cx + dx + 8 * u * sx, top + dy + 15 * u * sy);
+                head.lineTo(cx + dx + 13 * u * sx, top + dy + 23 * u * sy);
+                head.lineTo(cx + dx + 8 * u * sx, top + dy + 26 * u * sy);
+                head.lineTo(cx + dx + 10 * u * sx, top + dy + 30 * u * sy);
+                head.lineTo(cx + dx + 6 * u * sx, top + dy + 33 * u * sy);
+                head.lineTo(cx + dx + 10 * u * sx, top + dy + 36 * u * sy);
+                head.cubicTo(cx + dx + 9 * u * sx, top + dy + 42 * u * sy, cx + dx + 5 * u * sx, top + dy + 44 * u * sy, cx + dx + 1 * u * sx, top + dy + 44 * u * sy);
+                head.lineTo(cx + dx + 1 * u * sx, top + dy + 50 * u * sy);
+                head.closeSubPath(); g.fillPath(head);
+                for (int ray = 0; ray < 3; ++ray) {
+                    float ry = top + dy + (23 + ray * 8) * u * sy;
+                    juce::Path tri;
+                    tri.startNewSubPath(cx + dx + 12 * u * sx, ry);
+                    tri.lineTo(cx + dx + 22 * u * sx, ry + (ray - 1) * 6 * u * sy - 2.5f * u * sy);
+                    tri.lineTo(cx + dx + 22 * u * sx, ry + (ray - 1) * 6 * u * sy + 2.5f * u * sy);
+                    tri.closeSubPath(); g.fillPath(tri);
+                }
             }
+        };
+        if (lit) { // push lights up: red glow, still no shape around it
+            drawSymbol(red.withAlpha(0.35f), 0, 0);
+            drawSymbol(juce::Colour(0xffff3b30), 0, 0);
+        } else {
+            drawSymbol(gold, 0, 0);
         }
     }
 
@@ -593,14 +571,10 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     // truthful bottom line — no fake claims
     g.setFont(juce::Font(juce::FontOptions(14.5f * sy, juce::Font::bold)));
     g.setColour(grey);
-    bool muteBeatOn = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
-    bool muteWordsOn = proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f;
-    juce::String status = muteBeatOn ? "MUTE BEAT: HEARING VOCALS ONLY - TAP AGAIN FOR FULL MIX"
-                        : muteWordsOn ? "MUTE VOCALS: HEARING BEAT ONLY - TAP AGAIN FOR FULL MIX"
-                        : ls == 2 ? "RESCUE: LEARNED - B IS THE RESCUED TAKE"
-                        : ls == 1 ? "RESCUE: LISTENING - PLAY THE VOCAL"
-                                  : "RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
-    g.drawText(status, S({38, 552, 560, 24}), juce::Justification::centredLeft);
+    // Fixed bottom line, anchored, never changes with mute/learn:
+    // changing long status text was the jumping letters he saw.
+    juce::String status = "RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
+    g.drawText(status, S({38, 552, 500, 24}), juce::Justification::centredLeft);
     g.drawText("A ORIGINAL - B RESCUED - NO LATENCY", S({560, 552, 402, 24}),
                juce::Justification::centredRight);
 

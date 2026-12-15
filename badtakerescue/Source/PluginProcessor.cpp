@@ -106,7 +106,9 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     engine.p.debox = apvts.getRawParameterValue("debox")->load();
     engine.p.clear = apvts.getRawParameterValue("clear")->load();
     engine.p.level = apvts.getRawParameterValue("level")->load();
-    const bool sideB = apvts.getRawParameterValue("sideB")->load() > 0.5f;
+    const bool sideB = apvts.getRawParameterValue("sideB")->load() > 0.5f
+        || apvts.getRawParameterValue("muteBeat")->load() > 0.5f
+        || apvts.getRawParameterValue("muteWords")->load() > 0.5f; // v1.0.16 mute lives on B even after A tap/restore (his photo: A lit + mute = original sound, worse)
 
     // truthful before-wave peaks
     float inPeak = 0;
@@ -149,10 +151,10 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
             for (int i = 0; i < n; ++i) {
                 // solo vocals zoned up +2dB to hunt remaining beat;
                 // summed stems soft ceiling (was hard clamp = red flash)
-                float v = soloWords ? wordsBuf.getSample(c, i) * 1.26f
+                float v = soloWords ? wordsBuf.getSample(c, i) // v1.0.16 no +2dB zone: it clipped (peak 1.41 bench) = worse
                         : soloBeat ? beatBuf.getSample(c, i)
                         : wordsBuf.getSample(c, i) + beatBuf.getSample(c, i);
-                const float ceil = 0.82f;
+                const float ceil = 0.89f;
                 if (v > ceil) v = ceil + (v - ceil) * 0.20f;
                 if (v < -ceil) v = -ceil + (v + ceil) * 0.20f;
                 buffer.setSample(c, i, juce::jlimit(-0.89f, 0.89f, v));

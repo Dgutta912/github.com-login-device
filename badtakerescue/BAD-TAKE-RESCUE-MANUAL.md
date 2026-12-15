@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.15 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.16 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
@@ -28,11 +28,11 @@ A forwarded copy on another Mac stays locked.
 - LEVEL — level steady. Quiet words up, loud parts held.
 Double-click a knob to put it back to 0.
 
-## MUTE BEAT / MUTE VOCALS side buttons (v1.0.15)
+## MUTE BEAT / MUTE VOCALS side buttons (v1.0.16)
 After LEARN goes green, work each side by itself:
-- LEFT small treble-clef button MUTE BEAT — beat silences, you hear the VOCALS only.
+- LEFT treble-clef symbol above IN MUTE BEAT — beat silences, you hear the VOCALS only.
   Words a little low? Turn LEVEL / CLEAR up a touch while you listen.
-- RIGHT small speaking-head button MUTE VOCALS — words silence, you hear the BEAT only.
+- RIGHT speaking-head symbol above OUT MUTE VOCALS — words silence, you hear the BEAT only.
   Beat too low or too loud against the words? Work DE-BOX / LEVEL.
 - Tap the lit button again — full rescued mix comes back. Only one
   side solos at a time; pressing one clears the other.
@@ -77,13 +77,13 @@ Cash App first). Type it in, hit UNLOCK once — it stays unlocked on
 that Mac. Forwarded to another Mac it stays locked: the code only
 works on the machine it was made for. Dry sound passes until unlocked.
 
-## Eye mute buttons (v1.0.15)
-Old rectangle buttons deleted. Two small sideways oval eyes at both
-corners, sitting on the line above the wave boxes: left eye treble
-clef = MUTE BEAT (hear vocals), right eye speaking head = MUTE
-VOCALS (hear beat). Tap again for full mix. Wave lines in both
-boxes move with the signal again. Separation stronger toward
-completely silent; honest, a little bleed can remain on 2-track.
+## Symbol mute buttons (v1.0.16)
+Eyes, ovals, circles, rectangles, names and old paints deleted.
+Just two symbols above the box: treble clef right above IN (left)
+= MUTE BEAT (hear vocals), speaking head right above OUT (right)
+= MUTE VOCALS (hear beat). Same size, push lights red, tap again
+for full mix. Symbols speak for themselves. Wave lines move with
+the signal. Honest, a little bleed can remain on 2-track.
 
 Two knobs in one: mute beat, work vocals alone, numbers stay.
 Mute vocals, knobs move to your beat numbers, work beat alone.
@@ -94,11 +94,11 @@ together, the total effect. Solo, it shows that stem only.
 Turning a combined knob splits the move half to vocals, half to
 beat, keeping both lane memories and their difference intact.
 
-## Surgical stems (v1.0.15, clean plates)
+## Surgical stems (v1.0.16, clean plates)
 Dead monitor path and hard-clamp sum removed. Finer 2048-bin dissection,
 stem-inside-stem second mask pass, faster beat-loop learn, wider vocal
 band so solo vocals are not boxed/muddy, vocal stereo width kept.
-Mute beat zones vocals up +2dB to hunt remaining beat. Meters are
+Meters are
 dB-scale, red only at true ceiling. Combined calculator numbers only,
 overall volume untouched. Honest: stronger toward disappear, a little
 bleed can remain on smashed 2-track; ears judge.
