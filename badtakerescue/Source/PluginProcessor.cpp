@@ -206,7 +206,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         waveCount = 0;
         int pos = wavePos.load();
         double d = std::max(1L, waveSamples);
-        auto dbScale=[](double rms){ double db=20.0*std::log10(std::max(1e-6,rms)); return (float)(std::pow(std::clamp((db+45.0)/40.0,0.0,1.0),1.4)*0.78); }; // v1.0.17 waves truthful, not too big
+        auto dbScale=[](double rms){ double db=20.0*std::log10(std::max(1e-6,rms)); return (float)(std::pow(std::clamp((db+42.0)/42.0,0.0,1.0),1.5)*0.62); }; // v1.0.18 ONE fixed scale both sides: red/green even at same level, knob down = wave down, never grows at -5
         waveIn[(size_t)pos].store(dbScale(std::sqrt(waveAccumIn / d)));
         waveOut[(size_t)pos].store(dbScale(std::sqrt(waveAccumOut / d)));
         wavePos.store((pos + 1) % 160);
