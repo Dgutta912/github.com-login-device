@@ -35,6 +35,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
         juce::ParameterID{"muteBeat", 1}, "Mute Beat (hear vocals)", false));
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"muteWords", 1}, "Mute Vocals (hear beat)", false));
+    // v1.0.14 two-knobs-in-one: each stem remembers its own column.
+    // Displayed knobs show the stem being worked; the other stem's
+    // numbers live here hidden. Session restore remembers both.
+    knob("vocalClean","Vocal CLEAN memory",0.0f); knob("vocalDebox","Vocal DE-BOX memory",0.0f);
+    knob("vocalClear","Vocal CLEAR memory",0.0f); knob("vocalLevel","Vocal LEVEL memory",0.0f);
+    knob("beatClean","Beat CLEAN memory",0.0f); knob("beatDebox","Beat DE-BOX memory",0.0f);
+    knob("beatClear","Beat CLEAR memory",0.0f); knob("beatLevel","Beat LEVEL memory",0.0f);
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"stemEngaged", 1}, "Stem memory engaged", false));
     return {p.begin(), p.end()};
 }
 
@@ -57,14 +66,21 @@ void BadTakeRescueProcessor::handleAsyncUpdate() {
         if (auto* par = apvts.getParameter(id))
             par->setValueNotifyingHost(par->convertTo0to1(v));
     };
-    set("clean", pendingClean.load()); set("debox", pendingDebox.load());
-    set("clear", pendingClear.load()); set("level", pendingLevel.load());
+    // LEARN lands on the VOCAL column; if he is working the beat
+    // solo, beat numbers on the face stay put, vocal memory updates.
+    set("vocalClean", pendingClean.load()); set("vocalDebox", pendingDebox.load());
+    set("vocalClear", pendingClear.load()); set("vocalLevel", pendingLevel.load());
+    if (apvts.getRawParameterValue("muteWords")->load() <= 0.5f) {
+        set("clean", pendingClean.load()); set("debox", pendingDebox.load());
+        set("clear", pendingClear.load()); set("level", pendingLevel.load());
+    }
     if (auto* par = apvts.getParameter("sideB"))
         par->setValueNotifyingHost(1.0f); // flip to rescued B, exclusively
 }
 
 void BadTakeRescueProcessor::prepareToPlay(double sr, int) {
     engine.prepare(sr);
+    engineBeat.prepare(sr);
     monitor.prepare(sr);
     setLatencySamples(0);
 }
@@ -101,7 +117,46 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     // copy so AFTER waveform/meter truthfully show what B will sound like.
     float outPeak = 0; double inSq = 0, outSq = 0;
     for (int c = 0; c < ch; ++c) inSq += buffer.getRMSLevel(c, 0, n) * buffer.getRMSLevel(c, 0, n);
-    if (sideB) {
+    const bool muteBeatP = apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
+    const bool muteWordsP = apvts.getRawParameterValue("muteWords")->load() > 0.5f;
+    const bool stemEngaged = apvts.getRawParameterValue("stemEngaged")->load() > 0.5f || muteBeatP || muteWordsP;
+    if (sideB && stemEngaged) {
+        // v1.0.14 two-knobs-in-one: split, each stem through its own
+        // remembered settings, solo or summed. Bounce = summed full
+        // mix with both columns holding (never a solo baked in).
+        if (wordsBuf.getNumChannels() < 2 || wordsBuf.getNumSamples() < n) {
+            wordsBuf.setSize(2, n, false, false, true); beatBuf.setSize(2, n, false, false, true);
+        }
+        float* inChans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
+        monitor.split(inChans, ch, n, wordsBuf.getWritePointer(0), wordsBuf.getWritePointer(1),
+                      beatBuf.getWritePointer(0), beatBuf.getWritePointer(1));
+        auto gp = [&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
+        rescue::Params vocalP = muteWordsP
+            ? rescue::Params{gp("vocalClean"),gp("vocalDebox"),gp("vocalClear"),gp("vocalLevel")}
+            : rescue::Params{gp("clean"),gp("debox"),gp("clear"),gp("level")};
+        rescue::Params beatP = muteWordsP
+            ? rescue::Params{gp("clean"),gp("debox"),gp("clear"),gp("level")}
+            : rescue::Params{gp("beatClean"),gp("beatDebox"),gp("beatClear"),gp("beatLevel")};
+        engine.p = vocalP; engineBeat.p = beatP;
+        engineBeat.freezeDynamics = offline;
+        float* wChans[2] = {wordsBuf.getWritePointer(0), wordsBuf.getWritePointer(1)};
+        float* bChans[2] = {beatBuf.getWritePointer(0), beatBuf.getWritePointer(1)};
+        engine.process(wChans, 2, n, false);
+        engineBeat.process(bChans, 2, n, false);
+        const bool soloBeat = muteWordsP && !offline;
+        const bool soloWords = muteBeatP && !offline;
+        for (int c = 0; c < ch; ++c)
+            for (int i = 0; i < n; ++i) {
+                float v = soloWords ? wordsBuf.getSample(c, i)
+                        : soloBeat ? beatBuf.getSample(c, i)
+                        : wordsBuf.getSample(c, i) + beatBuf.getSample(c, i);
+                buffer.setSample(c, i, juce::jlimit(-0.894f, 0.894f, v));
+            }
+        for (int c = 0; c < ch; ++c) {
+            outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));
+            double r = buffer.getRMSLevel(c, 0, n); outSq += r * r;
+        }
+    } else if (sideB) {
         float* chans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
         engine.process(chans, ch, n, false);
         // v1.0.12 MUTE BEAT / MUTE WORDS: monitor solo on B only, after

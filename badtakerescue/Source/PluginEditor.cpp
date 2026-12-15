@@ -203,6 +203,25 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         const char* id = side == 1 ? "muteWords" : "muteBeat";
         const char* other = side == 1 ? "muteBeat" : "muteWords";
         bool now = proc.apvts.getRawParameterValue(id)->load() <= 0.5f;
+        // v1.0.14 two-knobs-in-one: save displayed numbers into the
+        // outgoing stem column, load incoming stem column onto the
+        // knobs. Mute beat = work VOCALS, mute vocals = work BEAT,
+        // unmute = vocal column shown, both hold in the sum.
+        auto getP = [&](const char* pid){ return proc.apvts.getRawParameterValue(pid)->load(); };
+        auto setP = [&](const char* pid, float v){
+            if (auto* par = proc.apvts.getParameter(pid))
+                par->setValueNotifyingHost(par->convertTo0to1(v)); };
+        const char* knobIds2[4] = {"clean","debox","clear","level"};
+        const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
+        const char* beatIds[4] = {"beatClean","beatDebox","beatClear","beatLevel"};
+        bool wasBeatSolo = getP("muteWords") > 0.5f;
+        for (int k = 0; k < 4; ++k)
+            setP(wasBeatSolo ? beatIds[k] : vocalIds[k], getP(knobIds2[k]));
+        bool willBeatSolo = now && side == 1;
+        for (int k = 0; k < 4; ++k)
+            setP(knobIds2[k], getP(willBeatSolo ? beatIds[k] : vocalIds[k]));
+        if (auto* par = proc.apvts.getParameter("stemEngaged"))
+            par->setValueNotifyingHost(1.0f);
         if (auto* par = proc.apvts.getParameter(id))
             par->setValueNotifyingHost(now ? 1.0f : 0.0f);
         if (now) {
@@ -211,6 +230,7 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
             if (auto* par = proc.apvts.getParameter("sideB"))
                 par->setValueNotifyingHost(1.0f);
         }
+        for (int k = 0; k < 4; ++k) repaint(knobCellBounds(k).toNearestInt());
         repaint(muteBounds(false).expanded(8).toNearestInt());
         repaint(muteBounds(true).expanded(8).toNearestInt());
         repaint(abBounds(false).expanded(10).toNearestInt());

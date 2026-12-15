@@ -84,3 +84,8 @@ clef = MUTE BEAT (hear vocals), right eye speaking head = MUTE
 VOCALS (hear beat). Tap again for full mix. Wave lines in both
 boxes move with the signal again. Separation stronger toward
 completely silent; honest, a little bleed can remain on 2-track.
+
+Two knobs in one: mute beat, work vocals alone, numbers stay.
+Mute vocals, knobs move to your beat numbers, work beat alone.
+Switch back, vocal numbers return. Unmute, both stems play
+together each holding its own settings. Session remembers both.

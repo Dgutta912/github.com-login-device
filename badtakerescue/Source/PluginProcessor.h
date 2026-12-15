@@ -31,7 +31,8 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     rescue::Engine engine;
-    rescue::MonitorSplit monitor; // v1.0.12 mute-beat/mute-words solo (monitor only)
+    rescue::MonitorSplit monitor; // stem split
+    rescue::Engine engineBeat; // v1.0.14 beat stem own remembered settings
     // editor-facing truthful state
     std::atomic<float> inLevel{0}, outLevel{0};
     std::atomic<int> learnState{0};
@@ -59,6 +60,6 @@ private:
     std::atomic<float> pendingClean{0}, pendingDebox{0}, pendingClear{0}, pendingLevel{0};
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     double waveAccumIn = 0, waveAccumOut = 0; long waveSamples = 0; int waveCount = 0;
-    juce::AudioBuffer<float> scratch; // B-preview copy while A plays (wave truth)
+    juce::AudioBuffer<float> scratch, wordsBuf, beatBuf; // B-preview + stem buffers
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueProcessor)
 };

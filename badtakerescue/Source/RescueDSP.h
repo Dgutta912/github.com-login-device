@@ -131,12 +131,16 @@ struct Engine {
         // LEVEL stays 0 and A/B match holds loudness — better, not louder.
         if(rmsDb>-18.0) learned.level=0.0f;
         p=learned;
+        // v1.0.14 delay fix (same lesson as Kitchen): effect lands
+        // RIGHT after LEARN, no building up late. Snap smoothed
+        // knobs/dynamics to learned, reset ride/match/gate.
+        pSm=p; dynBoxSm=dynHarshSm=0; rideGain=matchGain=gateGain=1.0f;
     }
 
     // in/out interleaved-free: process block in place, 1 or 2 channels.
     // bypass=true is side A (original, untouched).
     void process(float* const* chans,int numCh,int n,bool bypass){
-        { float aK=(float)std::exp(-(double)n/(sr*0.9)); // knob turtle glide ~seconds
+        { float aK=(float)std::exp(-(double)n/(sr*0.30)); // v1.0.14 no trailing lag behind knobs/LEARN (was 0.9s glide)
           pSm.clean=aK*pSm.clean+(1-aK)*p.clean; pSm.debox=aK*pSm.debox+(1-aK)*p.debox;
           pSm.clear=aK*pSm.clear+(1-aK)*p.clear; pSm.level=aK*pSm.level+(1-aK)*p.level; }
         float clean01=(pSm.clean+5)/10.0f;
@@ -370,6 +374,18 @@ struct MonitorSplit {
             float oL=L*(1.0f-soloGain)+ceil(soloL)*soloGain;
             float oR=R*(1.0f-soloGain)+ceil(soloR)*soloGain;
             chans[0][i]=oL; if(numCh>1) chans[1][i]=oR;
+        }
+    }
+    // v1.0.14 two-knobs-in-one: emit words and beat stems separately
+    // so each stem runs its own remembered knob settings, then sum.
+    void split(float* const* chans,int numCh,int n,float* wL,float* wR,float* bL,float* bR){
+        for(int i=0;i<n;++i){
+            float L=chans[0][i]; float R=numCh>1?chans[1][i]:L;
+            inMid[fill]=0.5f*(L+R); inSide[fill]=0.5f*(L-R); ++fill;
+            if(fill>=N) hop();
+            float w=0,b=0,s=0;
+            if(outPos<H){ w=outWords[outPos]; b=outBeat[outPos]; s=outSide[outPos]; ++outPos; }
+            wL[i]=w; wR[i]=w; bL[i]=b+s; bR[i]=b-s;
         }
     }
 };
