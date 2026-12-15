@@ -64,7 +64,8 @@ struct Engine {
     float peakIn=0, peakOut=0;
     // LEARN analysis
     bool learning=false;
-    bool freezeDynamics=false; // v1.0.8 bounce guard: offline render freezes ride/match/gate, no reset-state ducking
+    bool freezeDynamics=false;
+    bool stemMode=false; // v1.0.17 separate boxes: stem engine = EQ+LEVEL only, no ride/match/gate double dynamics // v1.0.8 bounce guard: offline render freezes ride/match/gate, no reset-state ducking
     double learnTime=0, voicedTime=0;
     double sumPow=0,sumBox=0,sumHarsh=0,sumBright=0; long frames=0;
     float noiseFloor=0.0f; float peakBlk=0; // 0 = no true gap heard
@@ -89,12 +90,14 @@ struct Engine {
     void updateCoeffs(float dynBox,float dynHarsh){
         double c[5];
         float cleanPos=std::clamp(pSm.clean,0.0f,5.0f), deboxPos=std::clamp(pSm.debox,0.0f,5.0f);
-        coeffsHP(sr,24+cleanPos*8.0f,0.707,c); // v1.0.7 gentler HP: beat body survives // trap 808 sub survives        for(int ch=0;ch<2;++ch) hp[ch].set(c); // factory 46Hz: bass survives
-        coeffsPeak(sr,300,0.6,-std::min(4.0f,deboxPos*1.4f+dynBox*0.4f),c); // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
+        coeffsHP(sr,24+cleanPos*(stemMode?14.0f:8.0f),0.707,c); for(int ch=0;ch<2;++ch) hp[ch].set(c); // v1.0.17 stem CLEAN audible; HP loop was comment-swallowed, restored
+        float boxGain = stemMode ? std::clamp(-pSm.debox*2.6f,-10.0f,10.0f) // v1.0.17 stem DE-BOX noticeable, down=body back, NO makeup gain (hands off volume)
+                                 : (pSm.debox<0.0f ? -pSm.debox*1.0f : -std::min(4.0f,deboxPos*1.4f+dynBox*0.4f));
+        coeffsPeak(sr,300,stemMode?0.55:0.6,boxGain,c); // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
         for(int ch=0;ch<2;++ch) box[ch].set(c); // v1.0.7: was -9..-12dB = thin beat; now gentle, cap -7
-        coeffsPeak(sr,3400,1.1,-(cleanPos*0.35f+dynHarsh),c);for(int ch=0;ch<2;++ch) harsh[ch].set(c);
-        coeffsPeak(sr,6000,0.8,pSm.clear*2.4f,c);for(int ch=0;ch<2;++ch) pres[ch].set(c); // 0 = neutral
-        coeffsHighShelf(sr,10500,pSm.clear*0.8f,c);for(int ch=0;ch<2;++ch) air[ch].set(c);
+        coeffsPeak(sr,3400,1.1,stemMode?std::clamp(-pSm.clean*0.95f,-4.75f,4.75f):-(cleanPos*0.35f+dynHarsh),c); for(int ch=0;ch<2;++ch) harsh[ch].set(c); // signed CLEAN, no dead travel // v1.0.17 stem CLEAN de-harsh audible
+        coeffsPeak(sr,6000,0.8,pSm.clear*(stemMode?2.7f:2.4f),c);for(int ch=0;ch<2;++ch) pres[ch].set(c); // v1.0.17 stem CLEAR noticeable
+        coeffsHighShelf(sr,10500,pSm.clear*(stemMode?1.1f:0.8f),c);for(int ch=0;ch<2;++ch) air[ch].set(c);
     }
 
     void startLearn(){
@@ -205,11 +208,13 @@ struct Engine {
         }
         float aEnvA=(float)std::exp(-1.0/(sr*0.004)), aEnvR=(float)std::exp(-1.0/(sr*0.140));
         float aGate=(float)std::exp(-1.0/(sr*0.030));
-        if(freezeDynamics){ /* ride frozen for bounce */ }
+        if(stemMode){ rideGain=matchGain=gateGain=1.0f; } // v1.0.17 hands off: no auto volume in stem boxes
+        else if(freezeDynamics){ /* ride frozen for bounce */ }
         else if(blkRms>0.008){ float aRide=(float)std::exp(-(double)n/(sr*2.5)); // v1.0.7 turtle ride
             rideGain=aRide*rideGain+(1-aRide)*rideTarget; } else { float aD=(float)std::exp(-(double)n/(sr*1.2)); rideGain=aD*rideGain+(1-aD)*1.0f; } // v1.0.7 slow home, no duck
         // A/B match: B loudness tracks A (slow), LEVEL knob sits after match
-        if(freezeDynamics){ /* match frozen for bounce */ }
+        if(stemMode){ matchGain=1.0f; }
+        else if(freezeDynamics){ /* match frozen for bounce */ }
         else if(blkRms>0.008 && outRms>1e-8f && inRms>1e-8f){ // match freezes in true gaps only
             // v1.0.10 DROPOUT FIX (PULL UP B, even knobs -5): old match was an
             // integral loop on post-match RMS (match*sqrt(in/out), 0.9s) - it
@@ -223,7 +228,7 @@ struct Engine {
             float aM=(float)std::exp(-(double)n/(sr*8.0)); // v1.0.11 8s glide: match trims, never pumps
             matchGain=aM*matchGain+(1-aM)*want;
         }
-        if(!freezeDynamics && std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
+        if(!stemMode && !freezeDynamics && std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
             matchGain=aQ*matchGain+(1-aQ)*1.0f; } // quiet take: match never eats the lift
         float floorGain=0.45f+0.35f*std::pow(1.0f-clean01,2.0f); // v1.0.11 was 0.08: gate ducked to 0.13 in gaps = pausing; hiss duck stays gentle
         if(peakEnv>0.30f && blkRms>0.02) floorGain=std::max(floorGain,0.95f); // loud programme present: no duck; true gaps still duck hiss
@@ -237,7 +242,7 @@ struct Engine {
             if(env>=thresh*1.6f) holdSamples=(int)(sr*0.250); else if(holdSamples>0) --holdSamples; // v1.0.11 longer hold, tails survive
             float gTarget=(pSm.clean<=0.0f||env>=thresh||holdSamples>0||(std::sqrt(inRms)>0.03f&&blkRms>0.008))?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f)); // v1.0.10: CLEAN 0/-5 = gate OFF (knob truth), loud programme never ducked
             float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.150:0.350))); // v1.0.11 slow close, no pause // fast open, slow close on tails, quicker in true gaps
-            gateGain=(freezeDynamics||pSm.clean<=0.0f)?1.0f:aG*gateGain+(1-aG)*gTarget;
+            gateGain=(stemMode||freezeDynamics||pSm.clean<=0.0f)?1.0f:aG*gateGain+(1-aG)*gTarget;
             for(int ch=0;ch<numCh;++ch){
                 float x=chans[ch][i];
                 x=hp[ch].process(x);
@@ -246,14 +251,19 @@ struct Engine {
                 x=pres[ch].process(x);
                 x=air[ch].process(x);
                 // hiss duck: when gate closes, top end closes with it
-                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=pSm.clean<=0.0f?1.0f:0.25f+0.75f*er*er*er*gateGain; if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alpha=std::max(alpha,0.95f); // v1.0.10 hiss-LP never muffles programme // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
+                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=(stemMode||pSm.clean<=0.0f)?1.0f:0.25f+0.75f*er*er*er*gateGain; if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alpha=std::max(alpha,0.95f); // v1.0.10 hiss-LP never muffles programme // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
                 lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
-                x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f);
+                x*=gateGain*rideGain*matchGain*levelGain*(stemMode?1.0f:std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f)); // v1.0.17 stem: DE-BOX adds no makeup volume
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
                 // finished songs come back quieter than A; rescue is not mastering)
-                const float ceil=0.89f; // v1.0.8: TP ceiling holds -0.8 even Rescue-last after Da Kitchen
-                if(x>ceil) x=ceil+(x-ceil)*0.25f;
-                if(x<-ceil) x=-ceil+(x+ceil)*0.25f;
+                if(stemMode){ // v1.0.17 LEVEL up clean: smooth soft ceiling, no hard-clamp ticks/distortion
+                    float ax=std::abs(x);
+                    if(ax>0.60f) x=std::copysign(0.60f+0.29f*std::tanh((ax-0.60f)/0.29f),x);
+                } else {
+                    const float ceil=0.89f;
+                    if(x>ceil) x=ceil+(x-ceil)*0.25f;
+                    if(x<-ceil) x=-ceil+(x+ceil)*0.25f;
+                }
                 x=std::clamp(x,-0.894f,0.894f);
                 chans[ch][i]=x;
                 outPow+=(double)x*x/numCh; if(ch==0) peakOut=std::max(peakOut,std::abs(x)); // v1.0.11 mean channel power, matches inRms
@@ -326,7 +336,7 @@ struct MonitorSplit {
             // v1.0.16 un-box vocals: wide open band (was 180-3400 =
             // boxed/muddy solo), gentle slopes, air survives.
             float band=std::clamp((freq-90.0f)/90.0f,0.0f,1.0f)
-                      *std::clamp((5600.0f-freq)/1800.0f,0.0f,1.0f);
+                      *std::clamp((9000.0f-freq)/2500.0f,0.0f,1.0f); // v1.0.17 vocal air/sibilance survives, not boxed
             float res=std::max(mag-1.9f*bg[b],0.0f); // v1.0.16: 2.7x sounded worse (hollow); 1.9x keeps words
             float vm=res/(mag+1e-9f);
             float dom=mag/(mag+smag+1e-9f);
@@ -337,8 +347,10 @@ struct MonitorSplit {
             if(vm<0.14f) vm=0.0f; // gate bleed, not words
             maskSm[b]+=(vm>maskSm[b]?0.55f:0.12f)*(vm-maskSm[b]); // fast word attack, bleed returns slow
             float m=std::clamp(maskSm[b],0.0f,1.0f);
-            W[b]={M[b].re*m,M[b].im*m}; WS[b]={S[b].re*m*0.6f,S[b].im*m*0.6f}; // vocal stereo width survives, beat side cut
-            Bt[b]={M[b].re*(1.0f-m),M[b].im*(1.0f-m)};
+            float hfKill = freq>4500.0f ? std::pow(1.0f-m,3.0f) : (1.0f-m); // v1.0.17 kill DNA dead: hihat/tick residual in beat stem dies (vocal muted + LEVEL up ticks)
+            float wsF = m*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
+            W[b]={M[b].re*m,M[b].im*m}; WS[b]={S[b].re*wsF,S[b].im*wsF};
+            Bt[b]={M[b].re*hfKill,M[b].im*hfKill};
             if(b>0&&b<N/2){ W[N-b]={W[b].re,-W[b].im}; Bt[N-b]={Bt[b].re,-Bt[b].im}; WS[N-b]={WS[b].re,-WS[b].im}; }
         }
         bgInit=true;

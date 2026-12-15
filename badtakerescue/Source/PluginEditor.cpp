@@ -152,12 +152,12 @@ void BadTakeRescueEditor::setKnob(int i, float v) {
     bool muteBeat = getP("muteBeat") > 0.5f, muteWords = getP("muteWords") > 0.5f;
     bool engaged = getP("stemEngaged") > 0.5f;
     if (!muteBeat && !muteWords && engaged) {
-        // Combined turn: split the move half/half between vocal and
-        // beat lanes, preserving their difference and both memories.
-        float delta = juce::jlimit(-10.0f, 10.0f, v) - displayValue(i);
-        setP(vocalIds[i], getP(vocalIds[i]) + delta * 0.5f);
-        setP(beatIds[i], getP(beatIds[i]) + delta * 0.5f);
-        setP(knobIds[i], getP(vocalIds[i])); // face param tracks vocal lane
+        // v1.0.17 COMBINED = CALCULATOR ONLY, LOCKED. His diagnosis:
+        // adding numbers turned overall volume + knobs up. Never
+        // again: combined drag/double-tap writes NOTHING. Mute a
+        // stem to adjust that stem alone; unmute numbers just add
+        // for display. Hands off his music.
+        return;
     } else {
         setP(knobIds[i], v);
         if (muteWords) setP(beatIds[i], v);
@@ -246,9 +246,13 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         const char* knobIds2[4] = {"clean","debox","clear","level"};
         const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
         const char* beatIds[4] = {"beatClean","beatDebox","beatClear","beatLevel"};
-        bool wasBeatSolo = getP("muteWords") > 0.5f;
-        for (int k = 0; k < 4; ++k)
-            setP(wasBeatSolo ? beatIds[k] : vocalIds[k], getP(knobIds2[k]));
+        // v1.0.17 memories are the truth (solo drag writes them
+        // directly); mute click never copies face numbers into a
+        // stem column, so nothing jumps on mute/unmute. FIRST mute
+        // only: seed vocal box from face so LEARN/classic settings
+        // carry into the vocal box, beat box starts at zero.
+        if (getP("stemEngaged") <= 0.5f)
+            for (int k = 0; k < 4; ++k) setP(vocalIds[k], getP(knobIds2[k]));
         bool willBeatSolo = now && side == 1;
         for (int k = 0; k < 4; ++k)
             setP(knobIds2[k], getP(willBeatSolo ? beatIds[k] : vocalIds[k]));
@@ -285,6 +289,10 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         return;
     }
     if (presetBounds().contains(pos)) {
+        // v1.0.17 combined calculator view: preset cannot rewrite stem boxes
+        if (proc.apvts.getRawParameterValue("stemEngaged")->load() > 0.5f
+            && proc.apvts.getRawParameterValue("muteBeat")->load() <= 0.5f
+            && proc.apvts.getRawParameterValue("muteWords")->load() <= 0.5f) return;
         juce::PopupMenu m;
         for (int i = 0; i < BadTakeRescueProcessor::numPresets; ++i)
             m.addItem(i + 1, BadTakeRescueProcessor::presetNames(i));
@@ -411,14 +419,19 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         auto kb = knobBounds(i);
         auto c = kb.getCentre(); float R = kb.getWidth() * 0.5f;
         float v = displayValue(i); // combined sum unmuted, stem number solo
-        float ang = juce::jlimit(-1.0f, 1.0f, v / 5.0f) * 2.356f; // -135..+135 deg, 0 at top
+        bool combinedLocked = proc.apvts.getRawParameterValue("stemEngaged")->load() > 0.5f
+            && proc.apvts.getRawParameterValue("muteBeat")->load() <= 0.5f
+            && proc.apvts.getRawParameterValue("muteWords")->load() <= 0.5f;
+        // v1.0.17 number adds, pointer shows the average of the two
+        // boxes: knob never looks turned up by the sum. Locked dim.
+        float ang = juce::jlimit(-1.0f, 1.0f, v / (combinedLocked ? 10.0f : 5.0f)) * 2.356f;
         // good-looking knob: drop shadow, machined bevel, radial body, gold ring
         g.setColour(juce::Colours::black.withAlpha(0.65f)); g.fillEllipse(kb.translated(0,5*sy));
         juce::ColourGradient kg(juce::Colour(0xff4a4a52),c.x-R*0.45f,c.y-R*0.55f,
                                 juce::Colour(0xff0d0d10),c.x+R*0.55f,c.y+R*0.65f,true);
         g.setGradientFill(kg); g.fillEllipse(kb);
         g.setColour(juce::Colour(0xff555560)); g.drawEllipse(kb.reduced(1.5f),2.0f);
-        g.setColour(gold); g.drawEllipse(kb.reduced(R*0.16f),2.4f);
+        g.setColour(combinedLocked ? juce::Colour(0xff6a6a72) : gold); g.drawEllipse(kb.reduced(R*0.16f),2.4f); // dim = locked calculator
         g.setColour(juce::Colours::white.withAlpha(0.20f));
         g.fillEllipse(juce::Rectangle<float>(R*0.85f,R*0.42f).withCentre({c.x-R*0.22f,c.y-R*0.48f}));
         g.setColour(juce::Colours::black.withAlpha(0.35f)); g.drawEllipse(kb.reduced(R*0.30f),R*0.10f);

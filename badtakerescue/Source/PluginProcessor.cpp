@@ -133,13 +133,14 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         monitor.split(inChans, ch, n, wordsBuf.getWritePointer(0), wordsBuf.getWritePointer(1),
                       beatBuf.getWritePointer(0), beatBuf.getWritePointer(1));
         auto gp = [&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
-        rescue::Params vocalP = muteWordsP
-            ? rescue::Params{gp("vocalClean"),gp("vocalDebox"),gp("vocalClear"),gp("vocalLevel")}
-            : rescue::Params{gp("clean"),gp("debox"),gp("clear"),gp("level")};
-        rescue::Params beatP = muteWordsP
-            ? rescue::Params{gp("clean"),gp("debox"),gp("clear"),gp("level")}
-            : rescue::Params{gp("beatClean"),gp("beatDebox"),gp("beatClear"),gp("beatLevel")};
+        // v1.0.17 SEPARATE BOXES PERIOD: stem audio reads ONLY each
+        // stem's own memory column. Face knobs never feed stem sound,
+        // so the combined display sum can never turn volume/knobs up.
+        // Hands off his music.
+        rescue::Params vocalP{gp("vocalClean"),gp("vocalDebox"),gp("vocalClear"),gp("vocalLevel")};
+        rescue::Params beatP{gp("beatClean"),gp("beatDebox"),gp("beatClear"),gp("beatLevel")};
         engine.p = vocalP; engineBeat.p = beatP;
+        engine.stemMode = true; engineBeat.stemMode = true;
         engineBeat.freezeDynamics = offline;
         float* wChans[2] = {wordsBuf.getWritePointer(0), wordsBuf.getWritePointer(1)};
         float* bChans[2] = {beatBuf.getWritePointer(0), beatBuf.getWritePointer(1)};
@@ -154,16 +155,16 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
                 float v = soloWords ? wordsBuf.getSample(c, i) // v1.0.16 no +2dB zone: it clipped (peak 1.41 bench) = worse
                         : soloBeat ? beatBuf.getSample(c, i)
                         : wordsBuf.getSample(c, i) + beatBuf.getSample(c, i);
-                const float ceil = 0.89f;
-                if (v > ceil) v = ceil + (v - ceil) * 0.20f;
-                if (v < -ceil) v = -ceil + (v + ceil) * 0.20f;
-                buffer.setSample(c, i, juce::jlimit(-0.89f, 0.89f, v));
+                float av = std::abs(v); // v1.0.17 smooth soft ceiling on stem sum, no hard clamp distortion
+                if (av > 0.60f) v = std::copysign(0.60f + 0.29f * std::tanh((av - 0.60f) / 0.29f), v);
+                buffer.setSample(c, i, juce::jlimit(-0.894f, 0.894f, v));
             }
         for (int c = 0; c < ch; ++c) {
             outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));
             double r = buffer.getRMSLevel(c, 0, n); outSq += r * r;
         }
     } else if (sideB) {
+        engine.stemMode = false; engineBeat.stemMode = false;
         float* chans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
         engine.process(chans, ch, n, false);
         // clean plates: dead monitor path removed; stem split above is the only mute path.
@@ -172,6 +173,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
             double r = buffer.getRMSLevel(c, 0, n); outSq += r * r;
         }
     } else {
+        engine.stemMode = false; engineBeat.stemMode = false;
         if (scratch.getNumChannels() < ch || scratch.getNumSamples() < n)
             scratch.setSize(ch, n, false, false, true);
         for (int c = 0; c < ch; ++c) scratch.copyFrom(c, 0, buffer, c, 0, n);
@@ -204,7 +206,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         waveCount = 0;
         int pos = wavePos.load();
         double d = std::max(1L, waveSamples);
-        auto dbScale=[](double rms){ double db=20.0*std::log10(std::max(1e-6,rms)); return (float)std::clamp((db+48.0)/42.0,0.0,1.0); };
+        auto dbScale=[](double rms){ double db=20.0*std::log10(std::max(1e-6,rms)); return (float)(std::pow(std::clamp((db+45.0)/40.0,0.0,1.0),1.4)*0.78); }; // v1.0.17 waves truthful, not too big
         waveIn[(size_t)pos].store(dbScale(std::sqrt(waveAccumIn / d)));
         waveOut[(size_t)pos].store(dbScale(std::sqrt(waveAccumOut / d)));
         wavePos.store((pos + 1) % 160);

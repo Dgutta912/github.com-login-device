@@ -77,7 +77,7 @@ Cash App first). Type it in, hit UNLOCK once — it stays unlocked on
 that Mac. Forwarded to another Mac it stays locked: the code only
 works on the machine it was made for. Dry sound passes until unlocked.
 
-## Symbol mute buttons (v1.0.16)
+## Symbol mute buttons (v1.0.17)
 Eyes, ovals, circles, rectangles, names and old paints deleted.
 Just two symbols above the box: treble clef right above IN (left)
 = MUTE BEAT (hear vocals), speaking head right above OUT (right)
@@ -90,11 +90,13 @@ Mute vocals, knobs move to your beat numbers, work beat alone.
 Switch back, vocal numbers return. Unmute, both stems play
 together each holding its own settings. Session remembers both.
 Combined number: unmuted, each knob shows vocal + beat added
-together, the total effect. Solo, it shows that stem only.
-Turning a combined knob splits the move half to vocals, half to
-beat, keeping both lane memories and their difference intact.
+together. That is a CALCULATOR ONLY, locked (dim ring): turning it
+does nothing, it never touches volume or your stored numbers.
+Hands off your music. To adjust, mute one stem and work the other
+alone. Solo shows that stem only. Separate boxes period: each stem
+has its own CLEAN / DE-BOX / CLEAR / LEVEL and its own volume.
 
-## Surgical stems (v1.0.16, clean plates)
+## Surgical stems (v1.0.17, clean plates)
 Dead monitor path and hard-clamp sum removed. Finer 2048-bin dissection,
 stem-inside-stem second mask pass, faster beat-loop learn, wider vocal
 band so solo vocals are not boxed/muddy, vocal stereo width kept.
@@ -102,3 +104,8 @@ Meters are
 dB-scale, red only at true ceiling. Combined calculator numbers only,
 overall volume untouched. Honest: stronger toward disappear, a little
 bleed can remain on smashed 2-track; ears judge.
+
+v1.0.17: DE-BOX/CLEAN/CLEAR hit noticeably in each stem box, no
+makeup volume added. LEVEL rides only the stem you are hearing.
+Hi-hat/tick DNA in the beat stem killed harder, soft ceiling so
+LEVEL up stays clean, waves sized truthful not too big.
