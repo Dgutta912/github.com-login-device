@@ -53,3 +53,5 @@ No saturation on the beat.
 Quit LUNA, unzip, RIGHT-CLICK Installer.pkg, choose Open, Install,
 Mac password once. Restart LUNA, RESCAN ALL, search DGUTTA912.
 No Terminal, no dragging files.
+
+De-pop polish: smoothed mask, soft headroom, no hard clipping.
