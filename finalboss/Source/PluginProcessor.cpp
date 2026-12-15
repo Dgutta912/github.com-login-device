@@ -48,6 +48,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout FinalBossProcessor::layout()
     p.push_back (std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{"taste",1},"TASTE",
         juce::NormalisableRange<float>(-5,5,0.01f),0.0f));
+    // v3.3.14 KNOB MUTES (his idea): small MUTE pill under each knob.
+    // ON = ONLY that knob silent (true bypass neutral), number/learned
+    // spot untouched, every other knob keeps cooking. Default OFF all
+    // = exactly v3.3.13.
+    for (auto* id : {"muteTone","mutePunch","muteWidth","muteClip","mutePush","muteTaste"})
+        p.push_back (std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{id,1}, juce::String("MUTE ")+id, false));
     return { p.begin(), p.end() };
 }
 FinalBossProcessor::FinalBossProcessor()
@@ -421,6 +428,12 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     // NO setValueNotifyingHost anywhere in processBlock (v3.1.0 freeze).
     auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
     float v[6]={get("pocket"),get("punch"),get("weight"),get("color"),get("push"),get("ceiling")};
+    // v3.3.14 knob mutes: effective-only neutrals, params never move.
+    const bool muteTone=get("muteTone")>0.5f, mutePunch=get("mutePunch")>0.5f,
+               muteWidth=get("muteWidth")>0.5f, muteClip=get("muteClip")>0.5f,
+               mutePush=get("mutePush")>0.5f, muteTaste=get("muteTaste")>0.5f;
+    if (mutePunch) v[1]=0.0f;   // no transient hit, glue at its floor
+    if (mutePush)  v[4]=5.2f;   // PUSH display zero, chain makeup stays
     bool changed=false; for(int i=0;i<6;i++) if(std::abs(v[i]-lastVals[i])>0.001f) changed=true;
     if (changed){ updateFilters(v); for(int i=0;i<6;i++) lastVals[i]=v[i]; }
     const bool offline=isNonRealtime();
@@ -448,7 +461,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     float ceilDb = delivery==1 ? -0.3f : -0.8f; // DELIVERY owns ceiling; Cryo TP -0.8
     if (get("ceiloverride")>0.5f) ceilDb=v[5]; // drawer override only
     float ceilLin=db2lin (ceilDb);
-    float tone=get("tone"), widthPct=get("width"), clipDb=get("clip");
+    float tone=muteTone?0.0f:get("tone"), widthPct=muteWidth?100.0f:get("width"), clipDb=muteClip?0.0f:get("clip");
     float pushDb=(v[4]-5.2f)*1.7f;                 // v3.2.5 gentler PUSH slope: 2.1dB/unit drove limiter 5-6dB GR in LUNA
     float pushLin=db2lin (pushDb+0.65f); // +0.65dB chain makeup
     float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0,bSq=0;
@@ -469,7 +482,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     // v3.3.2 DROPOUT FIX (Gutta LUNA VST3: music cut, vocals cut, back):
     // per-sample exp/log + APVTS string lookup (get("taste") EVERY sample)
     // + editor full-face repaint starved his 2017 Air. Hoist all of it.
-    const float tasteBlk=juce::jmax(0.0f,get("taste"))/5.0f;
+    const float tasteBlk=muteTaste?0.0f:juce::jmax(0.0f,get("taste"))/5.0f;
     const float learnGainCoef=1.0f-std::exp(-1.0f/(0.4f*(float)sr)); // v338 slow makeup glide, no pumping
     const float limAtkCoef=std::exp(-1.0f/(0.002f*(float)sr));
     const float limRelCoef=std::exp(-1.0f/(0.18f*(float)sr));
@@ -678,7 +691,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         // and nudge makeup to aim. Paused while he twists PUSH, if he
         // took PUSH control, on TASTE/monitor/stem, or hearing A.
         if(!offline && learnState.load()==2 && targetB && monitor==0 && stem==0
-           && std::abs(get("taste"))<0.01f && !knobUnlocked[4].load()
+           && std::abs(get("taste"))<0.01f && !mutePush && !knobUnlocked[4].load()
            && std::abs(v[4]-learnTarget[4].load())<0.05f
            && (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f)){
             trimEvalCnt++;

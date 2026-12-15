@@ -8,6 +8,7 @@
 static const float knobX[6] = {181,377,574,770,967,1150};
 static const char* knobId[6] = {"tone","punch","width","clip","push","taste"};
 static const char* knobName[6] = {"TONE","PUNCH","WIDTH","CLIP","PUSH","TASTE"};
+static const char* knobMuteId[6] = {"muteTone","mutePunch","muteWidth","muteClip","mutePush","muteTaste"};
 static float knobNorm (FinalBossProcessor& p,int i){
     float v=p.apvts.getRawParameterValue(knobId[i])->load();
     if(i==0||i==5) return (v+5)/10.0f; if(i==2) return v/200.0f; if(i==3) return v/12.0f; return v/10.0f; }
@@ -80,6 +81,9 @@ void FinalBossEditor::timerCallback()
     bool knobsMoved=false;
     for(int i=0;i<6;i++){ float nn=knobNorm(proc,i);
         if(std::abs(nn-prevKnobNorm[i])>0.0005f){ prevKnobNorm[i]=nn; knobsMoved=true; } }
+    static int prevMuteMask=-1; int muteMask=0;
+    for(int i=0;i<6;i++) if(proc.apvts.getRawParameterValue(knobMuteId[i])->load()>0.5f) muteMask|=1<<i;
+    if(muteMask!=prevMuteMask){ prevMuteMask=muteMask; knobsMoved=true; }
     if (knobsMoved) repaint(R(60,530,1180,195).toNearestInt()); // knob row only
     if (drawerOpen) repaint(R(945,138,300,332).toNearestInt()); // red box numbers, same meter box
     // standards card is static: no repaint while it sits there
@@ -113,6 +117,12 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
             else { bool o=proc.apvts.getRawParameterValue("ceiloverride")->load()>0.5f; setParam(proc,"ceiloverride",o?0:1); } }
         repaint(); return;
     }
+    // v3.3.14 knob MUTE pills under each knob, checked BEFORE knob drag
+    // so a mute tap can never grab/turn the knob (Rescue jump lesson).
+    for(int i=0;i<6;i++) if(hit(knobX[i]+54,619,44,44)){ // screw-size, outside knob
+        bool on=proc.apvts.getRawParameterValue(knobMuteId[i])->load()>0.5f;
+        setParam(proc,knobMuteId[i],on?0:1);
+        repaint(R(60,530,1180,220).toNearestInt()); return; }
     for(int i=0;i<6;i++) if(hit(knobX[i]-62,585,124,140)){
         dragKnob=i; proc.dragFaceKnob.store(i<5?i:-1); dragStartY=pos.y; dragStartVal=knobNorm(proc,i); return; }
     if(hit(540,64,250,44)){ // profile pill: menu = input type + vibe presets
@@ -436,9 +446,28 @@ void FinalBossEditor::paint (juce::Graphics& g)
         g.setColour(juce::Colour(0xffd8d8dc));
         g.drawText(label,juce::Rectangle<float>(tx,dest.getY(),lw+2,dest.getHeight()),
                    juce::Justification::centredLeft);
-        g.setColour(juce::Colour(0xffff7a6e));
+        bool muted=get(knobMuteId[i])>0.5f;
+        g.setColour(muted?juce::Colour(0xff6a6d72):juce::Colour(0xffff7a6e));
         g.drawText(value,juce::Rectangle<float>(tx+lw,dest.getY(),vw+2,dest.getHeight()),
                    juce::Justification::centredLeft);
+        // v3.3.14 MUTE screw: small screw-size button OUTSIDE each knob
+        // (right side, incl TASTE). Dim screw = knob cooking, lit red
+        // = ONLY this knob silent. Click one by one or all of them.
+        float scx=sx(knobX[i]+76), scy=sy(641), sr=sx(14);
+        if(muted){ g.setColour(juce::Colour(0x55ff3020));
+            g.fillEllipse(scx-sr*1.5f,scy-sr*1.5f,sr*3,sr*3); } // glow
+        juce::ColourGradient sg(muted?juce::Colour(0xffff5040):juce::Colour(0xff4a4d52),
+                                scx-sr,scy-sr, muted?juce::Colour(0xff8a1408):juce::Colour(0xff17181b),
+                                scx+sr,scy+sr,false);
+        g.setGradientFill(sg); g.fillEllipse(scx-sr,scy-sr,sr*2,sr*2);
+        g.setColour(muted?juce::Colour(0xffffa090):juce::Colour(0xff6a6d72));
+        g.drawEllipse(scx-sr,scy-sr,sr*2,sr*2,1.4f*u);
+        // screw slot
+        g.setColour(muted?juce::Colours::white:juce::Colour(0xff0c0d0f));
+        g.drawLine(scx-sr*0.62f,scy,sx(knobX[i]+76)+sr*0.62f,scy,3.0f*u);
+        g.setFont(juce::Font(juce::FontOptions(11.5f*u,juce::Font::bold)));
+        g.setColour(muted?juce::Colour(0xffff7a6e):juce::Colour(0xff8a8d92));
+        g.drawText("MUTE",R(knobX[i]+48,662,56,18),juce::Justification::centred);
     }
     // aka Da Kitchen: RED FANCY letters as part of the logo
     // (Gutta: small red italic was ugly). Elegant script (Great Vibes,
