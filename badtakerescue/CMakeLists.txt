@@ -22,9 +22,19 @@ target_sources(GuttaBadTakeRescue PRIVATE Source/PluginProcessor.cpp Source/Plug
 target_compile_definitions(GuttaBadTakeRescue PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0
     DGUTTA_OWNER_UNLOCKED=1 DGUTTA_HAVE_ORT=1) # Gutta's own copy only; remove for locked builds
-target_include_directories(GuttaBadTakeRescue PRIVATE ${ort_SOURCE_DIR}/include)
+# ORT tgz has ./topdir/ layout; resolve real root either way
+if(EXISTS "${ort_SOURCE_DIR}/include/onnxruntime_c_api.h")
+  set(ORT_ROOT "${ort_SOURCE_DIR}")
+else()
+  file(GLOB _ort_inc "${ort_SOURCE_DIR}/*/include/onnxruntime_c_api.h")
+  list(GET _ort_inc 0 _ort_hdr)
+  get_filename_component(_ort_inc_dir "${_ort_hdr}" DIRECTORY)
+  get_filename_component(ORT_ROOT "${_ort_inc_dir}" DIRECTORY)
+endif()
+message(STATUS "ORT_ROOT=${ORT_ROOT}")
+target_include_directories(GuttaBadTakeRescue PRIVATE ${ORT_ROOT}/include)
 target_link_libraries(GuttaBadTakeRescue PRIVATE juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags ${ort_SOURCE_DIR}/lib/libonnxruntime.dylib)
+    juce::juce_recommended_config_flags ${ORT_ROOT}/lib/libonnxruntime.dylib)
 # Model fetched at configure if not present (binary not in git snapshot), hash-verified
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx")
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Resources")
@@ -43,7 +53,7 @@ foreach(fmt AU VST3)
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources/"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ort_SOURCE_DIR}/lib/libonnxruntime.1.17.3.dylib" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORT_ROOT}/lib/libonnxruntime.1.17.3.dylib" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
     COMMAND install_name_tool -add_rpath "@loader_path/../Frameworks" "$<TARGET_FILE:GuttaBadTakeRescue_${fmt}>" || true
     VERBATIM)
 endforeach()
