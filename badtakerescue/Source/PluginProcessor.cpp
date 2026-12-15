@@ -72,6 +72,12 @@ void BadTakeRescueProcessor::handleAsyncUpdate() {
     // solo, beat numbers on the face stay put, vocal memory updates.
     set("vocalClean", pendingClean.load()); set("vocalDebox", pendingDebox.load());
     set("vocalClear", pendingClear.load()); set("vocalLevel", pendingLevel.load());
+    // v1.0.24 numbers NEVER go zero on mute: LEARN seeds BOTH boxes
+    // with the learned numbers; each box then adjusts separately
+    // and holds through mute/unmute (unmute display adds, hands-off).
+    set("beatClean", pendingClean.load()); set("beatDebox", pendingDebox.load());
+    set("beatClear", pendingClear.load()); set("beatLevel", pendingLevel.load());
+    if (auto* par = apvts.getParameter("stemEngaged")) par->setValueNotifyingHost(1.0f);
     if (apvts.getRawParameterValue("muteWords")->load() <= 0.5f) {
         set("clean", pendingClean.load()); set("debox", pendingDebox.load());
         set("clear", pendingClear.load()); set("level", pendingLevel.load());

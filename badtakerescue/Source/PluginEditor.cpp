@@ -254,7 +254,7 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         // only: seed vocal box from face so LEARN/classic settings
         // carry into the vocal box, beat box starts at zero.
         if (getP("stemEngaged") <= 0.5f)
-            for (int k = 0; k < 4; ++k) setP(vocalIds[k], getP(knobIds2[k]));
+            for (int k = 0; k < 4; ++k) { setP(vocalIds[k], getP(knobIds2[k])); setP(beatIds[k], getP(knobIds2[k])); } // v1.0.24 BOTH boxes seeded: mute either side, numbers stay (was beat=zero)
         bool willBeatSolo = now && side == 1;
         for (int k = 0; k < 4; ++k)
             setP(knobIds2[k], getP(willBeatSolo ? beatIds[k] : vocalIds[k]));

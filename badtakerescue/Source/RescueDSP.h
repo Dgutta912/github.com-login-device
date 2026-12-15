@@ -91,7 +91,7 @@ struct Engine {
         double c[5];
         float cleanPos=std::clamp(pSm.clean,0.0f,5.0f), deboxPos=std::clamp(pSm.debox,0.0f,5.0f);
         coeffsHP(sr,24+cleanPos*(stemMode?14.0f:8.0f),0.707,c); for(int ch=0;ch<2;++ch) hp[ch].set(c); // v1.0.17 stem CLEAN audible; HP loop was comment-swallowed, restored
-        float boxGain = stemMode ? std::clamp(-pSm.debox*2.6f,-10.0f,10.0f) // v1.0.17 stem DE-BOX noticeable, down=body back, NO makeup gain (hands off volume)
+        float boxGain = stemMode ? std::clamp(-pSm.debox*1.5f,-7.5f,7.5f) /* v1.0.24 gentler: 2.6x hollowed solo stems boxy/empty */ // v1.0.17 stem DE-BOX noticeable, down=body back, NO makeup gain (hands off volume)
                                  : (pSm.debox<0.0f ? -pSm.debox*1.0f : -std::min(4.0f,deboxPos*1.4f+dynBox*0.4f));
         coeffsPeak(sr,300,stemMode?0.55:0.6,boxGain,c); // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
         for(int ch=0;ch<2;++ch) box[ch].set(c); // v1.0.7: was -9..-12dB = thin beat; now gentle, cap -7
@@ -343,35 +343,28 @@ struct MonitorSplit {
             float mag=std::sqrt(M[b].re*M[b].re+M[b].im*M[b].im);
             float smag=std::sqrt(S[b].re*S[b].re+S[b].im*S[b].im);
             if(!bgInit) bg[b]=mag;
-            else { float coef = mag<bg[b] ? 0.08f : 0.010f; bg[b]+=(mag-bg[b])*coef; } // surgical fast beat-loop learn
+            else { float coef = mag<bg[b] ? 0.040f : 0.0060f; bg[b]+=(mag-bg[b])*coef; } // v1.0.24 SLOW rise (~7s): fast rise ate sustained words into background = vocals gone/boxy
             float freq=(float)(b*sr/N);
-            // v1.0.16 un-box vocals: wide open band (was 180-3400 =
-            // boxed/muddy solo), gentle slopes, air survives.
-            float band=std::clamp((freq-90.0f)/90.0f,0.0f,1.0f)
-                      *std::clamp((9000.0f-freq)/2500.0f,0.0f,1.0f); // v1.0.17 vocal air/sibilance survives, not boxed
-            float res=std::max(mag-1.9f*bg[b],0.0f); // v1.0.16: 2.7x sounded worse (hollow); 1.9x keeps words
+            // v1.0.24 FULL stems, not hollow: wide band, soft Wiener-style
+            // mask, complementary words+beat=1 so combined reconstructs
+            // the song and neither solo is spectrally holed/boxy.
+            float band=std::clamp((freq-55.0f)/70.0f,0.0f,1.0f)
+                      *std::clamp((14000.0f-freq)/5000.0f,0.25f,1.0f);
+            float res=std::max(mag-1.45f*bg[b],0.0f); // gentle oversubtract (1.9x hollowed words)
             float vm=res/(mag+1e-9f);
             float dom=mag/(mag+smag+1e-9f);
-            vm=std::pow(std::clamp(vm*1.9f,0.0f,1.0f),2.4f)*band*(0.18f+0.82f*dom);
-            // stem inside a stem: second surgical pass on the mask
-            // itself — faint residual beat inside the vocal mask dies.
-            vm*=std::clamp((vm-0.10f)/0.40f,0.0f,1.0f); // separation 2
+            vm=std::pow(std::clamp(vm*1.70f,0.0f,1.0f),1.70f)*band*(0.30f+0.70f*dom);
+            vm*=std::clamp((vm-0.03f)/0.30f,0.0f,1.0f); // separation 2, soft
             for(int pass=3;pass<=kSeparationPasses;++pass) // separations 3-6 counted
-                vm=std::pow(std::clamp(vm,0.0f,1.0f),1.18f);
-            if(vm<0.14f) vm=0.0f; // last pass kills bleed DNA, not words
-            maskSm[b]+=(vm>maskSm[b]?0.45f:0.045f)*(vm-maskSm[b]); // v1.0.23 solid hold, slower release = no static breakup balancing
+                vm=std::pow(std::clamp(vm,0.0f,1.0f),1.07f);
+            if(vm<0.035f) vm=0.0f; // last pass kills faint DNA, keeps body
+            maskSm[b]+=(vm>maskSm[b]?0.55f:0.16f)*(vm-maskSm[b]); // faster release: mask follows words, no smear/box
             float m=std::clamp(maskSm[b],0.0f,1.0f);
-            // v1.0.20 CUT DEAD both ways, solo only (combined sum and
-            // volume untouched): keep separating the remaining stem
-            // until the other side's DNA is gone, last pass kills it.
-            float mWords=m, mBeat=std::pow(1.0f-m, freq>4500.0f?3.0f:1.0f);
-            if(soloSide==1){ // hear words: beat residual inside words dies
-                mWords=std::pow(m,1.9f);
-                if(mWords<0.14f) mWords=0.0f; // kill vocal-stem DNA dead
-            } else if(soloSide==2){ // hear beat: word residual + hihat ticks die
-                mBeat=std::pow(1.0f-m,3.8f);
-                if(mBeat<0.12f) mBeat=0.0f; // kill beat-stem DNA dead
-            }
+            // solo: mild extra separation only (hard pow holed the
+            // remaining stem = boxy/empty in his LUNA test)
+            float mWords=m, mBeat=1.0f-m;
+            if(soloSide==1){ mWords=std::pow(m,1.60f); if(mWords<0.05f) mWords=0.0f; }
+            else if(soloSide==2){ mBeat=std::pow(1.0f-m,2.40f); if(mBeat<0.05f) mBeat=0.0f; }
             float wsF = mWords*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
             if(soloSide==2) wsF=std::pow(m,1.5f); // word side subtracted from beat side: no vocal DNA in stereo sides
             W[b]={M[b].re*mWords,M[b].im*mWords}; WS[b]={S[b].re*wsF,S[b].im*wsF};
@@ -412,11 +405,11 @@ struct MonitorSplit {
             wordEnvPow=aE*wordEnvPow+(1-aE)*wm*wm;
             float wEnv=std::sqrt(wordEnvPow);
             wordPeak=std::max(wEnv,wordPeak*(float)std::exp(-1.0/(sr*4.0)));
-            float thresh=std::clamp(wordPeak*0.20f,0.014f,0.040f);
-            if(wEnv>=thresh) airHold=(int)(sr*0.220); else if(airHold>0) --airHold;
+            float thresh=std::clamp(wordPeak*0.12f,0.008f,0.026f); // v1.0.24 gentler: high thresh ate quiet words/tails = gone
+            if(wEnv>=thresh) airHold=(int)(sr*0.380); else if(airHold>0) --airHold;
             float gT=(airHold>0||wEnv>=thresh)?1.0f
-                    :std::pow(std::clamp(wEnv/(thresh*0.85f),0.0f,1.0f),3.0f);
-            if(wEnv<thresh*0.60f && airHold<=0) gT=0.0f; // silence between words
+                    :std::max(0.05f,std::pow(std::clamp(wEnv/(thresh*0.85f),0.0f,1.0f),2.0f)); // floor: air ducks, words never vanish
+            if(wEnv<thresh*0.35f && airHold<=0) gT=0.0f; // true silence between words only
             float aG=(float)std::exp(-1.0/(sr*(gT>airGain?0.008:0.180))); // solid air cut, no chop/static
             airGain=aG*airGain+(1-aG)*gT;
             auto cl=[](float v){ return std::clamp(v,-1.0f,1.0f); };

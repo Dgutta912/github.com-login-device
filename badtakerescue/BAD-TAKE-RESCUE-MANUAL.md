@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.23 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.24 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
