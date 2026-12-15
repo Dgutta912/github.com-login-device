@@ -119,7 +119,7 @@ juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
     // Left = MUTE BEAT (hear words), right = MUTE WORDS (hear beat).
     // Knobs/LEARN/layout untouched; buttons sit in the side margins.
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({words ? 920.0f : 28.0f, 196, 52, 84}, sx, sy); // v1.0.13 small, his order: boxes were entirely too big
+    return scaled({words ? 840.0f : 414.0f, 368, 76, 40}, sx, sy); // v1.0.13 small, right above the wave boxes
 }
 
 float BadTakeRescueEditor::knobValue(int i) const {
@@ -395,9 +395,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.drawText(knobSub[i], S({kb.getX() / sx - 20, 348, 164, 18}), juce::Justification::centred);
     }
 
-    // v1.0.13 small MUTE buttons, icons from his pictures:
-    // beat = treble clef (backward S) on staff lines;
-    // vocals = speaking-head silhouette with rays from the mouth.
+    // v1.0.13 small MUTE buttons right above the wave boxes, icons
+    // from his pictures: treble clef (backward S) = BEAT,
+    // speaking-head silhouette + rays = VOCALS.
     for (int side = 0; side < 2; ++side) {
         auto r = muteBounds(side == 1);
         bool lit = proc.apvts.getRawParameterValue(side == 1 ? "muteWords" : "muteBeat")->load() > 0.5f;
@@ -415,55 +415,56 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.fillRoundedRectangle(r, 8);
         g.setColour(lit ? gold : juce::Colour(0xff4a4a4a));
         g.drawRoundedRectangle(r, 8, lit ? 2.2f : 1.2f);
-        float cx = r.getCentreX(), top = r.getY() + 6 * sy;
+        float cx = r.getX() + 19 * sx, top = r.getY() + 3 * sy;
+        float u = 0.62f; // icon scale into the small button
         g.setColour(lit ? juce::Colours::white : gold);
-        if (side == 0) { // treble clef: staff lines + backward-S clef
+        if (side == 0) { // treble clef on staff lines
             g.setColour((lit ? juce::Colours::white : gold).withAlpha(0.45f));
             for (int ln = 0; ln < 5; ++ln)
-                g.drawLine(r.getX() + 5 * sx, top + (8 + ln * 7) * sy,
-                           r.getRight() - 5 * sx, top + (8 + ln * 7) * sy, 1.0f);
+                g.drawLine(r.getX() + 4 * sx, top + (8 + ln * 7) * u * sy,
+                           r.getX() + 34 * sx, top + (8 + ln * 7) * u * sy, 1.0f);
             g.setColour(lit ? juce::Colours::white : gold);
             juce::Path clef;
-            clef.startNewSubPath(cx + 2 * sx, top + 44 * sy);
-            clef.cubicTo(cx - 12 * sx, top + 44 * sy, cx - 13 * sx, top + 30 * sy, cx - 4 * sx, top + 24 * sy);
-            clef.cubicTo(cx + 6 * sx, top + 17 * sy, cx + 10 * sx, top + 10 * sy, cx + 6 * sx, top + 3 * sy);
-            clef.cubicTo(cx + 2 * sx, top - 3 * sy, cx - 3 * sx, top + 2 * sy, cx - 2 * sx, top + 12 * sy);
-            clef.cubicTo(cx - 1 * sx, top + 24 * sy, cx + 3 * sx, top + 34 * sy, cx + 4 * sx, top + 44 * sy);
-            clef.cubicTo(cx + 5 * sx, top + 52 * sy, cx - 2 * sx, top + 55 * sy, cx - 6 * sx, top + 51 * sy);
-            g.strokePath(clef, juce::PathStrokeType(3.0f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            clef.startNewSubPath(cx + 2 * u * sx, top + 44 * u * sy);
+            clef.cubicTo(cx - 12 * u * sx, top + 44 * u * sy, cx - 13 * u * sx, top + 30 * u * sy, cx - 4 * u * sx, top + 24 * u * sy);
+            clef.cubicTo(cx + 6 * u * sx, top + 17 * u * sy, cx + 10 * u * sx, top + 10 * u * sy, cx + 6 * u * sx, top + 3 * u * sy);
+            clef.cubicTo(cx + 2 * u * sx, top - 3 * u * sy, cx - 3 * u * sx, top + 2 * u * sy, cx - 2 * u * sx, top + 12 * u * sy);
+            clef.cubicTo(cx - 1 * u * sx, top + 24 * u * sy, cx + 3 * u * sx, top + 34 * u * sy, cx + 4 * u * sx, top + 44 * u * sy);
+            clef.cubicTo(cx + 5 * u * sx, top + 52 * u * sy, cx - 2 * u * sx, top + 55 * u * sy, cx - 6 * u * sx, top + 51 * u * sy);
+            g.strokePath(clef, juce::PathStrokeType(2.6f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             juce::Path spiral;
-            spiral.addArc(cx - 10 * sx, top + 24 * sy, 20 * sx, 17 * sy, 0.4f, 5.6f, true);
-            g.strokePath(spiral, juce::PathStrokeType(2.6f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            g.fillEllipse(cx - 9 * sx, top + 46 * sy, 8 * sx, 8 * sy); // tail dot
-        } else { // speaking head silhouette, profile right, 3 rays
+            spiral.addArc(cx - 10 * u * sx, top + 24 * u * sy, 20 * u * sx, 17 * u * sy, 0.4f, 5.6f, true);
+            g.strokePath(spiral, juce::PathStrokeType(2.2f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.fillEllipse(cx - 9 * u * sx, top + 46 * u * sy, 8 * u * sx, 8 * u * sy);
+        } else { // speaking head silhouette + rays
             juce::Path head;
-            head.startNewSubPath(cx - 14 * sx, top + 52 * sy);
-            head.lineTo(cx - 11 * sx, top + 38 * sy);
-            head.cubicTo(cx - 20 * sx, top + 30 * sy, cx - 20 * sx, top + 8 * sy, cx - 9 * sx, top + 3 * sy);
-            head.cubicTo(cx + 1 * sx, top - 1 * sy, cx + 9 * sx, top + 2 * sy, cx + 10 * sx, top + 9 * sy);
-            head.lineTo(cx + 9 * sx, top + 16 * sy);
-            head.lineTo(cx + 14 * sx, top + 24 * sy);   // nose
-            head.lineTo(cx + 9 * sx, top + 27 * sy);
-            head.lineTo(cx + 11 * sx, top + 31 * sy);   // lips
-            head.lineTo(cx + 7 * sx, top + 34 * sy);    // open mouth notch
-            head.lineTo(cx + 11 * sx, top + 37 * sy);
-            head.cubicTo(cx + 10 * sx, top + 43 * sy, cx + 6 * sx, top + 45 * sy, cx + 2 * sx, top + 45 * sy);
-            head.lineTo(cx + 2 * sx, top + 52 * sy);
+            head.startNewSubPath(cx - 14 * u * sx, top + 52 * u * sy);
+            head.lineTo(cx - 11 * u * sx, top + 38 * u * sy);
+            head.cubicTo(cx - 20 * u * sx, top + 30 * u * sy, cx - 20 * u * sx, top + 8 * u * sy, cx - 9 * u * sx, top + 3 * u * sy);
+            head.cubicTo(cx + 1 * u * sx, top - 1 * u * sy, cx + 9 * u * sx, top + 2 * u * sy, cx + 10 * u * sx, top + 9 * u * sy);
+            head.lineTo(cx + 9 * u * sx, top + 16 * u * sy);
+            head.lineTo(cx + 14 * u * sx, top + 24 * u * sy);
+            head.lineTo(cx + 9 * u * sx, top + 27 * u * sy);
+            head.lineTo(cx + 11 * u * sx, top + 31 * u * sy);
+            head.lineTo(cx + 7 * u * sx, top + 34 * u * sy);
+            head.lineTo(cx + 11 * u * sx, top + 37 * u * sy);
+            head.cubicTo(cx + 10 * u * sx, top + 43 * u * sy, cx + 6 * u * sx, top + 45 * u * sy, cx + 2 * u * sx, top + 45 * u * sy);
+            head.lineTo(cx + 2 * u * sx, top + 52 * u * sy);
             head.closeSubPath(); g.fillPath(head);
             for (int ray = 0; ray < 3; ++ray) {
-                float ry = top + (24 + ray * 8) * sy;
+                float ry = top + (24 + ray * 8) * u * sy;
                 juce::Path tri;
-                tri.startNewSubPath(cx + 13 * sx, ry);
-                tri.lineTo(cx + 23 * sx, ry + (ray - 1) * 6 * sy - 2.5f * sy);
-                tri.lineTo(cx + 23 * sx, ry + (ray - 1) * 6 * sy + 2.5f * sy);
+                tri.startNewSubPath(cx + 13 * u * sx, ry);
+                tri.lineTo(cx + 23 * u * sx, ry + (ray - 1) * 6 * u * sy - 2.5f * u * sy);
+                tri.lineTo(cx + 23 * u * sx, ry + (ray - 1) * 6 * u * sy + 2.5f * u * sy);
                 tri.closeSubPath(); g.fillPath(tri);
             }
         }
         g.setColour(lit ? juce::Colours::white : cream);
-        g.setFont(juce::Font(juce::FontOptions(11.0f * sy, juce::Font::bold)));
+        g.setFont(juce::Font(juce::FontOptions(11.5f * sy, juce::Font::bold)));
         g.drawText(side == 1 ? "VOCALS" : "BEAT",
-                   juce::Rectangle<float>{r.getX() - 6 * sx, r.getBottom() - 17 * sy, r.getWidth() + 12 * sx, 15 * sy},
-                   juce::Justification::centred);
+                   juce::Rectangle<float>{r.getX() + 36 * sx, r.getY(), r.getWidth() - 36 * sx, r.getHeight()},
+                   juce::Justification::centredLeft);
     }
 
     // lifesaver LEARN center
