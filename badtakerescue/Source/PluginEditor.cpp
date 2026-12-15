@@ -152,12 +152,18 @@ void BadTakeRescueEditor::setKnob(int i, float v) {
     bool muteBeat = getP("muteBeat") > 0.5f, muteWords = getP("muteWords") > 0.5f;
     bool engaged = getP("stemEngaged") > 0.5f;
     if (!muteBeat && !muteWords && engaged) {
-        // v1.0.17 COMBINED = CALCULATOR ONLY, LOCKED. His diagnosis:
-        // adding numbers turned overall volume + knobs up. Never
-        // again: combined drag/double-tap writes NOTHING. Mute a
-        // stem to adjust that stem alone; unmute numbers just add
-        // for display. Hands off his music.
-        return;
+        // v1.0.26 NUMBERS UNLOCK (his law 2026-12-15): combined
+        // numbers add up AND stay movable. Dragging combined moves
+        // BOTH boxes by half the drag each, preserving everything
+        // he did on each side (difference kept, clamp remainder
+        // redistributed). Never stuck, never reset to zero, and
+        // the display sum itself never touches volume/frequency:
+        // only his actual drag writes, exactly that much.
+        float delta = v - displayValue(i);
+        float vocal = getP(vocalIds[i]), beat = getP(beatIds[i]);
+        rescue::applyCombinedDelta(vocal, beat, delta);
+        setP(vocalIds[i], vocal); setP(beatIds[i], beat);
+        setP(knobIds[i], vocal); // face param mirrors vocal box
     } else {
         setP(knobIds[i], v);
         if (muteWords) setP(beatIds[i], v);
@@ -428,11 +434,8 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         auto kb = knobBounds(i);
         auto c = kb.getCentre(); float R = kb.getWidth() * 0.5f;
         float v = displayValue(i); // combined sum unmuted, stem number solo
-        bool combinedLocked = proc.apvts.getRawParameterValue("stemEngaged")->load() > 0.5f
-            && proc.apvts.getRawParameterValue("muteBeat")->load() <= 0.5f
-            && proc.apvts.getRawParameterValue("muteWords")->load() <= 0.5f;
-        // v1.0.17 number adds, pointer shows the average of the two
-        // boxes: knob never looks turned up by the sum. Locked dim.
+        // v1.0.26 combined number adds and the knob MOVES with it
+        // (numbers unlock, never stuck/dim-locked).
         float ang = juce::jlimit(-1.0f, 1.0f, v / 5.0f) * 2.356f; // v1.0.20 display clamped +-5, pointer truthful
         // good-looking knob: drop shadow, machined bevel, radial body, gold ring
         g.setColour(juce::Colours::black.withAlpha(0.65f)); g.fillEllipse(kb.translated(0,5*sy));

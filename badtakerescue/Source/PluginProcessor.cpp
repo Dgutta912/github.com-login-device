@@ -119,7 +119,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     const bool offline = isNonRealtime();
     engine.freezeDynamics = offline; // v1.0.8 bounce guard (Move On intro eaten)
     if (offline && engine.learning) engine.freezeLearn(); // never finish/flip mid-bounce
-    if (learnRequest.exchange(false) && !offline) engine.startLearn();
+    if (learnRequest.exchange(false) && !offline) { engine.startLearn(); monitor.startDeepLearn(); } // v1.0.26 deep pass over the LEARN walk
 
     engine.p.clean = apvts.getRawParameterValue("clean")->load();
     engine.p.debox = apvts.getRawParameterValue("debox")->load();
@@ -207,12 +207,14 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
 
     if (engine.learnJustFinished) {
         engine.learnJustFinished = false;
+        monitor.finishDeepLearn(); // v1.0.26 cache deep separation for replay/bounce
         pendingClean.store(engine.learned.clean);
         pendingDebox.store(engine.learned.debox);
         pendingClear.store(engine.learned.clear);
         pendingLevel.store(engine.learned.level);
         triggerAsyncUpdate(); // params applied on message thread, never here
     }
+    if (!engine.learning && engine.learnState == 0 && monitor.deepLearning) monitor.cancelDeepLearn();
     learnState.store(engine.learnState);
     learnProgress.store(engine.learnProgress);
     inLevel.store(inPeak); outLevel.store(outPeak);

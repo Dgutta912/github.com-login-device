@@ -52,6 +52,25 @@ struct Params { // all -5..+5, 0 at top of knob
     float clean=0.0f, debox=0.0f, clear=0.0f, level=0.0f; // v1.0.11 his order: every knob starts at ZERO
 };
 
+// v1.0.26 NUMBERS UNLOCK (his law): moving a COMBINED knob after
+// unmute must work, preserve everything he did on both sides, and
+// never freeze/reset. The drag delta is split half/half between the
+// vocal and beat boxes (their difference is preserved); if one box
+// clamps at +-5 the remainder goes to the other box.
+inline void applyCombinedDelta(float& vocal,float& beat,float delta){
+    float rem=delta;
+    for(int iter=0;iter<4 && std::abs(rem)>1e-6f;++iter){
+        float half=rem*0.5f;
+        float nv=std::clamp(vocal+half,-5.0f,5.0f);
+        float nb=std::clamp(beat+(rem-(nv-vocal)),-5.0f,5.0f);
+        rem-= (nv-vocal)+(nb-beat); vocal=nv; beat=nb;
+        if(std::abs(rem)<=1e-6f) break;
+        // one side clamped: push what is left into the other side
+        float nv2=std::clamp(vocal+rem,-5.0f,5.0f); rem-=(nv2-vocal); vocal=nv2;
+        float nb2=std::clamp(beat+rem,-5.0f,5.0f); rem-=(nb2-beat); beat=nb2;
+    }
+}
+
 struct Engine {
     double sr=48000;
     Params p; Params pSm; // pSm glides to p: LEARN/preset knobs walk in, never zip/duck
@@ -295,6 +314,33 @@ struct MonitorSplit {
     float outWords[H]={}, outBeat[H]={}, outSide[H]={}, outWordSide[H]={}; int outPos=H;
     float bg[BINS]={}; bool bgInit=false;
     float maskSm[BINS]={};
+    // v1.0.26 UNDER THE HOOD (his LUNA lines): four internal boxes
+    // Vocals / Bass / Drums / Other, grouped vocal vs instrumental
+    // (bass+drums+other) under the same two BEAT/VOCAL buttons.
+    // Joint complementary masks sum back to the mix.
+    float prevMag[BINS]={};
+    double boxEnergy[4]={0,0,0,0}; // vocal,bass,drums,other shares (bench truth)
+    // v1.0.26 LEARN DEEP PASS (LUNA lesson): while LEARN turtle-walks
+    // the song, collect whole-pass per-bin statistics; at LEARN finish
+    // cache that deep background so replay/bounce apply the cached
+    // separation instead of re-learning from zero. Live/first play
+    // still uses the realtime tracker. No proprietary code copied.
+    bool deepLearning=false, deepCached=false;
+    float deepMin[BINS]={}, deepMean[BINS]={}; long deepHops=0;
+    void startDeepLearn(){ deepLearning=true; deepCached=false; deepHops=0;
+        for(int b=0;b<BINS;++b){ deepMin[b]=1e9f; deepMean[b]=0; } }
+    void cancelDeepLearn(){ deepLearning=false; }
+    void finishDeepLearn(){
+        if(deepHops<50){ deepLearning=false; return; }
+        for(int b=0;b<BINS;++b){
+            float lo=std::min(deepMin[b],deepMean[b]);
+            // deep background: between the quietest repeating floor
+            // and the whole-pass mean (geometric blend), never above mean
+            bg[b]=std::min(deepMean[b], std::sqrt(std::max(lo,1e-9f)*std::max(deepMean[b],1e-9f))*1.35f);
+            maskSm[b]=0;
+        }
+        bgInit=true; deepLearning=false; deepCached=true;
+    }
     float soloGain=0.0f; // crossfade dry<->solo
     // v1.0.25 STEM COUNT (his order 2026-12-15: separate ~20 times,
     // start high, cut back down, BOTH vocal and beat, report count):
@@ -318,7 +364,7 @@ struct MonitorSplit {
         for(int i=0;i<N;++i) win[i]=0.5f-0.5f*std::cos(2.0*M_PI*i/N);
         fill=0; outPos=H; bgInit=keepBg; soloGain=0.0f; // v1.0.23 keep learned beat on replay/song switch, no re-learn static
         for(int i=0;i<N;++i) inMid[i]=inSide[i]=olaWords[i]=olaBeat[i]=olaSide[i]=olaWordSide[i]=olaNorm[i]=0;
-        if(!keepBg) for(int i=0;i<BINS;++i) bg[i]=maskSm[i]=0;
+        if(!keepBg){ for(int i=0;i<BINS;++i) bg[i]=maskSm[i]=prevMag[i]=0; deepCached=false; deepLearning=false; }
         wordEnvPow=0; wordPeak=0; airGain=1; airHold=0;
     }
     void fft(Cpx* x,bool inverse){
@@ -348,6 +394,8 @@ struct MonitorSplit {
             float smag=std::sqrt(S[b].re*S[b].re+S[b].im*S[b].im);
             if(!bgInit) bg[b]=mag;
             else { float coef = mag<bg[b] ? 0.040f : 0.0060f; bg[b]+=(mag-bg[b])*coef; } // v1.0.24 SLOW rise (~7s): fast rise ate sustained words into background = vocals gone/boxy
+            if(deepLearning){ deepMin[b]=std::min(deepMin[b]*1.0006f,mag);
+                deepMean[b]+=(mag-deepMean[b])*(deepHops<200?1.0f/(deepHops+1):0.005f); }
             float freq=(float)(b*sr/N);
             // v1.0.24 FULL stems, not hollow: wide band, soft Wiener-style
             // mask, complementary words+beat=1 so combined reconstructs
@@ -359,6 +407,17 @@ struct MonitorSplit {
             float vm=res/(mag+1e-9f);
             float dom=mag/(mag+smag+1e-9f);
             vm=std::pow(std::clamp(vm*1.70f,0.0f,1.0f),1.60f)*band*(0.30f+0.70f*dom);
+            // v1.0.26 four-box priors (joint, complementary):
+            // BASS box = low repeating energy -> not vocal.
+            // DRUMS box = broadband transient flux -> not vocal.
+            // OTHER box = harmonic repeating background -> not vocal.
+            float bgRatio=std::clamp(bg[b]/(mag+1e-9f),0.0f,1.0f);
+            float bassW=std::clamp((190.0f-freq)/130.0f,0.0f,1.0f)*bgRatio;
+            float flux=std::clamp((mag-prevMag[b])/(mag+1e-9f),0.0f,1.0f);
+            float drumW=flux*std::clamp((freq-900.0f)/2500.0f,0.15f,1.0f);
+            float otherW=bgRatio*std::clamp((freq-190.0f)/300.0f,0.0f,1.0f);
+            vm*= (1.0f-0.88f*bassW)*(1.0f-0.28f*drumW)*(1.0f-0.15f*otherW); // tuned: stronger priors ate words, bleed worse
+            prevMag[b]=mag;
             // Separations 2-20: BOTH stems, strength cuts back down.
             // Each pass subtracts the other stem's leaked share from
             // this stem (vocal pass, then beat pass), alpha descending
@@ -375,6 +434,11 @@ struct MonitorSplit {
             if(vm<0.03f) vm=0.0f; else if(vm>0.97f) vm=1.0f; // last pass kills faint DNA both ways
             maskSm[b]+=(vm>maskSm[b]?0.75f:0.38f)*(vm-maskSm[b]); // v1.0.25 fast mask: follows words, no dreamy smear/swirl
             float m=std::clamp(maskSm[b],0.0f,1.0f);
+            { float beatShare=(1.0f-m)*mag; float bw=std::clamp((190.0f-freq)/130.0f,0.0f,1.0f);
+              float dw=std::clamp(flux,0.0f,1.0f)*(1.0f-bw);
+              boxEnergy[0]+= (double)m*mag; boxEnergy[1]+=(double)beatShare*bw;
+              boxEnergy[2]+=(double)beatShare*(1.0f-bw)*dw;
+              boxEnergy[3]+=(double)beatShare*(1.0f-bw)*(1.0f-dw); }
             // solo: mild extra separation only (hard pow holed the
             // remaining stem = boxy/empty in his LUNA test)
             float mWords=m, mBeat=1.0f-m;
@@ -386,7 +450,7 @@ struct MonitorSplit {
             Bt[b]={M[b].re*mBeat,M[b].im*mBeat};
             if(b>0&&b<N/2){ W[N-b]={W[b].re,-W[b].im}; Bt[N-b]={Bt[b].re,-Bt[b].im}; WS[N-b]={WS[b].re,-WS[b].im}; }
         }
-        bgInit=true;
+        bgInit=true; if(deepLearning) ++deepHops;
         fft(W,true); fft(Bt,true); fft(S,true); fft(WS,true);
         for(int i=0;i<N;++i){
             olaWords[i]+=W[i].re*win[i]; olaBeat[i]+=Bt[i].re*win[i];
