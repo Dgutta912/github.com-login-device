@@ -1,0 +1,301 @@
+// GUTTA BAD TAKE RESCUE v1.0.28 — offline AI stem cache (SCNet int8).
+// LUNA/BandLab workflow, principles only, no proprietary code:
+// LEARN captures the song as it plays; a background thread renders
+// vocal + instrumental stems offline; playback then plays plain
+// cached stems (BEAT/VOCAL buttons mute a cache, zero realtime
+// separation). Instrumental = mix - vocal, so stems sum back exact
+// and the beat is untouched unless beat knobs move.
+// Model: SCNet int8 (MIT, attribution in manual), 4 stems under the
+// hood (drums/bass/other/vocals), grouped vocal vs instrumental.
+// Bench 2026-12-15: extra model passes do NOT improve (pass2 intro
+// -16.0dB = base); Wiener polish pow0.5 does (-16.8dB, verse -0.39dB).
+#pragma once
+#include <atomic>
+#include <cmath>
+#include <complex>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#ifdef DGUTTA_HAVE_ORT
+#include <onnxruntime_c_api.h>
+#endif
+
+namespace scnetcache {
+
+static constexpr int kSr = 44100;
+static constexpr int kSeg = 485100;      // 11s segment (model card)
+static constexpr int kNfft = 4096, kHop = 1024, kBins = 2049, kFrames = 476;
+static constexpr int kMaxSec = 360;      // 6 min capture/cache cap
+
+inline void fft4096(std::complex<float>* x, bool inverse) {
+    const int N = kNfft;
+    for (int i = 1, j = 0; i < N; ++i) { int bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(x[i], x[j]); }
+    for (int len = 2; len <= N; len <<= 1) {
+        double ang = 2.0 * M_PI / len * (inverse ? 1 : -1);
+        std::complex<float> wl((float)std::cos(ang), (float)std::sin(ang));
+        for (int i = 0; i < N; i += len) { std::complex<float> w(1, 0);
+            for (int k = 0; k < len / 2; ++k) {
+                auto u = x[i + k], v = x[i + k + len / 2] * w;
+                x[i + k] = u + v; x[i + k + len / 2] = u - v; w *= wl; } } }
+    if (inverse) for (int i = 0; i < N; ++i) x[i] /= (float)N;
+}
+
+// Position-keyed stem cache. Audio thread: capture() + read() only,
+// no allocation, no locks (atomics + preallocated buffers).
+struct StemCache {
+    std::vector<float> capL, capR;       // captured mix @44.1k
+    std::vector<float> vocL, vocR, wsum; // rendered vocal accumulators
+    std::atomic<int64_t> capWrite{0};    // samples captured @44.1k
+    std::atomic<int64_t> rendered{0};    // samples with cache ready
+    std::atomic<bool> capturing{false}, rendering{false}, failed{false};
+    std::atomic<float> progress{0};
+    int64_t startPosHost = 0;            // host sample pos at LEARN
+    double hostSr = 44100;
+    std::string modelPath;
+    std::thread worker;
+    std::atomic<bool> stopWorker{false};
+
+    void allocate() {
+        size_t n = (size_t)kSr * kMaxSec;
+        if (capL.size() != n) { capL.assign(n,0); capR.assign(n,0);
+            vocL.assign(n,0); vocR.assign(n,0); wsum.assign(n,0); }
+    }
+    // message thread (LEARN click): reset + start capture/render
+    void startLearn(int64_t hostPos, double sr, const std::string& model) {
+        stop();
+        allocate();
+        std::fill(vocL.begin(), vocL.end(), 0.0f);
+        std::fill(vocR.begin(), vocR.end(), 0.0f);
+        std::fill(wsum.begin(), wsum.end(), 0.0f);
+        capWrite.store(0); rendered.store(0); progress.store(0);
+        failed.store(false); startPosHost = hostPos; hostSr = sr;
+        modelPath = model; stopWorker.store(false);
+        capturing.store(true); rendering.store(true);
+        worker = std::thread([this]{ renderLoop(); });
+    }
+    void stop() {
+        stopWorker.store(true); capturing.store(false);
+        if (worker.joinable()) worker.join();
+        rendering.store(false);
+    }
+    ~StemCache() { stop(); }
+
+    // audio thread: append input (host sr -> 44.1k linear, good
+    // enough for a separation cache; combined path stays original)
+    double capPhase = 0; float capPrevL = 0, capPrevR = 0;
+    void capture(const float* L, const float* R, int n) {
+        if (!capturing.load()) return;
+        double ratio = (double)kSr / hostSr;
+        int64_t w = capWrite.load();
+        for (int i = 0; i < n; ++i) {
+            capPhase += ratio;
+            while (capPhase >= 1.0) { capPhase -= 1.0;
+                if (w < (int64_t)capL.size()) {
+                    float t = (float)capPhase;
+                    capL[(size_t)w] = capPrevL + (L[i] - capPrevL) * (1 - t);
+                    capR[(size_t)w] = capPrevR + (R[i] - capPrevR) * (1 - t);
+                    ++w;
+                } else capturing.store(false);
+            }
+            capPrevL = L[i]; capPrevR = R[i];
+        }
+        capWrite.store(w);
+    }
+    // audio thread: cached stems at host position; false = not ready
+    // (caller falls back to realtime split, never silence/glitch)
+    bool read(int64_t hostPos, int i, float& vL, float& vR,
+              float& bL, float& bR, float& dryL, float& dryR) const {
+        double idx = (double)(hostPos + i - startPosHost) * (double)kSr / hostSr;
+        int64_t k = (int64_t)idx;
+        if (k < 0 || k + 1 >= rendered.load() || k + 1 >= (int64_t)capL.size())
+            return false;
+        float t = (float)(idx - (double)k);
+        auto mix = [&](const std::vector<float>& a, const std::vector<float>& w) {
+            float w0 = std::max(w[(size_t)k], 1e-6f), w1 = std::max(w[(size_t)k+1], 1e-6f);
+            return (a[(size_t)k]/w0) * (1-t) + (a[(size_t)k+1]/w1) * t; };
+        vL = mix(vocL, wsum); vR = mix(vocR, wsum);
+        // de-pop: soft headroom -1dB, never hard-clip vocal peaks
+        auto soft = [](float v){ float a=std::abs(v);
+            float o=std::min(a,0.891f)+0.1f*std::tanh(std::max(a-0.891f,0.0f)/0.1f);
+            return v<0?-o:o; };
+        vL = soft(vL); vR = soft(vR);
+        dryL = capL[(size_t)k]*(1-t) + capL[(size_t)k+1]*t;
+        dryR = capR[(size_t)k]*(1-t) + capR[(size_t)k+1]*t;
+        bL = dryL - vL; bR = dryR - vR; // residual: sums back exact
+        return true;
+    }
+    bool readyAt(int64_t hostPos) const {
+        double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
+        return idx >= 0 && idx < (double)rendered.load() - kSr; // 1s margin
+    }
+
+private:
+    void renderLoop() {
+#ifdef DGUTTA_HAVE_ORT
+        const OrtApi* ort = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+        OrtEnv* env = nullptr; OrtSession* sess = nullptr;
+        OrtSessionOptions* opts = nullptr;
+        if (ort->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "rescue", &env) ||
+            ort->CreateSessionOptions(&opts)) { failed.store(true); return; }
+        ort->SetIntraOpNumThreads(opts, 2);
+        ort->SetInterOpNumThreads(opts, 1);
+        if (ort->CreateSession(env, modelPath.c_str(), opts, &sess)) {
+            failed.store(true); rendering.store(false); return; }
+        const int step = kSeg / 2; // step0.5: RTF0.90 bench, ~0.1dB cost
+        int64_t nextStart = 0;
+        std::vector<float> input((size_t)4 * kBins * kFrames);
+        std::vector<std::complex<float>> spec((size_t)2 * kFrames * kBins);
+        while (!stopWorker.load()) {
+            int64_t have = capWrite.load();
+            if (have < nextStart + kSeg) {
+                if (!capturing.load() && have > nextStart + kSr) {
+                    // tail: render final partial segment once
+                    if (!renderSegment(ort, sess, nextStart, input, spec)) break;
+                    rendered.store(std::min(have, nextStart + kSeg));
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                continue;
+            }
+            if (!renderSegment(ort, sess, nextStart, input, spec)) break;
+            // fade overlap guarantees full weight up to nextStart+step
+            rendered.store(nextStart + step);
+            progress.store((float)std::min(1.0, (double)(nextStart + kSeg) /
+                             std::max<int64_t>(have, 1)));
+            nextStart += step;
+            if (nextStart >= (int64_t)capL.size()) break;
+        }
+        if (sess) ort->ReleaseSession(sess);
+        if (opts) ort->ReleaseSessionOptions(opts);
+        if (env) ort->ReleaseEnv(env);
+#else
+        failed.store(true); // no ORT in this build: realtime fallback
+#endif
+        rendering.store(false);
+    }
+#ifdef DGUTTA_HAVE_ORT
+    bool renderSegment(const OrtApi* ort, OrtSession* sess, int64_t start,
+                       std::vector<float>& input,
+                       std::vector<std::complex<float>>& spec) {
+        // normalize like bench (mean/std over segment), reflect-free:
+        // zero pad past capture end (tail only)
+        double mean = 0, sq = 0; int64_t have = capWrite.load();
+        for (int i = 0; i < kSeg; ++i) { int64_t k = start + i;
+            float l = k < have ? capL[(size_t)k] : 0, r = k < have ? capR[(size_t)k] : 0;
+            mean += l + r; sq += (double)l*l + (double)r*r; }
+        mean /= (2.0 * kSeg);
+        double stdv = std::sqrt(std::max(1e-12, sq / (2.0 * kSeg) - mean * mean));
+#ifdef DGUTTA_FIXED_STD
+        stdv = DGUTTA_FIXED_STD;
+#endif
+        // STFT both channels, no window, 1/sqrt(N) (bench identity)
+        std::vector<std::complex<float>> frame(kNfft);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int t = 0; t < kFrames; ++t) {
+                for (int i = 0; i < kNfft; ++i) {
+                    int64_t k = start + (int64_t)t * kHop - kNfft/2 + i;
+                    float s = (k >= 0 && k < have)
+                        ? (ch ? capR[(size_t)k] : capL[(size_t)k]) : 0.0f;
+                    frame[(size_t)i] = {(float)((s - mean) / stdv), 0};
+                }
+                fft4096(frame.data(), false);
+                float inv = 1.0f / std::sqrt((float)kNfft);
+                for (int b = 0; b < kBins; ++b) {
+                    auto v = frame[(size_t)b] * inv;
+                    spec[((size_t)ch * kFrames + t) * kBins + b] = v;
+                    input[((size_t)(ch*2) * kBins + b) * kFrames + t] = v.real();
+                    input[((size_t)(ch*2+1) * kBins + b) * kFrames + t] = v.imag();
+                }
+            }
+        int64_t dims[4] = {1, 4, kBins, kFrames};
+        OrtMemoryInfo* mem = nullptr; OrtValue* inV = nullptr; OrtValue* outV = nullptr;
+        if (ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem)) return false;
+        bool ok = !ort->CreateTensorWithDataAsOrtValue(mem, input.data(),
+                        input.size() * sizeof(float), dims, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &inV);
+        const char* inNames[] = {"mix_spec"}; const char* outNames[] = {"stems_spec"};
+        // model io names verified at build time; fallback below
+        if (ok && ort->Run(sess, nullptr, inNames, (const OrtValue* const*)&inV, 1, outNames, 1, &outV)) {
+            char* n0 = nullptr; OrtAllocator* alloc = nullptr;
+            ort->GetAllocatorWithDefaultOptions(&alloc);
+            ort->SessionGetInputName(sess, 0, alloc, &n0);
+            const char* in2[] = {n0};
+            char* o0 = nullptr; ort->SessionGetOutputName(sess, 0, alloc, &o0);
+            const char* out2[] = {o0};
+            ok = !ort->Run(sess, nullptr, in2, (const OrtValue* const*)&inV, 1, out2, 1, &outV);
+            if (n0) alloc->Free(alloc, n0);
+            if (o0) alloc->Free(alloc, o0);
+        }
+        float* out = nullptr;
+        if (ok) ok = !ort->GetTensorMutableData(outV, (void**)&out);
+        if (!ok) { failed.store(true);
+            if (inV) ort->ReleaseValue(inV); if (outV) ort->ReleaseValue(outV);
+            ort->ReleaseMemoryInfo(mem); return false; }
+        // vocals = source 3 of 4: channels 12..15 (Lre,Lim,Rre,Rim)
+        // Wiener polish pow0.5 vs instrumental spectrum (bench win)
+        std::vector<float> segV((size_t)2 * kSeg, 0), segW(kSeg, 0);
+        for (int ch = 0; ch < 2; ++ch) {
+            std::vector<float> prevMask(kBins, 0.0f), curMask(kBins, 0.0f);
+            for (int t = 0; t < kFrames; ++t) {
+                for (int b = 0; b < kBins; ++b) {
+                    size_t base = ((size_t)(12 + ch*2) * kBins + b) * kFrames + t;
+                    std::complex<float> v(out[base],
+                        out[((size_t)(13 + ch*2) * kBins + b) * kFrames + t]);
+                    auto mixS = spec[((size_t)ch * kFrames + t) * kBins + b];
+                    auto inst = mixS - v;
+                    float pv = std::norm(v), pi = std::norm(inst);
+                    float m = std::pow(pv / (pv + pi + 1e-12f), 0.25f);
+                    curMask[(size_t)b] = std::max(m, 0.01f); // mask floor
+                }
+                // de-pop: freq 3-tap + time smoothing, no mask chatter
+                for (int b = 0; b < kBins; ++b) {
+                    float lo = curMask[(size_t)std::max(b-1,0)];
+                    float hi = curMask[(size_t)std::min(b+1,kBins-1)];
+                    float m = 0.25f*lo + 0.5f*curMask[(size_t)b] + 0.25f*hi;
+                    if (t > 0) m = 0.5f*prevMask[(size_t)b] + 0.5f*m;
+                    prevMask[(size_t)b] = m;
+                    size_t base = ((size_t)(12 + ch*2) * kBins + b) * kFrames + t;
+                    std::complex<float> v(out[base],
+                        out[((size_t)(13 + ch*2) * kBins + b) * kFrames + t]);
+                    frame[(size_t)b] = v * m * std::sqrt((float)kNfft);
+                }
+                for (int b = 1; b < kNfft/2; ++b)
+                    frame[(size_t)(kNfft - b)] = std::conj(frame[(size_t)b]);
+                fft4096(frame.data(), true);
+                for (int i = 0; i < kNfft; ++i) {
+                    int64_t pos = (int64_t)t * kHop - kNfft/2 + i;
+                    if (pos >= 0 && pos < kSeg) {
+                        segV[(size_t)ch * kSeg + pos] += frame[(size_t)i].real();
+                        if (ch == 0) segW[(size_t)pos] += 1.0f;
+                    }
+                }
+            }
+        }
+        // DC-block segment (mean subtracted, not restored: no join step)
+        double mL=0,mR=0;
+        for (int i=0;i<kSeg;++i){ float iw=1.0f/std::max(segW[(size_t)i],1e-6f);
+            mL+=segV[(size_t)i]*iw; mR+=segV[(size_t)kSeg+i]*iw; }
+        mL/=kSeg; mR/=kSeg;
+        const int step = kSeg / 2; // raised-cosine full overlap, sums to 1
+        for (int i = 0; i < kSeg; ++i) { int64_t k = start + i;
+            if (k >= (int64_t)capL.size()) break;
+            float w = 1.0f;
+            if (start > 0 && i < step) { float x=(float)M_PI*0.5f*(float)i/step; w=std::sin(x)*std::sin(x); }
+            if (i >= step) { float x=(float)M_PI*0.5f*(float)(i-step)/step; w=std::min(w, std::cos(x)*std::cos(x)); }
+            float invW = 1.0f / std::max(segW[(size_t)i], 1e-6f);
+            vocL[(size_t)k] += (segV[(size_t)i] * invW - (float)mL) * (float)stdv * w;
+            vocR[(size_t)k] += (segV[(size_t)kSeg + i] * invW - (float)mR) * (float)stdv * w;
+            wsum[(size_t)k] += w;
+        }
+        ort->ReleaseValue(inV); ort->ReleaseValue(outV); ort->ReleaseMemoryInfo(mem);
+        return true;
+    }
+#endif
+};
+
+} // namespace scnetcache

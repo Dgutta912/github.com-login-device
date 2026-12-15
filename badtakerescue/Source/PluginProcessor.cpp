@@ -42,6 +42,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
     knob("vocalClear","Vocal CLEAR memory",0.0f); knob("vocalLevel","Vocal LEVEL memory",0.0f);
     knob("beatClean","Beat CLEAN memory",0.0f); knob("beatDebox","Beat DE-BOX memory",0.0f);
     knob("beatClear","Beat CLEAR memory",0.0f); knob("beatLevel","Beat LEVEL memory",0.0f);
+    knob("baseClean","Learned baseline CLEAN",0.0f); knob("baseDebox","Learned baseline DE-BOX",0.0f);
+    knob("baseClear","Learned baseline CLEAR",0.0f); knob("baseLevel","Learned baseline LEVEL",0.0f);
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"stemEngaged", 1}, "Stem memory engaged", false));
     p.push_back(std::make_unique<juce::AudioParameterBool>(
@@ -54,11 +56,26 @@ BadTakeRescueProcessor::BadTakeRescueProcessor()
           .withInput("Input", juce::AudioChannelSet::stereo(), true)
           .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "BadTakeRescue", layout()) {
-    loadLicense();
+    loadLicense(); startTimer(50);
     for (auto& a : waveIn) a.store(0);
     for (auto& a : waveOut) a.store(0);
 }
-BadTakeRescueProcessor::~BadTakeRescueProcessor() { cancelPendingUpdate(); }
+BadTakeRescueProcessor::~BadTakeRescueProcessor() { cancelPendingUpdate(); stopTimer(); stemCache.stop(); }
+juce::String BadTakeRescueProcessor::modelPath() const {
+    auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    auto res = exe.getParentDirectory().getParentDirectory()
+                  .getChildFile("Resources/scnet.int8.onnx");
+    if (res.existsAsFile()) return res.getFullPathName();
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("DGUTTA912/scnet.int8.onnx").getFullPathName();
+}
+void BadTakeRescueProcessor::timerCallback() {
+    if (learnRequest.exchange(false)) {
+        stemCache.startLearn(hostPos.load(), preparedSr > 0 ? preparedSr : 44100.0,
+                             modelPath().toStdString());
+        engine.startLearn(); monitor.startDeepLearn();
+    }
+}
 
 // Message thread only. v1.0.2 set host parameters from the audio thread when
 // LEARN finished; hosts may ignore/revert that, so knobs/numbers/A-B did not
@@ -77,11 +94,12 @@ void BadTakeRescueProcessor::handleAsyncUpdate() {
     // and holds through mute/unmute (unmute display adds, hands-off).
     set("beatClean", pendingClean.load()); set("beatDebox", pendingDebox.load());
     set("beatClear", pendingClear.load()); set("beatLevel", pendingLevel.load());
+    set("baseClean", pendingClean.load()); set("baseDebox", pendingDebox.load());
+    set("baseClear", pendingClear.load()); set("baseLevel", pendingLevel.load());
     if (auto* par = apvts.getParameter("stemEngaged")) par->setValueNotifyingHost(1.0f);
-    if (apvts.getRawParameterValue("muteWords")->load() <= 0.5f) {
-        set("clean", pendingClean.load()); set("debox", pendingDebox.load());
-        set("clear", pendingClear.load()); set("level", pendingLevel.load());
-    }
+    // v1.0.27 regular knobs = learned numbers, locked there.
+    set("clean", pendingClean.load()); set("debox", pendingDebox.load());
+    set("clear", pendingClear.load()); set("level", pendingLevel.load());
     if (auto* par = apvts.getParameter("sideB"))
         par->setValueNotifyingHost(1.0f); // flip to rescued B, exclusively
     // v1.0.23 preset LEARN lock: LEARN learns the picked preset and
@@ -101,7 +119,8 @@ void BadTakeRescueProcessor::prepareToPlay(double sr, int) {
         monitor.prepare(sr);
         preparedSr = sr;
     }
-    setLatencySamples(0);
+    stemCache.allocate();
+    setLatencySamples(1023); // v1.0.27 truthful split latency, DAW compensates
 }
 
 bool BadTakeRescueProcessor::isBusesLayoutSupported(const BusesLayout& l) const {
@@ -119,7 +138,17 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     const bool offline = isNonRealtime();
     engine.freezeDynamics = offline; // v1.0.8 bounce guard (Move On intro eaten)
     if (offline && engine.learning) engine.freezeLearn(); // never finish/flip mid-bounce
-    if (learnRequest.exchange(false) && !offline) { engine.startLearn(); monitor.startDeepLearn(); } // v1.0.26 deep pass over the LEARN walk
+    // v1.0.28 LEARN start handled on message thread (timerCallback):
+    // capture alloc + render thread never touch the audio thread.
+    int64_t pos = hostPos.load();
+    if (auto* ph = getPlayHead()) if (auto p = ph->getPosition())
+        if (p->getTimeInSamples()) pos = *p->getTimeInSamples();
+    hostPos.store(pos + n);
+    if (!offline) { // capture original before any processing
+        const float* cL = buffer.getReadPointer(0);
+        const float* cR = ch > 1 ? buffer.getReadPointer(1) : cL;
+        stemCache.capture(cL, cR, n);
+    }
 
     engine.p.clean = apvts.getRawParameterValue("clean")->load();
     engine.p.debox = apvts.getRawParameterValue("debox")->load();
@@ -150,15 +179,59 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         }
         float* inChans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
         monitor.soloSide = offline ? 0 : (muteBeatP ? 1 : (muteWordsP ? 2 : 0)); // v1.0.20 cut dead solo, bounce/combined untouched
-        monitor.split(inChans, ch, n, wordsBuf.getWritePointer(0), wordsBuf.getWritePointer(1),
-                      beatBuf.getWritePointer(0), beatBuf.getWritePointer(1));
+        if (dryBuf.getNumChannels() < 2 || dryBuf.getNumSamples() < n) dryBuf.setSize(2, n, false, false, true);
+        // v1.0.28 offline cache first (plain cached stems, LUNA-style);
+        // realtime split only until cache covers this position.
+        bool cacheOk = !offline && stemCache.readyAt(pos - 1023);
+        if (cacheOk) {
+            for (int i = 0; i < n && cacheOk; ++i) {
+                float vL,vR,bL,bR,dL,dR;
+                cacheOk = stemCache.read(pos - 1023, i, vL, vR, bL, bR, dL, dR);
+                if (cacheOk) {
+                    wordsBuf.setSample(0,i,vL); wordsBuf.setSample(1,i,vR);
+                    beatBuf.setSample(0,i,bL);  beatBuf.setSample(1,i,bR);
+                    dryBuf.setSample(0,i,dL);   dryBuf.setSample(1,i,dR);
+                }
+            }
+        }
+        if (cacheOk && cacheMix < 1.0f) {
+            // de-pop: 50ms crossfade realtime fallback -> cached stems
+            if (altBuf.getNumChannels() < 6 || altBuf.getNumSamples() < n) altBuf.setSize(6, n, false, false, true);
+            monitor.split(inChans, ch, n, altBuf.getWritePointer(0), altBuf.getWritePointer(1),
+                          altBuf.getWritePointer(2), altBuf.getWritePointer(3),
+                          altBuf.getWritePointer(4), altBuf.getWritePointer(5));
+            float inc = 1.0f / std::max(1.0, getSampleRate() * 0.05);
+            for (int i = 0; i < n; ++i) {
+                cacheMix = std::min(1.0f, cacheMix + inc);
+                float a = cacheMix, b = 1.0f - a;
+                wordsBuf.setSample(0,i,wordsBuf.getSample(0,i)*a+altBuf.getSample(0,i)*b);
+                wordsBuf.setSample(1,i,wordsBuf.getSample(1,i)*a+altBuf.getSample(1,i)*b);
+                beatBuf.setSample(0,i,beatBuf.getSample(0,i)*a+altBuf.getSample(2,i)*b);
+                beatBuf.setSample(1,i,beatBuf.getSample(1,i)*a+altBuf.getSample(3,i)*b);
+                dryBuf.setSample(0,i,dryBuf.getSample(0,i)*a+altBuf.getSample(4,i)*b);
+                dryBuf.setSample(1,i,dryBuf.getSample(1,i)*a+altBuf.getSample(5,i)*b);
+            }
+        }
+        if (!cacheOk) {
+            cacheMix = 0.0f;
+            monitor.split(inChans, ch, n, wordsBuf.getWritePointer(0), wordsBuf.getWritePointer(1),
+                          beatBuf.getWritePointer(0), beatBuf.getWritePointer(1),
+                          dryBuf.getWritePointer(0), dryBuf.getWritePointer(1));
+        }
+        // raw stems saved for residual delta (combined beat untouched)
+        if (rawBuf.getNumChannels() < 4 || rawBuf.getNumSamples() < n) rawBuf.setSize(4, n, false, false, true);
+        rawBuf.copyFrom(0,0,wordsBuf,0,0,n); rawBuf.copyFrom(1,0,wordsBuf,1,0,n);
+        rawBuf.copyFrom(2,0,beatBuf,0,0,n); rawBuf.copyFrom(3,0,beatBuf,1,0,n);
         auto gp = [&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
         // v1.0.17 SEPARATE BOXES PERIOD: stem audio reads ONLY each
         // stem's own memory column. Face knobs never feed stem sound,
         // so the combined display sum can never turn volume/knobs up.
         // Hands off his music.
         rescue::Params vocalP{gp("vocalClean"),gp("vocalDebox"),gp("vocalClear"),gp("vocalLevel")};
-        rescue::Params beatP{gp("beatClean"),gp("beatDebox"),gp("beatClear"),gp("beatLevel")};
+        // v1.0.27 baseline-relative beat: seeded numbers make NO
+        // sound until he moves beat knobs from learned baseline.
+        auto rel=[&](const char* id,const char* base){ return juce::jlimit(-5.0f,5.0f,gp(id)-gp(base)); };
+        rescue::Params beatP{rel("beatClean","baseClean"),rel("beatDebox","baseDebox"),rel("beatClear","baseClear"),rel("beatLevel","baseLevel")};
         engine.p = vocalP; engineBeat.p = beatP;
         engine.stemMode = true; engineBeat.stemMode = true;
         engineBeat.freezeDynamics = offline;
@@ -172,12 +245,16 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
             for (int i = 0; i < n; ++i) {
                 // solo vocals zoned up +2dB to hunt remaining beat;
                 // summed stems soft ceiling (was hard clamp = red flash)
-                float v = soloWords ? wordsBuf.getSample(c, i) // v1.0.16 no +2dB zone: it clipped (peak 1.41 bench) = worse
+                // v1.0.27 RESIDUAL combined: original (delayed) +
+                // only the changes each stem engine made. Beat is
+                // bit-clean unless he moved beat knobs. NO tanh
+                // saturation, safety clamp 0.999 only.
+                float v = soloWords ? wordsBuf.getSample(c, i)
                         : soloBeat ? beatBuf.getSample(c, i)
-                        : wordsBuf.getSample(c, i) + beatBuf.getSample(c, i);
-                float av = std::abs(v); // v1.0.17 smooth soft ceiling on stem sum, no hard clamp distortion
-                if (av > 0.60f) v = std::copysign(0.60f + 0.29f * std::tanh((av - 0.60f) / 0.29f), v);
-                buffer.setSample(c, i, juce::jlimit(-0.894f, 0.894f, v));
+                        : dryBuf.getSample(c, i)
+                          + (wordsBuf.getSample(c, i) - rawBuf.getSample(c, i))
+                          + (beatBuf.getSample(c, i) - rawBuf.getSample(c + 2, i));
+                buffer.setSample(c, i, juce::jlimit(-0.999f, 0.999f, v));
             }
         for (int c = 0; c < ch; ++c) {
             outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));

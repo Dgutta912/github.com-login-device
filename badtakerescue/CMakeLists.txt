@@ -1,14 +1,17 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuttaBadTakeRescue VERSION 1.0.26)
+project(GuttaBadTakeRescue VERSION 1.0.28)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal" FORCE)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "macOS" FORCE)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "macOS" FORCE)
 include(FetchContent)
 FetchContent_Declare(JUCE URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.4.zip)
 FetchContent_MakeAvailable(JUCE)
+# v1.0.28 offline AI: ONNX Runtime (SCNet int8 inference)
+FetchContent_Declare(ORT URL https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-osx-universal2-1.20.1.tgz)
+FetchContent_MakeAvailable(ORT)
 juce_add_plugin(GuttaBadTakeRescue
-    VERSION 1.0.26 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
+    VERSION 1.0.28 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gbr1
     FORMATS VST3 AU
     PRODUCT_NAME "GUTTA BAD TAKE RESCUE"
@@ -18,9 +21,32 @@ juce_add_plugin(GuttaBadTakeRescue
 target_sources(GuttaBadTakeRescue PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 target_compile_definitions(GuttaBadTakeRescue PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0
-    DGUTTA_OWNER_UNLOCKED=1) # Gutta's own copy only; remove for locked builds
+    DGUTTA_OWNER_UNLOCKED=1 DGUTTA_HAVE_ORT=1) # Gutta's own copy only; remove for locked builds
+target_include_directories(GuttaBadTakeRescue PRIVATE ${ort_SOURCE_DIR}/include)
 target_link_libraries(GuttaBadTakeRescue PRIVATE juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags)
+    juce::juce_recommended_config_flags ${ort_SOURCE_DIR}/lib/libonnxruntime.dylib)
+# Model fetched at configure if not present (binary not in git snapshot), hash-verified
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx")
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Resources")
+  file(DOWNLOAD "https://huggingface.co/audiojs/scnet/resolve/main/scnet.int8.onnx"
+       "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx"
+       EXPECTED_HASH SHA256=98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845
+       TLS_VERIFY ON STATUS _dl)
+  list(GET _dl 0 _dl_code)
+  if(NOT _dl_code EQUAL 0)
+    message(FATAL_ERROR "SCNet model download failed: ${_dl}")
+  endif()
+endif()
+# bundle model + ORT dylib inside AU/VST3 (sandbox-safe, self-contained)
+foreach(fmt AU VST3)
+  add_custom_command(TARGET GuttaBadTakeRescue_${fmt} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ort_SOURCE_DIR}/lib/libonnxruntime.1.20.1.dylib" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
+    COMMAND install_name_tool -add_rpath "@loader_path/../Frameworks" "$<TARGET_FILE:GuttaBadTakeRescue_${fmt}>" || true
+    VERBATIM)
+endforeach()
 # Real macOS .pkg installer, same law as FINAL BOSS v3.3.4.
 if(APPLE)
     add_custom_target(GuttaBadTakeRescuePkg ALL
@@ -33,5 +59,5 @@ if(APPLE)
         VERBATIM)
 endif()
 
-# v1.0.26 2026-12-14: MUTE BEAT / MUTE WORDS side buttons only
+# v1.0.27 2026-12-14: MUTE BEAT / MUTE WORDS side buttons only
 # (monitor solo after LEARN; DSP/knobs/LEARN untouched from v1.0.11)

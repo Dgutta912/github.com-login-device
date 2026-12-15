@@ -126,21 +126,18 @@ float BadTakeRescueEditor::knobValue(int i) const {
     return proc.apvts.getRawParameterValue(knobIds[i])->load();
 }
 float BadTakeRescueEditor::displayValue(int i) const {
-    // v1.0.14 combined number: unmuted, each knob shows ONE number
-    // = vocal number + beat number (total effect). Solo stem view
-    // shows that stem's number only.
-    bool solo = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f
-             || proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f;
-    if (solo) return knobValue(i);
+    // v1.0.27 KNOBS LOCK (his test 2026-12-15): combined knobs sit
+    // at the REGULAR learned numbers and stay there. Solo shows
+    // that box's numbers only. Unmute returns to regular numbers,
+    // NOT the solo numbers he set, and NOT vocal+beat sum (the sum
+    // display made knobs switch/turn on every mute/unmute).
     const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
     const char* beatIds[4] = {"beatClean","beatDebox","beatClear","beatLevel"};
-    bool engaged = proc.apvts.getRawParameterValue("stemEngaged")->load() > 0.5f;
-    if (!engaged) return knobValue(i);
-    // v1.0.20 combined display CLAMPED +-5: photo showed -8.5/-10.0
-    // outside the knob range = rejected. Calculator only, hands off.
-    return juce::jlimit(-5.0f, 5.0f,
-        proc.apvts.getRawParameterValue(vocalIds[i])->load()
-      + proc.apvts.getRawParameterValue(beatIds[i])->load());
+    if (proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f)
+        return proc.apvts.getRawParameterValue(vocalIds[i])->load();
+    if (proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f)
+        return proc.apvts.getRawParameterValue(beatIds[i])->load();
+    return knobValue(i); // regular, locked
 }
 void BadTakeRescueEditor::setKnob(int i, float v) {
     const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
@@ -159,15 +156,21 @@ void BadTakeRescueEditor::setKnob(int i, float v) {
         // redistributed). Never stuck, never reset to zero, and
         // the display sum itself never touches volume/frequency:
         // only his actual drag writes, exactly that much.
+        // v1.0.27 combined drag: regular knob moves where he puts
+        // it and locks there; both boxes move by same delta so
+        // solo work/difference is preserved, never reset.
         float delta = v - displayValue(i);
         float vocal = getP(vocalIds[i]), beat = getP(beatIds[i]);
-        rescue::applyCombinedDelta(vocal, beat, delta);
+        rescue::applyCombinedDelta(vocal, beat, delta * 2.0f); // helper splits total half/half => each box moves +delta, difference preserved
         setP(vocalIds[i], vocal); setP(beatIds[i], beat);
-        setP(knobIds[i], vocal); // face param mirrors vocal box
+        setP(knobIds[i], v); // regular numbers, locked
+    } else if (muteWords) {
+        setP(beatIds[i], v); // beat box only; regular knobs untouched
+    } else if (muteBeat) {
+        setP(vocalIds[i], v); // vocal box only; regular untouched
     } else {
         setP(knobIds[i], v);
-        if (muteWords) setP(beatIds[i], v);
-        else if (muteBeat || engaged) setP(vocalIds[i], v);
+        if (engaged) setP(vocalIds[i], v);
     }
     repaint(knobCellBounds(i).toNearestInt()); // includes the number
 }
@@ -260,10 +263,11 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         // only: seed vocal box from face so LEARN/classic settings
         // carry into the vocal box, beat box starts at zero.
         if (getP("stemEngaged") <= 0.5f)
-            for (int k = 0; k < 4; ++k) { setP(vocalIds[k], getP(knobIds2[k])); setP(beatIds[k], getP(knobIds2[k])); } // v1.0.24 BOTH boxes seeded: mute either side, numbers stay (was beat=zero)
-        bool willBeatSolo = now && side == 1;
-        for (int k = 0; k < 4; ++k)
-            setP(knobIds2[k], getP(willBeatSolo ? beatIds[k] : vocalIds[k]));
+            const char* baseIds[4] = {"baseClean","baseDebox","baseClear","baseLevel"};
+            for (int k = 0; k < 4; ++k) { setP(vocalIds[k], getP(knobIds2[k])); setP(beatIds[k], getP(knobIds2[k])); setP(baseIds[k], getP(knobIds2[k])); } // both boxes + baseline seeded from regular
+        // v1.0.27 mute/unmute NEVER writes regular knobs: display
+        // reads the solo box while muted, regular when unmuted.
+        (void)now;
         if (auto* par = proc.apvts.getParameter("stemEngaged"))
             par->setValueNotifyingHost(1.0f);
         if (auto* par = proc.apvts.getParameter(id))

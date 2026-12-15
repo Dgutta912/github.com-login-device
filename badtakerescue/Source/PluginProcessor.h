@@ -2,11 +2,12 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "RescueDSP.h"
 #include "License.h"
+#include "ScNetCache.h"
 #include <atomic>
 #include <array>
 
 class BadTakeRescueProcessor : public juce::AudioProcessor,
-                               private juce::AsyncUpdater {
+                               private juce::AsyncUpdater, private juce::Timer {
 public:
     BadTakeRescueProcessor();
     ~BadTakeRescueProcessor() override;
@@ -33,6 +34,8 @@ public:
     rescue::Engine engine;
     rescue::MonitorSplit monitor; // stem split
     rescue::Engine engineBeat; // v1.0.14 beat stem own remembered settings
+    scnetcache::StemCache stemCache; // v1.0.28 offline AI stems
+    std::atomic<int64_t> hostPos{0};
     // editor-facing truthful state
     std::atomic<float> inLevel{0}, outLevel{0};
     std::atomic<int> learnState{0};
@@ -57,10 +60,12 @@ public:
     static constexpr int numPresets = 4;
 private:
     void handleAsyncUpdate() override; // LEARN result -> params, message thread only
+    void timerCallback() override; // v1.0.28 LEARN start (alloc/thread) message thread
+    juce::String modelPath() const;
     std::atomic<float> pendingClean{0}, pendingDebox{0}, pendingClear{0}, pendingLevel{0};
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     double waveAccumIn = 0, waveAccumOut = 0; long waveSamples = 0; int waveCount = 0;
     float wavePeakIn = 0, wavePeakOut = 0; double preparedSr = 0;
-    juce::AudioBuffer<float> scratch, wordsBuf, beatBuf; // B-preview + stem buffers
+    juce::AudioBuffer<float> scratch, wordsBuf, beatBuf, dryBuf, rawBuf, altBuf; float cacheMix = 0.0f; // de-pop crossfade // v1.0.27 residual // B-preview + stem buffers
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueProcessor)
 };

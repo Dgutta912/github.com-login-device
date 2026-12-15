@@ -276,15 +276,13 @@ struct Engine {
                 x*=gateGain*rideGain*matchGain*levelGainSm*(stemMode?1.0f:std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f)); // v1.0.17 stem: DE-BOX adds no makeup volume
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
                 // finished songs come back quieter than A; rescue is not mastering)
-                if(stemMode){ // v1.0.17 LEVEL up clean: smooth soft ceiling, no hard-clamp ticks/distortion
-                    float ax=std::abs(x);
-                    if(ax>0.60f) x=std::copysign(0.60f+0.29f*std::tanh((ax-0.60f)/0.29f),x);
-                } else {
+                if(stemMode){ /* v1.0.27 BEAT CLEAN: NO saturation/clamp in stem path (tanh>0.60 was literally distorting beat peaks). Safety only at 0.999 below. */ }
+                else {
                     const float ceil=0.89f;
                     if(x>ceil) x=ceil+(x-ceil)*0.25f;
                     if(x<-ceil) x=-ceil+(x+ceil)*0.25f;
                 }
-                x=std::clamp(x,-0.894f,0.894f);
+                x=std::clamp(x,-0.999f,0.999f); // v1.0.27 safety only, inactive on normal programme (stem path); gold path ceiling above unchanged
                 chans[ch][i]=x;
                 outPow+=(double)x*x/numCh; if(ch==0) peakOut=std::max(peakOut,std::abs(x)); // v1.0.11 mean channel power, matches inRms
             }
@@ -393,7 +391,7 @@ struct MonitorSplit {
             float mag=std::sqrt(M[b].re*M[b].re+M[b].im*M[b].im);
             float smag=std::sqrt(S[b].re*S[b].re+S[b].im*S[b].im);
             if(!bgInit) bg[b]=mag;
-            else { float coef = mag<bg[b] ? 0.040f : 0.0060f; bg[b]+=(mag-bg[b])*coef; } // v1.0.24 SLOW rise (~7s): fast rise ate sustained words into background = vocals gone/boxy
+            else { double tau = mag<bg[b] ? 0.35 : 7.0; float coef=(float)(1.0-std::exp(-(double)H/(sr*tau))); bg[b]+=(mag-bg[b])*coef; } // v1.0.27 TRUE seconds: rise tau 7s, fall tau 0.35s (old coefs were ~7x faster than intended)
             if(deepLearning){ deepMin[b]=std::min(deepMin[b]*1.0006f,mag);
                 deepMean[b]+=(mag-deepMean[b])*(deepHops<200?1.0f/(deepHops+1):0.005f); }
             float freq=(float)(b*sr/N);
@@ -403,7 +401,7 @@ struct MonitorSplit {
             float band=std::clamp((freq-55.0f)/70.0f,0.0f,1.0f)
                       *std::clamp((14000.0f-freq)/5000.0f,0.25f,1.0f);
             // Separation 1 (HIGH): repeating-beat residual, strong.
-            float res=std::max(mag-1.85f*bg[b],0.0f);
+            float res=std::max(mag-2.30f*bg[b],0.0f);
             float vm=res/(mag+1e-9f);
             float dom=mag/(mag+smag+1e-9f);
             vm=std::pow(std::clamp(vm*1.70f,0.0f,1.0f),1.60f)*band*(0.30f+0.70f*dom);
@@ -431,8 +429,8 @@ struct MonitorSplit {
                 else          bMag=std::max(bMag-alpha*wMag*(1.0f-vm),0.0f); // beat: kill vocal DNA
                 vm=wMag/(wMag+bMag+1e-9f);
             }
-            if(vm<0.03f) vm=0.0f; else if(vm>0.97f) vm=1.0f; // last pass kills faint DNA both ways
-            maskSm[b]+=(vm>maskSm[b]?0.75f:0.38f)*(vm-maskSm[b]); // v1.0.25 fast mask: follows words, no dreamy smear/swirl
+            vm=std::clamp(vm,0.0f,1.0f); // v1.0.27 SOFT mask only: no 0/1 threshold (hard edges = musical-noise distortion)
+            { float aUp=(float)(1.0-std::exp(-(double)H/(sr*0.012))), aDn=(float)(1.0-std::exp(-(double)H/(sr*0.030))); maskSm[b]+=(vm>maskSm[b]?aUp:aDn)*(vm-maskSm[b]); } // v1.0.27 time-smoothed in true seconds, less hop-rate wobble on beat
             float m=std::clamp(maskSm[b],0.0f,1.0f);
             { float beatShare=(1.0f-m)*mag; float bw=std::clamp((190.0f-freq)/130.0f,0.0f,1.0f);
               float dw=std::clamp(flux,0.0f,1.0f)*(1.0f-bw);
@@ -442,8 +440,8 @@ struct MonitorSplit {
             // solo: mild extra separation only (hard pow holed the
             // remaining stem = boxy/empty in his LUNA test)
             float mWords=m, mBeat=1.0f-m;
-            if(soloSide==1){ mWords=std::pow(m,1.30f); if(mWords<0.05f) mWords=0.0f; }
-            else if(soloSide==2){ mBeat=std::pow(1.0f-m,1.80f); if(mBeat<0.05f) mBeat=0.0f; }
+            if(soloSide==1){ mWords=std::pow(m,1.60f); } // v1.0.27 no floor cut
+            else if(soloSide==2){ mBeat=std::pow(1.0f-m,1.35f); } // v1.0.27 gentler: pow1.8+cut distorted/holed solo beat
             float wsF = mWords*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
             if(soloSide==2) wsF=std::pow(m,1.5f); // word side subtracted from beat side: no vocal DNA in stereo sides
             W[b]={M[b].re*mWords,M[b].im*mWords}; WS[b]={S[b].re*wsF,S[b].im*wsF};
@@ -469,9 +467,16 @@ struct MonitorSplit {
     }
     // v1.0.14 two-knobs-in-one: emit words and beat stems separately
     // so each stem runs its own remembered knob settings, then sum.
-    void split(float* const* chans,int numCh,int n,float* wL,float* wR,float* bL,float* bR){
+    // v1.0.27 RESIDUAL (better than LUNA): also emit the original
+    // delayed by the split latency, so combined = origDelayed +
+    // (vocalProcessed-vocalRaw) + (beatProcessed-beatRaw). Beat
+    // itself is never re-synthesised in combined playback.
+    float dryRing[4096]={}; int dryPos=0; static constexpr int kDryDelay=1023; // measured in bench1027 null test
+    void split(float* const* chans,int numCh,int n,float* wL,float* wR,float* bL,float* bR,float* dL=nullptr,float* dR=nullptr){
         for(int i=0;i<n;++i){
             float L=chans[0][i]; float R=numCh>1?chans[1][i]:L;
+            if(dL){ dryRing[dryPos]=L; dryRing[dryPos+2048]=R;
+                int rp=(dryPos-kDryDelay+2048)&2047; dL[i]=dryRing[rp]; dR[i]=dryRing[rp+2048]; dryPos=(dryPos+1)&2047; }
             inMid[fill]=0.5f*(L+R); inSide[fill]=0.5f*(L-R); ++fill;
             if(fill>=N) hop();
             float w=0,b=0,s=0,ws=0;
@@ -491,7 +496,7 @@ struct MonitorSplit {
             if(wEnv<thresh*0.35f && airHold<=0) gT=0.0f; // true silence between words only
             float aG=(float)std::exp(-1.0/(sr*(gT>airGain?0.008:0.180))); // solid air cut, no chop/static
             airGain=aG*airGain+(1-aG)*gT;
-            auto cl=[](float v){ return std::clamp(v,-1.0f,1.0f); };
+            auto cl=[](float v){ return v; }; // v1.0.27 no stem clamp
             wL[i]=cl((w+ws)*airGain); wR[i]=cl((w-ws)*airGain); bL[i]=cl(b+(s-ws)); bR[i]=cl(b-(s-ws));
         }
     }

@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.26 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.28 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -22,21 +22,32 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   DE-BOX knob reads MUD (mud out of vocals). Mute vocals, knobs work
   beat only, knob reads DE-BOX. Each side remembers its own numbers.
 - Vocal air/static between words cut to silence, beat untouched.
-- 20 stem separations counted, start high, cut back down, both sides.
-  Under the hood: Vocals / Bass / Drums / Other boxes grouped vocal
-  vs instrumental, like LUNA's lines. LEARN deep-walks the song and
-  caches the separation for replay. Honest: a 2-track can still
-  bleed a little (bench about -5.7 dB on PULL UP, not silent);
-  your LUNA ear judges.
+- OFFLINE AI STEMS (new): mash LEARN and play the song through.
+  While it plays, Rescue renders the split in the background like
+  LUNA/BandLab — finished vocal + beat stems cached, then BEAT/VOCAL
+  buttons just mute a finished stem. First play-through the buttons
+  use the old realtime split until the cache catches up; replay and
+  the stems are the clean offline ones. Under the hood: Drums /
+  Bass / Other / Vocals boxes grouped vocal vs instrumental.
+  Honest bench: PULL UP intro bleed about -16 dB (was -5), not
+  silent, your LUNA ear judges. Render takes real time on an older
+  Mac — let the song play, turtle pace.
+- Stem model credit: SCNet (MIT licence), checkpoint via
+  ZFTurbo/MSST, ONNX export via audiojs. Attribution kept here.
 - Bounce/export always full mix with both boxes holding, never a solo.
 
 ## Knobs (0 top, -5 left, +5 right, all start at zero)
 CLEAN noise down / DE-BOX box out (MUD on vocals) / CLEAR words
 clear / LEVEL level steady. Double-click a knob back to 0.
-Numbers add up combined and stay MOVABLE: drag combined and both
-boxes move together, keeping what you did on each side. Numbers
-never reset to zero or get stuck after mute/unmute. The number
-itself never adds volume; only your drag writes, exactly that much.
+KNOBS LOCK: combined knobs sit at the regular learned numbers and
+stay there. Mute a side, set that box's knobs; unmute and knobs
+return to the regular numbers, not the solo numbers. Each box
+remembers its own set. Drag combined and regular + both boxes move
+together, keeping what you did on each side. No switching/turning
+on mute/unmute, no reset to zero.
+Beat clean: combined playback is your original song plus only the
+vocal fix (residual), beat untouched unless you move beat knobs.
+No saturation on the beat.
 
 ## Install (Mac / LUNA)
 Quit LUNA, unzip, RIGHT-CLICK Installer.pkg, choose Open, Install,
