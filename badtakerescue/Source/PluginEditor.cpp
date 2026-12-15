@@ -10,44 +10,16 @@ const char* knobIds[4] = {"clean", "debox", "clear", "level"};
 const char* knobNames[4] = {"CLEAN", "DE-BOX", "CLEAR", "LEVEL"};
 const char* knobSub[4] = {"noise down", "box out", "words clear", "level steady"};
 
-void drawCrown(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour) {
-    // v1.0.18 professional crown: five points, gold gradient,
-    // jewel tips, gem band. No plain flat crown.
-    float x = r.getX(), y = r.getY(), w = r.getWidth(), h = r.getHeight();
+void drawCrown(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c) {
     juce::Path p;
-    p.startNewSubPath(x + w * 0.04f, y + h * 0.82f);
-    p.lineTo(x, y + h * 0.18f); p.lineTo(x + w * 0.24f, y + h * 0.48f);
-    p.lineTo(x + w * 0.5f, y + h * 0.02f); p.lineTo(x + w * 0.76f, y + h * 0.48f);
-    p.lineTo(x + w, y + h * 0.18f); p.lineTo(x + w * 0.96f, y + h * 0.82f);
+    float x = r.getX(), y = r.getY(), w = r.getWidth(), h = r.getHeight();
+    p.startNewSubPath(x, y + h * 0.85f);
+    p.lineTo(x, y + h * 0.25f); p.lineTo(x + w * 0.28f, y + h * 0.55f);
+    p.lineTo(x + w * 0.5f, y);  p.lineTo(x + w * 0.72f, y + h * 0.55f);
+    p.lineTo(x + w, y + h * 0.25f); p.lineTo(x + w, y + h * 0.85f);
     p.closeSubPath();
-    g.setColour(juce::Colours::black.withAlpha(0.55f));
-    g.fillPath(p, juce::AffineTransform::translation(0, 2.0f));
-    juce::ColourGradient cg(juce::Colour(0xfff6d47c), x, y,
-                            juce::Colour(0xff8a5a12), x, y + h, false);
-    cg.addColour(0.45, juce::Colour(0xffd9a441));
-    g.setGradientFill(cg); g.fillPath(p);
-    g.setColour(juce::Colour(0xff6e460c)); g.strokePath(p, juce::PathStrokeType(1.4f));
-    // jewel tips
-    const float tips[3][2] = {{0.0f, 0.18f}, {0.5f, 0.02f}, {1.0f, 0.18f}};
-    for (auto& t : tips) {
-        auto jr = juce::Rectangle<float>(w * 0.13f, w * 0.13f)
-                      .withCentre({x + w * t[0], y + h * t[1]});
-        g.setColour(juce::Colour(0xffd8232a)); g.fillEllipse(jr);
-        g.setColour(juce::Colours::white.withAlpha(0.75f));
-        g.fillEllipse(jr.reduced(jr.getWidth() * 0.32f).translated(-1, -1));
-    }
-    // gem band
-    auto band = juce::Rectangle<float>(x + w * 0.02f, y + h * 0.82f, w * 0.96f, h * 0.16f);
-    juce::ColourGradient bg2(juce::Colour(0xffe8bc5a), band.getX(), band.getY(),
-                             juce::Colour(0xff7a4e0e), band.getX(), band.getBottom(), false);
-    g.setGradientFill(bg2); g.fillRoundedRectangle(band, 2.0f);
-    g.setColour(juce::Colour(0xff6e460c)); g.drawRoundedRectangle(band, 2.0f, 1.0f);
-    for (int i = 0; i < 5; ++i) {
-        auto jr = juce::Rectangle<float>(w * 0.09f, h * 0.10f)
-                      .withCentre({x + w * (0.14f + i * 0.18f), band.getCentreY()});
-        g.setColour(i % 2 ? juce::Colour(0xffd8232a) : juce::Colour(0xff7a1016));
-        g.fillEllipse(jr);
-    }
+    g.setColour(c); g.fillPath(p);
+    g.fillRect(x, y + h * 0.9f, w, h * 0.1f);
 }
 
 void drawLifesaver(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour state, float progress) {
@@ -63,8 +35,7 @@ void drawLifesaver(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour sta
         g.setColour(state); g.strokePath(arc, juce::PathStrokeType(5.0f));
     }
     // ring buoy: white ring, red segments, rope ticks, gold hub
-    juce::ColourGradient lg(juce::Colours::white, r.getX(), r.getY(), juce::Colour(0xffc9c2b2), r.getX(), r.getBottom(), false);
-    g.setGradientFill(lg); g.fillEllipse(r);
+    g.setColour(juce::Colours::white); g.fillEllipse(r);
     for (int i = 0; i < 4; ++i) {
         float a0 = i * juce::MathConstants<float>::halfPi - 0.42f;
         juce::Path seg;
@@ -388,30 +359,13 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setColour(gold); g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(6), 12, 1.6f);
     g.setColour(gold.withAlpha(0.35f)); g.drawLine(28*sx,76*sy,972*sx,76*sy,1.2f);
 
-    // title: crown ONLY by GUTTA. v1.0.18 dope letters: tracked,
-    // shadowed, gold/red gradients — no plain flat type.
-    drawCrown(g, S({34, 20, 52, 42}), gold);
-    {
-        juce::Font title(juce::FontOptions(42.0f * sy, juce::Font::bold));
-        title.setExtraKerningFactor(0.06f);
-        g.setFont(title);
-        auto shadow = [&](const char* t, juce::Rectangle<float> r) {
-            g.setColour(juce::Colours::black.withAlpha(0.7f));
-            g.drawText(t, r.translated(2.0f * sx, 2.5f * sy), juce::Justification::centredLeft);
-        };
-        shadow("GUTTA", S({94, 16, 180, 50}));
-        juce::ColourGradient gg(juce::Colour(0xfff6d47c), 0, 16 * sy,
-                                juce::Colour(0xff9a6b1e), 0, 66 * sy, false);
-        g.setGradientFill(gg);
-        g.drawText("GUTTA", S({94, 16, 180, 50}), juce::Justification::centredLeft);
-        shadow("BAD TAKE RESCUE", S({278, 16, 460, 50}));
-        juce::ColourGradient rg(juce::Colour(0xffff5a52), 0, 16 * sy,
-                                juce::Colour(0xff8f1218), 0, 66 * sy, false);
-        g.setGradientFill(rg);
-        g.drawText("BAD TAKE RESCUE", S({278, 16, 460, 50}), juce::Justification::centredLeft);
-        g.setColour(gold.withAlpha(0.8f));
-        g.drawLine(94 * sx, 68 * sy, 738 * sx, 68 * sy, 1.4f);
-    }
+    // title: crown ONLY by GUTTA
+    drawCrown(g, S({38, 26, 44, 34}), gold);
+    g.setFont(juce::Font(juce::FontOptions(40.0f * sy, juce::Font::bold)));
+    g.setColour(gold);
+    g.drawText("GUTTA", S({90, 18, 170, 48}), juce::Justification::centredLeft);
+    g.setColour(red);
+    g.drawText("BAD TAKE RESCUE", S({262, 18, 430, 48}), juce::Justification::centredLeft);
     g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(15.0f * sy)));
     double sr = proc.getSampleRate();
     g.drawText(sr > 0 ? juce::String(sr / 1000.0, 1) + " kHz  READY" : "READY",
@@ -450,12 +404,12 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                                      juce::Colour(0xff127a34),r.getX(),r.getBottom(),false);
             g.setGradientFill(abg);
         } else {
-            g.setColour(juce::Colour(0xff232328)); // inactive but VISIBLE (B vanished in his photo)
+            g.setColour(juce::Colour(0xff17171a)); // dead black, no red in it
         }
         g.fillRoundedRectangle(r, 9);
-        g.setColour(active ? gold : juce::Colour(0xff8a7a52));
+        g.setColour(active ? gold : juce::Colour(0xff4a4a4a));
         g.drawRoundedRectangle(r, 9, active ? 2.0f : 1.2f);
-        g.setColour(active ? juce::Colours::white : juce::Colour(0xffc9c2b2));
+        g.setColour(active ? juce::Colours::white : juce::Colour(0xff777777));
         g.setFont(juce::Font(juce::FontOptions(24.0f * sy, juce::Font::bold)));
         g.drawText(i == 0 ? "A" : "B", r, juce::Justification::centred);
     }
@@ -477,7 +431,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                                 juce::Colour(0xff0d0d10),c.x+R*0.55f,c.y+R*0.65f,true);
         g.setGradientFill(kg); g.fillEllipse(kb);
         g.setColour(juce::Colour(0xff555560)); g.drawEllipse(kb.reduced(1.5f),2.0f);
-        g.setColour(combinedLocked ? juce::Colour(0xff6a6a72) : gold); g.drawEllipse(kb.reduced(R*0.16f),2.4f); // dim = locked calculator
+        g.setColour(gold); g.drawEllipse(kb.reduced(R*0.16f),2.4f);
         g.setColour(juce::Colours::white.withAlpha(0.20f));
         g.fillEllipse(juce::Rectangle<float>(R*0.85f,R*0.42f).withCentre({c.x-R*0.22f,c.y-R*0.48f}));
         g.setColour(juce::Colours::black.withAlpha(0.35f)); g.drawEllipse(kb.reduced(R*0.30f),R*0.10f);
@@ -501,7 +455,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setColour(cream);
         g.drawLine({{c.x + std::cos(pa) * R * 0.18f, c.y + std::sin(pa) * R * 0.18f},
                     {c.x + std::cos(pa) * R * 0.82f, c.y + std::sin(pa) * R * 0.82f}}, 5.0f);
-        { juce::Font nf(juce::FontOptions(21.0f * sy, juce::Font::bold)); nf.setExtraKerningFactor(0.05f); g.setFont(nf); }
+        g.setFont(juce::Font(juce::FontOptions(21.0f * sy, juce::Font::bold)));
         g.setColour(cream);
         g.drawText(knobNames[i], S({kb.getX() / sx - 20, 300, 164, 26}), juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(16.0f * sy, juce::Font::bold)));
@@ -524,7 +478,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         float u = 0.72f; // symbol fills its 40x38 spot, same both sides
         auto drawSymbol = [&](juce::Colour col, float dx, float dy) {
             g.setColour(col);
-            if (side == 0) { // treble clef STRAIGHT up/down (v1.0.18): vertical spine on cx
+            if (side == 0) { // treble clef STRAIGHT up/down (v1.0.19): vertical spine on cx
                 juce::Path clef;
                 clef.startNewSubPath(cx + dx, top + dy + 2 * u * sy);
                 clef.cubicTo(cx + dx + 8 * u * sx, top + dy + 6 * u * sy, cx + dx + 8 * u * sx, top + dy + 14 * u * sy, cx + dx, top + dy + 19 * u * sy);
@@ -536,7 +490,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                 juce::Path spiral;
                 spiral.addArc(cx + dx - 10 * u * sx, top + dy + 22 * u * sy, 20 * u * sx, 17 * u * sy, 0.3f, 5.9f, true);
                 g.strokePath(spiral, juce::PathStrokeType(2.6f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            } else { // speaking head STRAIGHT up/down (v1.0.18), word lines right
+            } else { // speaking head STRAIGHT up/down (v1.0.19), word lines right
                 juce::Path head;
                 head.startNewSubPath(cx + dx - 13 * u * sx, top + dy + 50 * u * sy);
                 head.lineTo(cx + dx - 11 * u * sx, top + dy + 38 * u * sy);
