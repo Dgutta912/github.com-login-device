@@ -8,7 +8,7 @@ include(FetchContent)
 FetchContent_Declare(JUCE URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.4.zip)
 FetchContent_MakeAvailable(JUCE)
 # v1.0.28 offline AI: ONNX Runtime (SCNet int8 inference)
-FetchContent_Declare(ORT URL https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-osx-universal2-1.20.1.tgz)
+FetchContent_Declare(ORT URL https://github.com/microsoft/onnxruntime/releases/download/v1.17.3/onnxruntime-osx-universal2-1.17.3.tgz)
 FetchContent_MakeAvailable(ORT)
 juce_add_plugin(GuttaBadTakeRescue
     VERSION 1.0.28 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
@@ -43,7 +43,7 @@ foreach(fmt AU VST3)
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources/"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ort_SOURCE_DIR}/lib/libonnxruntime.1.20.1.dylib" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ort_SOURCE_DIR}/lib/libonnxruntime.1.17.3.dylib" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
     COMMAND install_name_tool -add_rpath "@loader_path/../Frameworks" "$<TARGET_FILE:GuttaBadTakeRescue_${fmt}>" || true
     VERBATIM)
 endforeach()

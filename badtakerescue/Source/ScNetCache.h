@@ -10,6 +10,7 @@
 // Bench 2026-12-15: extra model passes do NOT improve (pass2 intro
 // -16.0dB = base); Wiener polish pow0.5 does (-16.8dB, verse -0.39dB).
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <complex>
