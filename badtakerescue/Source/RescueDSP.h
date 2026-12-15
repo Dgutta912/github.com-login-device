@@ -32,6 +32,12 @@ inline void coeffsHighShelf(double sr,double f,double gainDb,double c[5]){
     c[0]=A*((A+1)+(A-1)*cw+sq)/a0;c[1]=-2*A*((A-1)+(A+1)*cw)/a0;c[2]=A*((A+1)+(A-1)*cw-sq)/a0;
     c[3]=(2*((A-1)-(A+1)*cw))/a0;c[4]=((A+1)-(A-1)*cw-sq)/a0;
 }
+inline void coeffsLowShelf(double sr,double f,double gainDb,double c[5]){
+    double A=std::pow(10.0,gainDb/40.0), w=2*M_PI*f/sr, cw=std::cos(w), sw=std::sin(w);
+    double al=sw/2*std::sqrt(2.0), sq=2*std::sqrt(A)*al, a0=(A+1)+(A-1)*cw+sq;
+    c[0]=A*((A+1)-(A-1)*cw+sq)/a0;c[1]=2*A*((A-1)-(A+1)*cw)/a0;c[2]=A*((A+1)-(A-1)*cw-sq)/a0;
+    c[3]=(-2*((A-1)+(A+1)*cw))/a0;c[4]=((A+1)+(A-1)*cw-sq)/a0;
+}
 inline void coeffsBP(double sr,double f,double q,double c[5]){ // constant 0 dB peak gain
     double w=2*M_PI*f/sr, cw=std::cos(w), sw=std::sin(w), al=sw/(2*q), a0=1+al;
     c[0]=al/a0;c[1]=0;c[2]=-al/a0;c[3]=(-2*cw)/a0;c[4]=(1-al)/a0;
@@ -45,7 +51,7 @@ struct Engine {
     double sr=48000;
     Params p; Params pSm; // pSm glides to p: LEARN/preset knobs walk in, never zip/duck
     // per channel: hp, debox peak, harsh peak, presence shelf, air shelf
-    Biquad hp[2], box[2], harsh[2], pres[2], air[2]; float lpState[2]={0,0};
+    Biquad hp[2], box[2], harsh[2], pres[2], air[2], low[2]; float lpState[2]={0,0};
     Biquad anaBox[2], anaHarsh[2], anaBright[2]; // analysis bandpasses (input)
     float env=0, envPow=0, peakEnv=0, gateGain=1, rideGain=1, matchGain=1; int holdSamples=0;
     float dynBoxSm=0, dynHarshSm=0; // v1.0.7 turtle-smoothed dynamic cuts (no zip/duck)
@@ -64,7 +70,7 @@ struct Engine {
 
     void prepare(double sampleRate){
         sr=sampleRate;
-        for(auto*b:{hp,box,harsh,pres,air,anaBox,anaHarsh,anaBright})
+        for(auto*b:{hp,box,harsh,pres,air,low,anaBox,anaHarsh,anaBright})
             for(int ch=0;ch<2;++ch) b[ch].reset();
         env=0;gateGain=1;rideGain=1;matchGain=1;inRms=outRms=0; pSm=p; dynBoxSm=dynHarshSm=0;
         double c[5];
@@ -79,7 +85,8 @@ struct Engine {
         double c[5];
         float cleanPos=std::clamp(pSm.clean,0.0f,5.0f), deboxPos=std::clamp(pSm.debox,0.0f,5.0f);
         coeffsHP(sr,24+cleanPos*8.0f,0.707,c); // v1.0.7 gentler HP: beat body survives // trap 808 sub survives        for(int ch=0;ch<2;++ch) hp[ch].set(c); // factory 46Hz: bass survives
-        coeffsPeak(sr,300,0.55,-std::min(7.5f,deboxPos*2.9f+dynBox),c);for(int ch=0;ch<2;++ch) box[ch].set(c); // v1.0.7: was -9..-12dB = thin beat; now gentle, cap -7
+        coeffsPeak(sr,300,0.6,-std::min(5.5f,deboxPos*2.0f+dynBox*0.7f),c); // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
+        for(int ch=0;ch<2;++ch) box[ch].set(c); // v1.0.7: was -9..-12dB = thin beat; now gentle, cap -7
         coeffsPeak(sr,3400,1.1,-(cleanPos*0.35f+dynHarsh),c);for(int ch=0;ch<2;++ch) harsh[ch].set(c);
         coeffsPeak(sr,6000,0.8,pSm.clear*2.4f,c);for(int ch=0;ch<2;++ch) pres[ch].set(c); // 0 = neutral
         coeffsHighShelf(sr,10500,pSm.clear*0.8f,c);for(int ch=0;ch<2;++ch) air[ch].set(c);
@@ -180,7 +187,7 @@ struct Engine {
         float thresh=std::clamp(peakEnv*0.05f,0.0008f,threshStatic);
         float levelGain=std::pow(10.0f,(pSm.level*1.6f)/20.0f);
         float rideTarget=1.0f;
-        if(blkRms>0.008 && std::sqrt(inRms)<0.035f){ // v1.0.7 ride lifts QUIET takes only; loud MP3 gaps never wind it up (duck/fight)
+        if(blkRms>0.008 && std::sqrt(inRms)<0.035f && peakEnv<0.15f){ // v1.0.10: peakEnv guard - loud song intro/gaps wound ride up, match then wound down = dropout (PULL UP -3dB@6s)
             double want=std::pow(10.0,-20.0/20.0)/blkRms;
             rideTarget=(float)std::clamp(want,1.0,blkRms<0.03?2.5:2.0); // v1.0.7 capped lift, vocals never pumped // lift quiet only, NEVER pull loud/pro down
         }
@@ -192,9 +199,16 @@ struct Engine {
         // A/B match: B loudness tracks A (slow), LEVEL knob sits after match
         if(freezeDynamics){ /* match frozen for bounce */ }
         else if(blkRms>0.008 && outRms>1e-8f && inRms>1e-8f){ // match freezes in true gaps only
+            // v1.0.10 DROPOUT FIX (PULL UP B, even knobs -5): old match was an
+            // integral loop on post-match RMS (match*sqrt(in/out), 0.9s) - it
+            // wound down to ~0.70 (-3dB) at 6s and pumped. Now direct target
+            // from pre-match RMS estimate, deadband, narrow clamp, 3s glide:
+            // match can only trim slowly, never duck/drop out.
+            float preMatchPow=outRms/std::max(0.25f,matchGain*matchGain);
             float want=std::sqrt(inRms)>0.035f // quiet takes keep their lift; match only guards loud programme
-                ? std::clamp(matchGain*std::clamp(std::sqrt(inRms/outRms),0.90f,1.10f),0.55f,1.35f) : 1.0f;
-            float aM=(float)std::exp(-(double)n/(sr*0.9)); // v1.0.7 smooth match, no pumping
+                ? std::clamp(std::sqrt(inRms/std::max(1e-8f,preMatchPow)),0.85f,1.18f) : 1.0f;
+            if(std::abs(want-1.0f)<0.035f) want=1.0f; // deadband +-0.3dB: leave it alone
+            float aM=(float)std::exp(-(double)n/(sr*3.0));
             matchGain=aM*matchGain+(1-aM)*want;
         }
         if(!freezeDynamics && std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
@@ -209,9 +223,9 @@ struct Engine {
             envPow=aP*envPow+(1-aP)*m*m; env=std::sqrt(envPow);
             peakEnv=std::max(am,peakEnv*(float)std::exp(-1.0/(sr*4.0)));
             if(env>=thresh*1.6f) holdSamples=(int)(sr*0.120); else if(holdSamples>0) --holdSamples;
-            float gTarget=(env>=thresh||holdSamples>0)?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f));
+            float gTarget=(pSm.clean<=0.0f||env>=thresh||holdSamples>0||(std::sqrt(inRms)>0.03f&&blkRms>0.008))?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f)); // v1.0.10: CLEAN 0/-5 = gate OFF (knob truth), loud programme never ducked
             float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.050:0.150))); // fast open, slow close on tails, quicker in true gaps
-            gateGain=freezeDynamics?1.0f:aG*gateGain+(1-aG)*gTarget;
+            gateGain=(freezeDynamics||pSm.clean<=0.0f)?1.0f:aG*gateGain+(1-aG)*gTarget;
             for(int ch=0;ch<numCh;++ch){
                 float x=chans[ch][i];
                 x=hp[ch].process(x);
@@ -220,7 +234,7 @@ struct Engine {
                 x=pres[ch].process(x);
                 x=air[ch].process(x);
                 // hiss duck: when gate closes, top end closes with it
-                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=0.02f+0.98f*er*er*er*gateGain; if(peakEnv>0.30f && blkRms>0.02) alpha=std::max(alpha,0.92f); // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
+                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=pSm.clean<=0.0f?1.0f:0.02f+0.98f*er*er*er*gateGain; if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alpha=std::max(alpha,0.95f); // v1.0.10 hiss-LP never muffles programme // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
                 lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
                 x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f);
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud

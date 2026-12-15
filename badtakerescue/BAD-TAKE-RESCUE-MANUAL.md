@@ -1,8 +1,14 @@
-# GUTTA BAD TAKE RESCUE v1.0.8 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.10 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
 track in your DAW — everybody eats.
+
+## Locked copy
+This copy is locked to ONE Mac. First open shows LOCKED + your machine
+code. Send that code to Gutta, get your unlock code, type it once.
+Already unlocked v1.0.9 on this Mac? It stays unlocked.
+A forwarded copy on another Mac stays locked.
 
 ## Use it
 1. Put it on the vocal track, before GUTTA FINAL BOSS aka DA KITCHEN.
@@ -16,7 +22,7 @@ track in your DAW — everybody eats.
 4. No signal? It goes back to red by itself. It never gets stuck.
 
 ## Knobs (0 at the top, -5 left, +5 right)
-- CLEAN — noise down. Hiss and room noise duck in the gaps.
+- CLEAN — noise down. Hiss and room noise duck in the gaps. At 0 or below the gate is OFF — no ducking at all.
 - DE-BOX — box out. Kills the closet/phone boxiness.
 - CLEAR — words clear. Presence so every word cuts through.
 - LEVEL — level steady. Quiet words up, loud parts held.
@@ -42,7 +48,7 @@ Genre-tested inside the kitchen before it went out the door: rap/trap,
 R&B/soul, pop, rock, country, gospel, dance/EDM, acoustic — male and
 female, loud and quiet, MP3 and WAV. Finished songs stay near-untouched.
 
-## Bounce fix (v1.0.8)
+## Bounce fix (v1.0.10)
 Bounce/export is safe both ways: A bounces your original, B bounces the
 rescued sound frozen from the first sample — LEARN never starts, finishes,
 or flips mid-bounce, ride/match/gate hold still, so the beginning can't
