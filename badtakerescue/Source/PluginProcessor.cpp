@@ -79,9 +79,15 @@ void BadTakeRescueProcessor::handleAsyncUpdate() {
 }
 
 void BadTakeRescueProcessor::prepareToPlay(double sr, int) {
-    engine.prepare(sr);
-    engineBeat.prepare(sr);
-    monitor.prepare(sr);
+    // v1.0.23 stable song switch/replay: same-rate re-prepare keeps
+    // learned state, filters and beat background (resetting here was
+    // static/breakup + re-learn glitch). Only a rate change resets.
+    if (preparedSr != sr) {
+        engine.prepare(sr);
+        engineBeat.prepare(sr);
+        monitor.prepare(sr);
+        preparedSr = sr;
+    }
     setLatencySamples(0);
 }
 
@@ -203,15 +209,18 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     // playing): inSq is per-block mean-square, so weight by n before
     // dividing by samples. Unweighted it read ~-52dB and clamped flat.
     waveAccumIn += inSq * n; waveAccumOut += outSq * n; waveSamples += n;
-    if (++waveCount >= 6) {
+    wavePeakIn = std::max(wavePeakIn, inPeak); wavePeakOut = std::max(wavePeakOut, outPeak);
+    if (++waveCount >= 4) { // v1.0.23 DAW lines: faster window, hi-hat hits show
         waveCount = 0;
         int pos = wavePos.load();
         double d = std::max(1L, waveSamples);
-        auto dbScale=[](double rms){ double db=20.0*std::log10(std::max(1e-6,rms)); return (float)(std::pow(std::clamp((db+54.0)/54.0,0.0,1.0),1.35)*0.72); }; // v1.0.18 ONE fixed scale both sides: red/green even at same level, knob down = wave down, never grows at -5
-        waveIn[(size_t)pos].store(dbScale(std::sqrt(waveAccumIn / d)));
-        waveOut[(size_t)pos].store(dbScale(std::sqrt(waveAccumOut / d)));
+        // ONE fixed scale both sides, thin at idle, piano subtle but
+        // visible (peak blend), hi-hat/beat builds the line up.
+        auto dbScale=[](double rms){ double db=20.0*std::log10(std::max(1e-6,rms)); return (float)(std::pow(std::clamp((db+60.0)/60.0,0.0,1.0),1.15)*0.88); };
+        waveIn[(size_t)pos].store(std::max(dbScale(std::sqrt(waveAccumIn / d)), dbScale(wavePeakIn) * 0.45f));
+        waveOut[(size_t)pos].store(std::max(dbScale(std::sqrt(waveAccumOut / d)), dbScale(wavePeakOut) * 0.45f));
         wavePos.store((pos + 1) % 160);
-        waveAccumIn = waveAccumOut = 0; waveSamples = 0;
+        waveAccumIn = waveAccumOut = 0; waveSamples = 0; wavePeakIn = wavePeakOut = 0;
     }
 }
 

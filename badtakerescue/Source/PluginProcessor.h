@@ -60,6 +60,7 @@ private:
     std::atomic<float> pendingClean{0}, pendingDebox{0}, pendingClear{0}, pendingLevel{0};
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     double waveAccumIn = 0, waveAccumOut = 0; long waveSamples = 0; int waveCount = 0;
+    float wavePeakIn = 0, wavePeakOut = 0; double preparedSr = 0;
     juce::AudioBuffer<float> scratch, wordsBuf, beatBuf; // B-preview + stem buffers
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueProcessor)
 };

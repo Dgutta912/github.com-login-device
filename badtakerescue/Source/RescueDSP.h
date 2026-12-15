@@ -58,7 +58,7 @@ struct Engine {
     // per channel: hp, debox peak, harsh peak, presence shelf, air shelf
     Biquad hp[2], box[2], harsh[2], pres[2], air[2], low[2]; float lpState[2]={0,0};
     Biquad anaBox[2], anaHarsh[2], anaBright[2]; // analysis bandpasses (input)
-    float env=0, envPow=0, peakEnv=0, gateGain=1, rideGain=1, matchGain=1; int holdSamples=0;
+    float env=0, envPow=0, peakEnv=0, gateGain=1, rideGain=1, matchGain=1, levelGainSm=1; int holdSamples=0;
     float dynBoxSm=0, dynHarshSm=0; // v1.0.7 turtle-smoothed dynamic cuts (no zip/duck)
     float inRms=0, outRms=0;          // slow RMS (power) for A/B match + meters
     float peakIn=0, peakOut=0;
@@ -78,7 +78,7 @@ struct Engine {
         sr=sampleRate;
         for(auto*b:{hp,box,harsh,pres,air,low,anaBox,anaHarsh,anaBright})
             for(int ch=0;ch<2;++ch) b[ch].reset();
-        env=0;gateGain=1;rideGain=1;matchGain=1;inRms=outRms=0; pSm=p; dynBoxSm=dynHarshSm=0;
+        env=0;gateGain=1;rideGain=1;matchGain=1;levelGainSm=1;inRms=outRms=0; pSm=p; dynBoxSm=dynHarshSm=0;
         double c[5];
         coeffsBP(sr,340,0.9,c);  for(int ch=0;ch<2;++ch) anaBox[ch].set(c);
         coeffsBP(sr,3800,0.8,c); for(int ch=0;ch<2;++ch) anaHarsh[ch].set(c);
@@ -243,6 +243,7 @@ struct Engine {
             float gTarget=(pSm.clean<=0.0f||env>=thresh||holdSamples>0||(std::sqrt(inRms)>0.03f&&blkRms>0.008))?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f)); // v1.0.10: CLEAN 0/-5 = gate OFF (knob truth), loud programme never ducked
             float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.150:0.350))); // v1.0.11 slow close, no pause // fast open, slow close on tails, quicker in true gaps
             gateGain=(stemMode||freezeDynamics||pSm.clean<=0.0f)?1.0f:aG*gateGain+(1-aG)*gTarget;
+            { float aL=(float)std::exp(-1.0/(sr*0.030)); levelGainSm=aL*levelGainSm+(1-aL)*levelGain; } // v1.0.23 balance glide per-sample, no zipper static
             for(int ch=0;ch<numCh;++ch){
                 float x=chans[ch][i];
                 x=hp[ch].process(x);
@@ -253,7 +254,7 @@ struct Engine {
                 // hiss duck: when gate closes, top end closes with it
                 float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=(stemMode||pSm.clean<=0.0f)?1.0f:0.25f+0.75f*er*er*er*gateGain; if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alpha=std::max(alpha,0.95f); // v1.0.10 hiss-LP never muffles programme // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
                 lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
-                x*=gateGain*rideGain*matchGain*levelGain*(stemMode?1.0f:std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f)); // v1.0.17 stem: DE-BOX adds no makeup volume
+                x*=gateGain*rideGain*matchGain*levelGainSm*(stemMode?1.0f:std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f)); // v1.0.17 stem: DE-BOX adds no makeup volume
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
                 // finished songs come back quieter than A; rescue is not mastering)
                 if(stemMode){ // v1.0.17 LEVEL up clean: smooth soft ceiling, no hard-clamp ticks/distortion
@@ -295,7 +296,7 @@ struct MonitorSplit {
     float bg[BINS]={}; bool bgInit=false;
     float maskSm[BINS]={};
     float soloGain=0.0f; // crossfade dry<->solo
-    // v1.0.22 STEM COUNT (his order: keep count, give him the number):
+    // v1.0.23 STEM COUNT (his order: keep count, give him the number):
     // 6 separations every hop: 1 repeating-beat residual, 2 stem-in-
     // stem, 3-6 counted mask sharpening passes, last pass kills DNA.
     static constexpr int kSeparationPasses=6;
@@ -305,13 +306,13 @@ struct MonitorSplit {
     struct Cpx{float re,im;};
     Cpx buf[N];
     void prepare(double sampleRate){
-        // v1.0.22 replay/reopen no-glitch: same-rate re-prepare keeps
+        // v1.0.23 replay/reopen no-glitch: same-rate re-prepare keeps
         // learned beat background + mask (replay after LEARN must not
         // re-learn from zero and glitch); buffers still reset clean.
         bool keepBg = prepared && sampleRate==sr && bgInit;
         sr=sampleRate; prepared=true;
         for(int i=0;i<N;++i) win[i]=0.5f-0.5f*std::cos(2.0*M_PI*i/N);
-        fill=0; outPos=H; bgInit=false; soloGain=0.0f;
+        fill=0; outPos=H; bgInit=keepBg; soloGain=0.0f; // v1.0.23 keep learned beat on replay/song switch, no re-learn static
         for(int i=0;i<N;++i) inMid[i]=inSide[i]=olaWords[i]=olaBeat[i]=olaSide[i]=olaWordSide[i]=olaNorm[i]=0;
         if(!keepBg) for(int i=0;i<BINS;++i) bg[i]=maskSm[i]=0;
         wordEnvPow=0; wordPeak=0; airGain=1; airHold=0;
@@ -358,18 +359,18 @@ struct MonitorSplit {
             for(int pass=3;pass<=kSeparationPasses;++pass) // separations 3-6 counted
                 vm=std::pow(std::clamp(vm,0.0f,1.0f),1.18f);
             if(vm<0.14f) vm=0.0f; // last pass kills bleed DNA, not words
-            maskSm[b]+=(vm>maskSm[b]?0.55f:0.08f)*(vm-maskSm[b]); // solid: slow release, no static chop
+            maskSm[b]+=(vm>maskSm[b]?0.45f:0.045f)*(vm-maskSm[b]); // v1.0.23 solid hold, slower release = no static breakup balancing
             float m=std::clamp(maskSm[b],0.0f,1.0f);
             // v1.0.20 CUT DEAD both ways, solo only (combined sum and
             // volume untouched): keep separating the remaining stem
             // until the other side's DNA is gone, last pass kills it.
             float mWords=m, mBeat=std::pow(1.0f-m, freq>4500.0f?3.0f:1.0f);
             if(soloSide==1){ // hear words: beat residual inside words dies
-                mWords=std::pow(m,1.6f);
-                if(mWords<0.10f) mWords=0.0f;
+                mWords=std::pow(m,1.9f);
+                if(mWords<0.14f) mWords=0.0f; // kill vocal-stem DNA dead
             } else if(soloSide==2){ // hear beat: word residual + hihat ticks die
-                mBeat=std::pow(1.0f-m,3.2f);
-                if(mBeat<0.08f) mBeat=0.0f;
+                mBeat=std::pow(1.0f-m,3.8f);
+                if(mBeat<0.12f) mBeat=0.0f; // kill beat-stem DNA dead
             }
             float wsF = mWords*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
             if(soloSide==2) wsF=std::pow(m,1.5f); // word side subtracted from beat side: no vocal DNA in stereo sides
@@ -403,7 +404,7 @@ struct MonitorSplit {
             if(fill>=N) hop();
             float w=0,b=0,s=0,ws=0;
             if(outPos<H){ w=outWords[outPos]; b=outBeat[outPos]; s=outSide[outPos]; ws=outWordSide[outPos]; ++outPos; }
-            // v1.0.22 VOCAL AIR CUT (his idea): air/static between
+            // v1.0.23 VOCAL AIR CUT (his idea): air/static between
             // words cut to silence, solid smooth gate, BEAT UNTOUCHED
             // (gate touches vocal stem only, beat samples identical).
             float wm=0.5f*((w+ws)+(w-ws));
@@ -412,11 +413,11 @@ struct MonitorSplit {
             float wEnv=std::sqrt(wordEnvPow);
             wordPeak=std::max(wEnv,wordPeak*(float)std::exp(-1.0/(sr*4.0)));
             float thresh=std::clamp(wordPeak*0.20f,0.014f,0.040f);
-            if(wEnv>=thresh) airHold=(int)(sr*0.180); else if(airHold>0) --airHold;
+            if(wEnv>=thresh) airHold=(int)(sr*0.220); else if(airHold>0) --airHold;
             float gT=(airHold>0||wEnv>=thresh)?1.0f
                     :std::pow(std::clamp(wEnv/(thresh*0.85f),0.0f,1.0f),3.0f);
             if(wEnv<thresh*0.60f && airHold<=0) gT=0.0f; // silence between words
-            float aG=(float)std::exp(-1.0/(sr*(gT>airGain?0.003:0.120)));
+            float aG=(float)std::exp(-1.0/(sr*(gT>airGain?0.008:0.180))); // solid air cut, no chop/static
             airGain=aG*airGain+(1-aG)*gT;
             wL[i]=(w+ws)*airGain; wR[i]=(w-ws)*airGain; bL[i]=b+(s-ws); bR[i]=b-(s-ws);
         }

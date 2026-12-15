@@ -99,7 +99,7 @@ juce::Rectangle<float> BadTakeRescueEditor::knobCellBounds(int i) const {
 }
 juce::Rectangle<float> BadTakeRescueEditor::lifesaverBounds() const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({458, 274, 84, 84}, sx, sy); // original small lifesaver (video)
+    return scaled({440, 252, 120, 120}, sx, sy); // v1.0.23 v1.0.11 gold face exact
 }
 juce::Rectangle<float> BadTakeRescueEditor::presetBounds() const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
@@ -115,14 +115,11 @@ juce::Rectangle<float> BadTakeRescueEditor::waveBounds(bool after) const {
 }
 
 juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
-    // v1.0.16 SYMBOLS ONLY (his photo/order 2026-12-14): eyes,
-    // ovals, circles, rectangles, names and old paints DELETED.
-    // Treble clef right above the lit IN on the meter line (left),
-    // speaking head same spot right above OUT. Same size, fully
-    // inside the face, above the box, push lights up. They speak
-    // for themselves.
+    // v1.0.23 (his order): symbols DELETED. Only two little buttons
+    // over the meter boxes on the v1.0.11 gold face, nothing else.
+    // Left BEAT over IN meter, right VOCAL over OUT meter.
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({words ? 912.0f : 40.0f, 346, 44, 42}, sx, sy); // v1.0.22 both ends ABOVE line/meter boxes, head fully inside never cut off, bottom 388 < line 404
+    return scaled({words ? 904.0f : 32.0f, 372, 64, 24}, sx, sy);
 }
 
 float BadTakeRescueEditor::knobValue(int i) const {
@@ -403,9 +400,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
             juce::ColourGradient abg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
                                      juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
             g.setGradientFill(abg);
-        } else if (active) { // B red, original face (video)
-            juce::ColourGradient abg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
-                                     juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
+        } else if (active) { // B After: green, matches RESCUED (v1.0.11 gold)
+            juce::ColourGradient abg(juce::Colour(0xff35e065),r.getX(),r.getY(),
+                                     juce::Colour(0xff127a34),r.getX(),r.getBottom(),false);
             g.setGradientFill(abg);
         } else {
             g.setColour(juce::Colour(0xff17171a)); // dead black, no red in it
@@ -436,6 +433,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setGradientFill(kg); g.fillEllipse(kb);
         g.setColour(juce::Colour(0xff555560)); g.drawEllipse(kb.reduced(1.5f),2.0f);
         g.setColour(gold); g.drawEllipse(kb.reduced(R*0.16f),2.4f);
+        g.setColour(juce::Colours::white.withAlpha(0.20f));
+        g.fillEllipse(juce::Rectangle<float>(R*0.85f,R*0.42f).withCentre({c.x-R*0.22f,c.y-R*0.48f}));
+        g.setColour(juce::Colours::black.withAlpha(0.35f)); g.drawEllipse(kb.reduced(R*0.30f),R*0.10f);
         for (int t = -5; t <= 5; ++t) {
             float a = (t / 5.0f) * 2.356f - juce::MathConstants<float>::halfPi;
             juce::Point<float> p1(c.x + std::cos(a) * (R + 4), c.y + std::sin(a) * (R + 4));
@@ -446,8 +446,8 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setColour(grey);
         // -5/+5 inside each knob's own footprint: adjacent knobs can
         // never crowd each other's labels (fault caught in proof).
-        g.drawText("-5", juce::Rectangle<float>(c.x - R - 16 * sx, c.y + R * 0.52f, 30 * sx, 18 * sy), juce::Justification::centredLeft);
-        g.drawText("+5", juce::Rectangle<float>(c.x + R - 14 * sx, c.y + R * 0.52f, 30 * sx, 18 * sy), juce::Justification::centredRight);
+        g.drawText("-5", juce::Rectangle<float>(c.x - R - 4 * sx, c.y + R * 0.78f, 30 * sx, 18 * sy), juce::Justification::centredLeft);
+        g.drawText("+5", juce::Rectangle<float>(c.x + R - 26 * sx, c.y + R * 0.78f, 30 * sx, 18 * sy), juce::Justification::centredRight);
         g.setColour(gold);
         g.drawText("0", juce::Rectangle<float>(c.x - 15 * sx, c.y - R - 30 * sy, 30 * sx, 18 * sy), juce::Justification::centred);
         float pa = ang - juce::MathConstants<float>::halfPi;
@@ -458,7 +458,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                     {c.x + std::cos(pa) * R * 0.82f, c.y + std::sin(pa) * R * 0.82f}}, 5.0f);
         g.setFont(juce::Font(juce::FontOptions(21.0f * sy, juce::Font::bold)));
         g.setColour(cream);
-        // v1.0.22 his idea: beat box knob = DE-BOX, vocal box same
+        // v1.0.23 his idea: beat box knob = DE-BOX, vocal box same
         // knob = MUD (mud out of vocals). Separate boxes, own names.
         bool vocalSolo = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
         g.drawText(i == 1 && vocalSolo ? "MUD" : knobNames[i],
@@ -466,7 +466,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setFont(juce::Font(juce::FontOptions(16.0f * sy, juce::Font::bold)));
         g.setColour(gold);
         float shown = std::abs(v) < 0.05f ? 0.0f : v; // never "-0.0"
-        g.drawText(juce::String::formatted("%.1f", shown),
+        g.drawText(juce::String::formatted("%+.1f", shown),
                    S({kb.getX() / sx - 20, 326, 164, 22}), juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(12.5f * sy)));
         g.setColour(grey);
@@ -474,62 +474,29 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                    S({kb.getX() / sx - 20, 348, 164, 18}), juce::Justification::centred);
     }
 
-    // v1.0.16 SYMBOLS ONLY: no eyes/circles/rectangles/names.
-    // Treble clef above IN (left), speaking head above OUT (right),
-    // same size, fully inside, push lights red. Old paints deleted.
+    // v1.0.23 two little buttons over the meter boxes ONLY.
+    // No symbols, no eyes/circles/names paint. BEAT left over IN,
+    // VOCAL right over OUT. Push lights red = that side muted.
     for (int side = 0; side < 2; ++side) {
         auto r = muteBounds(side == 1);
         bool lit = proc.apvts.getRawParameterValue(side == 1 ? "muteWords" : "muteBeat")->load() > 0.5f;
-        float cx = r.getCentreX(), top = r.getY();
-        float u = 0.72f; // symbol fills its 40x38 spot, same both sides
-        auto drawSymbol = [&](juce::Colour col, float dx, float dy) {
-            g.setColour(col);
-            if (side == 0) { // v1.0.22 REAL treble clef, straight: top hook, belly loop, tail curl (never a cent sign)
-                juce::Path clef;
-                float X=cx+dx, Y=top+dy;
-                clef.startNewSubPath(X+2*u*sx, Y+50*u*sy); // tail bottom
-                clef.cubicTo(X-8*u*sx,Y+48*u*sy, X-7*u*sx,Y+40*u*sy, X+1*u*sx,Y+38*u*sy);
-                clef.cubicTo(X+13*u*sx,Y+35*u*sy, X+14*u*sx,Y+24*u*sy, X+4*u*sx,Y+20*u*sy); // belly loop right
-                clef.cubicTo(X-6*u*sx,Y+16*u*sy, X-4*u*sx,Y+6*u*sy, X+3*u*sx,Y+1*u*sy); // rise to top hook
-                clef.cubicTo(X+9*u*sx,Y-2*u*sy, X+11*u*sx,Y+5*u*sy, X+6*u*sx,Y+10*u*sy);
-                clef.cubicTo(X+1*u*sx,Y+15*u*sy, X-11*u*sx,Y+20*u*sy, X-12*u*sx,Y+29*u*sy); // left sweep
-                clef.cubicTo(X-13*u*sx,Y+38*u*sy, X-4*u*sx,Y+42*u*sy, X+3*u*sx,Y+40*u*sy);
-                g.strokePath(clef, juce::PathStrokeType(3.4f*sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                juce::Path spine; // clef stem through belly, offset right of centre (not a cent slash)
-                spine.startNewSubPath(X+4*u*sx, Y+2*u*sy);
-                spine.cubicTo(X+5*u*sx,Y+18*u*sy, X+3*u*sx,Y+36*u*sy, X+2*u*sx,Y+50*u*sy);
-                g.strokePath(spine, juce::PathStrokeType(2.6f*sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            } else { // speaking head STRAIGHT up/down (v1.0.19), word lines right
-                juce::Path head;
-                head.startNewSubPath(cx + dx - 13 * u * sx, top + dy + 50 * u * sy);
-                head.lineTo(cx + dx - 11 * u * sx, top + dy + 38 * u * sy);
-                head.cubicTo(cx + dx - 19 * u * sx, top + dy + 30 * u * sy, cx + dx - 18 * u * sx, top + dy + 8 * u * sy, cx + dx - 8 * u * sx, top + dy + 3 * u * sy);
-                head.cubicTo(cx + dx + 1 * u * sx, top + dy - 1 * u * sy, cx + dx + 8 * u * sx, top + dy + 3 * u * sy, cx + dx + 8 * u * sx, top + dy + 10 * u * sy);
-                head.lineTo(cx + dx + 7 * u * sx, top + dy + 16 * u * sy);
-                head.lineTo(cx + dx + 12 * u * sx, top + dy + 24 * u * sy);
-                head.lineTo(cx + dx + 7 * u * sx, top + dy + 27 * u * sy);
-                head.lineTo(cx + dx + 9 * u * sx, top + dy + 31 * u * sy);
-                head.lineTo(cx + dx + 5 * u * sx, top + dy + 34 * u * sy);
-                head.lineTo(cx + dx + 9 * u * sx, top + dy + 37 * u * sy);
-                head.cubicTo(cx + dx + 8 * u * sx, top + dy + 43 * u * sy, cx + dx + 4 * u * sx, top + dy + 45 * u * sy, cx + dx, top + dy + 45 * u * sy);
-                head.lineTo(cx + dx, top + dy + 50 * u * sy);
-                head.closeSubPath(); g.fillPath(head);
-                for (int ray = 0; ray < 3; ++ray) {
-                    float ry = top + dy + (24 + ray * 8) * u * sy;
-                    juce::Path tri;
-                    tri.startNewSubPath(cx + dx + 12 * u * sx, ry);
-                    tri.lineTo(cx + dx + 22 * u * sx, ry + (ray - 1) * 6 * u * sy - 2.5f * u * sy);
-                    tri.lineTo(cx + dx + 22 * u * sx, ry + (ray - 1) * 6 * u * sy + 2.5f * u * sy);
-                    tri.closeSubPath(); g.fillPath(tri);
-                }
-            }
-        };
-        if (lit) { // push lights up: red glow, still no shape around it
-            drawSymbol(red.withAlpha(0.35f), 0, 0);
-            drawSymbol(juce::Colour(0xffff3b30), 0, 0);
+        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        g.fillRoundedRectangle(r.translated(0, 2 * sy), 7);
+        if (lit) {
+            juce::ColourGradient bg2(juce::Colour(0xffe83a40), r.getX(), r.getY(),
+                                     juce::Colour(0xff8f1218), r.getX(), r.getBottom(), false);
+            g.setGradientFill(bg2);
         } else {
-            drawSymbol(gold, 0, 0);
+            juce::ColourGradient bg2(juce::Colour(0xff2a2a2f), r.getX(), r.getY(),
+                                     juce::Colour(0xff101012), r.getX(), r.getBottom(), false);
+            g.setGradientFill(bg2);
         }
+        g.fillRoundedRectangle(r, 7);
+        g.setColour(lit ? gold : juce::Colour(0xff4a4a4a));
+        g.drawRoundedRectangle(r, 7, lit ? 1.8f : 1.2f);
+        g.setColour(lit ? juce::Colours::white : grey);
+        g.setFont(juce::Font(juce::FontOptions(12.0f * sy, juce::Font::bold)));
+        g.drawText(side == 0 ? "BEAT" : "VOCAL", r, juce::Justification::centred);
     }
 
     // lifesaver LEARN center
@@ -540,7 +507,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setFont(juce::Font(juce::FontOptions(26.0f * sy, juce::Font::bold)));
     g.setColour(state);
     g.drawText(ls == 2 ? "RESCUED" : ls == 1 ? "LEARNING" : "LEARN",
-               S({352, 362, 296, 30}) // v1.0.22 centred exact under lifesaver (500), juce::Justification::centred);
+               S({402, 376, 196, 30}), juce::Justification::centred); // v1.0.11 gold
 
     // Before messy / After clean — truthful peak history
     for (int side = 0; side < 2; ++side) {
@@ -551,40 +518,46 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         for(int gl=1;gl<4;++gl) g.drawHorizontalLine((int)(wb.getY()+wb.getHeight()*gl/4),wb.getX()+6,wb.getRight()-6);
         g.setColour(juce::Colour(0xff2c2c30)); g.drawRoundedRectangle(wb, 8, 1.2f);
         g.setFont(juce::Font(juce::FontOptions(14.0f * sy, juce::Font::bold)));
-        g.setColour(red);
+        g.setColour(side == 0 ? red : juce::Colour(0xff2ecc71));
         g.drawText(side == 0 ? "BEFORE - INPUT - messy" : "AFTER - OUTPUT - clean",
                    juce::Rectangle<float>(wb.getX(), wb.getY() - 24 * sy, wb.getWidth(), 20 * sy),
                    side == 0 ? juce::Justification::centredLeft : juce::Justification::centredRight);
         int pos = proc.wavePos.load();
-        // filled mirrored RMS wave — dimension, not a thin spiky line
-        // v1.0.22 DAW lines (his order): thin mirrored screen line,
-        // piano moves it subtle (never still), hi-hat/beat pops it.
-        juce::Path path;
+        // v1.0.23 DAW lines (his order): thin line at idle/nothing
+        // playing, gradually builds like DAW lines — piano subtle
+        // visible, hi-hat/beat hits move it. Same scale both sides.
+        juce::Colour wc = side == 0 ? red : juce::Colour(0xff2ecc71);
+        g.setColour(wc.withAlpha(0.55f));
+        g.drawHorizontalLine((int)wb.getCentreY(), wb.getX() + 4, wb.getRight() - 4);
+        juce::Path top, bot;
         for (int i = 0; i < 160; ++i) {
-            float v = (side == 0 ? proc.waveIn : proc.waveOut)[(size_t)((pos + i) % 160)].load();
+            float v = juce::jlimit(0.0f, 1.0f,
+                (side == 0 ? proc.waveIn : proc.waveOut)[(size_t)((pos + i) % 160)].load());
             float x = wb.getX() + wb.getWidth() * i / 159.0f;
-            float amp = juce::jlimit(0.0f, 1.0f, v) * wb.getHeight() * 0.46f;
-            float y = wb.getCentreY() - amp;
-            if (i == 0) path.startNewSubPath(x, y); else path.lineTo(x, y);
+            float dy = v * wb.getHeight() * 0.46f;
+            if (dy > 0.75f) { // DAW vertical line per slice
+                g.setColour(wc.withAlpha(0.28f + 0.55f * v));
+                g.drawVerticalLine((int)x, wb.getCentreY() - dy, wb.getCentreY() + dy);
+            }
+            if (i == 0) { top.startNewSubPath(x, wb.getCentreY() - dy);
+                          bot.startNewSubPath(x, wb.getCentreY() + dy); }
+            else { top.lineTo(x, wb.getCentreY() - dy);
+                   bot.lineTo(x, wb.getCentreY() + dy); }
         }
-        for (int i = 159; i >= 0; --i) {
-            float v = (side == 0 ? proc.waveIn : proc.waveOut)[(size_t)((pos + i) % 160)].load();
-            float x = wb.getX() + wb.getWidth() * i / 159.0f;
-            path.lineTo(x, wb.getCentreY() + juce::jlimit(0.0f, 1.0f, v) * wb.getHeight() * 0.46f);
-        }
-        path.closeSubPath();
-        g.setColour(side == 0 ? juce::Colours::white : red); // original thin lines
-        g.setColour((side == 0 ? juce::Colours::white : red).withAlpha(0.18f)); g.fillPath(path);
-        g.setColour(side == 0 ? juce::Colours::white : red); g.strokePath(path, juce::PathStrokeType(1.4f));
+        g.setColour(wc);
+        g.strokePath(top, juce::PathStrokeType(1.3f));
+        g.strokePath(bot, juce::PathStrokeType(1.3f));
         // meter
         float lvl = side == 0 ? smoothIn : smoothOut;
         auto meter = juce::Rectangle<float>(side == 0 ? wb.getX() - 34 * sx : wb.getRight() + 12 * sx,
                                             wb.getY(), 16 * sx, wb.getHeight());
         g.setColour(juce::Colour(0xff26262a)); g.fillRect(meter);
-        float db = 20.0f * std::log10(std::max(1e-6f, lvl));
-        float h = juce::jlimit(0.0f, 1.0f, (db + 36.0f) / 36.0f) * meter.getHeight(); // dB scale, no jumping to top
-        g.setColour(db > -1.0f ? red : juce::Colour(0xff7ac74f)); // red only true ceiling
+        float h = juce::jlimit(0.0f, 1.0f, lvl) * meter.getHeight();
+        g.setColour(lvl > 0.89f ? red : juce::Colour(0xff7ac74f));
         g.fillRect(meter.withTop(meter.getBottom() - h));
+        g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(12.0f * sy, juce::Font::bold)));
+        g.drawText(side == 0 ? "IN" : "OUT",
+                   meter.translated(0, -20 * sy).withHeight(16 * sy), juce::Justification::centred);
     }
 
     // truthful bottom line — no fake claims
