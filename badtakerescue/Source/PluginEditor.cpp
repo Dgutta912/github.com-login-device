@@ -115,11 +115,15 @@ juce::Rectangle<float> BadTakeRescueEditor::waveBounds(bool after) const {
 }
 
 juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
-    // v1.0.12 his idea: little buttons on each SIDE of the face.
-    // Left = MUTE BEAT (hear words), right = MUTE WORDS (hear beat).
-    // Knobs/LEARN/layout untouched; buttons sit in the side margins.
+    // v1.0.14 EYE buttons (his LUNA photo correction 2026-12-14):
+    // old rectangles DELETED, never return. Two small sideways oval
+    // eyes like eyelids, both corners, sitting ON the top line of
+    // the wave panel (y=404) right above the meter/wave boxes, in
+    // the gap between plugin edge and box end. Left eye = treble
+    // clef MUTE BEAT, right eye = speaking head MUTE VOCALS.
+    // Not middle, not under LEARN, not rectangle, smaller (56x26).
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({words ? 840.0f : 414.0f, 368, 76, 40}, sx, sy); // v1.0.13 small, right above the wave boxes
+    return scaled({words ? 934.0f : 10.0f, 391, 56, 26}, sx, sy);
 }
 
 float BadTakeRescueEditor::knobValue(int i) const {
@@ -193,7 +197,9 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
     // v1.0.12 side mute buttons first (side margins, never a knob grab).
     // Toggle one, the other clears (solo one side at a time). Pressing a
     // mute also flips to B rescued, where the solo listen lives.
-    for (int side = 0; side < 2; ++side) if (muteBounds(side == 1).contains(pos)) {
+    for (int side = 0; side < 2; ++side) if ([&]{ auto r=muteBounds(side==1);
+        float dx=(pos.x-r.getCentreX())/(r.getWidth()*0.5f), dy=(pos.y-r.getCentreY())/(r.getHeight()*0.5f);
+        return dx*dx+dy*dy<=1.0f; }()) { // eye-shape hit, corners dead
         const char* id = side == 1 ? "muteWords" : "muteBeat";
         const char* other = side == 1 ? "muteBeat" : "muteWords";
         bool now = proc.apvts.getRawParameterValue(id)->load() <= 0.5f;
@@ -395,14 +401,21 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.drawText(knobSub[i], S({kb.getX() / sx - 20, 348, 164, 18}), juce::Justification::centred);
     }
 
-    // v1.0.13 small MUTE buttons right above the wave boxes, icons
-    // from his pictures: treble clef (backward S) = BEAT,
-    // speaking-head silhouette + rays = VOCALS.
+    // v1.0.14 EYE mute buttons: sideways oval eyelids at both
+    // corners on the wave-panel top line. Symbols only inside
+    // (treble clef BEAT left, speaking head VOCALS right), no text
+    // to truncate. Old rectangles deleted.
     for (int side = 0; side < 2; ++side) {
         auto r = muteBounds(side == 1);
         bool lit = proc.apvts.getRawParameterValue(side == 1 ? "muteWords" : "muteBeat")->load() > 0.5f;
+        auto eyePath = [&](juce::Rectangle<float> e){
+            juce::Path eye;
+            eye.startNewSubPath(e.getX(), e.getCentreY());
+            eye.quadraticTo(e.getCentreX(), e.getY() - e.getHeight() * 0.42f, e.getRight(), e.getCentreY());
+            eye.quadraticTo(e.getCentreX(), e.getBottom() + e.getHeight() * 0.42f, e.getX(), e.getCentreY());
+            eye.closeSubPath(); return eye; };
         g.setColour(juce::Colours::black.withAlpha(0.6f));
-        g.fillRoundedRectangle(r.translated(0, 2 * sy), 8);
+        g.fillPath(eyePath(r.translated(0, 2 * sy)));
         if (lit) {
             juce::ColourGradient mg(juce::Colour(0xffe83a40), r.getX(), r.getY(),
                                     juce::Colour(0xff8f1218), r.getX(), r.getBottom(), false);
@@ -412,11 +425,17 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                                     juce::Colour(0xff101012), r.getX(), r.getBottom(), false);
             g.setGradientFill(mg);
         }
-        g.fillRoundedRectangle(r, 8);
-        g.setColour(lit ? gold : juce::Colour(0xff4a4a4a));
-        g.drawRoundedRectangle(r, 8, lit ? 2.2f : 1.2f);
-        float cx = r.getX() + 19 * sx, top = r.getY() + 3 * sy;
-        float u = 0.62f; // icon scale into the small button
+        g.fillPath(eyePath(r));
+        g.setColour(lit ? gold : juce::Colour(0xff6a5a34));
+        g.strokePath(eyePath(r), juce::PathStrokeType(lit ? 2.2f : 1.4f));
+        // eyelid crease line across the top of the eye
+        juce::Path lid;
+        lid.startNewSubPath(r.getX() + 7 * sx, r.getCentreY() - 3 * sy);
+        lid.quadraticTo(r.getCentreX(), r.getY() - 2 * sy, r.getRight() - 7 * sx, r.getCentreY() - 3 * sy);
+        g.setColour((lit ? juce::Colours::white : gold).withAlpha(0.55f));
+        g.strokePath(lid, juce::PathStrokeType(1.2f));
+        float cx = r.getCentreX() - (side == 1 ? 4 * sx : 0.0f), top = r.getY() - 4 * sy;
+        float u = 0.52f; // symbol scale inside the small eye
         g.setColour(lit ? juce::Colours::white : gold);
         if (side == 0) { // treble clef on staff lines
             g.setColour((lit ? juce::Colours::white : gold).withAlpha(0.45f));
@@ -460,11 +479,6 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                 tri.closeSubPath(); g.fillPath(tri);
             }
         }
-        g.setColour(lit ? juce::Colours::white : cream);
-        g.setFont(juce::Font(juce::FontOptions(11.5f * sy, juce::Font::bold)));
-        g.drawText(side == 1 ? "VOCALS" : "BEAT",
-                   juce::Rectangle<float>{r.getX() + 36 * sx, r.getY(), r.getWidth() - 36 * sx, r.getHeight()},
-                   juce::Justification::centredLeft);
     }
 
     // lifesaver LEARN center

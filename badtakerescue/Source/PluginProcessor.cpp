@@ -144,8 +144,11 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     learnProgress.store(engine.learnProgress);
     inLevel.store(inPeak); outLevel.store(outPeak);
 
-    // RMS history (not raw peaks): filled wave reads clean vs messy truthfully
-    waveAccumIn += inSq; waveAccumOut += outSq; waveSamples += n;
+    // RMS history (not raw peaks): filled wave reads clean vs messy truthfully.
+    // v1.0.14 wave-line fix (his photo: flat red/green lines while
+    // playing): inSq is per-block mean-square, so weight by n before
+    // dividing by samples. Unweighted it read ~-52dB and clamped flat.
+    waveAccumIn += inSq * n; waveAccumOut += outSq * n; waveSamples += n;
     if (++waveCount >= 6) {
         waveCount = 0;
         int pos = wavePos.load();

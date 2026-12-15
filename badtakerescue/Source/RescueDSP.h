@@ -260,7 +260,7 @@ struct Engine {
 };
 
 
-// v1.0.13 MUTE BEAT / MUTE WORDS — stem-like extraction (his order:
+// v1.0.14 stronger stem separation toward completely silent (oversubtract+gate). v1.0.13 MUTE BEAT / MUTE WORDS — stem-like extraction (his order:
 // single video/MP3/WAV, pull words and beat apart almost like stems).
 // v1.0.12 band split failed his LUNA test on PULL UP: the beat melody
 // sits center in the voice band, so mute-beat still played beat loud.
@@ -317,15 +317,16 @@ struct MonitorSplit {
             float mag=std::sqrt(M[b].re*M[b].re+M[b].im*M[b].im);
             float smag=std::sqrt(S[b].re*S[b].re+S[b].im*S[b].im);
             if(!bgInit) bg[b]=mag;
-            else { float coef = mag<bg[b] ? 0.02f : 0.0005f; bg[b]+=(mag-bg[b])*coef; }
+            else { float coef = mag<bg[b] ? 0.05f : 0.002f; bg[b]+=(mag-bg[b])*coef; } // v1.0.14 bg learns loop in ~3s, was ~12s
             float freq=(float)(b*sr/N);
-            float band=std::clamp((freq-220.0f)/150.0f,0.0f,1.0f)
-                      *std::clamp((3600.0f-freq)/1200.0f,0.0f,1.0f);
-            float res=std::max(mag-1.0f*bg[b],0.0f);
+            float band=std::clamp((freq-180.0f)/120.0f,0.0f,1.0f)
+                      *std::clamp((3400.0f-freq)/1000.0f,0.0f,1.0f);
+            float res=std::max(mag-1.6f*bg[b],0.0f); // v1.0.14 oversubtract repeating beat toward silent
             float vm=res/(mag+1e-9f);
             float dom=mag/(mag+smag+1e-9f);
-            vm=std::pow(std::clamp(vm*1.8f,0.0f,1.0f),1.5f)*band*(0.35f+0.65f*dom);
-            maskSm[b]+=0.35f*(vm-maskSm[b]); // temporal smoothing, less musical noise
+            vm=std::pow(std::clamp(vm*1.5f,0.0f,1.0f),2.2f)*band*(0.20f+0.80f*dom);
+            if(vm<0.12f) vm=0.0f; // v1.0.14 gate faint bleed to silent
+            maskSm[b]+=(vm>maskSm[b]?0.50f:0.18f)*(vm-maskSm[b]); // v1.0.14 fast word attack, slow bleed return
             float m=std::clamp(maskSm[b],0.0f,1.0f);
             W[b]={M[b].re*m,M[b].im*m};
             Bt[b]={M[b].re*(1.0f-m),M[b].im*(1.0f-m)};

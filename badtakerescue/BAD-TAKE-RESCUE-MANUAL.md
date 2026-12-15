@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.13 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.14 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
@@ -28,17 +28,17 @@ A forwarded copy on another Mac stays locked.
 - LEVEL — level steady. Quiet words up, loud parts held.
 Double-click a knob to put it back to 0.
 
-## MUTE BEAT / MUTE VOCALS side buttons (v1.0.13)
+## MUTE BEAT / MUTE VOCALS side buttons (v1.0.14)
 After LEARN goes green, work each side by itself:
-- LEFT button MUTE BEAT — beat silences, you hear the VOCALS only.
+- LEFT small treble-clef button MUTE BEAT — beat silences, you hear the VOCALS only.
   Words a little low? Turn LEVEL / CLEAR up a touch while you listen.
-- RIGHT button MUTE VOCALS — words silence, you hear the BEAT only.
+- RIGHT small speaking-head button MUTE VOCALS — words silence, you hear the BEAT only.
   Beat too low or too loud against the words? Work DE-BOX / LEVEL.
 - Tap the lit button again — full rescued mix comes back. Only one
   side solos at a time; pressing one clears the other.
 - The existing knobs (CLEAN / DE-BOX / CLEAR / LEVEL) do the shaping.
   Nothing else changed.
-- Honest: a 2-track has no stems, so this is a center-words split —
+- Honest: a 2-track has no stems, so this is a stem-like extraction (it learns the repeating beat and pulls the words out of it) —
   most of the beat drops out / most of the words drop out, a little
   bleed can remain. It is for listening and working, and it NEVER
   bounces: bounce/export always carries the full mix, even if a
@@ -76,3 +76,11 @@ Send Gutta that machine code; he sends back your unlock code (buyers:
 Cash App first). Type it in, hit UNLOCK once — it stays unlocked on
 that Mac. Forwarded to another Mac it stays locked: the code only
 works on the machine it was made for. Dry sound passes until unlocked.
+
+## Eye mute buttons (v1.0.14)
+Old rectangle buttons deleted. Two small sideways oval eyes at both
+corners, sitting on the line above the wave boxes: left eye treble
+clef = MUTE BEAT (hear vocals), right eye speaking head = MUTE
+VOCALS (hear beat). Tap again for full mix. Wave lines in both
+boxes move with the signal again. Separation stronger toward
+completely silent; honest, a little bleed can remain on 2-track.
