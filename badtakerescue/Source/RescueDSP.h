@@ -385,7 +385,7 @@ struct MonitorSplit {
             olaSide[i]+=S[i].re*win[i]; olaWordSide[i]+=WS[i].re*win[i]; olaNorm[i]+=win[i]*win[i];
         }
         for(int i=0;i<H;++i){
-            float norm=olaNorm[i]>1e-8f?olaNorm[i]:1.0f;
+            float norm=std::max(olaNorm[i],0.30f); // v1.0.23 restart edge guard: tiny norm = 20x blast/static
             outWords[i]=olaWords[i]/norm; outBeat[i]=olaBeat[i]/norm; outSide[i]=olaSide[i]/norm; outWordSide[i]=olaWordSide[i]/norm;
         }
         // shift OLA + input by hop
@@ -419,7 +419,8 @@ struct MonitorSplit {
             if(wEnv<thresh*0.60f && airHold<=0) gT=0.0f; // silence between words
             float aG=(float)std::exp(-1.0/(sr*(gT>airGain?0.008:0.180))); // solid air cut, no chop/static
             airGain=aG*airGain+(1-aG)*gT;
-            wL[i]=(w+ws)*airGain; wR[i]=(w-ws)*airGain; bL[i]=b+(s-ws); bR[i]=b-(s-ws);
+            auto cl=[](float v){ return std::clamp(v,-1.0f,1.0f); };
+            wL[i]=cl((w+ws)*airGain); wR[i]=cl((w-ws)*airGain); bL[i]=cl(b+(s-ws)); bR[i]=cl(b-(s-ws));
         }
     }
 };

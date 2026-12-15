@@ -215,7 +215,8 @@ void BadTakeRescueEditor::timerCallback() {
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(48 * getHeight() / 620.0f)));
     }
-    int preset = (int)proc.apvts.getRawParameterValue("preset")->load();
+    int preset = (int)proc.apvts.getRawParameterValue("preset")->load()
+               + (proc.apvts.getRawParameterValue("presetLocked")->load() > 0.5f ? 100 : 0);
     if (preset != lastPreset) {
         lastPreset = preset;
         repaint(presetBounds().expanded(10).toNearestInt());
@@ -290,10 +291,6 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         return;
     }
     if (presetBounds().contains(pos)) {
-        // v1.0.17 combined calculator view: preset cannot rewrite stem boxes
-        if (proc.apvts.getRawParameterValue("stemEngaged")->load() > 0.5f
-            && proc.apvts.getRawParameterValue("muteBeat")->load() <= 0.5f
-            && proc.apvts.getRawParameterValue("muteWords")->load() <= 0.5f) return;
         juce::PopupMenu m;
         for (int i = 0; i < BadTakeRescueProcessor::numPresets; ++i)
             m.addItem(i + 1, BadTakeRescueProcessor::presetNames(i));
@@ -308,12 +305,20 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
             [this](int choice) {
                 if (choice <= 0) return;
                 int idx = choice - 1;
-                auto pp = BadTakeRescueProcessor::presetParams(idx);
-                setKnob(0, pp.clean); setKnob(1, pp.debox);
-                setKnob(2, pp.clear); setKnob(3, pp.level);
-                if (auto* par = proc.apvts.getParameter("preset"))
-                    par->setValueNotifyingHost(par->convertTo0to1((float)idx));
-                proc.engine.learnState = 0; proc.learnState.store(0);
+                // v1.0.23 preset change (his order): back to A red,
+                // LEARN restart red, face knobs ZERO, only the preset
+                // setting changes. Vocal/beat stem memories + volume
+                // locked untouched separate until LEARN learns the
+                // new preset. No flip back to the old preset.
+                auto setP = [&](const char* pid, float v){
+                    if (auto* par = proc.apvts.getParameter(pid))
+                        par->setValueNotifyingHost(par->convertTo0to1(v)); };
+                setP("preset", (float)idx);
+                setP("presetLocked", 0.0f);
+                setP("sideB", 0.0f); setP("muteBeat", 0.0f); setP("muteWords", 0.0f);
+                for (int k = 0; k < 4; ++k) setP(knobIds[k], 0.0f);
+                proc.engine.cancelLearn(); proc.engine.learnState = 0;
+                proc.learnState.store(0); proc.learnProgress.store(0);
                 repaint();
             });
     }
@@ -377,7 +382,10 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setColour(juce::Colours::black.withAlpha(0.6f)); g.fillRoundedRectangle(pb.translated(0,3*sy),8);
     juce::ColourGradient pbg(juce::Colour(0xff2a2a2f),pb.getX(),pb.getY(),juce::Colour(0xff101012),pb.getX(),pb.getBottom(),false);
     g.setGradientFill(pbg); g.fillRoundedRectangle(pb, 8);
-    g.setColour(gold); g.drawRoundedRectangle(pb, 8, 1.6f);
+    // preset LEARN-locked = green border + name stays; picked = gold
+    bool presetLocked = proc.apvts.getRawParameterValue("presetLocked")->load() > 0.5f;
+    g.setColour(presetLocked ? juce::Colour(0xff2ecc71) : gold);
+    g.drawRoundedRectangle(pb, 8, presetLocked ? 2.2f : 1.6f);
     int preset = (int)proc.apvts.getRawParameterValue("preset")->load();
     g.setColour(cream); g.setFont(juce::Font(juce::FontOptions(20.0f * sy, juce::Font::bold)));
     g.drawText(BadTakeRescueProcessor::presetNames(preset), pb.reduced(14 * sx, 0),

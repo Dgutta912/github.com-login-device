@@ -44,6 +44,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
     knob("beatClear","Beat CLEAR memory",0.0f); knob("beatLevel","Beat LEVEL memory",0.0f);
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"stemEngaged", 1}, "Stem memory engaged", false));
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"presetLocked", 1}, "Preset LEARN locked", false));
     return {p.begin(), p.end()};
 }
 
@@ -76,6 +78,11 @@ void BadTakeRescueProcessor::handleAsyncUpdate() {
     }
     if (auto* par = apvts.getParameter("sideB"))
         par->setValueNotifyingHost(1.0f); // flip to rescued B, exclusively
+    // v1.0.23 preset LEARN lock: LEARN learns the picked preset and
+    // it stays locked (name/color never flip back) until he picks
+    // another preset and LEARNs again.
+    if (auto* par = apvts.getParameter("presetLocked"))
+        par->setValueNotifyingHost(1.0f);
 }
 
 void BadTakeRescueProcessor::prepareToPlay(double sr, int) {
