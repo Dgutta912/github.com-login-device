@@ -9,6 +9,7 @@ public:
     void resized() override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
 private:
     void timerCallback() override;
@@ -23,6 +24,7 @@ private:
     BadTakeRescueProcessor& proc;
     juce::TextEditor unlockBox; juce::TextButton unlockBtn{"UNLOCK"};
     bool wasUnlocked = true;
+    bool learnArmed = false; // v1.0.11 LEARN fires on press+release click only
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     float smoothIn = 0, smoothOut = 0;
     int lastLearnState = -1; float lastProgress = -1;

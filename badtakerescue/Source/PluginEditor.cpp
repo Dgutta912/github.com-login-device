@@ -169,10 +169,17 @@ void BadTakeRescueEditor::timerCallback() {
 void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
     if (!proc.unlocked.load()) return; // locked face: only unlock box works
     auto pos = e.position;
-    if (lifesaverBounds().expanded(10).contains(pos)) { proc.learnRequest.store(true); return; }
+    // v1.0.11 LEARN jump fix: knobs FIRST, lifesaver hit = exact circle
+    // only (was expanded square overlapping DE-BOX/CLEAR knob cells, so a
+    // knob grab could start LEARN, pop green + flip B untouched). LEARN
+    // now needs press AND release inside the lifesaver (a real click).
     for (int i = 0; i < 4; ++i) if (knobBounds(i).contains(pos)) {
         dragKnob = i; dragStartY = pos.y; dragStartVal = knobValue(i); return;
     }
+    { auto lb = lifesaverBounds();
+      if (pos.getDistanceFrom(lb.getCentre()) <= lb.getWidth() * 0.5f) {
+          learnArmed = true; return;
+      } }
     if (abBounds(false).contains(pos) || abBounds(true).contains(pos)) {
         bool b = abBounds(true).contains(pos);
         if (auto* par = proc.apvts.getParameter("sideB"))
@@ -205,6 +212,15 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
                 repaint();
             });
     }
+}
+void BadTakeRescueEditor::mouseUp(const juce::MouseEvent& e) {
+    dragKnob = -1;
+    if (!learnArmed) return;
+    learnArmed = false;
+    if (!proc.unlocked.load()) return;
+    auto lb = lifesaverBounds();
+    if (e.position.getDistanceFrom(lb.getCentre()) <= lb.getWidth() * 0.5f)
+        proc.learnRequest.store(true); // deliberate click only
 }
 void BadTakeRescueEditor::mouseDrag(const juce::MouseEvent& e) {
     if (dragKnob < 0) return;

@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.10 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.11 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
@@ -29,7 +29,7 @@ A forwarded copy on another Mac stays locked.
 Double-click a knob to put it back to 0.
 
 ## Presets
-GUTTA CLEAN MIC (factory start, always) / GUTTA PHONE TAKE / GUTTA CLOSET BOX / GUTTA 1AM DEMO.
+GUTTA CLEAN MIC (factory start, always — every knob at ZERO until you or LEARN move it) / GUTTA PHONE TAKE / GUTTA CLOSET BOX / GUTTA 1AM DEMO.
 LEARN overrides any preset after listening to your actual take.
 
 ## Install (Mac)

@@ -44,7 +44,7 @@ inline void coeffsBP(double sr,double f,double q,double c[5]){ // constant 0 dB 
 }
 
 struct Params { // all -5..+5, 0 at top of knob
-    float clean=0.5f, debox=0.5f, clear=0.5f, level=0.0f; // v1.0.7 factory = GUTTA CLEAN MIC (his order: always start clean mic)
+    float clean=0.0f, debox=0.0f, clear=0.0f, level=0.0f; // v1.0.11 his order: every knob starts at ZERO
 };
 
 struct Engine {
@@ -85,7 +85,7 @@ struct Engine {
         double c[5];
         float cleanPos=std::clamp(pSm.clean,0.0f,5.0f), deboxPos=std::clamp(pSm.debox,0.0f,5.0f);
         coeffsHP(sr,24+cleanPos*8.0f,0.707,c); // v1.0.7 gentler HP: beat body survives // trap 808 sub survives        for(int ch=0;ch<2;++ch) hp[ch].set(c); // factory 46Hz: bass survives
-        coeffsPeak(sr,300,0.6,-std::min(5.5f,deboxPos*2.0f+dynBox*0.7f),c); // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
+        coeffsPeak(sr,300,0.6,-std::min(4.0f,deboxPos*1.4f+dynBox*0.4f),c); // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
         for(int ch=0;ch<2;++ch) box[ch].set(c); // v1.0.7: was -9..-12dB = thin beat; now gentle, cap -7
         coeffsPeak(sr,3400,1.1,-(cleanPos*0.35f+dynHarsh),c);for(int ch=0;ch<2;++ch) harsh[ch].set(c);
         coeffsPeak(sr,6000,0.8,pSm.clear*2.4f,c);for(int ch=0;ch<2;++ch) pres[ch].set(c); // 0 = neutral
@@ -136,9 +136,9 @@ struct Engine {
           pSm.clear=aK*pSm.clear+(1-aK)*p.clear; pSm.level=aK*pSm.level+(1-aK)*p.level; }
         float clean01=(pSm.clean+5)/10.0f;
         // analysis for dynamic cuts (block rate, from input)
-        double blkPow=0,blkBox=0,blkHarsh=0,blkBright=0;
+        double blkPow=0,blkPowCh=0,blkBox=0,blkHarsh=0,blkBright=0;
         for(int i=0;i<n;++i){
-            float m=0; for(int ch=0;ch<numCh;++ch) m+=chans[ch][i];
+            float m=0; for(int ch=0;ch<numCh;++ch){ m+=chans[ch][i]; blkPowCh+=(double)chans[ch][i]*chans[ch][i]; }
             m/=numCh;
             blkPow+=m*m;
             float b=anaBox[0].process(m), h=anaHarsh[0].process(m), br=anaBright[0].process(m);
@@ -150,7 +150,7 @@ struct Engine {
         double harshR=blkRms>1e-6?std::sqrt(blkHarsh/n)/blkRms:0;
         float dynBoxT=(float)std::clamp((boxR-0.42)*8.0,0.0,2.5)*std::clamp(pSm.debox,0.0f,5.0f)/2.2f;
         float dynHarshT=(float)std::clamp((harshR-0.42)*3.0,0.0,1.5)*std::clamp(pSm.clean,0.0f,5.0f)/2.2f;
-        { float aD=(float)std::exp(-(double)n/(sr*0.9)); // ~1s glide: cuts walk, never zip on words
+        { float aD=(float)std::exp(-(double)n/(sr*2.5)); // v1.0.11 2.5s glide: dynamic cuts must not pump like a heartbeat
           dynBoxSm=aD*dynBoxSm+(1-aD)*dynBoxT; dynHarshSm=aD*dynHarshSm+(1-aD)*dynHarshT; }
         updateCoeffs(dynBoxSm,dynHarshSm);
 
@@ -176,7 +176,10 @@ struct Engine {
 
         // slow RMS tracking for A/B loudness match
         float aRms=(float)std::exp(-(double)n/(sr*1.5));
-        inRms=aRms*inRms+(1-aRms)*(float)blkPow/std::max(1,n);
+        // v1.0.11 match truth: in = mean CHANNEL power (was mono-mix power
+        // vs left-only out: stereo content made match trim -1.4dB at zero
+        // knobs on PULL UP = the drop/pause he kept hearing).
+        inRms=aRms*inRms+(1-aRms)*(float)(blkPowCh/std::max(1,numCh))/std::max(1,n);
 
         if(bypass){ // A: original untouched; still track out level for meters
             outRms=inRms; peakOut=peakIn; return;
@@ -206,14 +209,14 @@ struct Engine {
             // match can only trim slowly, never duck/drop out.
             float preMatchPow=outRms/std::max(0.25f,matchGain*matchGain);
             float want=std::sqrt(inRms)>0.035f // quiet takes keep their lift; match only guards loud programme
-                ? std::clamp(std::sqrt(inRms/std::max(1e-8f,preMatchPow)),0.85f,1.18f) : 1.0f;
-            if(std::abs(want-1.0f)<0.035f) want=1.0f; // deadband +-0.3dB: leave it alone
-            float aM=(float)std::exp(-(double)n/(sr*3.0));
+                ? std::clamp(std::sqrt(inRms/std::max(1e-8f,preMatchPow)),0.92f,1.10f) : 1.0f; // v1.0.11 trim only, never duck
+            if(std::abs(want-1.0f)<0.06f) want=1.0f; // v1.0.11 deadband +-0.5dB: leave it alone, no heartbeat pump
+            float aM=(float)std::exp(-(double)n/(sr*8.0)); // v1.0.11 8s glide: match trims, never pumps
             matchGain=aM*matchGain+(1-aM)*want;
         }
         if(!freezeDynamics && std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
             matchGain=aQ*matchGain+(1-aQ)*1.0f; } // quiet take: match never eats the lift
-        float floorGain=0.08f+0.35f*std::pow(1.0f-clean01,2.0f);
+        float floorGain=0.45f+0.35f*std::pow(1.0f-clean01,2.0f); // v1.0.11 was 0.08: gate ducked to 0.13 in gaps = pausing; hiss duck stays gentle
         if(peakEnv>0.30f && blkRms>0.02) floorGain=std::max(floorGain,0.95f); // loud programme present: no duck; true gaps still duck hiss
         double outPow=0;
         for(int i=0;i<n;++i){
@@ -222,9 +225,9 @@ struct Engine {
             float aP=(float)std::exp(-1.0/(sr*(m*m>envPow?0.010:0.060))); // slow env release: breath tails survive
             envPow=aP*envPow+(1-aP)*m*m; env=std::sqrt(envPow);
             peakEnv=std::max(am,peakEnv*(float)std::exp(-1.0/(sr*4.0)));
-            if(env>=thresh*1.6f) holdSamples=(int)(sr*0.120); else if(holdSamples>0) --holdSamples;
+            if(env>=thresh*1.6f) holdSamples=(int)(sr*0.250); else if(holdSamples>0) --holdSamples; // v1.0.11 longer hold, tails survive
             float gTarget=(pSm.clean<=0.0f||env>=thresh||holdSamples>0||(std::sqrt(inRms)>0.03f&&blkRms>0.008))?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f)); // v1.0.10: CLEAN 0/-5 = gate OFF (knob truth), loud programme never ducked
-            float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.050:0.150))); // fast open, slow close on tails, quicker in true gaps
+            float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.150:0.350))); // v1.0.11 slow close, no pause // fast open, slow close on tails, quicker in true gaps
             gateGain=(freezeDynamics||pSm.clean<=0.0f)?1.0f:aG*gateGain+(1-aG)*gTarget;
             for(int ch=0;ch<numCh;++ch){
                 float x=chans[ch][i];
@@ -234,7 +237,7 @@ struct Engine {
                 x=pres[ch].process(x);
                 x=air[ch].process(x);
                 // hiss duck: when gate closes, top end closes with it
-                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=pSm.clean<=0.0f?1.0f:0.02f+0.98f*er*er*er*gateGain; if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alpha=std::max(alpha,0.95f); // v1.0.10 hiss-LP never muffles programme // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
+                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=pSm.clean<=0.0f?1.0f:0.25f+0.75f*er*er*er*gateGain; if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alpha=std::max(alpha,0.95f); // v1.0.10 hiss-LP never muffles programme // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
                 lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
                 x*=gateGain*rideGain*matchGain*levelGain*std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f);
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
@@ -244,7 +247,7 @@ struct Engine {
                 if(x<-ceil) x=-ceil+(x+ceil)*0.25f;
                 x=std::clamp(x,-0.894f,0.894f);
                 chans[ch][i]=x;
-                if(ch==0){ outPow+=x*x; peakOut=std::max(peakOut,std::abs(x)); }
+                outPow+=(double)x*x/numCh; if(ch==0) peakOut=std::max(peakOut,std::abs(x)); // v1.0.11 mean channel power, matches inRms
             }
         }
         outRms=aRms*outRms+(1-aRms)*(float)(outPow/std::max(1,n));
