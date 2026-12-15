@@ -37,6 +37,7 @@ BadTakeRescueProcessor::BadTakeRescueProcessor()
           .withInput("Input", juce::AudioChannelSet::stereo(), true)
           .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "BadTakeRescue", layout()) {
+    loadLicense();
     for (auto& a : waveIn) a.store(0);
     for (auto& a : waveOut) a.store(0);
 }
@@ -69,6 +70,10 @@ bool BadTakeRescueProcessor::isBusesLayoutSupported(const BusesLayout& l) const 
 void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples(), ch = buffer.getNumChannels();
+    if (!unlocked.load()) { // LOCKED: bit-identical dry pass, truthful meters
+        float pk = 0; for (int cc = 0; cc < ch; ++cc) pk = std::max(pk, buffer.getMagnitude(cc, 0, n));
+        inLevel.store(pk); outLevel.store(pk); return;
+    }
     const bool offline = isNonRealtime();
     engine.freezeDynamics = offline; // v1.0.8 bounce guard (Move On intro eaten)
     if (offline && engine.learning) engine.freezeLearn(); // never finish/flip mid-bounce
@@ -157,4 +162,27 @@ void BadTakeRescueProcessor::setStateInformation(const void* data, int size) {
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
     return new BadTakeRescueProcessor();
+}
+
+// ---- v1.0.9 machine lock ----
+static juce::File licenseFile() {
+    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                   .getChildFile("DGUTTA912");
+    dir.createDirectory();
+    return dir.getChildFile("bad-take-rescue.license");
+}
+void BadTakeRescueProcessor::loadLicense() {
+    machineCodeText = rescue_lock::machineCode(
+        juce::SystemStats::getUniqueDeviceID().toStdString());
+    auto f = licenseFile();
+    if (f.existsAsFile())
+        unlocked.store(rescue_lock::codeValid(machineCodeText.toStdString(),
+                                              f.loadFileAsString().toStdString()));
+}
+bool BadTakeRescueProcessor::tryUnlock(const juce::String& code) {
+    if (!rescue_lock::codeValid(machineCodeText.toStdString(), code.toStdString()))
+        return false;
+    licenseFile().replaceWithText(code.trim().toUpperCase());
+    unlocked.store(true);
+    return true;
 }

@@ -69,6 +69,13 @@ BadTakeRescueEditor::BadTakeRescueEditor(BadTakeRescueProcessor& p)
     setResizable(true, true);
     setResizeLimits(750, 465, 1250, 775);
     getConstrainer()->setFixedAspectRatio(1000.0 / 620.0);
+    unlockBox.setTextToShowWhenEmpty("ENTER UNLOCK CODE", juce::Colours::grey);
+    unlockBox.setJustification(juce::Justification::centred);
+    addChildComponent(unlockBox); addChildComponent(unlockBtn);
+    unlockBtn.onClick = [this] {
+        if (proc.tryUnlock(unlockBox.getText())) { unlockBox.setVisible(false); unlockBtn.setVisible(false); repaint(); }
+        else unlockBox.setText("WRONG CODE FOR THIS MAC", false);
+    };
     startTimerHz(20);
 }
 BadTakeRescueEditor::~BadTakeRescueEditor() { stopTimer(); }
@@ -117,6 +124,8 @@ void BadTakeRescueEditor::setKnob(int i, float v) {
 }
 
 void BadTakeRescueEditor::timerCallback() {
+    bool un = proc.unlocked.load();
+    if (un != wasUnlocked) { wasUnlocked = un; unlockBox.setVisible(!un); unlockBtn.setVisible(!un); repaint(); }
     smoothIn = std::max(proc.inLevel.load(), smoothIn * 0.82f);
     smoothOut = std::max(proc.outLevel.load(), smoothOut * 0.82f);
     int ls = proc.learnState.load();
@@ -158,6 +167,7 @@ void BadTakeRescueEditor::timerCallback() {
 }
 
 void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
+    if (!proc.unlocked.load()) return; // locked face: only unlock box works
     auto pos = e.position;
     if (lifesaverBounds().expanded(10).contains(pos)) { proc.learnRequest.store(true); return; }
     for (int i = 0; i < 4; ++i) if (knobBounds(i).contains(pos)) {
@@ -205,7 +215,11 @@ void BadTakeRescueEditor::mouseDoubleClick(const juce::MouseEvent& e) {
         if (knobBounds(i).contains(e.position)) setKnob(i, 0.0f);
 }
 
-void BadTakeRescueEditor::resized() {}
+void BadTakeRescueEditor::resized() {
+    float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
+    unlockBox.setBounds(scaled({300, 356, 400, 44}, sx, sy).toNearestInt());
+    unlockBtn.setBounds(scaled({430, 412, 140, 40}, sx, sy).toNearestInt());
+}
 
 void BadTakeRescueEditor::paint(juce::Graphics& g) {
     const float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
@@ -392,4 +406,21 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.drawText(status, S({38, 552, 560, 24}), juce::Justification::centredLeft);
     g.drawText("A ORIGINAL - B RESCUED - NO LATENCY", S({560, 552, 402, 24}),
                juce::Justification::centredRight);
+
+    if (!proc.unlocked.load()) { // LOCKED overlay — truthful, dry pass
+        g.setColour(juce::Colours::black.withAlpha(0.78f)); g.fillAll();
+        auto box = S({240, 150, 520, 330});
+        g.setColour(panel2); g.fillRoundedRectangle(box, 14);
+        g.setColour(red); g.drawRoundedRectangle(box, 14, 2.5f);
+        g.setColour(red); g.setFont(juce::Font(juce::FontOptions(34.0f * sy, juce::Font::bold)));
+        g.drawText("LOCKED", S({240, 170, 520, 44}), juce::Justification::centred);
+        g.setColour(cream); g.setFont(juce::Font(juce::FontOptions(17.0f * sy, juce::Font::bold)));
+        g.drawText("THIS COPY IS TIED TO ONE MAC", S({240, 222, 520, 26}), juce::Justification::centred);
+        g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(15.0f * sy)));
+        g.drawText("Send Gutta this machine code to get your unlock code:", S({240, 256, 520, 24}), juce::Justification::centred);
+        g.setColour(gold); g.setFont(juce::Font(juce::FontOptions(26.0f * sy, juce::Font::bold)));
+        g.drawText(proc.machineCodeText, S({240, 286, 520, 36}), juce::Justification::centred);
+        g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(13.0f * sy)));
+        g.drawText("Dry sound passes through until unlocked.", S({240, 444, 520, 22}), juce::Justification::centred);
+    }
 }

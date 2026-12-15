@@ -47,3 +47,10 @@ Bounce/export is safe both ways: A bounces your original, B bounces the
 rescued sound frozen from the first sample — LEARN never starts, finishes,
 or flips mid-bounce, ride/match/gate hold still, so the beginning can't
 duck in and out. Either order with Da Kitchen works.
+
+## LOCKED COPY (v1.0.9)
+This copy is tied to ONE Mac. First open shows LOCKED + a machine code.
+Send Gutta that machine code; he sends back your unlock code (buyers:
+Cash App first). Type it in, hit UNLOCK once — it stays unlocked on
+that Mac. Forwarded to another Mac it stays locked: the code only
+works on the machine it was made for. Dry sound passes until unlocked.

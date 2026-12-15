@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "RescueDSP.h"
+#include "License.h"
 #include <atomic>
 #include <array>
 
@@ -38,6 +39,11 @@ public:
     std::array<std::atomic<float>, 160> waveIn{}, waveOut{};
     std::atomic<int> wavePos{0};
     int presetIndex = 0;
+    // v1.0.9 machine lock (cousin-only): locked = dry pass, no LEARN.
+    std::atomic<bool> unlocked{false};
+    juce::String machineCodeText;
+    bool tryUnlock(const juce::String& code); // message thread; persists per-machine
+    void loadLicense();
     static const char* presetNames(int i);
     static rescue::Params presetParams(int i);
     static constexpr int numPresets = 4;

@@ -21,6 +21,8 @@ private:
     float knobValue(int i) const;
     void setKnob(int i, float v);
     BadTakeRescueProcessor& proc;
+    juce::TextEditor unlockBox; juce::TextButton unlockBtn{"UNLOCK"};
+    bool wasUnlocked = true;
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     float smoothIn = 0, smoothOut = 0;
     int lastLearnState = -1; float lastProgress = -1;
