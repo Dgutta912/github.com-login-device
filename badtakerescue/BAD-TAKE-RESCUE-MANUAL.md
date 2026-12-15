@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.12 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.13 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
@@ -28,7 +28,7 @@ A forwarded copy on another Mac stays locked.
 - LEVEL — level steady. Quiet words up, loud parts held.
 Double-click a knob to put it back to 0.
 
-## MUTE BEAT / MUTE VOCALS side buttons (v1.0.12)
+## MUTE BEAT / MUTE VOCALS side buttons (v1.0.13)
 After LEARN goes green, work each side by itself:
 - LEFT button MUTE BEAT — beat silences, you hear the VOCALS only.
   Words a little low? Turn LEVEL / CLEAR up a touch while you listen.

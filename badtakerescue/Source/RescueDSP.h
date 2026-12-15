@@ -260,47 +260,115 @@ struct Engine {
 };
 
 
-// v1.0.12 MUTE BEAT / MUTE WORDS (his idea, monitor-only solo buttons).
-// Additive only: Engine above is byte-untouched. A 2-track has no stems,
-// so this is an honest center-words split, not magic stem separation:
-//   words = center (mid) voice band ~160Hz-3.8kHz, mono
-//   beat  = everything else (lows, highs, stereo sides, mid remainder)
-// words + beat reconstruct the rescued signal. Gains glide ~15ms so
-// toggling never clicks/pops. Processor applies this ONLY on B, realtime
-// (never in an offline bounce), so a bounce always carries the full mix.
+// v1.0.13 MUTE BEAT / MUTE WORDS — stem-like extraction (his order:
+// single video/MP3/WAV, pull words and beat apart almost like stems).
+// v1.0.12 band split failed his LUNA test on PULL UP: the beat melody
+// sits center in the voice band, so mute-beat still played beat loud.
+// Now: STFT (1024/256) repeating-beat spectral mask (REPET-style).
+// A per-bin background tracker learns the looping beat (falls fast,
+// rises over ~10s); words = spectral residual above that repeating
+// background, weighted to the voice band + center dominance.
+// beat = everything the words mask does not take, plus stereo sides.
+// Monitor-only on B realtime; offline bounce always full mix.
+// Buttons OFF = dry rescued signal, bit-unchanged (crossfade out).
+// Solo listen carries ~1024-sample analysis delay; full mix does not.
 struct MonitorSplit {
+    static constexpr int N=1024, H=256, BINS=N/2+1;
     double sr=48000;
-    Biquad hp1,hp2,lp1,lp2;
-    float wordsGain=1.0f, beatGain=1.0f;
+    float inMid[N]={}, inSide[N]={}; int fill=0;
+    float olaWords[N]={}, olaBeat[N]={}, olaSide[N]={}, olaNorm[N]={};
+    float outWords[H]={}, outBeat[H]={}, outSide[H]={}; int outPos=H;
+    float bg[BINS]={}; bool bgInit=false;
+    float maskSm[BINS]={};
+    float soloGain=0.0f; // crossfade dry<->solo
+    float win[N]={};
+    struct Cpx{float re,im;};
+    Cpx buf[N];
     void prepare(double sampleRate){
-        sr=sampleRate; double c[5];
-        coeffsHP(sr,160,0.707,c); hp1.set(c); hp2.set(c);
-        coeffsLP(sr,3800,0.707,c); lp1.set(c); lp2.set(c);
-        hp1.reset(); hp2.reset(); lp1.reset(); lp2.reset();
-        wordsGain=beatGain=1.0f;
+        sr=sampleRate;
+        for(int i=0;i<N;++i) win[i]=0.5f-0.5f*std::cos(2.0*M_PI*i/N);
+        fill=0; outPos=H; bgInit=false; soloGain=0.0f;
+        for(int i=0;i<N;++i) inMid[i]=inSide[i]=olaWords[i]=olaBeat[i]=olaSide[i]=olaNorm[i]=0;
+        for(int i=0;i<BINS;++i) bg[i]=maskSm[i]=0;
     }
-    // muteBeat -> hear words only; muteWords -> hear beat only; both -> silence
+    void fft(Cpx* x,bool inverse){
+        for(int i=1,j=0;i<N;++i){ int bit=N>>1;
+            for(;j&bit;bit>>=1) j^=bit; j^=bit;
+            if(i<j) std::swap(x[i],x[j]); }
+        for(int len=2;len<=N;len<<=1){
+            double ang=2.0*M_PI/len*(inverse?1:-1);
+            Cpx wl{(float)std::cos(ang),(float)std::sin(ang)};
+            for(int i=0;i<N;i+=len){ Cpx w{1,0};
+                for(int k=0;k<len/2;++k){
+                    Cpx u=x[i+k], v{x[i+k+len/2].re*w.re-x[i+k+len/2].im*w.im,
+                                    x[i+k+len/2].re*w.im+x[i+k+len/2].im*w.re};
+                    x[i+k]={u.re+v.re,u.im+v.im};
+                    x[i+k+len/2]={u.re-v.re,u.im-v.im};
+                    w={w.re*wl.re-w.im*wl.im, w.re*wl.im+w.im*wl.re};
+                } } }
+        if(inverse) for(int i=0;i<N;++i){ x[i].re/=N; x[i].im/=N; }
+    }
+    // one hop: analyze inMid/inSide, emit H samples into out*
+    void hop(){
+        static thread_local Cpx M[N], S[N], W[N], Bt[N];
+        for(int i=0;i<N;++i){ M[i]={inMid[i]*win[i],0}; S[i]={inSide[i]*win[i],0}; }
+        fft(M,false); fft(S,false);
+        for(int b=0;b<BINS;++b){
+            float mag=std::sqrt(M[b].re*M[b].re+M[b].im*M[b].im);
+            float smag=std::sqrt(S[b].re*S[b].re+S[b].im*S[b].im);
+            if(!bgInit) bg[b]=mag;
+            else { float coef = mag<bg[b] ? 0.02f : 0.0005f; bg[b]+=(mag-bg[b])*coef; }
+            float freq=(float)(b*sr/N);
+            float band=std::clamp((freq-220.0f)/150.0f,0.0f,1.0f)
+                      *std::clamp((3600.0f-freq)/1200.0f,0.0f,1.0f);
+            float res=std::max(mag-1.0f*bg[b],0.0f);
+            float vm=res/(mag+1e-9f);
+            float dom=mag/(mag+smag+1e-9f);
+            vm=std::pow(std::clamp(vm*1.8f,0.0f,1.0f),1.5f)*band*(0.35f+0.65f*dom);
+            maskSm[b]+=0.35f*(vm-maskSm[b]); // temporal smoothing, less musical noise
+            float m=std::clamp(maskSm[b],0.0f,1.0f);
+            W[b]={M[b].re*m,M[b].im*m};
+            Bt[b]={M[b].re*(1.0f-m),M[b].im*(1.0f-m)};
+            if(b>0&&b<N/2){ W[N-b]={W[b].re,-W[b].im}; Bt[N-b]={Bt[b].re,-Bt[b].im}; }
+        }
+        bgInit=true;
+        fft(W,true); fft(Bt,true); fft(S,true);
+        for(int i=0;i<N;++i){
+            olaWords[i]+=W[i].re*win[i]; olaBeat[i]+=Bt[i].re*win[i];
+            olaSide[i]+=S[i].re*win[i]; olaNorm[i]+=win[i]*win[i];
+        }
+        for(int i=0;i<H;++i){
+            float norm=olaNorm[i]>1e-8f?olaNorm[i]:1.0f;
+            outWords[i]=olaWords[i]/norm; outBeat[i]=olaBeat[i]/norm; outSide[i]=olaSide[i]/norm;
+        }
+        // shift OLA + input by hop
+        for(int i=0;i<N-H;++i){ olaWords[i]=olaWords[i+H]; olaBeat[i]=olaBeat[i+H];
+            olaSide[i]=olaSide[i+H]; olaNorm[i]=olaNorm[i+H];
+            inMid[i]=inMid[i+H]; inSide[i]=inSide[i+H]; }
+        for(int i=N-H;i<N;++i) olaWords[i]=olaBeat[i]=olaSide[i]=olaNorm[i]=0;
+        fill=N-H; outPos=0;
+    }
     void process(float* const* chans,int numCh,int n,bool muteBeat,bool muteWords){
-        const float wT=muteWords?0.0f:1.0f, bT=muteBeat?0.0f:1.0f;
+        const bool solo=muteBeat||muteWords;
+        const float target=solo?1.0f:0.0f;
         const float a=(float)std::exp(-1.0/(sr*0.015));
         for(int i=0;i<n;++i){
-            wordsGain=a*wordsGain+(1-a)*wT;
-            beatGain =a*beatGain +(1-a)*bT;
-            float L=chans[0][i];
-            float R=numCh>1?chans[1][i]:L;
+            soloGain=a*soloGain+(1-a)*target;
+            float L=chans[0][i]; float R=numCh>1?chans[1][i]:L;
             float mid=0.5f*(L+R), side=0.5f*(L-R);
-            float words=lp2.process(lp1.process(hp2.process(hp1.process(mid))));
-            float beatMid=mid-words;
-            float outL=words*wordsGain+(beatMid+side)*beatGain;
-            float outR=words*wordsGain+(beatMid-side)*beatGain;
-            if(muteBeat||muteWords){ // solo filter ringing can overshoot: same gentle ceiling as Engine
-                auto ceil=[](float x){ const float c=0.89f;
-                    if(x>c) x=c+(x-c)*0.25f; if(x<-c) x=-c+(x+c)*0.25f;
-                    return std::clamp(x,-0.894f,0.894f); };
-                outL=ceil(outL); outR=ceil(outR);
-            }
-            chans[0][i]=outL;
-            if(numCh>1) chans[1][i]=outR;
+            inMid[fill]=mid; inSide[fill]=side; ++fill;
+            if(fill>=N) hop();
+            float w=0,b=0,s=0;
+            if(outPos<H){ w=outWords[outPos]; b=outBeat[outPos]; s=outSide[outPos]; ++outPos; }
+            float soloL = muteBeat ? w : (b+s);   // mute beat -> words; mute words -> beat
+            float soloR = muteBeat ? w : (b-s);
+            if(muteBeat&&muteWords) soloL=soloR=0;
+            auto ceil=[](float x){ const float c=0.89f;
+                if(x>c) x=c+(x-c)*0.25f; if(x<-c) x=-c+(x+c)*0.25f;
+                return std::clamp(x,-0.894f,0.894f); };
+            float oL=L*(1.0f-soloGain)+ceil(soloL)*soloGain;
+            float oR=R*(1.0f-soloGain)+ceil(soloR)*soloGain;
+            chans[0][i]=oL; if(numCh>1) chans[1][i]=oR;
         }
     }
 };
