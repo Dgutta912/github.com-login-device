@@ -31,3 +31,5 @@ if(APPLE)
         COMMENT "Building GUTTA BAD TAKE RESCUE Installer.pkg"
         VERBATIM)
 endif()
+
+# v1.0.9 locked rerun 2026-12-14 (Mac CI cancelled in queue)
