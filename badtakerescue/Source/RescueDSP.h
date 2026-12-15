@@ -295,16 +295,26 @@ struct MonitorSplit {
     float bg[BINS]={}; bool bgInit=false;
     float maskSm[BINS]={};
     float soloGain=0.0f; // crossfade dry<->solo
+    // v1.0.22 STEM COUNT (his order: keep count, give him the number):
+    // 6 separations every hop: 1 repeating-beat residual, 2 stem-in-
+    // stem, 3-6 counted mask sharpening passes, last pass kills DNA.
+    static constexpr int kSeparationPasses=6;
+    float wordEnvPow=0, wordPeak=0, airGain=1; int airHold=0; bool prepared=false;
     int soloSide=0; // v1.0.20: 1=solo words (beat cut dead), 2=solo beat (words cut dead), 0=combined untouched
     float win[N]={};
     struct Cpx{float re,im;};
     Cpx buf[N];
     void prepare(double sampleRate){
-        sr=sampleRate;
+        // v1.0.22 replay/reopen no-glitch: same-rate re-prepare keeps
+        // learned beat background + mask (replay after LEARN must not
+        // re-learn from zero and glitch); buffers still reset clean.
+        bool keepBg = prepared && sampleRate==sr && bgInit;
+        sr=sampleRate; prepared=true;
         for(int i=0;i<N;++i) win[i]=0.5f-0.5f*std::cos(2.0*M_PI*i/N);
         fill=0; outPos=H; bgInit=false; soloGain=0.0f;
         for(int i=0;i<N;++i) inMid[i]=inSide[i]=olaWords[i]=olaBeat[i]=olaSide[i]=olaWordSide[i]=olaNorm[i]=0;
-        for(int i=0;i<BINS;++i) bg[i]=maskSm[i]=0;
+        if(!keepBg) for(int i=0;i<BINS;++i) bg[i]=maskSm[i]=0;
+        wordEnvPow=0; wordPeak=0; airGain=1; airHold=0;
     }
     void fft(Cpx* x,bool inverse){
         for(int i=1,j=0;i<N;++i){ int bit=N>>1;
@@ -344,9 +354,11 @@ struct MonitorSplit {
             vm=std::pow(std::clamp(vm*1.9f,0.0f,1.0f),2.4f)*band*(0.18f+0.82f*dom);
             // stem inside a stem: second surgical pass on the mask
             // itself — faint residual beat inside the vocal mask dies.
-            vm*=std::clamp((vm-0.10f)/0.40f,0.0f,1.0f);
-            if(vm<0.14f) vm=0.0f; // gate bleed, not words
-            maskSm[b]+=(vm>maskSm[b]?0.55f:0.12f)*(vm-maskSm[b]); // fast word attack, bleed returns slow
+            vm*=std::clamp((vm-0.10f)/0.40f,0.0f,1.0f); // separation 2
+            for(int pass=3;pass<=kSeparationPasses;++pass) // separations 3-6 counted
+                vm=std::pow(std::clamp(vm,0.0f,1.0f),1.18f);
+            if(vm<0.14f) vm=0.0f; // last pass kills bleed DNA, not words
+            maskSm[b]+=(vm>maskSm[b]?0.55f:0.08f)*(vm-maskSm[b]); // solid: slow release, no static chop
             float m=std::clamp(maskSm[b],0.0f,1.0f);
             // v1.0.20 CUT DEAD both ways, solo only (combined sum and
             // volume untouched): keep separating the remaining stem
@@ -356,8 +368,8 @@ struct MonitorSplit {
                 mWords=std::pow(m,1.6f);
                 if(mWords<0.10f) mWords=0.0f;
             } else if(soloSide==2){ // hear beat: word residual + hihat ticks die
-                mBeat=std::pow(1.0f-m,2.6f);
-                if(mBeat<0.06f) mBeat=0.0f;
+                mBeat=std::pow(1.0f-m,3.2f);
+                if(mBeat<0.08f) mBeat=0.0f;
             }
             float wsF = mWords*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
             if(soloSide==2) wsF=std::pow(m,1.5f); // word side subtracted from beat side: no vocal DNA in stereo sides
@@ -391,7 +403,22 @@ struct MonitorSplit {
             if(fill>=N) hop();
             float w=0,b=0,s=0,ws=0;
             if(outPos<H){ w=outWords[outPos]; b=outBeat[outPos]; s=outSide[outPos]; ws=outWordSide[outPos]; ++outPos; }
-            wL[i]=w+ws; wR[i]=w-ws; bL[i]=b+(s-ws); bR[i]=b-(s-ws);
+            // v1.0.22 VOCAL AIR CUT (his idea): air/static between
+            // words cut to silence, solid smooth gate, BEAT UNTOUCHED
+            // (gate touches vocal stem only, beat samples identical).
+            float wm=0.5f*((w+ws)+(w-ws));
+            float aE=(float)std::exp(-1.0/(sr*(wm*wm>wordEnvPow?0.008:0.090)));
+            wordEnvPow=aE*wordEnvPow+(1-aE)*wm*wm;
+            float wEnv=std::sqrt(wordEnvPow);
+            wordPeak=std::max(wEnv,wordPeak*(float)std::exp(-1.0/(sr*4.0)));
+            float thresh=std::clamp(wordPeak*0.20f,0.014f,0.040f);
+            if(wEnv>=thresh) airHold=(int)(sr*0.180); else if(airHold>0) --airHold;
+            float gT=(airHold>0||wEnv>=thresh)?1.0f
+                    :std::pow(std::clamp(wEnv/(thresh*0.85f),0.0f,1.0f),3.0f);
+            if(wEnv<thresh*0.60f && airHold<=0) gT=0.0f; // silence between words
+            float aG=(float)std::exp(-1.0/(sr*(gT>airGain?0.003:0.120)));
+            airGain=aG*airGain+(1-aG)*gT;
+            wL[i]=(w+ws)*airGain; wR[i]=(w-ws)*airGain; bL[i]=b+(s-ws); bR[i]=b-(s-ws);
         }
     }
 };

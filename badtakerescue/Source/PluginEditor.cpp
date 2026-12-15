@@ -99,7 +99,7 @@ juce::Rectangle<float> BadTakeRescueEditor::knobCellBounds(int i) const {
 }
 juce::Rectangle<float> BadTakeRescueEditor::lifesaverBounds() const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({440, 252, 120, 120}, sx, sy);
+    return scaled({458, 274, 84, 84}, sx, sy); // original small lifesaver (video)
 }
 juce::Rectangle<float> BadTakeRescueEditor::presetBounds() const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
@@ -214,6 +214,7 @@ void BadTakeRescueEditor::timerCallback() {
         lastMute = mute;
         repaint(muteBounds(false).expanded(8).toNearestInt());
         repaint(muteBounds(true).expanded(8).toNearestInt());
+        for (int i = 0; i < 4; ++i) repaint(knobCellBounds(i).toNearestInt()); // MUD/DE-BOX label
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(48 * getHeight() / 620.0f)));
     }
@@ -402,9 +403,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
             juce::ColourGradient abg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
                                      juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
             g.setGradientFill(abg);
-        } else if (active) { // B After: green, matches RESCUED
-            juce::ColourGradient abg(juce::Colour(0xff35e065),r.getX(),r.getY(),
-                                     juce::Colour(0xff127a34),r.getX(),r.getBottom(),false);
+        } else if (active) { // B red, original face (video)
+            juce::ColourGradient abg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
+                                     juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
             g.setGradientFill(abg);
         } else {
             g.setColour(juce::Colour(0xff17171a)); // dead black, no red in it
@@ -435,9 +436,6 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setGradientFill(kg); g.fillEllipse(kb);
         g.setColour(juce::Colour(0xff555560)); g.drawEllipse(kb.reduced(1.5f),2.0f);
         g.setColour(gold); g.drawEllipse(kb.reduced(R*0.16f),2.4f);
-        g.setColour(juce::Colours::white.withAlpha(0.20f));
-        g.fillEllipse(juce::Rectangle<float>(R*0.85f,R*0.42f).withCentre({c.x-R*0.22f,c.y-R*0.48f}));
-        g.setColour(juce::Colours::black.withAlpha(0.35f)); g.drawEllipse(kb.reduced(R*0.30f),R*0.10f);
         for (int t = -5; t <= 5; ++t) {
             float a = (t / 5.0f) * 2.356f - juce::MathConstants<float>::halfPi;
             juce::Point<float> p1(c.x + std::cos(a) * (R + 4), c.y + std::sin(a) * (R + 4));
@@ -448,8 +446,8 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setColour(grey);
         // -5/+5 inside each knob's own footprint: adjacent knobs can
         // never crowd each other's labels (fault caught in proof).
-        g.drawText("-5", juce::Rectangle<float>(c.x - R - 4 * sx, c.y + R * 0.78f, 30 * sx, 18 * sy), juce::Justification::centredLeft);
-        g.drawText("+5", juce::Rectangle<float>(c.x + R - 26 * sx, c.y + R * 0.78f, 30 * sx, 18 * sy), juce::Justification::centredRight);
+        g.drawText("-5", juce::Rectangle<float>(c.x - R - 16 * sx, c.y + R * 0.52f, 30 * sx, 18 * sy), juce::Justification::centredLeft);
+        g.drawText("+5", juce::Rectangle<float>(c.x + R - 14 * sx, c.y + R * 0.52f, 30 * sx, 18 * sy), juce::Justification::centredRight);
         g.setColour(gold);
         g.drawText("0", juce::Rectangle<float>(c.x - 15 * sx, c.y - R - 30 * sy, 30 * sx, 18 * sy), juce::Justification::centred);
         float pa = ang - juce::MathConstants<float>::halfPi;
@@ -460,15 +458,20 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                     {c.x + std::cos(pa) * R * 0.82f, c.y + std::sin(pa) * R * 0.82f}}, 5.0f);
         g.setFont(juce::Font(juce::FontOptions(21.0f * sy, juce::Font::bold)));
         g.setColour(cream);
-        g.drawText(knobNames[i], S({kb.getX() / sx - 20, 300, 164, 26}), juce::Justification::centred);
+        // v1.0.22 his idea: beat box knob = DE-BOX, vocal box same
+        // knob = MUD (mud out of vocals). Separate boxes, own names.
+        bool vocalSolo = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
+        g.drawText(i == 1 && vocalSolo ? "MUD" : knobNames[i],
+                   S({kb.getX() / sx - 20, 300, 164, 26}), juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(16.0f * sy, juce::Font::bold)));
         g.setColour(gold);
         float shown = std::abs(v) < 0.05f ? 0.0f : v; // never "-0.0"
-        g.drawText(juce::String::formatted("%+.1f", shown),
+        g.drawText(juce::String::formatted("%.1f", shown),
                    S({kb.getX() / sx - 20, 326, 164, 22}), juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(12.5f * sy)));
         g.setColour(grey);
-        g.drawText(knobSub[i], S({kb.getX() / sx - 20, 348, 164, 18}), juce::Justification::centred);
+        g.drawText(i == 1 && vocalSolo ? "mud out" : knobSub[i],
+                   S({kb.getX() / sx - 20, 348, 164, 18}), juce::Justification::centred);
     }
 
     // v1.0.16 SYMBOLS ONLY: no eyes/circles/rectangles/names.
@@ -481,18 +484,21 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         float u = 0.72f; // symbol fills its 40x38 spot, same both sides
         auto drawSymbol = [&](juce::Colour col, float dx, float dy) {
             g.setColour(col);
-            if (side == 0) { // treble clef STRAIGHT up/down (v1.0.19): vertical spine on cx
+            if (side == 0) { // v1.0.22 REAL treble clef, straight: top hook, belly loop, tail curl (never a cent sign)
                 juce::Path clef;
-                clef.startNewSubPath(cx + dx, top + dy + 2 * u * sy);
-                clef.cubicTo(cx + dx + 8 * u * sx, top + dy + 6 * u * sy, cx + dx + 8 * u * sx, top + dy + 14 * u * sy, cx + dx, top + dy + 19 * u * sy);
-                clef.cubicTo(cx + dx - 10 * u * sx, top + dy + 25 * u * sy, cx + dx - 10 * u * sx, top + dy + 33 * u * sy, cx + dx, top + dy + 37 * u * sy);
-                clef.cubicTo(cx + dx + 7 * u * sx, top + dy + 40 * u * sy, cx + dx + 5 * u * sx, top + dy + 47 * u * sy, cx + dx, top + dy + 48 * u * sy);
-                clef.cubicTo(cx + dx - 6 * u * sx, top + dy + 49 * u * sy, cx + dx - 7 * u * sx, top + dy + 44 * u * sy, cx + dx - 3 * u * sx, top + dy + 42 * u * sy);
-                g.strokePath(clef, juce::PathStrokeType(3.2f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                g.drawLine(cx + dx, top + dy + 2 * u * sy, cx + dx, top + dy + 48 * u * sy, 2.2f * sx); // straight spine
-                juce::Path spiral;
-                spiral.addArc(cx + dx - 10 * u * sx, top + dy + 22 * u * sy, 20 * u * sx, 17 * u * sy, 0.3f, 5.9f, true);
-                g.strokePath(spiral, juce::PathStrokeType(2.6f * sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                float X=cx+dx, Y=top+dy;
+                clef.startNewSubPath(X+2*u*sx, Y+50*u*sy); // tail bottom
+                clef.cubicTo(X-8*u*sx,Y+48*u*sy, X-7*u*sx,Y+40*u*sy, X+1*u*sx,Y+38*u*sy);
+                clef.cubicTo(X+13*u*sx,Y+35*u*sy, X+14*u*sx,Y+24*u*sy, X+4*u*sx,Y+20*u*sy); // belly loop right
+                clef.cubicTo(X-6*u*sx,Y+16*u*sy, X-4*u*sx,Y+6*u*sy, X+3*u*sx,Y+1*u*sy); // rise to top hook
+                clef.cubicTo(X+9*u*sx,Y-2*u*sy, X+11*u*sx,Y+5*u*sy, X+6*u*sx,Y+10*u*sy);
+                clef.cubicTo(X+1*u*sx,Y+15*u*sy, X-11*u*sx,Y+20*u*sy, X-12*u*sx,Y+29*u*sy); // left sweep
+                clef.cubicTo(X-13*u*sx,Y+38*u*sy, X-4*u*sx,Y+42*u*sy, X+3*u*sx,Y+40*u*sy);
+                g.strokePath(clef, juce::PathStrokeType(3.4f*sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                juce::Path spine; // clef stem through belly, offset right of centre (not a cent slash)
+                spine.startNewSubPath(X+4*u*sx, Y+2*u*sy);
+                spine.cubicTo(X+5*u*sx,Y+18*u*sy, X+3*u*sx,Y+36*u*sy, X+2*u*sx,Y+50*u*sy);
+                g.strokePath(spine, juce::PathStrokeType(2.6f*sx, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             } else { // speaking head STRAIGHT up/down (v1.0.19), word lines right
                 juce::Path head;
                 head.startNewSubPath(cx + dx - 13 * u * sx, top + dy + 50 * u * sy);
@@ -534,7 +540,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setFont(juce::Font(juce::FontOptions(26.0f * sy, juce::Font::bold)));
     g.setColour(state);
     g.drawText(ls == 2 ? "RESCUED" : ls == 1 ? "LEARNING" : "LEARN",
-               S({402, 376, 196, 30}), juce::Justification::centred);
+               S({352, 362, 296, 30}) // v1.0.22 centred exact under lifesaver (500), juce::Justification::centred);
 
     // Before messy / After clean — truthful peak history
     for (int side = 0; side < 2; ++side) {
@@ -545,30 +551,31 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         for(int gl=1;gl<4;++gl) g.drawHorizontalLine((int)(wb.getY()+wb.getHeight()*gl/4),wb.getX()+6,wb.getRight()-6);
         g.setColour(juce::Colour(0xff2c2c30)); g.drawRoundedRectangle(wb, 8, 1.2f);
         g.setFont(juce::Font(juce::FontOptions(14.0f * sy, juce::Font::bold)));
-        g.setColour(side == 0 ? red : juce::Colour(0xff2ecc71));
+        g.setColour(red);
         g.drawText(side == 0 ? "BEFORE - INPUT - messy" : "AFTER - OUTPUT - clean",
                    juce::Rectangle<float>(wb.getX(), wb.getY() - 24 * sy, wb.getWidth(), 20 * sy),
                    side == 0 ? juce::Justification::centredLeft : juce::Justification::centredRight);
         int pos = proc.wavePos.load();
         // filled mirrored RMS wave — dimension, not a thin spiky line
+        // v1.0.22 DAW lines (his order): thin mirrored screen line,
+        // piano moves it subtle (never still), hi-hat/beat pops it.
         juce::Path path;
         for (int i = 0; i < 160; ++i) {
             float v = (side == 0 ? proc.waveIn : proc.waveOut)[(size_t)((pos + i) % 160)].load();
             float x = wb.getX() + wb.getWidth() * i / 159.0f;
-            float y = wb.getCentreY() - juce::jlimit(0.0f, 1.0f, v) * wb.getHeight() * 0.46f;
+            float amp = juce::jlimit(0.0f, 1.0f, v) * wb.getHeight() * 0.46f;
+            float y = wb.getCentreY() - amp;
             if (i == 0) path.startNewSubPath(x, y); else path.lineTo(x, y);
         }
         for (int i = 159; i >= 0; --i) {
             float v = (side == 0 ? proc.waveIn : proc.waveOut)[(size_t)((pos + i) % 160)].load();
             float x = wb.getX() + wb.getWidth() * i / 159.0f;
-            float y = wb.getCentreY() + juce::jlimit(0.0f, 1.0f, v) * wb.getHeight() * 0.46f;
-            path.lineTo(x, y);
+            path.lineTo(x, wb.getCentreY() + juce::jlimit(0.0f, 1.0f, v) * wb.getHeight() * 0.46f);
         }
         path.closeSubPath();
-        g.setColour((side == 0 ? red : juce::Colour(0xff2ecc71)).withAlpha(0.40f));
-        g.fillPath(path);
-        g.setColour(side == 0 ? red : juce::Colour(0xff2ecc71));
-        g.strokePath(path, juce::PathStrokeType(1.4f));
+        g.setColour(side == 0 ? juce::Colours::white : red); // original thin lines
+        g.setColour((side == 0 ? juce::Colours::white : red).withAlpha(0.18f)); g.fillPath(path);
+        g.setColour(side == 0 ? juce::Colours::white : red); g.strokePath(path, juce::PathStrokeType(1.4f));
         // meter
         float lvl = side == 0 ? smoothIn : smoothOut;
         auto meter = juce::Rectangle<float>(side == 0 ? wb.getX() - 34 * sx : wb.getRight() + 12 * sx,
@@ -578,9 +585,6 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         float h = juce::jlimit(0.0f, 1.0f, (db + 36.0f) / 36.0f) * meter.getHeight(); // dB scale, no jumping to top
         g.setColour(db > -1.0f ? red : juce::Colour(0xff7ac74f)); // red only true ceiling
         g.fillRect(meter.withTop(meter.getBottom() - h));
-        g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(12.0f * sy, juce::Font::bold)));
-        g.drawText(side == 0 ? "IN" : "OUT",
-                   meter.translated(0, -20 * sy).withHeight(16 * sy), juce::Justification::centred);
     }
 
     // truthful bottom line — no fake claims
