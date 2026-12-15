@@ -28,11 +28,11 @@ A forwarded copy on another Mac stays locked.
 - LEVEL — level steady. Quiet words up, loud parts held.
 Double-click a knob to put it back to 0.
 
-## MUTE BEAT / MUTE WORDS side buttons (v1.0.12)
+## MUTE BEAT / MUTE VOCALS side buttons (v1.0.12)
 After LEARN goes green, work each side by itself:
-- LEFT button MUTE BEAT — beat silences, you hear the WORDS only.
+- LEFT button MUTE BEAT — beat silences, you hear the VOCALS only.
   Words a little low? Turn LEVEL / CLEAR up a touch while you listen.
-- RIGHT button MUTE WORDS — words silence, you hear the BEAT only.
+- RIGHT button MUTE VOCALS — words silence, you hear the BEAT only.
   Beat too low or too loud against the words? Work DE-BOX / LEVEL.
 - Tap the lit button again — full rescued mix comes back. Only one
   side solos at a time; pressing one clears the other.

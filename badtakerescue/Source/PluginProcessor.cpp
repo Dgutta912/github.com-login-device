@@ -32,9 +32,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
     // v1.0.12 side buttons: solo-listen after LEARN. Default OFF, so a
     // fresh insert / saved v1.0.11 session sounds exactly like v1.0.11.
     p.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID{"muteBeat", 1}, "Mute Beat (hear words)", false));
+        juce::ParameterID{"muteBeat", 1}, "Mute Beat (hear vocals)", false));
     p.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID{"muteWords", 1}, "Mute Words (hear beat)", false));
+        juce::ParameterID{"muteWords", 1}, "Mute Vocals (hear beat)", false));
     return {p.begin(), p.end()};
 }
 

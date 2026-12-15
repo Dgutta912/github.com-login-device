@@ -119,7 +119,7 @@ juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
     // Left = MUTE BEAT (hear words), right = MUTE WORDS (hear beat).
     // Knobs/LEARN/layout untouched; buttons sit in the side margins.
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({words ? 892.0f : 36.0f, 186, 72, 164}, sx, sy);
+    return scaled({words ? 892.0f : 36.0f, 168, 72, 198}, sx, sy);
 }
 
 float BadTakeRescueEditor::knobValue(int i) const {
@@ -415,18 +415,39 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.fillRoundedRectangle(r, 12);
         g.setColour(lit ? gold : juce::Colour(0xff4a4a4a));
         g.drawRoundedRectangle(r, 12, lit ? 2.4f : 1.4f);
+        float cy = r.getCentreY();
+        float cx = r.getCentreX();
+        // small icons (his ask): music note = beat side,
+        // little face + word lines = vocals side. Drawn, no emoji font.
+        g.setColour(lit ? juce::Colours::white : gold);
+        if (side == 0) { // music note
+            g.fillEllipse(cx - 13 * sx, cy - 72 * sy, 16 * sx, 11 * sy);
+            g.fillRect(cx + 1 * sx, cy - 92 * sy, 3.5f * sx, 26 * sy);
+            juce::Path flag;
+            flag.startNewSubPath(cx + 4 * sx, cy - 92 * sy);
+            flag.quadraticTo(cx + 18 * sx, cy - 88 * sy, cx + 15 * sx, cy - 76 * sy);
+            flag.quadraticTo(cx + 10 * sx, cy - 84 * sy, cx + 4 * sx, cy - 82 * sy);
+            flag.closeSubPath(); g.fillPath(flag);
+        } else { // face + word lines
+            g.drawEllipse(cx - 17 * sx, cy - 94 * sy, 24 * sx, 28 * sy, 2.6f);
+            g.fillEllipse(cx - 12 * sx, cy - 85 * sy, 4 * sx, 4 * sy);
+            g.fillEllipse(cx - 2 * sx, cy - 85 * sy, 4 * sx, 4 * sy);
+            g.drawLine(cx - 11 * sx, cy - 73 * sy, cx + 1 * sx, cy - 73 * sy, 2.6f);
+            for (int ln = 0; ln < 3; ++ln)
+                g.drawLine(cx + 12 * sx, cy + (-90 + ln * 8) * sy,
+                           cx + (24 - ln * 4) * sx, cy + (-90 + ln * 8) * sy, 2.6f);
+        }
         g.setColour(lit ? juce::Colours::white : cream);
         g.setFont(juce::Font(juce::FontOptions(17.0f * sy, juce::Font::bold)));
-        float cy = r.getCentreY();
         g.drawText("MUTE", {r.getX(), cy - 58 * sy, r.getWidth(), 22 * sy}, juce::Justification::centred);
-        g.drawText(side == 1 ? "WORDS" : "BEAT",
-                   {r.getX() - 6 * sx, cy - 36 * sy, r.getWidth() + 12 * sx, 22 * sy},
+        g.drawText(side == 1 ? "VOCALS" : "BEAT",
+                   {r.getX() - 8 * sx, cy - 36 * sy, r.getWidth() + 16 * sx, 22 * sy},
                    juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(12.5f * sy, juce::Font::bold)));
         g.setColour(lit ? juce::Colours::white : grey);
         g.drawText("hear", {r.getX(), cy + 2 * sy, r.getWidth(), 18 * sy}, juce::Justification::centred);
-        g.drawText(side == 1 ? "BEAT" : "WORDS",
-                   {r.getX() - 6 * sx, cy + 20 * sy, r.getWidth() + 12 * sx, 18 * sy},
+        g.drawText(side == 1 ? "BEAT" : "VOCALS",
+                   {r.getX() - 8 * sx, cy + 20 * sy, r.getWidth() + 16 * sx, 18 * sy},
                    juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(11.0f * sy, juce::Font::bold)));
         g.drawText(lit ? "ON" : "OFF", {r.getX(), cy + 46 * sy, r.getWidth(), 16 * sy},
@@ -494,8 +515,8 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setColour(grey);
     bool muteBeatOn = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
     bool muteWordsOn = proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f;
-    juce::String status = muteBeatOn ? "MUTE BEAT: HEARING WORDS ONLY - TAP AGAIN FOR FULL MIX"
-                        : muteWordsOn ? "MUTE WORDS: HEARING BEAT ONLY - TAP AGAIN FOR FULL MIX"
+    juce::String status = muteBeatOn ? "MUTE BEAT: HEARING VOCALS ONLY - TAP AGAIN FOR FULL MIX"
+                        : muteWordsOn ? "MUTE VOCALS: HEARING BEAT ONLY - TAP AGAIN FOR FULL MIX"
                         : ls == 2 ? "RESCUE: LEARNED - B IS THE RESCUED TAKE"
                         : ls == 1 ? "RESCUE: LISTENING - PLAY THE VOCAL"
                                   : "RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
