@@ -122,7 +122,7 @@ juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
     // inside the face, above the box, push lights up. They speak
     // for themselves.
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({words ? 916.0f : 36.0f, 350, 40, 38}, sx, sy); // v1.0.20 ABOVE the line, not on it (his order): symbol bottom ~386, wave line 404
+    return scaled({words ? 912.0f : 40.0f, 346, 44, 42}, sx, sy); // v1.0.22 both ends ABOVE line/meter boxes, head fully inside never cut off, bottom 388 < line 404
 }
 
 float BadTakeRescueEditor::knobValue(int i) const {
