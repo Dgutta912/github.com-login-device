@@ -21,6 +21,7 @@ private:
     juce::Rectangle<float> waveBounds(bool after) const;
     juce::Rectangle<float> muteBounds(bool words) const; // v1.0.12 side buttons
     float knobValue(int i) const;
+    float displayValue(int i) const; // v1.0.14 combined sum when unmuted
     void setKnob(int i, float v);
     BadTakeRescueProcessor& proc;
     juce::TextEditor unlockBox; juce::TextButton unlockBtn{"UNLOCK"};

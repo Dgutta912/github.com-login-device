@@ -129,9 +129,41 @@ juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
 float BadTakeRescueEditor::knobValue(int i) const {
     return proc.apvts.getRawParameterValue(knobIds[i])->load();
 }
+float BadTakeRescueEditor::displayValue(int i) const {
+    // v1.0.14 combined number: unmuted, each knob shows ONE number
+    // = vocal number + beat number (total effect). Solo stem view
+    // shows that stem's number only.
+    bool solo = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f
+             || proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f;
+    if (solo) return knobValue(i);
+    const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
+    const char* beatIds[4] = {"beatClean","beatDebox","beatClear","beatLevel"};
+    bool engaged = proc.apvts.getRawParameterValue("stemEngaged")->load() > 0.5f;
+    if (!engaged) return knobValue(i);
+    return proc.apvts.getRawParameterValue(vocalIds[i])->load()
+         + proc.apvts.getRawParameterValue(beatIds[i])->load();
+}
 void BadTakeRescueEditor::setKnob(int i, float v) {
-    if (auto* par = proc.apvts.getParameter(knobIds[i]))
-        par->setValueNotifyingHost(par->convertTo0to1(juce::jlimit(-5.0f, 5.0f, v)));
+    const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
+    const char* beatIds[4] = {"beatClean","beatDebox","beatClear","beatLevel"};
+    auto getP = [&](const char* pid){ return proc.apvts.getRawParameterValue(pid)->load(); };
+    auto setP = [&](const char* pid, float val){
+        if (auto* par = proc.apvts.getParameter(pid))
+            par->setValueNotifyingHost(par->convertTo0to1(juce::jlimit(-5.0f, 5.0f, val))); };
+    bool muteBeat = getP("muteBeat") > 0.5f, muteWords = getP("muteWords") > 0.5f;
+    bool engaged = getP("stemEngaged") > 0.5f;
+    if (!muteBeat && !muteWords && engaged) {
+        // Combined turn: split the move half/half between vocal and
+        // beat lanes, preserving their difference and both memories.
+        float delta = juce::jlimit(-10.0f, 10.0f, v) - displayValue(i);
+        setP(vocalIds[i], getP(vocalIds[i]) + delta * 0.5f);
+        setP(beatIds[i], getP(beatIds[i]) + delta * 0.5f);
+        setP(knobIds[i], getP(vocalIds[i])); // face param tracks vocal lane
+    } else {
+        setP(knobIds[i], v);
+        if (muteWords) setP(beatIds[i], v);
+        else if (muteBeat || engaged) setP(vocalIds[i], v);
+    }
     repaint(knobCellBounds(i).toNearestInt()); // includes the number
 }
 
@@ -159,7 +191,7 @@ void BadTakeRescueEditor::timerCallback() {
     // Poll every displayed value: host automation, LEARN, preset, A/B clicks
     // all redraw their own cell. Nothing on the face can freeze stale.
     for (int i = 0; i < 4; ++i) {
-        float v = knobValue(i);
+        float v = displayValue(i);
         if (std::abs(v - lastKnob[i]) > 0.001f) {
             lastKnob[i] = v;
             repaint(knobCellBounds(i).toNearestInt());
@@ -238,7 +270,7 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         return;
     }
     for (int i = 0; i < 4; ++i) if (knobBounds(i).contains(pos)) {
-        dragKnob = i; dragStartY = pos.y; dragStartVal = knobValue(i); return;
+        dragKnob = i; dragStartY = pos.y; dragStartVal = displayValue(i); return;
     }
     { auto lb = lifesaverBounds();
       if (pos.getDistanceFrom(lb.getCentre()) <= lb.getWidth() * 0.5f) {
@@ -376,8 +408,8 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     for (int i = 0; i < 4; ++i) {
         auto kb = knobBounds(i);
         auto c = kb.getCentre(); float R = kb.getWidth() * 0.5f;
-        float v = knobValue(i);
-        float ang = (v / 5.0f) * 2.356f; // -135..+135 deg, 0 at top
+        float v = displayValue(i); // combined sum unmuted, stem number solo
+        float ang = juce::jlimit(-1.0f, 1.0f, v / 5.0f) * 2.356f; // -135..+135 deg, 0 at top
         // good-looking knob: drop shadow, machined bevel, radial body, gold ring
         g.setColour(juce::Colours::black.withAlpha(0.65f)); g.fillEllipse(kb.translated(0,5*sy));
         juce::ColourGradient kg(juce::Colour(0xff4a4a52),c.x-R*0.45f,c.y-R*0.55f,

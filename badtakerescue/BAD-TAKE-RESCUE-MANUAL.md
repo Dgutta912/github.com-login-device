@@ -89,3 +89,7 @@ Two knobs in one: mute beat, work vocals alone, numbers stay.
 Mute vocals, knobs move to your beat numbers, work beat alone.
 Switch back, vocal numbers return. Unmute, both stems play
 together each holding its own settings. Session remembers both.
+Combined number: unmuted, each knob shows vocal + beat added
+together, the total effect. Solo, it shows that stem only.
+Turning a combined knob splits the move half to vocals, half to
+beat, keeping both lane memories and their difference intact.
