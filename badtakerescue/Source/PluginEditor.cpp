@@ -439,18 +439,16 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         }
         g.setColour(lit ? juce::Colours::white : cream);
         g.setFont(juce::Font(juce::FontOptions(17.0f * sy, juce::Font::bold)));
-        g.drawText("MUTE", {r.getX(), cy - 58 * sy, r.getWidth(), 22 * sy}, juce::Justification::centred);
-        g.drawText(side == 1 ? "VOCALS" : "BEAT",
-                   {r.getX() - 8 * sx, cy - 36 * sy, r.getWidth() + 16 * sx, 22 * sy},
+        g.drawText("MUTE", juce::Rectangle<float>{r.getX(), cy - 58 * sy, r.getWidth(), 22 * sy}, juce::Justification::centred);
+        g.drawText(side == 1 ? "VOCALS" : "BEAT", juce::Rectangle<float>{r.getX() - 8 * sx, cy - 36 * sy, r.getWidth() + 16 * sx, 22 * sy},
                    juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(12.5f * sy, juce::Font::bold)));
         g.setColour(lit ? juce::Colours::white : grey);
-        g.drawText("hear", {r.getX(), cy + 2 * sy, r.getWidth(), 18 * sy}, juce::Justification::centred);
-        g.drawText(side == 1 ? "BEAT" : "VOCALS",
-                   {r.getX() - 8 * sx, cy + 20 * sy, r.getWidth() + 16 * sx, 18 * sy},
+        g.drawText("hear", juce::Rectangle<float>{r.getX(), cy + 2 * sy, r.getWidth(), 18 * sy}, juce::Justification::centred);
+        g.drawText(side == 1 ? "BEAT" : "VOCALS", juce::Rectangle<float>{r.getX() - 8 * sx, cy + 20 * sy, r.getWidth() + 16 * sx, 18 * sy},
                    juce::Justification::centred);
         g.setFont(juce::Font(juce::FontOptions(11.0f * sy, juce::Font::bold)));
-        g.drawText(lit ? "ON" : "OFF", {r.getX(), cy + 46 * sy, r.getWidth(), 16 * sy},
+        g.drawText(lit ? "ON" : "OFF", juce::Rectangle<float>{r.getX(), cy + 46 * sy, r.getWidth(), 16 * sy},
                    juce::Justification::centred);
     }
 
