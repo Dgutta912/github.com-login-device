@@ -114,6 +114,14 @@ juce::Rectangle<float> BadTakeRescueEditor::waveBounds(bool after) const {
     return scaled({after ? 508.0f : 82.0f, 434, 408, 104}, sx, sy);
 }
 
+juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
+    // v1.0.12 his idea: little buttons on each SIDE of the face.
+    // Left = MUTE BEAT (hear words), right = MUTE WORDS (hear beat).
+    // Knobs/LEARN/layout untouched; buttons sit in the side margins.
+    float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
+    return scaled({words ? 892.0f : 36.0f, 186, 72, 164}, sx, sy);
+}
+
 float BadTakeRescueEditor::knobValue(int i) const {
     return proc.apvts.getRawParameterValue(knobIds[i])->load();
 }
@@ -159,6 +167,15 @@ void BadTakeRescueEditor::timerCallback() {
         repaint(abBounds(false).expanded(10).toNearestInt());
         repaint(abBounds(true).expanded(10).toNearestInt());
     }
+    int mute = (proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f ? 1 : 0)
+             + (proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f ? 2 : 0);
+    if (mute != lastMute) {
+        lastMute = mute;
+        repaint(muteBounds(false).expanded(8).toNearestInt());
+        repaint(muteBounds(true).expanded(8).toNearestInt());
+        repaint(juce::Rectangle<int>(0, (int)(540 * getHeight() / 620.0f),
+                                     getWidth(), (int)(44 * getHeight() / 620.0f)));
+    }
     int preset = (int)proc.apvts.getRawParameterValue("preset")->load();
     if (preset != lastPreset) {
         lastPreset = preset;
@@ -173,6 +190,27 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
     // only (was expanded square overlapping DE-BOX/CLEAR knob cells, so a
     // knob grab could start LEARN, pop green + flip B untouched). LEARN
     // now needs press AND release inside the lifesaver (a real click).
+    // v1.0.12 side mute buttons first (side margins, never a knob grab).
+    // Toggle one, the other clears (solo one side at a time). Pressing a
+    // mute also flips to B rescued, where the solo listen lives.
+    for (int side = 0; side < 2; ++side) if (muteBounds(side == 1).contains(pos)) {
+        const char* id = side == 1 ? "muteWords" : "muteBeat";
+        const char* other = side == 1 ? "muteBeat" : "muteWords";
+        bool now = proc.apvts.getRawParameterValue(id)->load() <= 0.5f;
+        if (auto* par = proc.apvts.getParameter(id))
+            par->setValueNotifyingHost(now ? 1.0f : 0.0f);
+        if (now) {
+            if (auto* par = proc.apvts.getParameter(other))
+                par->setValueNotifyingHost(0.0f);
+            if (auto* par = proc.apvts.getParameter("sideB"))
+                par->setValueNotifyingHost(1.0f);
+        }
+        repaint(muteBounds(false).expanded(8).toNearestInt());
+        repaint(muteBounds(true).expanded(8).toNearestInt());
+        repaint(abBounds(false).expanded(10).toNearestInt());
+        repaint(abBounds(true).expanded(10).toNearestInt());
+        return;
+    }
     for (int i = 0; i < 4; ++i) if (knobBounds(i).contains(pos)) {
         dragKnob = i; dragStartY = pos.y; dragStartVal = knobValue(i); return;
     }
@@ -357,6 +395,44 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.drawText(knobSub[i], S({kb.getX() / sx - 20, 348, 164, 18}), juce::Justification::centred);
     }
 
+    // v1.0.12 MUTE BEAT / MUTE WORDS side buttons (his idea): after
+    // LEARN, silence one side, hear/work the other with existing knobs,
+    // tap again to bring the full rescued mix back. Lit = muted side.
+    for (int side = 0; side < 2; ++side) {
+        auto r = muteBounds(side == 1);
+        bool lit = proc.apvts.getRawParameterValue(side == 1 ? "muteWords" : "muteBeat")->load() > 0.5f;
+        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        g.fillRoundedRectangle(r.translated(0, 3 * sy), 12);
+        if (lit) {
+            juce::ColourGradient mg(juce::Colour(0xffe83a40), r.getX(), r.getY(),
+                                    juce::Colour(0xff8f1218), r.getX(), r.getBottom(), false);
+            g.setGradientFill(mg);
+        } else {
+            juce::ColourGradient mg(juce::Colour(0xff2a2a2f), r.getX(), r.getY(),
+                                    juce::Colour(0xff101012), r.getX(), r.getBottom(), false);
+            g.setGradientFill(mg);
+        }
+        g.fillRoundedRectangle(r, 12);
+        g.setColour(lit ? gold : juce::Colour(0xff4a4a4a));
+        g.drawRoundedRectangle(r, 12, lit ? 2.4f : 1.4f);
+        g.setColour(lit ? juce::Colours::white : cream);
+        g.setFont(juce::Font(juce::FontOptions(17.0f * sy, juce::Font::bold)));
+        float cy = r.getCentreY();
+        g.drawText("MUTE", {r.getX(), cy - 58 * sy, r.getWidth(), 22 * sy}, juce::Justification::centred);
+        g.drawText(side == 1 ? "WORDS" : "BEAT",
+                   {r.getX() - 6 * sx, cy - 36 * sy, r.getWidth() + 12 * sx, 22 * sy},
+                   juce::Justification::centred);
+        g.setFont(juce::Font(juce::FontOptions(12.5f * sy, juce::Font::bold)));
+        g.setColour(lit ? juce::Colours::white : grey);
+        g.drawText("hear", {r.getX(), cy + 2 * sy, r.getWidth(), 18 * sy}, juce::Justification::centred);
+        g.drawText(side == 1 ? "BEAT" : "WORDS",
+                   {r.getX() - 6 * sx, cy + 20 * sy, r.getWidth() + 12 * sx, 18 * sy},
+                   juce::Justification::centred);
+        g.setFont(juce::Font(juce::FontOptions(11.0f * sy, juce::Font::bold)));
+        g.drawText(lit ? "ON" : "OFF", {r.getX(), cy + 46 * sy, r.getWidth(), 16 * sy},
+                   juce::Justification::centred);
+    }
+
     // lifesaver LEARN center
     int ls = proc.learnState.load();
     juce::Colour state = ls == 2 ? juce::Colour(0xff2ecc71)
@@ -416,7 +492,11 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     // truthful bottom line — no fake claims
     g.setFont(juce::Font(juce::FontOptions(14.5f * sy, juce::Font::bold)));
     g.setColour(grey);
-    juce::String status = ls == 2 ? "RESCUE: LEARNED - B IS THE RESCUED TAKE"
+    bool muteBeatOn = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
+    bool muteWordsOn = proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f;
+    juce::String status = muteBeatOn ? "MUTE BEAT: HEARING WORDS ONLY - TAP AGAIN FOR FULL MIX"
+                        : muteWordsOn ? "MUTE WORDS: HEARING BEAT ONLY - TAP AGAIN FOR FULL MIX"
+                        : ls == 2 ? "RESCUE: LEARNED - B IS THE RESCUED TAKE"
                         : ls == 1 ? "RESCUE: LISTENING - PLAY THE VOCAL"
                                   : "RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
     g.drawText(status, S({38, 552, 560, 24}), juce::Justification::centredLeft);

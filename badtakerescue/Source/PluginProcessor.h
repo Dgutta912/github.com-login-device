@@ -31,6 +31,7 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     rescue::Engine engine;
+    rescue::MonitorSplit monitor; // v1.0.12 mute-beat/mute-words solo (monitor only)
     // editor-facing truthful state
     std::atomic<float> inLevel{0}, outLevel{0};
     std::atomic<int> learnState{0};

@@ -43,6 +43,11 @@ inline void coeffsBP(double sr,double f,double q,double c[5]){ // constant 0 dB 
     c[0]=al/a0;c[1]=0;c[2]=-al/a0;c[3]=(-2*cw)/a0;c[4]=(1-al)/a0;
 }
 
+inline void coeffsLP(double sr,double f,double q,double c[5]){
+    double w=2*M_PI*f/sr, cw=std::cos(w), sw=std::sin(w), al=sw/(2*q), a0=1+al;
+    c[0]=((1-cw)/2)/a0;c[1]=(1-cw)/a0;c[2]=((1-cw)/2)/a0;c[3]=(-2*cw)/a0;c[4]=(1-al)/a0;
+}
+
 struct Params { // all -5..+5, 0 at top of knob
     float clean=0.0f, debox=0.0f, clear=0.0f, level=0.0f; // v1.0.11 his order: every knob starts at ZERO
 };
@@ -251,6 +256,52 @@ struct Engine {
             }
         }
         outRms=aRms*outRms+(1-aRms)*(float)(outPow/std::max(1,n));
+    }
+};
+
+
+// v1.0.12 MUTE BEAT / MUTE WORDS (his idea, monitor-only solo buttons).
+// Additive only: Engine above is byte-untouched. A 2-track has no stems,
+// so this is an honest center-words split, not magic stem separation:
+//   words = center (mid) voice band ~160Hz-3.8kHz, mono
+//   beat  = everything else (lows, highs, stereo sides, mid remainder)
+// words + beat reconstruct the rescued signal. Gains glide ~15ms so
+// toggling never clicks/pops. Processor applies this ONLY on B, realtime
+// (never in an offline bounce), so a bounce always carries the full mix.
+struct MonitorSplit {
+    double sr=48000;
+    Biquad hp1,hp2,lp1,lp2;
+    float wordsGain=1.0f, beatGain=1.0f;
+    void prepare(double sampleRate){
+        sr=sampleRate; double c[5];
+        coeffsHP(sr,160,0.707,c); hp1.set(c); hp2.set(c);
+        coeffsLP(sr,3800,0.707,c); lp1.set(c); lp2.set(c);
+        hp1.reset(); hp2.reset(); lp1.reset(); lp2.reset();
+        wordsGain=beatGain=1.0f;
+    }
+    // muteBeat -> hear words only; muteWords -> hear beat only; both -> silence
+    void process(float* const* chans,int numCh,int n,bool muteBeat,bool muteWords){
+        const float wT=muteWords?0.0f:1.0f, bT=muteBeat?0.0f:1.0f;
+        const float a=(float)std::exp(-1.0/(sr*0.015));
+        for(int i=0;i<n;++i){
+            wordsGain=a*wordsGain+(1-a)*wT;
+            beatGain =a*beatGain +(1-a)*bT;
+            float L=chans[0][i];
+            float R=numCh>1?chans[1][i]:L;
+            float mid=0.5f*(L+R), side=0.5f*(L-R);
+            float words=lp2.process(lp1.process(hp2.process(hp1.process(mid))));
+            float beatMid=mid-words;
+            float outL=words*wordsGain+(beatMid+side)*beatGain;
+            float outR=words*wordsGain+(beatMid-side)*beatGain;
+            if(muteBeat||muteWords){ // solo filter ringing can overshoot: same gentle ceiling as Engine
+                auto ceil=[](float x){ const float c=0.89f;
+                    if(x>c) x=c+(x-c)*0.25f; if(x<-c) x=-c+(x+c)*0.25f;
+                    return std::clamp(x,-0.894f,0.894f); };
+                outL=ceil(outL); outR=ceil(outR);
+            }
+            chans[0][i]=outL;
+            if(numCh>1) chans[1][i]=outR;
+        }
     }
 };
 

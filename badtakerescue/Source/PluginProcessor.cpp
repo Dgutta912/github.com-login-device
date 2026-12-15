@@ -29,6 +29,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
         juce::ParameterID{"sideB", 1}, "B Rescued", false));
     p.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{"preset", 1}, "Preset", 0, numPresets - 1, 0));
+    // v1.0.12 side buttons: solo-listen after LEARN. Default OFF, so a
+    // fresh insert / saved v1.0.11 session sounds exactly like v1.0.11.
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"muteBeat", 1}, "Mute Beat (hear words)", false));
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"muteWords", 1}, "Mute Words (hear beat)", false));
     return {p.begin(), p.end()};
 }
 
@@ -59,6 +65,7 @@ void BadTakeRescueProcessor::handleAsyncUpdate() {
 
 void BadTakeRescueProcessor::prepareToPlay(double sr, int) {
     engine.prepare(sr);
+    monitor.prepare(sr);
     setLatencySamples(0);
 }
 
@@ -97,6 +104,18 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     if (sideB) {
         float* chans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
         engine.process(chans, ch, n, false);
+        // v1.0.12 MUTE BEAT / MUTE WORDS: monitor solo on B only, after
+        // LEARN, so he can work each side with the existing knobs.
+        // Offline bounce NEVER solos: the bounce always carries full mix
+        // even if a mute button was left lit.
+        if (!offline) {
+            const bool muteBeat = apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
+            const bool muteWords = apvts.getRawParameterValue("muteWords")->load() > 0.5f;
+            // Always run the split on B realtime (filters stay warm, no
+            // toggle transient); both buttons off = words+beat = the
+            // rescued signal unchanged.
+            monitor.process(chans, ch, n, muteBeat, muteWords);
+        }
         for (int c = 0; c < ch; ++c) {
             outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));
             double r = buffer.getRMSLevel(c, 0, n); outSq += r * r;

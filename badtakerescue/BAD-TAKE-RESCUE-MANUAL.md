@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.11 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.12 — plain English
 
 One job: rescue a phone / closet / 1am vocal take before Da Kitchen masters it.
 Works on a live vocal track AND on whole MP3 / WAV files dropped on a
@@ -27,6 +27,22 @@ A forwarded copy on another Mac stays locked.
 - CLEAR — words clear. Presence so every word cuts through.
 - LEVEL — level steady. Quiet words up, loud parts held.
 Double-click a knob to put it back to 0.
+
+## MUTE BEAT / MUTE WORDS side buttons (v1.0.12)
+After LEARN goes green, work each side by itself:
+- LEFT button MUTE BEAT — beat silences, you hear the WORDS only.
+  Words a little low? Turn LEVEL / CLEAR up a touch while you listen.
+- RIGHT button MUTE WORDS — words silence, you hear the BEAT only.
+  Beat too low or too loud against the words? Work DE-BOX / LEVEL.
+- Tap the lit button again — full rescued mix comes back. Only one
+  side solos at a time; pressing one clears the other.
+- The existing knobs (CLEAN / DE-BOX / CLEAR / LEVEL) do the shaping.
+  Nothing else changed.
+- Honest: a 2-track has no stems, so this is a center-words split —
+  most of the beat drops out / most of the words drop out, a little
+  bleed can remain. It is for listening and working, and it NEVER
+  bounces: bounce/export always carries the full mix, even if a
+  mute button is left lit.
 
 ## Presets
 GUTTA CLEAN MIC (factory start, always — every knob at ZERO until you or LEARN move it) / GUTTA PHONE TAKE / GUTTA CLOSET BOX / GUTTA 1AM DEMO.

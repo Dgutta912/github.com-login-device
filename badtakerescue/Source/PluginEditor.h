@@ -19,6 +19,7 @@ private:
     juce::Rectangle<float> presetBounds() const;
     juce::Rectangle<float> abBounds(bool b) const;
     juce::Rectangle<float> waveBounds(bool after) const;
+    juce::Rectangle<float> muteBounds(bool words) const; // v1.0.12 side buttons
     float knobValue(int i) const;
     void setKnob(int i, float v);
     BadTakeRescueProcessor& proc;
@@ -29,6 +30,6 @@ private:
     float smoothIn = 0, smoothOut = 0;
     int lastLearnState = -1; float lastProgress = -1;
     float lastKnob[4] = {999.0f, 999.0f, 999.0f, 999.0f};
-    int lastSideB = -1; int lastPreset = -1;
+    int lastSideB = -1; int lastPreset = -1; int lastMute = -1;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueEditor)
 };
