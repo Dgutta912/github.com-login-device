@@ -122,7 +122,7 @@ juce::Rectangle<float> BadTakeRescueEditor::muteBounds(bool words) const {
     // inside the face, above the box, push lights up. They speak
     // for themselves.
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
-    return scaled({words ? 916.0f : 36.0f, 364, 40, 38}, sx, sy);
+    return scaled({words ? 916.0f : 36.0f, 350, 40, 38}, sx, sy); // v1.0.20 ABOVE the line, not on it (his order): symbol bottom ~386, wave line 404
 }
 
 float BadTakeRescueEditor::knobValue(int i) const {
@@ -139,8 +139,11 @@ float BadTakeRescueEditor::displayValue(int i) const {
     const char* beatIds[4] = {"beatClean","beatDebox","beatClear","beatLevel"};
     bool engaged = proc.apvts.getRawParameterValue("stemEngaged")->load() > 0.5f;
     if (!engaged) return knobValue(i);
-    return proc.apvts.getRawParameterValue(vocalIds[i])->load()
-         + proc.apvts.getRawParameterValue(beatIds[i])->load();
+    // v1.0.20 combined display CLAMPED +-5: photo showed -8.5/-10.0
+    // outside the knob range = rejected. Calculator only, hands off.
+    return juce::jlimit(-5.0f, 5.0f,
+        proc.apvts.getRawParameterValue(vocalIds[i])->load()
+      + proc.apvts.getRawParameterValue(beatIds[i])->load());
 }
 void BadTakeRescueEditor::setKnob(int i, float v) {
     const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
@@ -424,7 +427,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
             && proc.apvts.getRawParameterValue("muteWords")->load() <= 0.5f;
         // v1.0.17 number adds, pointer shows the average of the two
         // boxes: knob never looks turned up by the sum. Locked dim.
-        float ang = juce::jlimit(-1.0f, 1.0f, v / (combinedLocked ? 10.0f : 5.0f)) * 2.356f;
+        float ang = juce::jlimit(-1.0f, 1.0f, v / 5.0f) * 2.356f; // v1.0.20 display clamped +-5, pointer truthful
         // good-looking knob: drop shadow, machined bevel, radial body, gold ring
         g.setColour(juce::Colours::black.withAlpha(0.65f)); g.fillEllipse(kb.translated(0,5*sy));
         juce::ColourGradient kg(juce::Colour(0xff4a4a52),c.x-R*0.45f,c.y-R*0.55f,

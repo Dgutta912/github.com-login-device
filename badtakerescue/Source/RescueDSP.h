@@ -295,6 +295,7 @@ struct MonitorSplit {
     float bg[BINS]={}; bool bgInit=false;
     float maskSm[BINS]={};
     float soloGain=0.0f; // crossfade dry<->solo
+    int soloSide=0; // v1.0.20: 1=solo words (beat cut dead), 2=solo beat (words cut dead), 0=combined untouched
     float win[N]={};
     struct Cpx{float re,im;};
     Cpx buf[N];
@@ -347,10 +348,21 @@ struct MonitorSplit {
             if(vm<0.14f) vm=0.0f; // gate bleed, not words
             maskSm[b]+=(vm>maskSm[b]?0.55f:0.12f)*(vm-maskSm[b]); // fast word attack, bleed returns slow
             float m=std::clamp(maskSm[b],0.0f,1.0f);
-            float hfKill = freq>4500.0f ? std::pow(1.0f-m,3.0f) : (1.0f-m); // v1.0.17 kill DNA dead: hihat/tick residual in beat stem dies (vocal muted + LEVEL up ticks)
-            float wsF = m*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
-            W[b]={M[b].re*m,M[b].im*m}; WS[b]={S[b].re*wsF,S[b].im*wsF};
-            Bt[b]={M[b].re*hfKill,M[b].im*hfKill};
+            // v1.0.20 CUT DEAD both ways, solo only (combined sum and
+            // volume untouched): keep separating the remaining stem
+            // until the other side's DNA is gone, last pass kills it.
+            float mWords=m, mBeat=std::pow(1.0f-m, freq>4500.0f?3.0f:1.0f);
+            if(soloSide==1){ // hear words: beat residual inside words dies
+                mWords=std::pow(m,1.6f);
+                if(mWords<0.10f) mWords=0.0f;
+            } else if(soloSide==2){ // hear beat: word residual + hihat ticks die
+                mBeat=std::pow(1.0f-m,2.6f);
+                if(mBeat<0.06f) mBeat=0.0f;
+            }
+            float wsF = mWords*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
+            if(soloSide==2) wsF=std::pow(m,1.5f); // word side subtracted from beat side: no vocal DNA in stereo sides
+            W[b]={M[b].re*mWords,M[b].im*mWords}; WS[b]={S[b].re*wsF,S[b].im*wsF};
+            Bt[b]={M[b].re*mBeat,M[b].im*mBeat};
             if(b>0&&b<N/2){ W[N-b]={W[b].re,-W[b].im}; Bt[N-b]={Bt[b].re,-Bt[b].im}; WS[N-b]={WS[b].re,-WS[b].im}; }
         }
         bgInit=true;

@@ -130,6 +130,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
             wordsBuf.setSize(2, n, false, false, true); beatBuf.setSize(2, n, false, false, true);
         }
         float* inChans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
+        monitor.soloSide = offline ? 0 : (muteBeatP ? 1 : (muteWordsP ? 2 : 0)); // v1.0.20 cut dead solo, bounce/combined untouched
         monitor.split(inChans, ch, n, wordsBuf.getWritePointer(0), wordsBuf.getWritePointer(1),
                       beatBuf.getWritePointer(0), beatBuf.getWritePointer(1));
         auto gp = [&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
