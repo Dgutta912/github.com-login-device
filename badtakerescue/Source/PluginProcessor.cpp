@@ -172,6 +172,10 @@ static juce::File licenseFile() {
     return dir.getChildFile("bad-take-rescue.license");
 }
 void BadTakeRescueProcessor::loadLicense() {
+#ifdef DGUTTA_OWNER_UNLOCKED
+    unlocked.store(true); // Gutta's own copy: no lock, no code, ever.
+    return;
+#endif
     machineCodeText = rescue_lock::machineCode(
         juce::SystemStats::getUniqueDeviceID().toStdString());
     auto f = licenseFile();

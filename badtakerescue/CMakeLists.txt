@@ -17,7 +17,8 @@ juce_add_plugin(GuttaBadTakeRescue
     AU_MAIN_TYPE kAudioUnitType_Effect AU_SANDBOX_SAFE TRUE)
 target_sources(GuttaBadTakeRescue PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 target_compile_definitions(GuttaBadTakeRescue PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+    JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0
+    DGUTTA_OWNER_UNLOCKED=1) # Gutta's own copy only; remove for locked builds
 target_link_libraries(GuttaBadTakeRescue PRIVATE juce::juce_audio_utils juce::juce_dsp
     juce::juce_recommended_config_flags)
 # Real macOS .pkg installer, same law as FINAL BOSS v3.3.4.

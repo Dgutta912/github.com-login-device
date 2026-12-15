@@ -40,7 +40,13 @@ public:
     std::atomic<int> wavePos{0};
     int presetIndex = 0;
     // v1.0.9 machine lock (cousin-only): locked = dry pass, no LEARN.
+    // DGUTTA_OWNER_UNLOCKED build (Gutta's own copy only, 2026-12-14):
+    // no lock, no code, works on insert. Locked builds never define it.
+#ifdef DGUTTA_OWNER_UNLOCKED
+    std::atomic<bool> unlocked{true};
+#else
     std::atomic<bool> unlocked{false};
+#endif
     juce::String machineCodeText;
     bool tryUnlock(const juce::String& code); // message thread; persists per-machine
     void loadLicense();
