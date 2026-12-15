@@ -288,7 +288,7 @@ struct Engine {
 // Buttons OFF = dry rescued signal, bit-unchanged (crossfade out).
 // Solo listen carries ~1024-sample analysis delay; full mix does not.
 struct MonitorSplit {
-    static constexpr int N=2048, H=512, BINS=N/2+1; // v1.0.16 surgical: finer bins dissect beat/vocal
+    static constexpr int N=1024, H=256, BINS=N/2+1; // v1.0.25 anti-dreamy: shorter window = less phase smear/swirl in solos
     double sr=48000;
     float inMid[N]={}, inSide[N]={}; int fill=0;
     float olaWords[N]={}, olaBeat[N]={}, olaSide[N]={}, olaWordSide[N]={}, olaNorm[N]={};
@@ -296,10 +296,14 @@ struct MonitorSplit {
     float bg[BINS]={}; bool bgInit=false;
     float maskSm[BINS]={};
     float soloGain=0.0f; // crossfade dry<->solo
-    // v1.0.23 STEM COUNT (his order: keep count, give him the number):
-    // 6 separations every hop: 1 repeating-beat residual, 2 stem-in-
-    // stem, 3-6 counted mask sharpening passes, last pass kills DNA.
-    static constexpr int kSeparationPasses=6;
+    // v1.0.25 STEM COUNT (his order 2026-12-15: separate ~20 times,
+    // start high, cut back down, BOTH vocal and beat, report count):
+    // 20 counted separations every hop. Pass 1 repeating-beat residual
+    // at full strength; passes 2-20 alternate vocal/beat residual
+    // subtraction with strength descending high->low, so early passes
+    // kill the other stem's DNA and late passes only polish, leaving
+    // body (no boxy hollow, no dreamy swirl from over-sharpening).
+    static constexpr int kSeparationPasses=20;
     float wordEnvPow=0, wordPeak=0, airGain=1; int airHold=0; bool prepared=false;
     int soloSide=0; // v1.0.20: 1=solo words (beat cut dead), 2=solo beat (words cut dead), 0=combined untouched
     float win[N]={};
@@ -350,21 +354,32 @@ struct MonitorSplit {
             // the song and neither solo is spectrally holed/boxy.
             float band=std::clamp((freq-55.0f)/70.0f,0.0f,1.0f)
                       *std::clamp((14000.0f-freq)/5000.0f,0.25f,1.0f);
-            float res=std::max(mag-1.45f*bg[b],0.0f); // gentle oversubtract (1.9x hollowed words)
+            // Separation 1 (HIGH): repeating-beat residual, strong.
+            float res=std::max(mag-1.85f*bg[b],0.0f);
             float vm=res/(mag+1e-9f);
             float dom=mag/(mag+smag+1e-9f);
-            vm=std::pow(std::clamp(vm*1.70f,0.0f,1.0f),1.70f)*band*(0.30f+0.70f*dom);
-            vm*=std::clamp((vm-0.03f)/0.30f,0.0f,1.0f); // separation 2, soft
-            for(int pass=3;pass<=kSeparationPasses;++pass) // separations 3-6 counted
-                vm=std::pow(std::clamp(vm,0.0f,1.0f),1.07f);
-            if(vm<0.035f) vm=0.0f; // last pass kills faint DNA, keeps body
-            maskSm[b]+=(vm>maskSm[b]?0.55f:0.16f)*(vm-maskSm[b]); // faster release: mask follows words, no smear/box
+            vm=std::pow(std::clamp(vm*1.70f,0.0f,1.0f),1.60f)*band*(0.30f+0.70f*dom);
+            // Separations 2-20: BOTH stems, strength cuts back down.
+            // Each pass subtracts the other stem's leaked share from
+            // this stem (vocal pass, then beat pass), alpha descending
+            // 0.50 -> 0.04. Magnitudes only; mask rebuilt each pass so
+            // words+beat stay complementary and combined reconstructs.
+            float wMag=mag*std::clamp(vm,0.0f,1.0f), bMag=std::max(mag-wMag,0.0f);
+            for(int pass=2;pass<=kSeparationPasses;++pass){
+                float t=(float)(pass-2)/(float)(kSeparationPasses-2); // 0..1
+                float alpha=0.70f*(1.0f-t)+0.04f*t; // start high, cut down
+                if(pass%2==0) wMag=std::max(wMag-alpha*bMag*vm,0.0f);       // vocal: kill beat DNA
+                else          bMag=std::max(bMag-alpha*wMag*(1.0f-vm),0.0f); // beat: kill vocal DNA
+                vm=wMag/(wMag+bMag+1e-9f);
+            }
+            if(vm<0.03f) vm=0.0f; else if(vm>0.97f) vm=1.0f; // last pass kills faint DNA both ways
+            maskSm[b]+=(vm>maskSm[b]?0.75f:0.38f)*(vm-maskSm[b]); // v1.0.25 fast mask: follows words, no dreamy smear/swirl
             float m=std::clamp(maskSm[b],0.0f,1.0f);
             // solo: mild extra separation only (hard pow holed the
             // remaining stem = boxy/empty in his LUNA test)
             float mWords=m, mBeat=1.0f-m;
-            if(soloSide==1){ mWords=std::pow(m,1.60f); if(mWords<0.05f) mWords=0.0f; }
-            else if(soloSide==2){ mBeat=std::pow(1.0f-m,2.40f); if(mBeat<0.05f) mBeat=0.0f; }
+            if(soloSide==1){ mWords=std::pow(m,1.30f); if(mWords<0.05f) mWords=0.0f; }
+            else if(soloSide==2){ mBeat=std::pow(1.0f-m,1.80f); if(mBeat<0.05f) mBeat=0.0f; }
             float wsF = mWords*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
             if(soloSide==2) wsF=std::pow(m,1.5f); // word side subtracted from beat side: no vocal DNA in stereo sides
             W[b]={M[b].re*mWords,M[b].im*mWords}; WS[b]={S[b].re*wsF,S[b].im*wsF};
