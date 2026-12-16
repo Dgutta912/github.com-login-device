@@ -250,7 +250,7 @@ private:
                     auto mixS = spec[((size_t)ch * kFrames + t) * kBins + b];
                     auto inst = mixS - v;
                     float pv = std::norm(v), pi = std::norm(inst);
-                    float m = std::pow(pv / (pv + pi + 1e-12f), 0.25f);
+                    float m = std::pow(pv / (pv + pi + 1e-12f), 0.5f);
                     curMask[(size_t)b] = std::max(m, 0.01f); // mask floor
                 }
                 // de-pop: freq 3-tap + time smoothing, no mask chatter
@@ -275,6 +275,17 @@ private:
                         if (ch == 0) segW[(size_t)pos] += 1.0f;
                     }
                 }
+            }
+        }
+        // kill-pop: isolated derivative spike repair (click/plosive pop)
+        for (int ch=0; ch<2; ++ch) {
+            float* v = &segV[(size_t)ch*kSeg];
+            float invW0 = 1.0f/std::max(segW[0],1e-6f);
+            for (int i=2;i<kSeg-2;++i){
+                float iw=1.0f/std::max(segW[(size_t)i],1e-6f);
+                float d0=std::abs((v[i]-v[i-1])*iw), d1=std::abs((v[i+1]-v[i])*iw);
+                float dp=std::abs((v[i-1]-v[i-2])*iw), dn=std::abs((v[i+2]-v[i+1])*iw);
+                if (d1>0.06f && dp<0.036f && dn<0.036f) v[i+1]=0.5f*(v[i]+v[i+2]);
             }
         }
         // DC-block segment (mean subtracted, not restored: no join step)
