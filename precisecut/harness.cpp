@@ -2,6 +2,7 @@
 #include "Source/PluginEditor.h"
 #include <cmath>
 #include <cstdio>
+#include <set>
 static int fails=0;
 #define CHECK(c,m) do{ printf("%s %s\n",(c)?"PASS":"FAIL",m); if(!(c)) ++fails; }while(0)
 static float rms(juce::AudioBuffer<float>&b){double s=0;for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i)s+=b.getSample(c,i)*b.getSample(c,i);return (float)std::sqrt(s/(b.getNumChannels()*b.getNumSamples()));}
@@ -196,6 +197,102 @@ int main(int argc,char**argv){
    for(int blk=0;blk<500;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
    CHECK(g.learnState.load()==2,"LEARN done after words+beat listen (~8s)"); }
 
+ // LEARN TRUTH v1.0.3: repeat LEARN same song+preset = EXACT same
+ // numbers/stage, no volume cut. Different section variant included.
+ for(int pi=1;pi<=3;++pi){
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   float first[7], firstStage=0, firstBreathe=0;
+   for(int rep=0;rep<3;++rep){
+     g.applyPreset(pi);
+     bool zero=true; for(int b=0;b<7;++b) zero&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
+     zero&=std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.001f;
+     zero&=std::abs(g.apvts.getRawParameterValue("output")->load())<0.001f;
+     char zm[96]; snprintf(zm,96,"%s choose lines zero A/red waiting (rep%d)",
+       GuttaPreciseCutProcessor::presetName(pi),rep);
+     CHECK(zero&&g.apvts.getRawParameterValue("ab")->load()<0.5f&&g.learnState.load()==0,zm);
+     setP(g,"learn",1);
+     // rep1 = different section: amps shifted, phase offset, hotter
+     float ampMul = rep==1?1.25f:1.0f; int ph = rep==1?77777:0;
+     float mudMul = rep==1?0.8f:1.0f, airMul = rep==1?1.3f:1.0f;
+     for(int blk=0;blk<800;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i+ph;
+         x.setSample(c,i,ampMul*(0.55f*mudMul*std::sin(2*3.14159*300*n/44100)
+           +0.3f*std::sin(2*3.14159*90*n/44100)+0.25f*std::sin(2*3.14159*180*n/44100)
+           +0.3f*std::sin(2*3.14159*3000*n/44100)+0.18f*airMul*std::sin(2*3.14159*12000*n/44100)));}
+       g.processBlock(x,midi); }
+     CHECK(g.learnState.load()==2,"  LEARN holds");
+     if(rep==0){ for(int b=0;b<7;++b)first[b]=g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load();
+       firstStage=g.stageDb.load(); firstBreathe=g.apvts.getRawParameterValue("breathe")->load();
+       printf("  %s LEARN numbers:",GuttaPreciseCutProcessor::presetName(pi));
+       for(int b=0;b<7;++b)printf(" %s %+.1f",GuttaPreciseCutProcessor::bandName(b),first[b]);
+       printf(" BREATHE %+.1f stage %+.1f\n",firstBreathe,firstStage);
+     } else {
+       bool exact=true; for(int b=0;b<7;++b)
+         exact&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()-first[b])<0.001f;
+       exact&=std::abs(g.stageDb.load()-firstStage)<0.001f;
+       exact&=std::abs(g.apvts.getRawParameterValue("breathe")->load()-firstBreathe)<0.001f;
+       char em[128]; snprintf(em,128,"%s LEARN again rep%d EXACT same numbers, no volume cut (stage %+.1f)",
+         GuttaPreciseCutProcessor::presetName(pi),rep,g.stageDb.load());
+       CHECK(exact,em);
+     }
+   }
+ }
+ // AUTO GAIN-STAGE on insert: hot beat, manual B, no LEARN yet.
+ // Beat must sit about -12 before EQ, stable, teacher clear.
+ { GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   setP(g,"ab",1); // B manual, knobs zero, never learned
+   float outPeak=0;
+   for(int blk=0;blk<200;++blk){ juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){int nn=blk*512+i;
+       x.setSample(c,i,0.7f*std::sin(2*3.14159*300*nn/44100)+0.3f*std::sin(2*3.14159*90*nn/44100));}
+     g.processBlock(x,midi);
+     if(blk>100) for(int c=0;c<2;++c) outPeak=juce::jmax(outPeak,x.getMagnitude(c,0,512)); }
+   printf("  AUTO STAGE hot: raw peak %.1f stage %.1f out peak %.3f\n",
+     g.autoPeakDb.load(),g.stageDb.load(),outPeak);
+   CHECK(std::abs((g.autoPeakDb.load()+g.stageDb.load())-(-12.0f))<0.6f,
+     "AUTO gain-stage hot beat sits about -12 before EQ, no LEARN/manual");
+   CHECK(outPeak>0.12f&&outPeak<0.45f,"AUTO staged hot output stable, not busting/crazy");
+   float stageBefore=g.stageDb.load();
+   g.applyPreset(2);
+   CHECK(std::abs(g.stageDb.load()-stageBefore)<0.001f
+     &&g.teacherLine().contains("GAIN STAGED first"),
+     "preset mash keeps auto stage, teacher clear before EQ moves");
+ }
+ // PRESET MASH: choosing any preset (same one too) lines knobs ZERO
+ // A/red waiting; only LEARN sets them. Never preset-set on choice.
+ { GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   for(int pi=0;pi<=3;++pi) for(int mash=0;mash<2;++mash){
+     // dirty the knobs first, like a learned state
+     for(int b=0;b<7;++b)setP(g,GuttaPreciseCutProcessor::bandId(b),2.5f);
+     setP(g,"breathe",5); setP(g,"output",3); setP(g,"ab",1);
+     g.applyPreset(pi);
+     bool zero=true; for(int b=0;b<7;++b) zero&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
+     zero&=std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.001f;
+     zero&=std::abs(g.apvts.getRawParameterValue("output")->load())<0.001f;
+     char zm[128]; snprintf(zm,128,"PRESET MASH %s x%d knobs zero A/red wait, LEARN sets only",
+       GuttaPreciseCutProcessor::presetName(pi),mash+1);
+     CHECK(zero&&g.apvts.getRawParameterValue("ab")->load()<0.5f&&g.learnState.load()==0,zm);
+   } }
+ // SIDECHAIN pills light: mash SC1/SC2 in editor, param ON + green pill
+ { std::unique_ptr<juce::AudioProcessorEditor> se(p.createEditor()); se->setBounds(0,0,1024,640);
+   auto* sed=dynamic_cast<GuttaPreciseCutEditor*>(se.get()); float sc=1024/840.0f;
+   auto clickAt=[&](float x,float y){ juce::Point<float> pos(x*sc,y*sc);
+     juce::MouseEvent ev(juce::Desktop::getInstance().getMainMouseSource(),pos,juce::ModifierKeys(),0,0,0,0,0,sed,sed,juce::Time::getCurrentTime(),pos,juce::Time::getCurrentTime(),1,false);
+     sed->mouseDown(ev); };
+   auto pillPixel=[&](float x,float y){ auto img=se->createComponentSnapshot(se->getLocalBounds(),true,1.0f);
+     return img.getPixelAt((int)(x*sc),(int)(y*sc)); };
+   clickAt(82,125);
+   auto pc1=pillPixel(82,125);
+   CHECK(p.apvts.getRawParameterValue("sc1on")->load()>0.5f&&pc1.getGreen()>pc1.getRed()+15,
+     "SC1 pill mashed ON and lights green");
+   clickAt(566,125);
+   auto pc2=pillPixel(566,125);
+   CHECK(p.apvts.getRawParameterValue("sc2on")->load()>0.5f&&pc2.getGreen()>pc2.getRed()+15,
+     "SC2 pill mashed ON and lights green");
+   clickAt(82,125); clickAt(566,125); // back off, leave state clean
+   CHECK(p.apvts.getRawParameterValue("sc1on")->load()<0.5f&&p.apvts.getRawParameterValue("sc2on")->load()<0.5f,
+     "SC1/SC2 pills mash back OFF");
+ }
  // QUIZ A/B press: black start, wrong red + PRESS OPEN, right green
  { std::unique_ptr<juce::AudioProcessorEditor> qe(p.createEditor()); qe->setBounds(0,0,1024,640);
    auto* ed=dynamic_cast<GuttaPreciseCutEditor*>(qe.get());
@@ -206,19 +303,55 @@ int main(int argc,char**argv){
      if(auto*b=dynamic_cast<juce::TextButton*>(qe->getChildComponent(i))) if(b->getButtonText().startsWith(pre)) return b; return nullptr; };
    auto boxPixel=[&]{ auto img=qe->createComponentSnapshot(qe->getLocalBounds(),true,1.0f);
      return img.getPixelAt((int)(650*1024/840.0f),(int)(492*1024/840.0f)); };
-   clickDot(); auto*a=findBtn("A:"); auto*b=findBtn("B:");
-   CHECK(a&&b&&a->isVisible()&&b->isVisible(),"QUIZ A/B press buttons show");
-   auto c0=boxPixel(); CHECK(c0.getRed()<25&&c0.getGreen()<25&&c0.getBlue()<25,"QUIZ box black start after LEARN");
-   a->onClick(); auto c1=boxPixel();
-   CHECK(c1.getGreen()>c1.getRed()+20,"QUIZ right A turns box green");
-   clickDot(); clickDot(); a=findBtn("A:"); b=findBtn("B:");
-   auto c2=boxPixel(); CHECK(c2.getRed()<25&&c2.getGreen()<25,"QUIZ next question resets black");
-   a->onClick(); auto c3=boxPixel();
-   CHECK(c3.getRed()>c3.getGreen()+20,"QUIZ wrong A turns box red");
+   // Truthful solver: whichever RANDOM EQ-move question pops up, work
+   // the right answer out from the real learned numbers.
+   auto bandVal=[&](int b){ return p.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load(); };
+   auto correctIsA=[&](juce::String ta,juce::String tb)->bool{
+     juce::String a=ta.substring(3), b=tb.substring(3);
+     if(a=="YES"||a=="NO") return a=="NO";                       // cut before boost
+     if(a.contains("Hz")){ int big=0; for(int bb=1;bb<3;++bb) if(bandVal(bb)<bandVal(big)) big=bb;
+       float bf=GuttaPreciseCutProcessor::bandFreq(big);
+       juce::String exp=bf>=1000.0f?juce::String(bf/1000.0f,1)+" kHz":juce::String((int)bf)+" Hz";
+       return a==exp; }                                          // frequency cut in genre
+     if(a.contains("-12")||b.contains("-12")) return a.contains("-12"); // staging
+     for(int bb=0;bb<7;++bb) if(a==GuttaPreciseCutProcessor::bandName(bb)){
+       if(bb<3){ int big=0; for(int x=1;x<3;++x) if(bandVal(x)<bandVal(big)) big=x; return bb==big; }
+       int big=3; for(int x=4;x<7;++x) if(bandVal(x)>bandVal(big)) big=x; return bb==big; }
+     float breathe=p.apvts.getRawParameterValue("breathe")->load(); // BREATHE amount
+     return std::abs(a.getFloatValue()-breathe)<std::abs(b.getFloatValue()-breathe);
+   };
+   // 18 random questions: black start, right=green, truthful every time
+   std::set<juce::String> seen; bool sawA=false,sawB=false,allTruth=true,allRed=true,openLocked=true;
+   for(int q=0;q<18;++q){
+     clickDot(); if(q>0) clickDot(); // hide previous, pop next random
+     auto*a=findBtn("A:"); auto*b=findBtn("B:");
+     if(!(a&&b&&a->isVisible()&&b->isVisible())){ allTruth=false; break; }
+     seen.insert(a->getButtonText()+"|"+b->getButtonText());
+     auto c0=boxPixel(); allRed&=c0.getRed()>c0.getGreen()+20;
+     bool locked=false; for(int i=0;i<qe->getNumChildComponents();++i)
+       if(auto*btn=dynamic_cast<juce::TextButton*>(qe->getChildComponent(i)))
+         if(btn->getButtonText()=="ANSWER FIRST") locked=!btn->isEnabled();
+     openLocked&=locked;
+     bool isA=correctIsA(a->getButtonText(),b->getButtonText());
+     sawA|=isA; sawB|=!isA;
+     (isA?a:b)->onClick();
+     auto c1=boxPixel(); allTruth&=c1.getGreen()>c1.getRed()+20;
+   }
+   printf("  QUIZ random: %d distinct A/B pairs in 18, correct side A=%d B=%d\n",(int)seen.size(),(int)sawA,(int)sawB);
+   CHECK(allRed,"QUIZ box stays RED before answer (random questions)");
+   CHECK(openLocked,"QUIZ cannot OPEN until answer (ANSWER FIRST locked)");
+   CHECK(allTruth,"QUIZ random EQ-move questions truthful, right turns green");
+   CHECK(seen.size()>=3&&sawA&&sawB,"QUIZ questions random + correct side shuffled");
+   // Wrong answer: red + PRESS OPEN + locks
+   clickDot(); clickDot();
+   auto*a=findBtn("A:"); auto*b=findBtn("B:");
+   bool isA=correctIsA(a->getButtonText(),b->getButtonText());
+   (isA?b:a)->onClick();
+   auto c3=boxPixel(); CHECK(c3.getRed()>c3.getGreen()+20,"QUIZ wrong turns box red");
    bool pressOpen=false; for(int i=0;i<qe->getNumChildComponents();++i)
-     if(auto*btn=dynamic_cast<juce::TextButton*>(qe->getChildComponent(i))) pressOpen|=btn->getButtonText()=="PRESS OPEN";
+     if(auto*btn=dynamic_cast<juce::TextButton*>(qe->getChildComponent(i))) pressOpen|=btn->getButtonText()=="PRESS OPEN"&&btn->isEnabled();
    CHECK(pressOpen,"QUIZ wrong says PRESS OPEN");
-   b->onClick(); auto c4=boxPixel();
+   (isA?a:b)->onClick(); auto c4=boxPixel();
    CHECK(c4.getRed()>c4.getGreen()+20,"QUIZ answer locks, colour triggers only first answer");
  }
  // editor render size

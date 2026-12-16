@@ -118,16 +118,13 @@ void GuttaPreciseCutProcessor::setBandpass (Biquad& f, float freq, float q)
 
 void GuttaPreciseCutProcessor::applyPreset (int index)
 {
-    // mud boxy harsh warmth punch presence air breathe
-    static const float p[4][8] = {
-        {0.0f,0.0f,0.0f, 0.0f,0.0f,0.0f,0.0f,0.0f},       // AUTO waits: zero until LEARN decides
-        {-2.0f,-1.2f,-1.0f, 0.6f,1.4f,1.0f,0.8f,6.0f},   // GUTTA RAP (punch + words up)
-        {-1.2f,-0.8f,-1.6f, 1.6f,0.7f,0.5f,0.6f,4.0f},   // GUTTA R&B (warm, harsh tamed)
-        {-1.5f,-1.0f,-0.8f, 0.8f,1.0f,0.8f,0.7f,5.0f}};  // GUTTA ALL GENRES (notices everything)
     index = juce::jlimit (0, 3, index);
+    // Choosing ANY preset (ALL GENRES included) lines every knob back
+    // to ZERO, A/red waiting. LEARN then learns that preset for real.
     for (int b = 0; b < NumBands; ++b)
-        if (auto* par = apvts.getParameter (bandId (b))) par->setValueNotifyingHost (par->convertTo0to1 (p[index][b]));
-    if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (p[index][7]));
+        if (auto* par = apvts.getParameter (bandId (b))) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+    if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+    if (auto* par = apvts.getParameter ("output")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
     if (auto* par = apvts.getParameter ("preset")) par->setValueNotifyingHost (par->convertTo0to1 ((float) index));
     // Choosing a preset waits: back to A, LEARN red, staging cleared.
     // LEARN then learns that preset and flips to B green.
@@ -136,17 +133,21 @@ void GuttaPreciseCutProcessor::applyPreset (int index)
     learnWasOn = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
-    stageDb = 0.0f;
+    // Auto gain stage STAYS (never cleared): beat already sits right.
     const juce::ScopedLock sl (teacherLock);
-    teacher = juce::String ("PRODUCER IN THE ROOM: ") + presetName (index)
-            + " waiting - hit LEARN, I stage it, cut first, then season.";
+    teacher = juce::String ("GAIN STAGED first: beat sits about -12 under the hood (stage ")
+            + juce::String (stageDb.load(), 1) + ") before any EQ move | "
+            + presetName (index) + " waiting zero/A/red - hit LEARN, I cut first, then season.";
 }
 
 void GuttaPreciseCutProcessor::startLearn()
 {
     learnSignalSamples = learnTotalSamples = 0;
     learnPeak = 0.0f;
-    for (int b = 0; b < NumBands; ++b) learnEnergy[b] = 0;
+    learnPresetAtStart = juce::jlimit (0, 3, (int) apvts.getRawParameterValue ("preset")->load());
+    // Reset analysis ears every LEARN: no leftover filter state lying.
+    for (int b = 0; b < NumBands; ++b)
+    { learnEnergy[b] = 0; ears[b].reset(); setBandpass (ears[b], bandFreq (b), 0.9f); earEnv[b] = 0; }
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
     const juce::ScopedLock sl (teacherLock);
@@ -166,6 +167,36 @@ void GuttaPreciseCutProcessor::finishLearn()
     }
     std::sort (sorted, sorted + NumBands);
     float mid = sorted[NumBands / 2];
+    // Song signature = band balance relative to middle + raw peak.
+    float rel[NumBands]; for (int b = 0; b < NumBands; ++b) rel[b] = db[b] - mid;
+    float peakDbNow = juce::Decibels::gainToDecibels (learnPeak, -60.0f);
+    int key = learnPresetAtStart;
+    // Repeat LEARN, same song + same preset: EXACT same numbers held.
+    // No drift, no restage, no volume cut. Different section of the
+    // same song still matches (balance within 4 dB, peak within 6).
+    if (sigs[key].valid)
+    {
+        float maxDiff = 0;
+        for (int b = 0; b < NumBands; ++b)
+            maxDiff = juce::jmax (maxDiff, std::abs (rel[b] - sigs[key].rel[b]));
+        if (maxDiff <= 4.0f && std::abs (peakDbNow - sigs[key].peakDb) <= 6.0f)
+        {
+            for (int b = 0; b < NumBands; ++b)
+                if (auto* par = apvts.getParameter (bandId (b)))
+                    par->setValueNotifyingHost (par->convertTo0to1 (sigs[key].set[b]));
+            if (auto* par = apvts.getParameter ("breathe"))
+                par->setValueNotifyingHost (par->convertTo0to1 (sigs[key].breathe));
+            stageDb = sigs[key].stage; learnPeakDb = sigs[key].peakDb;
+            detectedGenre = sigs[key].genre;
+            if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
+            if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
+            learnWasOn = false; learnProgress = 1.0f;
+            learnState = (int) LearnState::Learned;
+            const juce::ScopedLock sl (teacherLock);
+            teacher = sigs[key].teacher + " | LEARN AGAIN: same song, same numbers held.";
+            return;
+        }
+    }
     float set[NumBands];
     auto excess = [&] (int b) { return db[b] - mid; };
     set[Mud]   = juce::jlimit (-4.5f, 0.5f, -0.55f * juce::jmax (0.0f, excess (Mud))   - 0.8f);
@@ -183,6 +214,19 @@ void GuttaPreciseCutProcessor::finishLearn()
         detectedGenre = g;
         if ((int) apvts.getRawParameterValue ("preset")->load() == 0)
             if (auto* par = apvts.getParameter ("preset")) par->setValueNotifyingHost (par->convertTo0to1 ((float) g));
+    }
+    // Preset really learned: analysis blended toward that preset's
+    // target (R&B warm, RAP punchy, ALL balanced), breathe set by it.
+    {
+        static const float tgt[4][8] = {
+            {0,0,0,0,0,0,0,0},
+            {-2.0f,-1.2f,-1.0f,0.6f,1.4f,1.0f,0.8f,6.0f},
+            {-1.2f,-0.8f,-1.6f,1.6f,0.7f,0.5f,0.6f,4.0f},
+            {-1.5f,-1.0f,-0.8f,0.8f,1.0f,0.8f,0.7f,5.0f}};
+        int eff = key == 0 ? detectedGenre.load() : key;
+        for (int b = 0; b < NumBands; ++b) set[b] = 0.65f * set[b] + 0.35f * tgt[eff][b];
+        if (auto* par = apvts.getParameter ("breathe"))
+            par->setValueNotifyingHost (par->convertTo0to1 (tgt[eff][7]));
     }
     // Under-hood gain staging first: pull the raw peak to about -12
     // before the EQ works, so LEARN never fights a hot beat. Capped so
@@ -213,6 +257,16 @@ void GuttaPreciseCutProcessor::finishLearn()
     learnWasOn = false;
     learnProgress = 1.0f;
     learnState = (int) LearnState::Learned;
+    // Save signature under chosen preset; AUTO also under detected
+    // genre, so LEARN again on R&B (etc.) returns the same numbers.
+    {
+        LearnSig s; s.valid = true; s.peakDb = peakDb; s.stage = stage;
+        s.genre = detectedGenre.load(); s.teacher = line;
+        s.breathe = apvts.getRawParameterValue ("breathe")->load();
+        for (int b = 0; b < NumBands; ++b) { s.rel[b] = rel[b]; s.set[b] = set[b]; }
+        sigs[key] = s;
+        if (key == 0) sigs[juce::jlimit (1, 3, s.genre)] = s;
+    }
     const juce::ScopedLock sl (teacherLock);
     teacher = line;
 }
@@ -301,6 +355,24 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
 
     inEnv += (blockPeak > inEnv ? atk : rel) * (blockPeak - inEnv);
     inLevelDb = juce::Decibels::gainToDecibels (inEnv, -60.0f);
+    // AUTO GAIN-STAGE when put in: no manual work owed. Raw peak hold
+    // (slow decay, stable, no pumping) -> stage to about -12 BEFORE
+    // the EQ, even on A (measured) so B/manual sits right at hot input.
+    // After LEARN the learned stage holds exact; preset choice re-arms
+    // auto but keeps the current stage as its starting point.
+    {
+        float rawPeak = 0;
+        for (int c = 0; c < chs; ++c) rawPeak = juce::jmax (rawPeak, mainBus.getMagnitude (c, 0, n));
+        if (rawPeak > 0.003f && learnState.load() != (int) LearnState::Learned)
+        {
+            float peakDb = juce::Decibels::gainToDecibels (rawPeak, -60.0f);
+            float decay = 0.5f * (float) n / (float) sr; // 0.5 dB/sec
+            autoPeakHoldDb = juce::jmax (peakDb, autoPeakHoldDb - decay);
+            autoPeakDb = autoPeakHoldDb;
+            float target = juce::jlimit (-18.0f, 6.0f, -12.0f - autoPeakHoldDb);
+            stageDb = std::round (target * 10.0f) / 10.0f;
+        }
+    }
     bool carved = apvts.getRawParameterValue ("ab")->load() > 0.5f;
     if (! carved) { outLevelDb = inLevelDb.load(); return; } // A = original, untouched
 
@@ -311,7 +383,8 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     // Dynamics breathes: hot problem bands cut deeper only when they
     // poke out; vocal SC carves presence/boxy, kick SC ducks mud/punch.
     float dyn[NumBands] {};
-    auto hot = [&] (int b) { return juce::jlimit (0.0f, 1.0f, (bandLevelDb[b].load() + 34.0f) / 22.0f); };
+    // Dynamics read the STAGED level: same song hotter must not carve crazy.
+    auto hot = [&] (int b) { return juce::jlimit (0.0f, 1.0f, (bandLevelDb[b].load() + stageDb.load() + 34.0f) / 22.0f); };
     dyn[Mud]   = -4.5f * breathe * hot (Mud);
     dyn[Boxy]  = -4.0f * breathe * hot (Boxy);
     dyn[Harsh] = -5.0f * breathe * hot (Harsh);
@@ -321,8 +394,8 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     // so both work in LUNA either way. Off = no carve, pill dim.
     bool sc1On = apvts.getRawParameterValue ("sc1on")->load() > 0.5f;
     bool sc2On = apvts.getRawParameterValue ("sc2on")->load() > 0.5f;
-    float vocalDb = sc1LevelDb.load() > -45.0f ? sc1LevelDb.load() : bandLevelDb[Presence].load();
-    float kickDb  = sc2LevelDb.load() > -45.0f ? sc2LevelDb.load() : bandLevelDb[Punch].load();
+    float vocalDb = sc1LevelDb.load() > -45.0f ? sc1LevelDb.load() : bandLevelDb[Presence].load() + stageDb.load();
+    float kickDb  = sc2LevelDb.load() > -45.0f ? sc2LevelDb.load() : bandLevelDb[Punch].load() + stageDb.load();
     float vocal = sc1On ? juce::jlimit (0.0f, 1.0f, (vocalDb + 36.0f) / 24.0f) : 0.0f;
     float kick  = sc2On ? juce::jlimit (0.0f, 1.0f, (kickDb + 36.0f) / 24.0f) : 0.0f;
     float scDepth = 0.75f + 0.25f * std::abs (breathe); // never dead at BREATHE 0
@@ -403,6 +476,14 @@ void GuttaPreciseCutProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("stageDb", stageDb.load(), nullptr);
     state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
     state.setProperty ("editorCovered", editorCovered.load(), nullptr);
+    for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
+    {
+        juce::String s = juce::String (sigs[k].peakDb, 3) + "," + juce::String (sigs[k].stage, 3)
+            + "," + juce::String (sigs[k].breathe, 3) + "," + juce::String (sigs[k].genre);
+        for (int b = 0; b < NumBands; ++b) s += "," + juce::String (sigs[k].rel[b], 3);
+        for (int b = 0; b < NumBands; ++b) s += "," + juce::String (sigs[k].set[b], 3);
+        state.setProperty ("sig" + juce::String (k), s + "\n" + sigs[k].teacher, nullptr);
+    }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
 }
 void GuttaPreciseCutProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -419,6 +500,20 @@ void GuttaPreciseCutProcessor::setStateInformation (const void* data, int sizeIn
             stageSmoothDb = stageDb.load();
             learnPeakDb = (float) state.getProperty ("learnPeakDb", -60.0);
             editorCovered = (int) state.getProperty ("editorCovered", 1);
+            for (int k = 0; k < numPresets; ++k)
+            {
+                auto raw = state.getProperty ("sig" + juce::String (k), "").toString();
+                if (raw.isEmpty()) continue;
+                auto parts = juce::StringArray::fromTokens (raw.upToFirstOccurrenceOf ("\n", false, false), ",", "");
+                if (parts.size() < 4 + 2 * NumBands) continue;
+                LearnSig s; s.valid = true;
+                s.peakDb = parts[0].getFloatValue(); s.stage = parts[1].getFloatValue();
+                s.breathe = parts[2].getFloatValue(); s.genre = parts[3].getIntValue();
+                for (int b = 0; b < NumBands; ++b) s.rel[b] = parts[4 + b].getFloatValue();
+                for (int b = 0; b < NumBands; ++b) s.set[b] = parts[4 + NumBands + b].getFloatValue();
+                s.teacher = raw.fromFirstOccurrenceOf ("\n", false, false);
+                sigs[k] = s;
+            }
             const juce::ScopedLock sl (teacherLock);
             teacher = state.getProperty ("teacher", teacher).toString();
         }

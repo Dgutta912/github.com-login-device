@@ -116,7 +116,9 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     presetBox.onChange = [this]
     {
         int idx = presetBox.getSelectedId() - 1;
-        if (idx >= 0 && idx != lastPreset) { lastPreset = idx; proc.applyPreset (idx); }
+        // Mashing ANY preset (same one too): knobs line ZERO, A/red
+        // waiting. Only LEARN sets them. Never preset-set on choice.
+        if (idx >= 0) { lastPreset = idx; proc.applyPreset (idx); }
     };
     lastPreset = (int) proc.apvts.getRawParameterValue ("preset")->load();
     presetBox.setSelectedId (lastPreset + 1, juce::dontSendNotification);
@@ -153,6 +155,8 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     covered = proc.editorCovered.load() != 0; // reopen exactly as left
     openBtn.onClick = [this]
     {
+        // Quiz up + no answer yet: cannot OPEN. Answer first.
+        if (quizIdx >= 0 && quizAnswered < 0 && covered) return;
         if (proc.learnState.load() == 2)
         { covered = ! covered; proc.editorCovered = covered ? 1 : 0; repaint(); }
     };
@@ -222,40 +226,84 @@ void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
     if (! dot.contains (ev.position) || proc.learnState.load() != 2) return;
     if (quizFace) { quizFace = false; quizBtnA.setVisible (false); quizBtnB.setVisible (false); repaint(); return; }
     quizFace = true;
-    // Teacher quiz: question out loud, answer waits in the covered box.
-    quizIdx = (quizIdx + 1) % 3;
-    quizAnswered = -1; quizPicked = -1; // black start, colour triggers only on answer
+    // Teacher quiz: RANDOM question, fits this song/genre/move truthfully.
+    // Every question is about an EQ move LEARN actually made/taught here.
+    // Correct side shuffled too. No genre-guess, no fixed order.
+    {
+        auto& rng = juce::Random::getSystemRandom();
+        int next = quizIdx;
+        while (next == quizIdx) next = rng.nextInt (6);
+        quizIdx = next;
+    }
+    quizAnswered = -1; quizPicked = -1; // red start, OPEN locked till answer
     covered = true; proc.editorCovered = 1;
     auto val = [this] (int b)
     { return proc.apvts.getRawParameterValue (GuttaPreciseCutProcessor::bandId (b))->load(); };
+    int heard = juce::jlimit (1, 3, proc.detectedGenre.load());
+    juce::String genre = GuttaPreciseCutProcessor::presetName (heard);
+    int bigCut = 0; for (int b = 1; b < 3; ++b) if (val (b) < val (bigCut)) bigCut = b;
+    int bigBoost = 3; for (int b = 4; b < 7; ++b) if (val (b) > val (bigBoost)) bigBoost = b;
+    auto freqText = [] (int b)
+    {
+        float f = GuttaPreciseCutProcessor::bandFreq (b);
+        return f >= 1000.0f ? juce::String (f / 1000.0f, 1) + " kHz"
+                            : juce::String ((int) f) + " Hz";
+    };
+    juce::String right, wrong, why;
     if (quizIdx == 0)
     {
-        int big = 0; for (int b = 1; b < 3; ++b) if (val (b) < val (big)) big = b;
-        int other = (big + 1) % 3;
-        quizQ = "QUIZ: which cut did I make deepest?";
-        quizChoiceA = GuttaPreciseCutProcessor::bandName (big);
-        quizChoiceB = GuttaPreciseCutProcessor::bandName (other);
-        quizCorrect = 0;
-        quizA = juce::String ("ANSWER: A - ") + GuttaPreciseCutProcessor::bandName (big)
-              + " at " + juce::String (val (big), 1) + " - cuts first, always.";
+        int other = (bigCut + 1) % 3;
+        quizQ = "QUIZ: which one did I cut the most?";
+        right = GuttaPreciseCutProcessor::bandName (bigCut);
+        wrong = GuttaPreciseCutProcessor::bandName (other);
+        why = right + " at " + juce::String (val (bigCut), 1) + " - I cut first, always.";
     }
     else if (quizIdx == 1)
     {
-        quizQ = "QUIZ: did I boost the air before cutting the mud?";
-        quizChoiceA = "YES"; quizChoiceB = "NO"; quizCorrect = 1;
-        quizA = "ANSWER: B - never. Rule 1 - cut before boost, every time.";
+        quizQ = "QUIZ: did I turn AIR up before I cut MUD?";
+        right = "NO"; wrong = "YES";
+        why = "never. Rule 1 - cut first, then turn up.";
+    }
+    else if (quizIdx == 2)
+    {
+        int other = (bigCut + 1) % 3;
+        quizQ = "QUIZ: what frequency did we cut in this genre?";
+        right = freqText (bigCut);
+        wrong = freqText (other);
+        why = right + " (" + GuttaPreciseCutProcessor::bandName (bigCut) + " "
+            + juce::String (val (bigCut), 1) + ") in " + genre + ".";
+    }
+    else if (quizIdx == 3)
+    {
+        int other = 3 + (bigBoost - 3 + 1) % 4;
+        quizQ = "QUIZ: after cutting, which one did I turn up most?";
+        right = GuttaPreciseCutProcessor::bandName (bigBoost);
+        wrong = GuttaPreciseCutProcessor::bandName (other);
+        why = right + " at +" + juce::String (val (bigBoost), 1)
+            + " in " + genre + " - turn up last, taste it.";
+    }
+    else if (quizIdx == 4)
+    {
+        float breathe = proc.apvts.getRawParameterValue ("breathe")->load();
+        float decoy = breathe >= 5.0f ? breathe - 4.0f : breathe + 4.0f;
+        quizQ = "QUIZ: how much BREATHE did I set? Look at the knob.";
+        right = juce::String (breathe, 1);
+        wrong = juce::String (decoy, 1);
+        why = "BREATHE " + right + " - fits this song, not maxed out.";
     }
     else
     {
-        int heard = juce::jlimit (1, 3, proc.detectedGenre.load());
-        int other = heard == 3 ? 1 : heard + 1;
-        quizQ = "QUIZ: what genre did my smart ears hear?";
-        quizChoiceA = GuttaPreciseCutProcessor::presetName (heard);
-        quizChoiceB = GuttaPreciseCutProcessor::presetName (other);
-        quizCorrect = 0;
-        quizA = juce::String ("ANSWER: A - ")
-              + GuttaPreciseCutProcessor::presetName (heard) + ".";
+        quizQ = "QUIZ: what did I do first, before the EQ?";
+        right = "Turned peak down to about -12";
+        wrong = "Turned peak up to 0";
+        why = "peak " + juce::String (proc.learnPeakDb.load(), 1) + " staged "
+            + juce::String (proc.stageDb.load(), 1) + " first, then I cut, then I turned up.";
     }
+    // Shuffle which side is right; answer text names the true side.
+    quizCorrect = juce::Random::getSystemRandom().nextBool() ? 1 : 0;
+    quizChoiceA = quizCorrect == 0 ? right : wrong;
+    quizChoiceB = quizCorrect == 1 ? right : wrong;
+    quizA = juce::String ("ANSWER: ") + (quizCorrect == 0 ? "A" : "B") + " - " + why;
     quizBtnA.setButtonText ("A: " + quizChoiceA);
     quizBtnB.setButtonText ("B: " + quizChoiceB);
     quizBtnA.setVisible (true); quizBtnB.setVisible (true);
@@ -495,9 +543,8 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     // ---- Producer box: covered by default, Class Is In Session centered ----
     auto box = juce::Rectangle<float> (18, 470, 804, 44);
     juce::Colour boxColour = juce::Colour (0xff191c20);
-    if (quizIdx >= 0 && ls == 2) // black after LEARN; colour triggers only on answer
-        boxColour = quizAnswered < 0 ? juce::Colour (0xff050506)
-                  : quizAnswered == 1 ? green.darker (0.55f) : red.darker (0.45f);
+    if (quizIdx >= 0 && ls == 2) // box stays RED; wrong stays red, right turns green
+        boxColour = quizAnswered == 1 ? green.darker (0.55f) : red.darker (0.45f);
     g.setColour (boxColour); g.fillRoundedRectangle (box, 8.0f);
     g.setColour (panelEdge); g.drawRoundedRectangle (box, 8.0f, 1.2f);
     g.setColour (red); g.fillRoundedRectangle (box.withWidth (6.0f), 3.0f);
@@ -531,11 +578,13 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
                           juce::Justification::centredLeft, 2, 0.85f);
     }
     // OPEN only works after LEARN; then the cover pops bright to tap.
-    openBtn.setButtonText (! covered ? "COVER" : quizAnswered == 0 ? "PRESS OPEN" : ls == 2 ? "OPEN!" : "OPEN");
+    openBtn.setButtonText (! covered ? "COVER"
+                           : quizIdx >= 0 && quizAnswered < 0 ? "ANSWER FIRST"
+                           : quizAnswered == 0 ? "PRESS OPEN" : ls == 2 ? "OPEN!" : "OPEN");
+    openBtn.setEnabled (! (quizIdx >= 0 && quizAnswered < 0 && covered));
     openBtn.setColour (juce::TextButton::buttonColourId,
                        quizIdx >= 0 && ls == 2 && covered
-                           ? (quizAnswered < 0 ? juce::Colour (0xff050506)
-                              : quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.15f))
+                           ? (quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.15f))
                            : ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
     openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
 }

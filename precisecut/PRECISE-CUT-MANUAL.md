@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.2 — plain English
+# GUTTA PRECISE CUT v1.0.3 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -9,7 +9,9 @@ Install: quit LUNA, right-click the .pkg, Open, password once, restart LUNA,
 RESCAN ALL, search DGUTTA912.
 
 Use: it opens on A, every knob at zero, LEARN red, AUTO waiting.
-Put it on the beat. Hit LEARN, play the song about 8 seconds - turtle pace,
+Put it on the beat - it auto gain-stages by itself, beat sits about -12
+before the EQ. You do not have to stage it by hand.
+Hit LEARN, play the song about 8 seconds - turtle pace,
 long enough to hear the words and the beat together.
 No sidechain needed: its inside ears read the MP3/WAV words and beat.
 Sidechains are optional extra ears only.
@@ -20,13 +22,17 @@ It cuts first — MUD, BOXY, HARSH — then seasons WARMTH, PUNCH, PRESENCE, AIR
 The PRODUCER IN THE ROOM box stays covered — Class Is In Session.
 OPEN only works after LEARN - then it pops bright. Tap OPEN and he tells you every move he made, in order.
 Cover him back up anytime.
-Teacher quiz: after LEARN, tap the green dot by LEVELS. Read the question,
-then press A or B. The box starts black. Right answer turns it green.
-Wrong answer turns it red and tells you to press OPEN to check the answer.
+Teacher quiz: after LEARN, tap the green dot by LEVELS. Easy random
+question about the EQ move he just made. Press little A or B to answer.
+The box stays RED and OPEN is locked until you answer. Right turns it
+green, then OPEN works. Wrong stays red, then press OPEN to check.
 No microphone needed. Talk-to-it is saved for a later update.
 
 Presets are genres: AUTO (smart ears read the vibe and pick), GUTTA RAP,
 GUTTA R&B, GUTTA ALL GENRES for everybody else. Third genre still your pick.
+Mashing a preset lines every knob back to zero, A/red waiting - only
+LEARN sets the knobs. LEARN again on the same song + preset comes back
+to the exact same numbers, no volume cut.
 A = original. B = carved. It holds after it learns.
 Slide the bottom lines side to side to taste. BREATHE = bipolar dynamics: - left calms, 0 middle off, + right
 breathes/carves with the beat. OUTPUT = bipolar trim, 0 in the middle.
