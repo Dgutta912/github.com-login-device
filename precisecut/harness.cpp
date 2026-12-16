@@ -45,7 +45,7 @@ int main(int argc,char**argv){
    CHECK(band<3? moved<base*0.85f : moved>base*1.15f,msg); }
  // LEARN muddy beat: heavy 300 + some 90/3000
  p.applyPreset(0); setP(p,"learn",1);
- for(int blk=0;blk<800;++blk){ juce::AudioBuffer<float> x(2,512);
+ for(int blk=0;blk<1150;++blk){ juce::AudioBuffer<float> x(2,512);
    for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;x.setSample(c,i,0.6f*std::sin(2*3.14159*300*n/44100)+0.2f*std::sin(2*3.14159*90*n/44100)+0.15f*std::sin(2*3.14159*3000*n/44100));}
    p.processBlock(x,midi); }
  pump();
@@ -92,7 +92,7 @@ int main(int argc,char**argv){
    GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
    g.applyPreset(0); setP(g,"learn",1);
    float peak=0;
-   for(int blk=0;blk<800;++blk){ juce::AudioBuffer<float> x(2,512);
+   for(int blk=0;blk<1150;++blk){ juce::AudioBuffer<float> x(2,512);
      for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;float v=0;
        for(int k=0;k<5;++k)v+=pr.a[k]*std::sin(2*3.14159*pr.f[k]*n/44100);
        x.setSample(c,i,v*0.5f);}
@@ -155,9 +155,19 @@ int main(int argc,char**argv){
      float pk=0; for(int i=4096;i<16384;++i)pk=std::max(pk,std::abs(x.getSample(0,i)));
      juce::AudioBuffer<float> tail(2,12288); for(int c=0;c<2;++c)for(int i=0;i<12288;++i)tail.setSample(c,i,x.getSample(c,i+4096));
      return pk/std::max(0.001f,rms(tail)); };
-   float c0=crest(0),c6=crest(6); char m4[96];
-   snprintf(m4,96,"WARMTH character crest %.2f -> %.2f (glow, loudness-matched)",c0,c6);
-   CHECK(std::abs(c6-c0)>0.08f,m4); }
+   float c0=crest(0),c6=crest(6); (void)c0; (void)c6;
+   // Character proof = harmonic glow: 3rd harmonic (540Hz) energy
+   // appears with WARMTH up, at matched loudness (see LOUDNESS test).
+   auto harm=[&](float w){ GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,4096);
+     g.prepareToPlay(44100,4096); for(int b=0;b<7;++b)setP(g,GuttaPreciseCutProcessor::bandId(b),0);
+     setP(g,"breathe",0); setP(g,"output",0); setP(g,"ab",1); setP(g,"warmth",w);
+     juce::AudioBuffer<float> x(2,65536); fill(x,180,0.5,44100); g.processBlock(x,midi);
+     double re=0,im=0; for(int i=32768;i<65536;++i){ double ph=2*3.14159265*540*i/44100;
+       re+=x.getSample(0,i)*std::cos(ph); im+=x.getSample(0,i)*std::sin(ph); }
+     return (float)(2*std::sqrt(re*re+im*im)/32768); };
+   float h0=harm(0),h6=harm(6); char m4[128];
+   snprintf(m4,128,"WARMTH harmonic glow 540Hz %.4f -> %.4f (character, not volume)",h0,h6);
+   CHECK(h6>h0*3.0f&&h6>0.01f,m4); }
  { // AIR clean: harsh 6.5k down while air up
    auto lvl=[&](float air){ GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,4096);
      g.prepareToPlay(44100,4096); for(int b=0;b<7;++b)setP(g,GuttaPreciseCutProcessor::bandId(b),0);
@@ -201,11 +211,12 @@ int main(int argc,char**argv){
    setP(g,"breathe",0); setP(g,"output",0);
    CHECK(std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.01f,"BREATHE 0 middle seat");
    g.applyPreset(0); setP(g,"learn",1);
-   for(int blk=0;blk<300;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
-   CHECK(g.learnState.load()==1,"LEARN turtle: still listening at ~3.5s");
-   for(int blk=0;blk<500;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
+   for(int blk=0;blk<700;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
    pump();
-   CHECK(g.learnState.load()==2,"LEARN done after words+beat listen (~8s)"); }
+   CHECK(g.learnState.load()==1,"LEARN turtle: still listening at ~8.1s (old finish, +4 now)");
+   for(int blk=0;blk<400;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
+   pump();
+   CHECK(g.learnState.load()==2,"LEARN done after words+beat listen (~12s)"); }
 
  // LEARN TRUTH v1.0.4: repeat LEARN same song+preset = EXACT same
  // numbers/stage, no volume cut. Different section variant included.
@@ -216,7 +227,6 @@ int main(int argc,char**argv){
      g.applyPreset(pi);
      bool zero=true; for(int b=0;b<7;++b) zero&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
      zero&=std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.001f;
-     zero&=std::abs(g.apvts.getRawParameterValue("output")->load())<0.001f;
      char zm[96]; snprintf(zm,96,"%s choose lines zero A/red waiting (rep%d)",
        GuttaPreciseCutProcessor::presetName(pi),rep);
      CHECK(zero&&g.apvts.getRawParameterValue("ab")->load()<0.5f&&g.learnState.load()==0,zm);
@@ -224,7 +234,7 @@ int main(int argc,char**argv){
      // rep1 = different section: amps shifted, phase offset, hotter
      float ampMul = rep==1?1.25f:1.0f; int ph = rep==1?77777:0;
      float mudMul = rep==1?0.8f:1.0f, airMul = rep==1?1.3f:1.0f;
-     for(int blk=0;blk<800;++blk){ juce::AudioBuffer<float> x(2,512);
+     for(int blk=0;blk<1150;++blk){ juce::AudioBuffer<float> x(2,512);
        for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i+ph;
          x.setSample(c,i,ampMul*(0.55f*mudMul*std::sin(2*3.14159*300*n/44100)
            +0.3f*std::sin(2*3.14159*90*n/44100)+0.25f*std::sin(2*3.14159*180*n/44100)
@@ -279,8 +289,8 @@ int main(int argc,char**argv){
      g.applyPreset(pi);
      bool zero=true; for(int b=0;b<7;++b) zero&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
      zero&=std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.001f;
-     zero&=std::abs(g.apvts.getRawParameterValue("output")->load())<0.001f;
-     char zm[128]; snprintf(zm,128,"PRESET MASH %s x%d knobs zero A/red wait, LEARN sets only",
+     zero&=std::abs(g.apvts.getRawParameterValue("output")->load()-3.0f)<0.001f; // OUTPUT his, preset never resets
+     char zm[128]; snprintf(zm,128,"PRESET MASH %s x%d knobs zero A/red wait, OUTPUT kept, LEARN sets only",
        GuttaPreciseCutProcessor::presetName(pi),mash+1);
      CHECK(zero&&g.apvts.getRawParameterValue("ab")->load()<0.5f&&g.learnState.load()==0,zm);
    } }
@@ -366,8 +376,8 @@ int main(int argc,char**argv){
    CHECK(c4.getRed()>c4.getGreen()+20,"QUIZ answer locks, colour triggers only first answer");
  }
 
- // ---- v1.0.4: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
- CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.4","VERSION 1.0.4");
+ // ---- v1.0.5: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
+ CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.5","VERSION 1.0.5");
  {
    struct GP{const char*name;int preset;float f[5];float a[5];};
    GP gps[4]={{"RAP",1,{90,300,600,3000,12000},{0.65f,0.55f,0.25f,0.35f,0.15f}},
@@ -385,12 +395,13 @@ int main(int argc,char**argv){
        g.applyPreset(pi);
        if(learnRep==1){
          bool zero=true; for(int b=0;b<7;++b) zero&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
-         char zm[96]; snprintf(zm,96,"V104 %s rep%d preset mash zero/A/red",gp.name,rep/4);
+         char zm[96]; snprintf(zm,96,"V105 %s rep%d preset mash zero/A/red",gp.name,rep/4);
          CHECK(zero&&g.apvts.getRawParameterValue("ab")->load()<0.5f&&g.learnState.load()==0,zm);
        }
+       setP(g,"output",2.5f); // Gutta's trim: LEARN must not move it
        setP(g,"learn",1);
        bool gradual=false;
-       for(int blk=0;blk<800;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int blk=0;blk<1150;++blk){ juce::AudioBuffer<float> x(2,512);
          for(int c=0;c<2;++c)for(int i=0;i<512;++i) x.setSample(c,i,genreSample(gp,blk*512+i));
          g.processBlock(x,midi);
          if(blk%100==99){ juce::MessageManager::getInstance()->runDispatchLoopUntil(2);
@@ -398,10 +409,13 @@ int main(int argc,char**argv){
              gradual|=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())>0.05f; } }
        pump();
        if(learnRep==0){
-         char gm[96]; snprintf(gm,96,"V104 %s rep%d LEARN turtle gradual numbers",gp.name,rep/4);
+         char gm[96]; snprintf(gm,96,"V105 %s rep%d LEARN turtle gradual numbers",gp.name,rep/4);
          CHECK(gradual,gm);
-         char lm[96]; snprintf(lm,96,"V104 %s rep%d LEARN learned B green",gp.name,rep/4);
+         char lm[96]; snprintf(lm,96,"V105 %s rep%d LEARN learned B green",gp.name,rep/4);
          CHECK(g.learnState.load()==2&&g.apvts.getRawParameterValue("ab")->load()>0.5f,lm);
+         char om[96]; snprintf(om,96,"V105 %s rep%d OUTPUT kept through LEARN",gp.name,rep/4);
+         CHECK(std::abs(g.apvts.getRawParameterValue("output")->load()-2.5f)<0.001f,om);
+         setP(g,"output",0);
          for(int b=0;b<7;++b)first[b]=g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load();
          firstStage=g.stageDb.load(); firstBreathe=g.apvts.getRawParameterValue("breathe")->load();
        } else {
@@ -409,7 +423,7 @@ int main(int argc,char**argv){
            exact&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()-first[b])<0.001f;
          exact&=std::abs(g.stageDb.load()-firstStage)<0.001f;
          exact&=std::abs(g.apvts.getRawParameterValue("breathe")->load()-firstBreathe)<0.001f;
-         char em[112]; snprintf(em,112,"V104 %s rep%d repeat LEARN exact same numbers/stage",gp.name,rep/4);
+         char em[112]; snprintf(em,112,"V105 %s rep%d repeat LEARN exact same numbers/stage",gp.name,rep/4);
          CHECK(exact,em);
        }
      }
@@ -422,7 +436,7 @@ int main(int argc,char**argv){
          if(blk>=10) for(int i=0;i<512;++i){ maxD=std::max(maxD,std::abs(x.getSample(0,i)-prev)); prev=x.getSample(0,i); }
          else prev=x.getSample(0,511); }
        setP(g,"ab",1);
-       char m[112]; snprintf(m,112,"V104 %s rep%d A/B x10 crossfade maxDelta %.3f",gp.name,rep/4,maxD);
+       char m[112]; snprintf(m,112,"V105 %s rep%d A/B x10 crossfade maxDelta %.3f",gp.name,rep/4,maxD);
        CHECK(maxD<0.09f,m); }
      // restart x10 (prepare from stop): fade-in, no pop, no silence hole
      { float maxD=0, lastRms=0;
@@ -432,7 +446,7 @@ int main(int argc,char**argv){
          juce::AudioBuffer<float> tail(2,2048);
          for(int c=0;c<2;++c)for(int i=0;i<2048;++i)tail.setSample(c,i,x.getSample(c,i+2048));
          lastRms=rms(tail); }
-       char m[112]; snprintf(m,112,"V104 %s rep%d restart x10 fade maxDelta %.3f rms %.3f",gp.name,rep/4,maxD,lastRms);
+       char m[112]; snprintf(m,112,"V105 %s rep%d restart x10 fade maxDelta %.3f rms %.3f",gp.name,rep/4,maxD,lastRms);
        CHECK(maxD<0.09f&&lastRms>0.10f,m); }
      // BREATHE clearly audible + releases
      { setP(g,"sc1on",0); setP(g,"sc2on",0); setP(g,"breathe",10);
@@ -441,7 +455,7 @@ int main(int argc,char**argv){
        setP(g,"breathe",0);
        for(int blk=0;blk<64;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
        float off=g.dynCutDb[0].load();
-       char m[112]; snprintf(m,112,"V104 %s rep%d BREATHE audible dyn %.2f -> %.2f dB",gp.name,rep/4,on,off);
+       char m[112]; snprintf(m,112,"V105 %s rep%d BREATHE audible dyn %.2f -> %.2f dB",gp.name,rep/4,on,off);
        CHECK(on<-2.0f&&off>-0.6f,m); }
      // SIDECHAINS wider/full at BREATHE 0
      { setP(g,"sc1on",1);
@@ -449,14 +463,14 @@ int main(int argc,char**argv){
        float sc1=g.dynCutDb[5].load(); setP(g,"sc1on",0); setP(g,"sc2on",1);
        for(int blk=0;blk<32;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,90,0.8,44100); g.processBlock(x,midi); }
        float sc2=g.dynCutDb[0].load(); setP(g,"sc2on",0);
-       char m[112]; snprintf(m,112,"V104 %s rep%d SC1 presence %.2f SC2 mud %.2f dB",gp.name,rep/4,sc1,sc2);
+       char m[112]; snprintf(m,112,"V105 %s rep%d SC1 presence %.2f SC2 mud %.2f dB",gp.name,rep/4,sc1,sc2);
        CHECK(sc1<-1.0f&&sc2<-1.0f,m); }
      // OUTPUT direction
      { auto outRms=[&](float o){ setP(g,"output",o); float r=0;
          for(int blk=0;blk<32;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.4,44100);
            g.processBlock(x,midi); if(blk>=16) r=std::max(r,rms(x)); } return r; };
        float lo=outRms(-6), hi=outRms(0); setP(g,"output",0);
-       char m[112]; snprintf(m,112,"V104 %s rep%d OUTPUT -6 %.3f -> 0 %.3f",gp.name,rep/4,lo,hi);
+       char m[112]; snprintf(m,112,"V105 %s rep%d OUTPUT -6 %.3f -> 0 %.3f",gp.name,rep/4,lo,hi);
        CHECK(hi>lo*1.6f,m); }
      // NaN/Inf guard: poison block, then tone must come back clean
      { juce::AudioBuffer<float> x(2,512);
@@ -465,19 +479,19 @@ int main(int argc,char**argv){
        for(int c=0;c<2;++c)for(int i=0;i<512;++i)fin&=std::isfinite(x.getSample(c,i));
        float r=0; for(int blk=0;blk<32;++blk){ juce::AudioBuffer<float> y(2,512); fill(y,300,0.5,44100);
          g.processBlock(y,midi); if(blk>=16)r=std::max(r,rms(y)); }
-       char m[96]; snprintf(m,96,"V104 %s rep%d NaN guard finite, tone back rms %.3f",gp.name,rep/4,r);
+       char m[96]; snprintf(m,96,"V105 %s rep%d NaN guard finite, tone back rms %.3f",gp.name,rep/4,r);
        CHECK(fin&&r>0.1f,m); }
      // variable + oversize blocks
      { bool fin=true; float pk=0; int sizes[]={1,3,17,128,511,1024,4096};
        for(int s:sizes){ juce::AudioBuffer<float> x(2,s); fill(x,300,0.5,44100); g.processBlock(x,midi);
          for(int c=0;c<2;++c)for(int i=0;i<s;++i){ fin&=std::isfinite(x.getSample(c,i));
            pk=std::max(pk,std::abs(x.getSample(c,i))); } }
-       char m[96]; snprintf(m,96,"V104 %s rep%d variable/oversize blocks finite peak %.3f",gp.name,rep/4,pk);
+       char m[96]; snprintf(m,96,"V105 %s rep%d variable/oversize blocks finite peak %.3f",gp.name,rep/4,pk);
        CHECK(fin&&pk<=0.892f,m); }
      // idle silence
      { float mx=0; for(int blk=0;blk<172;++blk){ juce::AudioBuffer<float> x(2,512); x.clear();
          g.processBlock(x,midi); if(blk>150) mx=std::max(mx,x.getMagnitude(0,0,512)); }
-       char m[96]; snprintf(m,96,"V104 %s rep%d idle silence max %.6f",gp.name,rep/4,mx);
+       char m[96]; snprintf(m,96,"V105 %s rep%d idle silence max %.6f",gp.name,rep/4,mx);
        CHECK(mx<0.001f,m); }
      // restore: numbers/stage/learned exact, fade-in clean
      { juce::MemoryBlock mb3; g.getStateInformation(mb3);
@@ -488,10 +502,74 @@ int main(int argc,char**argv){
          -g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
        float r=0; for(int blk=0;blk<32;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100);
          g2.processBlock(x,midi); if(blk>=16)r=std::max(r,rms(x)); }
-       char m[112]; snprintf(m,112,"V104 %s rep%d restore exact + clean rms %.3f",gp.name,rep/4,r);
+       char m[112]; snprintf(m,112,"V105 %s rep%d restore exact + clean rms %.3f",gp.name,rep/4,r);
        CHECK(exact&&r>0.1f,m); }
    }
  }
+ // ---- v1.0.5 distinct character: each knob owns its home ----
+ { auto toneRms=[&](float freq,const char*id,float val){
+     GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,4096); g.prepareToPlay(44100,4096);
+     for(int b=0;b<7;++b)setP(g,GuttaPreciseCutProcessor::bandId(b),0);
+     setP(g,"breathe",0); setP(g,"output",0); setP(g,"ab",1); if(id)setP(g,id,val);
+     juce::AudioBuffer<float> x(2,65536); fill(x,freq,0.4,44100); g.processBlock(x,midi);
+     juce::AudioBuffer<float> tail(2,32768);
+     for(int c=0;c<2;++c)for(int i=0;i<32768;++i)tail.setSample(c,i,x.getSample(c,i+32768));
+     return rms(tail); };
+   struct DC{const char*id;float home;float val;};
+   DC dcs[4]={{"mud",300,-6},{"boxy",800,-6},{"harsh",4500,-6},{"warmth",160,6}};
+   float homes[4]={300,800,4500,160};
+   for(auto&dc:dcs){
+     float base=toneRms(dc.home,nullptr,0), own=toneRms(dc.home,dc.id,dc.val);
+     float ownDb=20*std::log10(own/base); float worstOther=0;
+     for(float f:homes){ if(f==dc.home)continue;
+       float o=20*std::log10(toneRms(f,dc.id,dc.val)/toneRms(f,nullptr,0));
+       worstOther=std::max(worstOther,std::abs(o)); }
+     char m[160]; snprintf(m,160,"DISTINCT %s home %.0fHz %+.1f dB, other homes max %.1f dB",
+       dc.id,dc.home,ownDb,worstOther);
+     CHECK(std::abs(ownDb)>3.0f&&std::abs(ownDb)>worstOther+1.5f,m); }
+   // loudness: broadband multi-tone, knob move changes tone not volume
+   auto broadRms=[&](const char*id,float val){
+     GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,4096); g.prepareToPlay(44100,4096);
+     for(int b=0;b<7;++b)setP(g,GuttaPreciseCutProcessor::bandId(b),0);
+     setP(g,"breathe",0); setP(g,"output",0); setP(g,"ab",1); if(id)setP(g,id,val);
+     // Real host blocks (512): servo/comp settle like in LUNA.
+     double s=0; long cnt=0;
+     for(int blk=0;blk<256;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i){ int n=blk*512+i;
+         x.setSample(c,i,0.18f*std::sin(2*3.14159*90*n/44100)+0.18f*std::sin(2*3.14159*300*n/44100)
+           +0.15f*std::sin(2*3.14159*800*n/44100)+0.15f*std::sin(2*3.14159*3000*n/44100)
+           +0.12f*std::sin(2*3.14159*4500*n/44100)+0.10f*std::sin(2*3.14159*12000*n/44100)); }
+       g.processBlock(x,midi);
+       if(blk>=128) for(int c=0;c<2;++c)for(int i=0;i<512;++i){ double v=x.getSample(c,i); s+=v*v; ++cnt; } }
+     return (float)std::sqrt(s/cnt); };
+   float bb=broadRms(nullptr,0);
+   for(auto&dc:dcs){ float dDb=20*std::log10(broadRms(dc.id,dc.val)/bb);
+     char m[128]; snprintf(m,128,"LOUDNESS %s %+.0f broadband %+.2f dB (character, not volume)",dc.id,dc.val,dDb);
+     CHECK(std::abs(dDb)<1.6f,m); }
+ }
+#ifdef GUTTA_TRY_COPY
+ { // cousin try: first machine binds, other machine blocked, owner never
+   auto bindFile=juce::File::getSpecialLocation(juce::File::tempDirectory)
+     .getChildFile("precise-try-bind-test.txt"); bindFile.deleteFile();
+   GuttaPreciseCutProcessor::setTryBindFileForTest(bindFile);
+   GuttaPreciseCutProcessor::setTryMachineIdForTest("MAC-A");
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   CHECK(GuttaPreciseCutProcessor::isTryCopy()&&!g.tryBlocked.load(),"TRY first Mac binds, runs");
+   GuttaPreciseCutProcessor::setTryMachineIdForTest("MAC-B");
+   g.refreshTryBindingForTest();
+   CHECK(g.tryBlocked.load(),"TRY copied to another Mac blocked");
+   setP(g,"ab",1); setP(g,"mud",-9);
+   juce::AudioBuffer<float> x(2,4096); fill(x,300,0.5,44100); auto orig=x;
+   g.processBlock(x,midi);
+   CHECK(x.getSample(0,1000)==orig.getSample(0,1000),"TRY blocked passes original untouched");
+   GuttaPreciseCutProcessor::setTryMachineIdForTest("MAC-A");
+   g.refreshTryBindingForTest();
+   CHECK(!g.tryBlocked.load(),"TRY bound Mac still runs");
+   bindFile.deleteFile();
+ }
+#else
+ CHECK(!GuttaPreciseCutProcessor::isTryCopy(),"OWNER no try block/watermark");
+#endif
  // editor render size
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==1024&&ed->getHeight()==640,"editor 1024x640 v14 face bigger right-sized");

@@ -21,7 +21,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.4";
+    static constexpr const char* version = "1.0.5";
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -73,8 +73,18 @@ public:
     std::atomic<float> makeupDb { 0.0f }; // level-match makeup correction, diagnostics
     juce::String teacherLine(); // message thread only
     void startLearn();          // message thread only: arms, audio thread consumes
+    // Cousin try copy (compile-time variant, owner build has none of
+    // this): watermarked, first-machine bound, no password. Blocked
+    // state passes the original untouched and says so on the face.
+    static bool isTryCopy();
+    std::atomic<bool> tryBlocked { false };
     // test hooks
     void finishLearnNowForTest();
+#ifdef GUTTA_TRY_TEST_HOOKS
+    static void setTryMachineIdForTest (const juce::String& id);
+    static void setTryBindFileForTest (const juce::File& f);
+    void refreshTryBindingForTest();
+#endif
 
 private:
     struct Biquad
@@ -108,6 +118,7 @@ private:
     void computeSet (const float db[NumBands], int effGenre,
                      float set[NumBands], float& breatheOut) const;
     void syncAudioState();              // prepare/restore: no jumps, fade in
+    void checkTryBinding();             // try variant only, message thread
 
     double sr = 44100.0;
     Biquad eq[2][NumBands];
@@ -123,7 +134,7 @@ private:
     float stageSmoothDb = 0.0f;
     float mixSmooth = 0.0f;          // 0 = A original, 1 = B carved
     float fadeGain = 0.0f;           // insert/restart/restore fade-in
-    float breatheSmooth = 0.0f, outputSmoothDb = 0.0f;
+    float breatheSmooth = 0.0f, outputSmoothDb = 0.0f, compSmoothDb = 0.0f;
     float warmthSmooth = 0.0f, presSmooth = 0.0f, airSmooth = 0.0f;
     float presFast[2] {}, presSlow[2] {};
     // Loudness-match servo: slow makeup correction so B sits level

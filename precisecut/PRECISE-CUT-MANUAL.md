@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.4 — plain English
+# GUTTA PRECISE CUT v1.0.5 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -11,7 +11,7 @@ RESCAN ALL, search DGUTTA912.
 Use: it opens on A, every knob at zero, LEARN red, AUTO waiting.
 Put it on the beat - it auto gain-stages by itself, beat sits about -12
 before the EQ. You do not have to stage it by hand.
-Hit LEARN, play the song about 8 seconds - turtle pace,
+Hit LEARN, play the song about 12 seconds - turtle pace (+4, catches the bass dropping in),
 long enough to hear the words and the beat together.
 No sidechain needed: its inside ears read the MP3/WAV words and beat.
 Sidechains are optional extra ears only.
@@ -19,7 +19,12 @@ First it gain-stages under the hood - pulls the peak to about -12
 before the EQ works - then flips to B, LEARN green and holding.
 A stays the untouched original. B comes back level with A - staging is under
 the hood, not a volume cut, so A/B is a fair taste. OPEN tells you the staging number too.
-It cuts first — MUD, BOXY, HARSH — then seasons WARMTH, PUNCH, PRESENCE, AIR.
+It cuts first — MUD (300 Hz), BOXY (800 Hz), HARSH (4.5 kHz), each with
+its own sound now — then seasons WARMTH (160 Hz body + glow), PUNCH,
+PRESENCE, AIR. Turning a knob changes the character, not just the
+volume: loudness compensation holds the level while the tone moves.
+OUTPUT stays where you leave it — LEARN and preset choices never
+reset your trim. BREATHE still moves with LEARN (quiz).
 The PRODUCER IN THE ROOM box stays covered — Class Is In Session.
 OPEN only works after LEARN - then it pops bright. Tap OPEN and he tells you every move he made, in order.
 Cover him back up anytime.
@@ -48,3 +53,12 @@ Mash again to turn it off.
 Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
+
+Cousin try copy: a separate TRY zip comes with this delivery, for
+you to share with Javonta only. No password. It is watermarked
+"TRY COPY - Javonta Cooper - no share" and binds to the first Mac
+that runs it; copied to another Mac it blocks and passes the
+original untouched. Honest limit: it is a block, not a vault —
+deleting its bind file on a new Mac would rebind it there.
+Your owner copy has no lock and no block. Nobody else was sent
+anything; you are the only one who shares your plugins.
