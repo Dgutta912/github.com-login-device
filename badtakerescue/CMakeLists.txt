@@ -54,7 +54,7 @@ foreach(fmt AU VST3)
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources/"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORT_ROOT}/lib/libonnxruntime.1.17.3.dylib" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
-    COMMAND install_name_tool -add_rpath "@loader_path/../Frameworks" "$<TARGET_FILE:GuttaBadTakeRescue_${fmt}>" || true
+    COMMAND install_name_tool -add_rpath "@loader_path/../Frameworks" "$<TARGET_FILE:GuttaBadTakeRescue_${fmt}>"
     VERBATIM)
 endforeach()
 # Real macOS .pkg installer, same law as FINAL BOSS v3.3.4.
