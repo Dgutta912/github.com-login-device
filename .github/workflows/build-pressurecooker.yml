@@ -1,0 +1,48 @@
+name: Build GUTTA DA PRESSURE COOKER (Mac)
+on:
+  push:
+    paths:
+      - ".github/workflows/build-pressurecooker.yml"
+      - "pressurecooker/**"
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (universal)
+        run: cmake -S pressurecooker -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+      - name: Build AU + VST3
+        run: cmake --build build --config Release --target GuttaPressureCooker_AU GuttaPressureCooker_VST3
+      - name: Ad-hoc sign
+        run: |
+          codesign --force --deep -s - "build/GuttaPressureCooker_artefacts/Release/AU/GUTTA DA PRESSURE COOKER.component"
+          codesign --force --deep -s - "build/GuttaPressureCooker_artefacts/Release/VST3/GUTTA DA PRESSURE COOKER.vst3"
+      - name: auval Gdp1 Dgt9
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/GuttaPressureCooker_artefacts/Release/AU/GUTTA DA PRESSURE COOKER.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -v aufx Gdp1 Dgt9 2>&1 | tee auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log
+          echo "auval Gdp1 Dgt9 PASS"
+      - name: Build installer pkg
+        run: cmake --build build --config Release --target GuttaPressureCookerPkg
+      - name: Stage artifact
+        run: |
+          mkdir -p dist/AU dist/VST3
+          cp "build/GuttaPressureCooker_artefacts/Release/AU/GUTTA DA PRESSURE COOKER Installer.pkg" dist/
+          cp pressurecooker/PRESSURE-COOKER-MANUAL.md dist/
+          cp auval.log dist/
+          cp -R "build/GuttaPressureCooker_artefacts/Release/AU/GUTTA DA PRESSURE COOKER.component" dist/AU/
+          cp -R "build/GuttaPressureCooker_artefacts/Release/VST3/GUTTA DA PRESSURE COOKER.vst3" dist/VST3/
+          find dist -maxdepth 3 -print
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-DA-PRESSURE-COOKER-Mac
+          path: dist/
+          if-no-files-found: error
