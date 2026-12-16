@@ -1,5 +1,5 @@
-// GUTTA BAD TAKE RESCUE v1.0.30 — offline AI stem cache (SCNet int8).
-// v1.0.30: model-load fix (dladdr in processor), position-keyed
+// GUTTA BAD TAKE RESCUE v1.0.31 — offline AI stem cache (SCNet int8).
+// v1.0.31: model-load fix (dladdr in processor), position-keyed
 // capture (seek/replay), truthful failed/rendering/ready state,
 // faster 0.75 step render so cache keeps up on a 2017 Mac.
 // LUNA/BandLab workflow, principles only, no proprietary code:
@@ -57,13 +57,34 @@ struct StemCache {
     std::vector<float> capL, capR;       // captured mix @44.1k
     std::vector<float> vocL, vocR, wsum; // rendered vocal accumulators
     std::vector<uint8_t> filled;         // capture filled map (seek/gap truth)
-    static constexpr int kStep = kSeg * 9 / 10; // v1.0.30 speed: 9.9s step, 1.1s fade (bench fade was SEG/10); ~17% fewer segments than 0.75 on his 2017 Intel
+    static constexpr int kStep = kSeg * 9 / 10; // v1.0.31 speed: 9.9s step, 1.1s fade (bench fade was SEG/10); ~17% fewer segments than 0.75 on his 2017 Intel
     std::atomic<int64_t> firstCapIdx{-1};    // first captured sample idx
     std::atomic<int64_t> dirtyFrom{INT64_MAX}; // re-render needed from here
     std::atomic<int64_t> capWrite{0};    // samples captured @44.1k
     std::atomic<int64_t> rendered{0};    // samples with cache ready
     std::atomic<bool> capturing{false}, rendering{false}, failed{false};
+    std::atomic<bool> readyLatched{false}; // v1.0.31 READY holds
+    std::atomic<bool> transportPlaying{true};
     std::atomic<float> progress{0};
+    // v1.0.31 monotonic peak-hold progress, capped 99 until READY.
+    void bumpProgress(float cand) {
+        cand = std::min(cand, 0.99f);
+        float cur = progress.load();
+        while (cand > cur && !progress.compare_exchange_weak(cur, cand)) {}
+    }
+    void latchReady() { readyLatched.store(true); progress.store(1.0f); }
+    // v1.0.31 STREAMING READY (his long-play test: beat kept
+    // playing, never READY): while playing, rendered can never
+    // reach have-1s -- a segment needs kSeg captured and only
+    // advances kStep, so rendered sits >=1.1s behind capture by
+    // construction. Caught up = within one segment of capture.
+    bool updateStreamingReady() {
+        int64_t have = capWrite.load();
+        if (have > kSr && rendered.load() >= have - kSeg - kSr) {
+            latchReady(); return true;
+        }
+        return readyLatched.load();
+    }
     int64_t startPosHost = 0;            // host sample pos at LEARN
     double hostSr = 44100;
     std::string modelPath;
@@ -86,11 +107,11 @@ struct StemCache {
         std::fill(filled.begin(), filled.end(), (uint8_t)0);
         std::fill(capL.begin(), capL.end(), 0.0f);
         std::fill(capR.begin(), capR.end(), 0.0f);
-        capWrite.store(0); rendered.store(0); progress.store(0);
+        capWrite.store(0); rendered.store(0); progress.store(0); readyLatched.store(false); transportPlaying.store(true);
         firstCapIdx.store(-1); dirtyFrom.store(INT64_MAX);
         lastCapHostEnd = INT64_MIN; capPhase = 0;
         failed.store(false);
-        // v1.0.30 anchor at song start when LEARN is mashed early in
+        // v1.0.31 anchor at song start when LEARN is mashed early in
         // the timeline, so replay-from-the-top hits the cache. Late
         // timeline: anchor 30s before the click.
         startPosHost = hostPos < (int64_t)(sr * 330) ? 0
@@ -111,11 +132,12 @@ struct StemCache {
     // enough for a separation cache; combined path stays original)
     double capPhase = 0; float capPrevL = 0, capPrevR = 0;
     int64_t lastCapHostEnd = INT64_MIN; int64_t lastWriteEnd = 0;
-    // v1.0.30 POSITION-KEYED capture: samples land at their song
+    // v1.0.31 POSITION-KEYED capture: samples land at their song
     // position, so seek/replay/loop overwrite the same place instead
     // of appending and shifting every stem out of line (v1.0.28 bug).
-    void capture(int64_t hostPos, const float* L, const float* R, int n) {
-        if (!capturing.load()) return;
+    void capture(int64_t hostPos, const float* L, const float* R, int n, bool playing = true) {
+        transportPlaying.store(playing);
+        if (!capturing.load() || !playing) return; // v1.0.31 stopped/silence never overwrites cache
         double ratio = (double)kSr / hostSr;
         bool contiguous = (hostPos == lastCapHostEnd);
         int64_t w = contiguous ? lastWriteEnd
@@ -137,10 +159,8 @@ struct StemCache {
                     // ground (seek to a different part, tail fill):
                     // mark dirty so the worker re-renders from there.
                     // Identical replay samples do not dirty the cache.
-                    if (w < rendered.load() &&
-                        (!filled[(size_t)w] ||
-                         std::abs(nl - capL[(size_t)w]) > 0.05f ||
-                         std::abs(nr - capR[(size_t)w]) > 0.05f)) {
+                    if (filled[(size_t)w]) { ++w; continue; } // v1.0.31 first-capture-wins: replay/stop never dirties
+                    if (w < rendered.load()) { // gap fill inside rendered ground only
                         int64_t d = dirtyFrom.load();
                         while (w < d && !dirtyFrom.compare_exchange_weak(d, w)) {}
                     }
@@ -182,11 +202,17 @@ struct StemCache {
         double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
         return idx >= 0 && idx < (double)rendered.load() - kSr; // 1s margin
     }
-    // v1.0.30: render caught up with everything captured (song end /
+    // v1.0.31: render caught up with everything captured (song end /
     // stopped) = READY truth even if playhead sits past the cache.
     bool caughtUp() const {
+        if (readyLatched.load()) return true;
         int64_t have = capWrite.load();
         return have > kSr && rendered.load() >= have - kSr;
+    }
+    // samples of rendered cache ahead of host pos (44.1k domain)
+    int64_t cacheAhead(int64_t hostPos) const {
+        double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
+        return rendered.load() - (int64_t)idx;
     }
 
 private:
@@ -205,7 +231,7 @@ private:
         ort->EnableMemPattern(opts);
         if (ort->CreateSession(env, modelPath.c_str(), opts, &sess)) {
             failed.store(true); rendering.store(false); return; }
-        const int step = kStep; // v1.0.30 step0.75: ~1/3 less render work
+        const int step = kStep; // v1.0.31 step0.75: ~1/3 less render work
         // Wait for first capture, start at its segment (LEARN mashed
         // mid-song must not render minutes of silence from zero).
         int64_t nextStart = -1;
@@ -215,7 +241,7 @@ private:
             else std::this_thread::sleep_for(std::chrono::milliseconds(60));
         }
         if (nextStart < 0) { rendering.store(false); return; }
-        int64_t lastHave = -1;
+        int64_t lastHave = -1; int64_t tailRenderedHave = -1;
         auto lastGrow = std::chrono::steady_clock::now();
         std::vector<float> input((size_t)4 * kBins * kFrames);
         std::vector<std::complex<float>> spec((size_t)2 * kFrames * kBins);
@@ -227,40 +253,64 @@ private:
             int64_t dirty = dirtyFrom.exchange(INT64_MAX);
             if (dirty < nextStart) {
                 nextStart = (dirty / step) * step;
+                // v1.0.31 thread-safe: pull rendered back FIRST so
+                // audio read() falls back, let in-flight blocks
+                // finish, only then clear accumulators.
+                if (rendered.load() > nextStart) rendered.store(nextStart);
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
                 for (int64_t k = nextStart; k < (int64_t)vocL.size(); ++k) {
                     vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
                 }
-                if (rendered.load() > nextStart) rendered.store(nextStart);
+                tailRenderedHave = -1;
             }
             int64_t have = capWrite.load();
             if (have != lastHave) { lastHave = have;
                 lastGrow = std::chrono::steady_clock::now(); }
             bool idle = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - lastGrow).count() > 2000;
+            bool stopped = !transportPlaying.load();
             if (have < nextStart + kSeg) {
-                // Tail: playback stopped / song ended with a partial
-                // segment captured. Render it (zero-padded) so the
-                // end of the song solos clean too, then keep waiting
-                // in case capture resumes (dirty logic re-renders).
-                if ((idle || !capturing.load()) && have > nextStart + kSr) {
+                // v1.0.31 tail: ANY partial tail (even <=1s) renders
+                // on stop/idle; cursor does NOT advance past it, so
+                // resume re-renders this segment instead of skipping
+                // a 9.9s gap. READY latches and holds.
+                if (have > nextStart && (idle || stopped) && tailRenderedHave != have) {
+                    if (rendered.load() > nextStart) {
+                        rendered.store(nextStart);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                        for (int64_t k = nextStart; k < (int64_t)vocL.size(); ++k) {
+                            vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
+                        }
+                    }
                     if (!renderSegment(ort, sess, nextStart, input, spec)) break;
-                    rendered.store(std::min(have, nextStart + kSeg));
-                    progress.store(1.0f);
-                    nextStart += step;
+                    rendered.store(have);
+                    tailRenderedHave = have;
+                    latchReady();
                     lastGrow = std::chrono::steady_clock::now();
                     continue;
                 }
+                if (have > kSr && rendered.load() >= have - 1024) latchReady();
+                updateStreamingReady();
                 std::this_thread::sleep_for(std::chrono::milliseconds(120));
                 continue;
             }
+            if (tailRenderedHave >= 0) {
+                // capture resumed past a tail render: clear that
+                // segment (guarded) and render it for real.
+                if (rendered.load() > nextStart) rendered.store(nextStart);
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                for (int64_t k = nextStart; k < (int64_t)vocL.size(); ++k) {
+                    vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
+                }
+                tailRenderedHave = -1;
+            }
             if (!renderSegment(ort, sess, nextStart, input, spec)) break;
-            // fade overlap guarantees full weight up to nextStart+step
             rendered.store(nextStart + step);
-            // v1.0.30 truthful progress: rendered vs captured so far.
-            // Old (nextStart+seg)/have went BACKWARDS as capture grew
-            // (his 48% screenshot) and never read 100% at song end.
-            progress.store((float)std::min(1.0, (double)(nextStart + step) /
-                             std::max<int64_t>(have, 1)));
+            // v1.0.31 count only climbs/holds: peak-hold, cap 99,
+            // READY latch (incl. long continuous play) sets 100.
+            bumpProgress((float)((double)(nextStart + step) /
+                         std::max<int64_t>(have, 1)));
+            updateStreamingReady();
             nextStart += step;
             if (nextStart >= (int64_t)capL.size()) break;
         }
@@ -284,7 +334,7 @@ private:
             mean += l + r; sq += (double)l*l + (double)r*r; }
         mean /= (2.0 * kSeg);
         double stdv = std::sqrt(std::max(1e-12, sq / (2.0 * kSeg) - mean * mean));
-        // v1.0.30 speed: near-silent segment (intro/outro gaps) needs
+        // v1.0.31 speed: near-silent segment (intro/outro gaps) needs
         // no inference; vocal is silence, weights still accumulate so
         // read() stays valid and joins stay smooth.
         if (stdv < 1e-4) {
@@ -356,7 +406,7 @@ private:
                     auto mixS = spec[((size_t)ch * kFrames + t) * kBins + b];
                     auto inst = mixS - v;
                     float pv = std::norm(v), pi = std::norm(inst);
-                    float m = std::sqrt(pv / (pv + pi + 1e-12f)); // v1.0.30 pow(x,0.5)==sqrt, ~2M pow/segment was pure waste
+                    float m = std::sqrt(pv / (pv + pi + 1e-12f)); // v1.0.31 pow(x,0.5)==sqrt, ~2M pow/segment was pure waste
                     curMask[(size_t)b] = std::max(m, 0.01f); // mask floor
                 }
                 // de-pop: freq 3-tap + time smoothing, no mask chatter

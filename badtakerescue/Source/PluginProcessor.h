@@ -41,7 +41,7 @@ public:
     std::atomic<int> learnState{0};
     std::atomic<float> learnProgress{0};
     std::atomic<bool> learnRequest{false};
-    // v1.0.30 truthful stems state for the face:
+    // v1.0.31 truthful stems state for the face:
     // 0 idle, 1 rendering, 2 ready at playhead, 3 failed (model load)
     std::atomic<int> stemStateUi{0};
     std::atomic<float> stemProgressUi{0};
@@ -70,6 +70,6 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     double waveAccumIn = 0, waveAccumOut = 0; long waveSamples = 0; int waveCount = 0;
     float wavePeakIn = 0, wavePeakOut = 0; double preparedSr = 0;
-    juce::AudioBuffer<float> scratch, wordsBuf, beatBuf, dryBuf, rawBuf, altBuf; float cacheMix = 0.0f; // de-pop crossfade // v1.0.27 residual // B-preview + stem buffers
+    juce::AudioBuffer<float> scratch, wordsBuf, beatBuf, dryBuf, rawBuf, altBuf; float cacheMix = 0.0f; float prevCache[6] = {}; // v1.0.31 equal-power cache crossfade + held sample // v1.0.27 residual // B-preview + stem buffers
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueProcessor)
 };

@@ -72,7 +72,7 @@ namespace {
 void rescueModelAnchor() {}
 } // namespace
 juce::String BadTakeRescueProcessor::modelPath() const {
-    // v1.0.30 MODEL-LOAD FIX (his LUNA test: vocals boxy, not clean
+    // v1.0.31 MODEL-LOAD FIX (his LUNA test: vocals boxy, not clean
     // like the stems sent): currentExecutableFile inside a DAW can
     // resolve to the LUNA host, not this plugin bundle, so v1.0.28
     // looked for the model beside LUNA, missed, and silently fell
@@ -115,12 +115,18 @@ juce::String BadTakeRescueProcessor::modelPath() const {
                                 : candidates[0].getFullPathName();
 }
 void BadTakeRescueProcessor::timerCallback() {
-    // v1.0.30 truthful stems state (face bottom line)
+    // v1.0.31 truthful stems state (face bottom line)
     if (stemCache.failed.load()) { stemStateUi.store(3); stemProgressUi.store(0); }
-    else if (stemCache.rendering.load() || stemCache.capturing.load()) {
-        bool ready = stemCache.readyAt(hostPos.load() - 1023) || stemCache.caughtUp(); // v1.0.30
+    else if (stemCache.rendering.load() || stemCache.capturing.load()
+             || stemCache.readyLatched.load()) {
+        // v1.0.31 READY latches + holds (incl. long continuous
+        // play streaming catch-up); never flips back to rendering.
+        bool ready = stemCache.readyLatched.load()
+            || stemCache.updateStreamingReady()
+            || stemCache.readyAt(hostPos.load() - 1023)
+            || stemCache.caughtUp();
         stemStateUi.store(ready ? 2 : 1);
-        stemProgressUi.store(stemCache.progress.load());
+        stemProgressUi.store(ready ? 1.0f : stemCache.progress.load());
     }
     if (learnRequest.exchange(false)) {
         stemCache.startLearn(hostPos.load(), preparedSr > 0 ? preparedSr : 44100.0,
@@ -192,14 +198,18 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     if (offline && engine.learning) engine.freezeLearn(); // never finish/flip mid-bounce
     // v1.0.28 LEARN start handled on message thread (timerCallback):
     // capture alloc + render thread never touch the audio thread.
-    int64_t pos = hostPos.load();
-    if (auto* ph = getPlayHead()) if (auto p = ph->getPosition())
+    int64_t pos = hostPos.load(); bool isPlaying = true;
+    if (auto* ph = getPlayHead()) if (auto p = ph->getPosition()) {
         if (p->getTimeInSamples()) pos = *p->getTimeInSamples();
+        isPlaying = p->getIsPlaying();
+    }
     hostPos.store(pos + n);
     if (!offline) { // capture original before any processing
         const float* cL = buffer.getReadPointer(0);
         const float* cR = ch > 1 ? buffer.getReadPointer(1) : cL;
-        stemCache.capture(pos, cL, cR, n); // v1.0.30 position-keyed (seek/replay safe)
+        // v1.0.31 capture ONLY while playing: stopped/silence
+        // blocks never overwrite/dirty the rendered cache.
+        stemCache.capture(pos, cL, cR, n, isPlaying);
     }
 
     engine.p.clean = apvts.getRawParameterValue("clean")->load();
@@ -232,30 +242,48 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         float* inChans[2] = {buffer.getWritePointer(0), ch > 1 ? buffer.getWritePointer(1) : nullptr};
         monitor.soloSide = offline ? 0 : (muteBeatP ? 1 : (muteWordsP ? 2 : 0)); // v1.0.20 cut dead solo, bounce/combined untouched
         if (dryBuf.getNumChannels() < 2 || dryBuf.getNumSamples() < n) dryBuf.setSize(2, n, false, false, true);
-        // v1.0.28 offline cache first (plain cached stems, LUNA-style);
-        // realtime split only until cache covers this position.
-        bool cacheOk = !offline && stemCache.readyAt(pos - 1023);
-        if (cacheOk) {
-            for (int i = 0; i < n && cacheOk; ++i) {
+        // v1.0.31 cache<->realtime EQUAL-POWER crossfade BOTH
+        // ways with lookahead: fade down starts while cache is
+        // still readable (readyAt 1s margin), realtime kept warm
+        // near the boundary, no hard switch pop/beat-skip.
+        bool cacheTarget = !offline && stemCache.readyAt(pos - 1023);
+        bool nearEnd = stemCache.cacheAhead(pos - 1023) < (int64_t)(getSampleRate() * 3.0);
+        bool cacheReadable = false;
+        if (!offline) {
+            cacheReadable = true;
+            for (int i = 0; i < n && cacheReadable; ++i) {
                 float vL,vR,bL,bR,dL,dR;
-                cacheOk = stemCache.read(pos - 1023, i, vL, vR, bL, bR, dL, dR);
-                if (cacheOk) {
+                cacheReadable = stemCache.read(pos - 1023, i, vL, vR, bL, bR, dL, dR);
+                if (cacheReadable) {
                     wordsBuf.setSample(0,i,vL); wordsBuf.setSample(1,i,vR);
                     beatBuf.setSample(0,i,bL);  beatBuf.setSample(1,i,bR);
                     dryBuf.setSample(0,i,dL);   dryBuf.setSample(1,i,dR);
                 }
             }
         }
-        if (cacheOk && cacheMix < 1.0f) {
-            // de-pop: 50ms crossfade realtime fallback -> cached stems
+        float target = (cacheTarget && cacheReadable) ? 1.0f : 0.0f;
+        bool needAlt = cacheMix < 1.0f || target < 1.0f || nearEnd || !cacheReadable;
+        if (needAlt) {
             if (altBuf.getNumChannels() < 6 || altBuf.getNumSamples() < n) altBuf.setSize(6, n, false, false, true);
             monitor.split(inChans, ch, n, altBuf.getWritePointer(0), altBuf.getWritePointer(1),
                           altBuf.getWritePointer(2), altBuf.getWritePointer(3),
                           altBuf.getWritePointer(4), altBuf.getWritePointer(5));
-            float inc = 1.0f / std::max(1.0, getSampleRate() * 0.05);
+            if (!cacheReadable) {
+                // seek past cache: held cache sample decays into
+                // the fade instead of a hard cut (no click).
+                for (int i = 0; i < n; ++i) {
+                    float dec = std::exp(-(float)i / std::max(1.0f, (float)getSampleRate() * 0.02f));
+                    wordsBuf.setSample(0,i,prevCache[0]*dec); wordsBuf.setSample(1,i,prevCache[1]*dec);
+                    beatBuf.setSample(0,i,prevCache[2]*dec);  beatBuf.setSample(1,i,prevCache[3]*dec);
+                    dryBuf.setSample(0,i,prevCache[4]*dec);   dryBuf.setSample(1,i,prevCache[5]*dec);
+                }
+            }
+            float inc = 1.0f / std::max(1.0, getSampleRate() * 0.05); // 50ms
             for (int i = 0; i < n; ++i) {
-                cacheMix = std::min(1.0f, cacheMix + inc);
-                float a = cacheMix, b = 1.0f - a;
+                cacheMix = juce::jlimit(0.0f, 1.0f,
+                    cacheMix + (target > cacheMix ? inc : -inc));
+                float a = std::sin(cacheMix * juce::MathConstants<float>::halfPi);
+                float b = std::cos(cacheMix * juce::MathConstants<float>::halfPi);
                 wordsBuf.setSample(0,i,wordsBuf.getSample(0,i)*a+altBuf.getSample(0,i)*b);
                 wordsBuf.setSample(1,i,wordsBuf.getSample(1,i)*a+altBuf.getSample(1,i)*b);
                 beatBuf.setSample(0,i,beatBuf.getSample(0,i)*a+altBuf.getSample(2,i)*b);
@@ -264,11 +292,10 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
                 dryBuf.setSample(1,i,dryBuf.getSample(1,i)*a+altBuf.getSample(5,i)*b);
             }
         }
-        if (!cacheOk) {
-            cacheMix = 0.0f;
-            monitor.split(inChans, ch, n, wordsBuf.getWritePointer(0), wordsBuf.getWritePointer(1),
-                          beatBuf.getWritePointer(0), beatBuf.getWritePointer(1),
-                          dryBuf.getWritePointer(0), dryBuf.getWritePointer(1));
+        if (cacheReadable && n > 0) {
+            prevCache[0]=wordsBuf.getSample(0,n-1); prevCache[1]=wordsBuf.getSample(1,n-1);
+            prevCache[2]=beatBuf.getSample(0,n-1);  prevCache[3]=beatBuf.getSample(1,n-1);
+            prevCache[4]=dryBuf.getSample(0,n-1);   prevCache[5]=dryBuf.getSample(1,n-1);
         }
         // raw stems saved for residual delta (combined beat untouched)
         if (rawBuf.getNumChannels() < 4 || rawBuf.getNumSamples() < n) rawBuf.setSize(4, n, false, false, true);
