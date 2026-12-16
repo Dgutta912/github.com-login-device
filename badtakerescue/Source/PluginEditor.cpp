@@ -262,9 +262,10 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         // stem column, so nothing jumps on mute/unmute. FIRST mute
         // only: seed vocal box from face so LEARN/classic settings
         // carry into the vocal box, beat box starts at zero.
-        if (getP("stemEngaged") <= 0.5f)
+        if (getP("stemEngaged") <= 0.5f) {
             const char* baseIds[4] = {"baseClean","baseDebox","baseClear","baseLevel"};
-            for (int k = 0; k < 4; ++k) { setP(vocalIds[k], getP(knobIds2[k])); setP(beatIds[k], getP(knobIds2[k])); setP(baseIds[k], getP(knobIds2[k])); } // both boxes + baseline seeded from regular
+            for (int k = 0; k < 4; ++k) { setP(vocalIds[k], getP(knobIds2[k])); setP(beatIds[k], getP(knobIds2[k])); setP(baseIds[k], getP(knobIds2[k])); }
+        } // both boxes + baseline seeded from regular
         // v1.0.27 mute/unmute NEVER writes regular knobs: display
         // reads the solo box while muted, regular when unmuted.
         (void)now;
