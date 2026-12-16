@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.32 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.33 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -9,7 +9,7 @@ masters it. Works on a live vocal and whole MP3/WAV files.
 ## Use it
 1. Put it before GUTTA FINAL BOSS aka DA KITCHEN.
 2. Mash the lifesaver (LEARN), play the song, let it turtle-walk
-   15-20 seconds. Red waiting, orange learning, green RESCUED done.
+   about 8 seconds, turtle pace. Red waiting, orange learning, green RESCUED done.
 3. A = original. B = rescued, loudness-matched.
 4. Lines: thin when nothing playing, build like DAW lines —
    piano subtle, hi-hat/beat hits move them.
@@ -39,10 +39,14 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   rough realtime split and the face now says SOLO ROUGH - REPLAY
   FOR CLEAN STEMS. Replay = clean solid stems, vocal solo zoned
   up +2.5 dB with mud/kick bleed cut under the voice.
+- INSERT LAW (v1.0.33): fresh insert is clean dry, no pop, no
+  freeze, no delay shift on the track. Delay only starts once
+  stems engage (LEARN done or BEAT/VOCAL), A/B and solo switches
+  fade smooth, stop/start and reopened sessions fade in clean.
 - IDLE LAW (v1.0.32): transport stopped = silence in, silence out,
   meters fall. No buzzing output sitting still, plays well in a
   chain with your other plugins. Render takes real time on an older
-  Mac — let the song play, turtle pace. v1.0.32 count only climbs and holds, never backwards; STEMS
+  Mac — let the song play, turtle pace. count only climbs and holds, never backwards; STEMS
   READY latches at 100 and holds, even while the beat keeps
   playing long. Replay for clean solo. Solo only sounds clean once STEMS READY / on replay —
   before that it is the old realtime split, still together.

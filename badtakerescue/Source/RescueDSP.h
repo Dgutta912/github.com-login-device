@@ -106,11 +106,22 @@ struct Engine {
     Params learned;
     bool learnJustFinished=false;
 
-    void prepare(double sampleRate){
-        sr=sampleRate;
+    // v1.0.33: reset ONLY transient audio state (filters/envelopes/
+    // dynamics). Learned numbers, knob values, learnState and any
+    // in-progress LEARN accumulation survive prepare/restore --
+    // stale filter/envelope state was the restart pop (maxDelta
+    // 0.570 vs 0.051 input in the chain test).
+    void resetTransient(){
         for(auto*b:{hp,box,harsh,pres,air,low,anaBox,anaHarsh,anaBright})
             for(int ch=0;ch<2;++ch) b[ch].reset();
-        env=0;gateGain=1;rideGain=1;matchGain=1;levelGainSm=1;inRms=outRms=0; pSm=p; dynBoxSm=dynHarshSm=0;
+        lpState[0]=lpState[1]=0;
+        env=envPow=peakEnv=0; holdSamples=0;
+        gateGain=rideGain=matchGain=levelGainSm=1;
+        inRms=outRms=0; peakIn=peakOut=0; pSm=p; dynBoxSm=dynHarshSm=0;
+    }
+    void prepare(double sampleRate){
+        sr=sampleRate;
+        resetTransient();
         double c[5];
         coeffsBP(sr,340,0.9,c);  for(int ch=0;ch<2;++ch) anaBox[ch].set(c);
         coeffsBP(sr,3800,0.8,c); for(int ch=0;ch<2;++ch) anaHarsh[ch].set(c);
@@ -208,14 +219,15 @@ struct Engine {
                 // true gap only: continuous pro programme between kicks is NOT hiss
                 if(noiseFloor<=0) noiseFloor=(float)blkRms; else noiseFloor=std::min(noiseFloor,(float)blkRms*1.5f);
             }
-            // v1.0.7 TURTLE LEARN (his spec 15-20s): feel the words + beat
-            // a full 16s of audible programme before deciding. Sparse take:
-            // after 32s with >=6s heard, finish with what it caught. Pure
-            // silence 32s -> red. Never clicks off mid-song.
-            learnProgress=(float)std::clamp(learnTime/17.0,0.0,1.0);
-            if(learnTime>=17.0 && voicedTime>=6.0) finishLearn();
-            else if(learnTime>32.0 && voicedTime>=4.0) finishLearn();
-            else if(learnTime>32.0) cancelLearn();
+            // v1.0.33 TURTLE LEARN ~8s (bundle law: every plugin
+            // LEARNs turtle-slow ~8s, never rabbit; Rescue was 17s
+            // so chain LEARNs flipped minutes apart). 8s of
+            // programme, gradual progress; sparse take finishes by
+            // 16s with >=3s heard; pure silence 16s -> red.
+            learnProgress=(float)std::clamp(learnTime/8.0,0.0,1.0);
+            if(learnTime>=8.0 && voicedTime>=4.0) finishLearn();
+            else if(learnTime>16.0 && voicedTime>=3.0) finishLearn();
+            else if(learnTime>16.0) cancelLearn();
         }
 
         // slow RMS tracking for A/B loudness match
@@ -363,9 +375,24 @@ struct MonitorSplit {
     static constexpr int kSeparationPasses=20;
     float wordEnvPow=0, wordPeak=0, airGain=1; int airHold=0; bool prepared=false;
     int soloSide=0; // v1.0.20: 1=solo words (beat cut dead), 2=solo beat (words cut dead), 0=combined untouched
+    // v1.0.33 solo mask blend: the solo mask exponent used to flip
+    // in one hop = content jump/pop even with output crossfade.
+    // Blend 80ms in/out; vocal<->beat direct switch fades through
+    // combined first, so stem content never jumps.
+    float soloBlend=0.0f; int soloBlendSide=0;
     float win[N]={};
     struct Cpx{float re,im;};
     Cpx buf[N];
+    // v1.0.33: transient split state only. Learned beat background,
+    // mask and deep cache survive (numbers/boxes law); stale OLA /
+    // input / dry-ring samples were restart/seek pops.
+    void resetTransient(){
+        fill=0; outPos=H; soloGain=0.0f;
+        for(int i=0;i<N;++i) inMid[i]=inSide[i]=olaWords[i]=olaBeat[i]=olaSide[i]=olaWordSide[i]=olaNorm[i]=0;
+        for(int i=0;i<H;++i) outWords[i]=outBeat[i]=outSide[i]=outWordSide[i]=0;
+        for(int i=0;i<4096;++i) dryRing[i]=0; dryPos=0;
+        wordEnvPow=0; wordPeak=0; airGain=1; airHold=0; soloBlend=0; soloBlendSide=0;
+    }
     void prepare(double sampleRate){
         // v1.0.23 replay/reopen no-glitch: same-rate re-prepare keeps
         // learned beat background + mask (replay after LEARN must not
@@ -373,10 +400,9 @@ struct MonitorSplit {
         bool keepBg = prepared && sampleRate==sr && bgInit;
         sr=sampleRate; prepared=true;
         for(int i=0;i<N;++i) win[i]=0.5f-0.5f*std::cos(2.0*M_PI*i/N);
-        fill=0; outPos=H; bgInit=keepBg; soloGain=0.0f; // v1.0.23 keep learned beat on replay/song switch, no re-learn static
-        for(int i=0;i<N;++i) inMid[i]=inSide[i]=olaWords[i]=olaBeat[i]=olaSide[i]=olaWordSide[i]=olaNorm[i]=0;
+        bgInit=keepBg;
+        resetTransient();
         if(!keepBg){ for(int i=0;i<BINS;++i) bg[i]=maskSm[i]=prevMag[i]=0; deepCached=false; deepLearning=false; }
-        wordEnvPow=0; wordPeak=0; airGain=1; airHold=0;
     }
     void fft(Cpx* x,bool inverse){
         for(int i=1,j=0;i<N;++i){ int bit=N>>1;
@@ -398,6 +424,13 @@ struct MonitorSplit {
     // one hop: analyze inMid/inSide, emit H samples into out*
     Cpx hopM[N], hopS[N], hopW[N], hopBt[N], hopWS[N]; // v1.0.32 per-instance (multi-instance/chain safe, no shared static)
     void hop(){
+        {   // v1.0.33 advance solo mask blend (80ms)
+            float step=(float)H/std::max(1.0f,(float)(sr*0.080));
+            if(soloSide!=0 && soloBlendSide==0) soloBlendSide=soloSide;
+            if(soloSide==soloBlendSide && soloSide!=0) soloBlend=std::min(1.0f,soloBlend+step);
+            else { soloBlend=std::max(0.0f,soloBlend-step);
+                   if(soloBlend<=0.0f) soloBlendSide=soloSide; }
+        }
         Cpx* M=hopM; Cpx* S=hopS; Cpx* W=hopW; Cpx* Bt=hopBt; Cpx* WS=hopWS;
         for(int i=0;i<N;++i){ M[i]={inMid[i]*win[i],0}; S[i]={inSide[i]*win[i],0}; }
         fft(M,false); fft(S,false);
@@ -460,10 +493,12 @@ struct MonitorSplit {
             // v1.0.32 realtime solo solid (his ear: beat not cutting out,
             // dreamy): stronger exponent + soft floor cut on the OTHER
             // stem's DNA. Combined (soloSide 0) untouched/complementary.
-            if(soloSide==1){ mWords=std::pow(m,2.00f)*std::clamp((m-0.04f)/0.20f,0.12f,1.0f); }
-            else if(soloSide==2){ mBeat=std::pow(1.0f-m,1.60f)*std::clamp(((1.0f-m)-0.04f)/0.20f,0.12f,1.0f); }
+            if(soloBlendSide==1){ float s=std::pow(m,2.00f)*std::clamp((m-0.04f)/0.20f,0.12f,1.0f);
+                mWords=m+(s-m)*soloBlend; }
+            else if(soloBlendSide==2){ float s=std::pow(1.0f-m,1.60f)*std::clamp(((1.0f-m)-0.04f)/0.20f,0.12f,1.0f);
+                mBeat=(1.0f-m)+(s-(1.0f-m))*soloBlend; }
             float wsF = mWords*(freq>4500.0f?1.0f:0.6f); // HF side goes to words, beat side HF residual cut
-            if(soloSide==2) wsF=std::pow(m,1.5f); // word side subtracted from beat side: no vocal DNA in stereo sides
+            if(soloBlendSide==2) wsF=wsF+(std::pow(m,1.5f)-wsF)*soloBlend; // word side subtracted from beat side: no vocal DNA in stereo sides
             W[b]={M[b].re*mWords,M[b].im*mWords}; WS[b]={S[b].re*wsF,S[b].im*wsF};
             Bt[b]={M[b].re*mBeat,M[b].im*mBeat};
             if(b>0&&b<N/2){ W[N-b]={W[b].re,-W[b].im}; Bt[N-b]={Bt[b].re,-Bt[b].im}; WS[N-b]={WS[b].re,-WS[b].im}; }

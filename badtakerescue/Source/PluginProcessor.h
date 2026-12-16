@@ -71,8 +71,25 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     double waveAccumIn = 0, waveAccumOut = 0; long waveSamples = 0; int waveCount = 0;
     float wavePeakIn = 0, wavePeakOut = 0; double preparedSr = 0;
-    juce::AudioBuffer<float> scratch, wordsBuf, beatBuf, dryBuf, rawBuf, altBuf; float cacheMix = 0.0f; float prevCache[6] = {}; // equal-power cache crossfade + held sample
+    juce::AudioBuffer<float> scratch, wordsBuf, beatBuf, dryBuf, rawBuf, altBuf;
+    juce::AudioBuffer<float> wetBuf, inBuf; // v1.0.33 A/B crossfade pair
+    float cacheMix = 0.0f; float prevCache[6] = {}; // equal-power cache crossfade + held sample
     int64_t lastBlockPos = INT64_MIN; // v1.0.32 frozen-playhead (stopped) detection
+    int64_t lastBlockEnd = INT64_MIN; // v1.0.33 seek/restart detection
     float soloHpState[2] = {0,0}; // v1.0.32 vocal-solo de-mud HP75 state
+    // v1.0.33 insert-pop fix state. Fresh A/zero is latency-
+    // transparent (0 reported, dry bit-identical after a 10ms
+    // insert fade); 1023 is reported only once stems engage, and
+    // A then plays the same 1023-delayed dry so A/B stays aligned.
+    float wetMix = 0.0f; bool wetMixInit = false; // A(0)<->B(1) equal-power
+    float fadeIn = 0.0f; // insert/restore/restart fade 0->1
+    std::atomic<bool> fadeRequest{true};
+    float soloGainC = 1.0f, soloGainV = 0.0f, soloGainB = 0.0f; // solo crossfade
+    float dryRing[2][2048] = {}; int dryRingPos = 0; // always primed
+    int reportedLatency = -1; std::atomic<bool> stemLatencyOn{false};
+    int preparedBlock = 0;
+    void resetTransientState();
+    void updateReportedLatency(bool stemsEngaged);
+    void processChunk(juce::AudioBuffer<float>&, int64_t posOffset);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueProcessor)
 };

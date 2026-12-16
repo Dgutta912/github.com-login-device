@@ -1,4 +1,7 @@
-// GUTTA BAD TAKE RESCUE v1.0.32 — offline AI stem cache (SCNet int8).
+// GUTTA BAD TAKE RESCUE v1.0.33 — offline AI stem cache (SCNet int8).
+// v1.0.33 insert-pop fix: cache allocation deferred from prepare
+// to LEARN click (was ~334MB zeroed on insert = 229-784ms freeze);
+// clears touch the used region only. Render/mask/bleed unchanged.
 // v1.0.32 solid-solo/buzz fix (his LUNA: gloomy/dreamy, beat not
 // cutting out, idle output buzzing stopped): (1) stopped/frozen
 // transport disengages cache -- frozen playhead was re-reading the
@@ -105,23 +108,45 @@ struct StemCache {
     std::thread worker;
     std::atomic<bool> stopWorker{false};
 
+    bool freshZeroed = false; // v1.0.33 allocate() already zeroed
+    bool allocated() const { return !capL.empty(); }
+    size_t allocatedBytes() const {
+        return (capL.size()+capR.size()+vocL.size()+vocR.size()+wsum.size())*sizeof(float)+filled.size();
+    }
+    // v1.0.33 INSERT STALL FIX: allocate() is called at LEARN click
+    // (message thread) only, never from prepareToPlay. First prepare
+    // used to zero ~334MB = 229-784ms insert freeze per instance.
     void allocate() {
         if (!readTableReady) buildReadTable();
         size_t n = (size_t)kSr * kMaxSec;
         if (capL.size() != n) { capL.assign(n,0); capR.assign(n,0);
             vocL.assign(n,0); vocR.assign(n,0); wsum.assign(n,0);
-            filled.assign(n,0); }
+            filled.assign(n,0); freshZeroed = true; }
+    }
+    // Clear accumulators from `from` to the used region only (the
+    // old full 6-minute clear ran on every dirty/tail re-render).
+    void clearAccumFrom(int64_t from) {
+        int64_t used = std::max(capWrite.load(), rendered.load()) + kSeg;
+        int64_t end = std::min<int64_t>((int64_t)vocL.size(), std::max(from, used));
+        for (int64_t k = from; k < end; ++k) {
+            vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
+        }
     }
     // message thread (LEARN click): reset + start capture/render
     void startLearn(int64_t hostPos, double sr, const std::string& model) {
         stop();
         allocate();
-        std::fill(vocL.begin(), vocL.end(), 0.0f);
-        std::fill(vocR.begin(), vocR.end(), 0.0f);
-        std::fill(wsum.begin(), wsum.end(), 0.0f);
-        std::fill(filled.begin(), filled.end(), (uint8_t)0);
-        std::fill(capL.begin(), capL.end(), 0.0f);
-        std::fill(capR.begin(), capR.end(), 0.0f);
+        if (!freshZeroed) { // v1.0.33 clear used region only, not 334MB
+            int64_t used = std::min<int64_t>((int64_t)capL.size(),
+                std::max(capWrite.load(), rendered.load()) + kSeg);
+            std::fill(vocL.begin(), vocL.begin()+used, 0.0f);
+            std::fill(vocR.begin(), vocR.begin()+used, 0.0f);
+            std::fill(wsum.begin(), wsum.begin()+used, 0.0f);
+            std::fill(filled.begin(), filled.begin()+used, (uint8_t)0);
+            std::fill(capL.begin(), capL.begin()+used, 0.0f);
+            std::fill(capR.begin(), capR.begin()+used, 0.0f);
+        }
+        freshZeroed = false;
         capWrite.store(0); rendered.store(0); progress.store(0); readyLatched.store(false); transportPlaying.store(true);
         firstCapIdx.store(-1); dirtyFrom.store(INT64_MAX);
         lastCapHostEnd = INT64_MIN; capPhase = 0; capPrimed = false; histPos = 0; nextOutIdx = 0;
@@ -344,9 +369,7 @@ private:
                 // finish, only then clear accumulators.
                 if (rendered.load() > nextStart) rendered.store(nextStart);
                 std::this_thread::sleep_for(std::chrono::milliseconds(60));
-                for (int64_t k = nextStart; k < (int64_t)vocL.size(); ++k) {
-                    vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
-                }
+                clearAccumFrom(nextStart);
                 tailRenderedHave = -1;
             }
             int64_t have = capWrite.load();
@@ -364,9 +387,7 @@ private:
                     if (rendered.load() > nextStart) {
                         rendered.store(nextStart);
                         std::this_thread::sleep_for(std::chrono::milliseconds(60));
-                        for (int64_t k = nextStart; k < (int64_t)vocL.size(); ++k) {
-                            vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
-                        }
+                        clearAccumFrom(nextStart);
                     }
                     if (!renderSegment(ort, sess, nextStart, input, spec)) break;
                     rendered.store(have);
@@ -385,9 +406,7 @@ private:
                 // segment (guarded) and render it for real.
                 if (rendered.load() > nextStart) rendered.store(nextStart);
                 std::this_thread::sleep_for(std::chrono::milliseconds(60));
-                for (int64_t k = nextStart; k < (int64_t)vocL.size(); ++k) {
-                    vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
-                }
+                clearAccumFrom(nextStart);
                 tailRenderedHave = -1;
             }
             if (!renderSegment(ort, sess, nextStart, input, spec)) break;
