@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.0 — plain English
+# GUTTA PRECISE CUT v1.0.1 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -8,10 +8,17 @@ Quick but delicious. Less work.
 Install: quit LUNA, right-click the .pkg, Open, password once, restart LUNA,
 RESCAN ALL, search DGUTTA912.
 
-Use: put it on the beat. Hit LEARN, play the beat about 3 seconds.
+Use: it opens on A, every knob at zero, LEARN red, AUTO waiting.
+Put it on the beat. Hit LEARN, play the song about 8 seconds - turtle pace,
+long enough to hear the words and the beat together.
+No sidechain needed: its inside ears read the MP3/WAV words and beat.
+Sidechains are optional extra ears only.
+First it gain-stages under the hood - pulls the peak to about -12
+before the EQ works - then flips to B, LEARN green and holding.
+A stays the untouched original. OPEN tells you the staging number too.
 It cuts first — MUD, BOXY, HARSH — then seasons WARMTH, PUNCH, PRESENCE, AIR.
 The PRODUCER IN THE ROOM box stays covered — Class Is In Session.
-After LEARN, tap OPEN and he tells you every move he made, in order.
+OPEN only works after LEARN - then it pops bright. Tap OPEN and he tells you every move he made, in order.
 Cover him back up anytime.
 Teacher quiz: after LEARN, tap the LEVELS meters. He asks a question -
 think it out loud, then tap OPEN for the answer in the box.
@@ -19,11 +26,15 @@ think it out loud, then tap OPEN for the answer in the box.
 Presets are genres: AUTO (smart ears read the vibe and pick), GUTTA RAP,
 GUTTA R&B, GUTTA ALL GENRES for everybody else. Third genre still your pick.
 A = original. B = carved. It holds after it learns.
-Slide the bottom lines side to side to taste. BREATHE = dynamics that
-breathes with the beat. OUTPUT = trim.
+Slide the bottom lines side to side to taste. BREATHE = bipolar dynamics: - left calms, 0 middle off, + right
+breathes/carves with the beat. OUTPUT = bipolar trim, 0 in the middle.
 
-Two sidechains, bus inside the EQ: SC1 VOCAL carves space for the vocal,
-SC2 KICK ducks the mud. Nothing hooked up? It still hears inside itself.
+Two sidechains, bus inside the EQ: mash SC1 VOCAL or SC2 KICK -
+the pill lights up green ON and it works right then, even at BREATHE 0.
+SC1 carves space for the vocal, SC2 ducks the mud on the kick.
+Hook a track up with LUNA SIDECHAIN ASSIGN and that signal drives it.
+Nothing hooked up? Its inside ears drive it, so it still works.
+Mash again to turn it off.
 
 Not passed till your LUNA ear calls it.
 

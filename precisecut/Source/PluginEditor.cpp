@@ -30,10 +30,13 @@ struct GuttaPreciseCutEditor::Look : juce::LookAndFeel_V4
         bool wide = w > 160; // BREATHE / OUTPUT long lines
         g.setColour (juce::Colour (0xff0c0d10));
         g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
-        if (sl.getName() == "breathe")
+        if (wide) // BREATHE + OUTPUT bipolar: fill from 0 in the middle
         {
+            float zx = (float) x + (float) w * (float) sl.valueToProportionOfLength (0.0);
             g.setColour (red);
-            g.fillRoundedRectangle ((float) x, cy - 2.0f, pos - (float) x, 4.0f, 2.0f);
+            g.fillRoundedRectangle (juce::jmin (zx, pos), cy - 2.0f, std::abs (pos - zx), 4.0f, 2.0f);
+            g.setColour (cream);
+            g.fillRect (zx - 1.0f, cy - 7.0f, 2.0f, 14.0f); // zero seat tick, middle
         }
         else if (! wide)
         {
@@ -130,18 +133,20 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); repaint(); };
     learnBtn.onClick = [this]
     {
-        covered = true; // cover goes back on while he works
+        covered = true; proc.editorCovered = 1; // cover goes back on while he works
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
         proc.startLearn(); repaint();
     };
+    covered = proc.editorCovered.load() != 0; // reopen exactly as left
     openBtn.onClick = [this]
     {
-        if (proc.learnState.load() == 2) { covered = ! covered; repaint(); }
+        if (proc.learnState.load() == 2)
+        { covered = ! covered; proc.editorCovered = covered ? 1 : 0; repaint(); }
     };
     setResizable (true, true);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (840.0 / 525.0);
-    setResizeLimits (840, 525, 1050, 656);
-    setSize (840, 525); // right-sized on his 1280x800, no dragging owed
+    setResizeLimits (960, 600, 1152, 720); // reopen never little/cut off
+    setSize (1024, 640); // right-sized bigger on his 1280x800, no dragging owed
     startTimerHz (20);
 }
 
@@ -187,6 +192,17 @@ void GuttaPreciseCutEditor::resized()
 void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
 {
     float s = getWidth() / 840.0f;
+    // SC1/SC2 pills are buttons: mash them, they light up and work.
+    auto sc1R = juce::Rectangle<float> (30 * s, 114 * s, 104 * s, 22 * s);
+    auto sc2R = juce::Rectangle<float> (514 * s, 114 * s, 104 * s, 22 * s);
+    auto toggle = [this] (const char* id)
+    {
+        if (auto* par = proc.apvts.getParameter (id))
+            par->setValueNotifyingHost (par->getValue() > 0.5f ? 0.0f : 1.0f);
+        repaint();
+    };
+    if (sc1R.contains (ev.position)) { toggle ("sc1on"); return; }
+    if (sc2R.contains (ev.position)) { toggle ("sc2on"); return; }
     auto dot = juce::Rectangle<float> (788 * s, 110 * s, 30 * s, 30 * s);
     if (! dot.contains (ev.position) || proc.learnState.load() != 2) return;
     if (quizFace) { quizFace = false; repaint(); return; }
@@ -248,7 +264,7 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     g.drawText ("CUT FIRST  -  THEN SEASON", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("simple learning EQ  -  v1.0.0", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("simple learning EQ  -  v1.0.1", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B carved", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     // A / B / LEARN states (notes from the working plugins: red fresh,
@@ -307,17 +323,25 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
         }
     }
     // SC pills + BASS BASE + band names (names teach, no frequency numbers)
-    auto pill = [&g] (juce::Rectangle<float> r, const char* text, bool live)
+    auto pill = [&g] (juce::Rectangle<float> r, const char* text, bool on)
     {
-        g.setColour (juce::Colour (0xff1d2025)); g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
-        g.setColour (panelEdge); g.drawRoundedRectangle (r, r.getHeight() * 0.5f, 1.0f);
-        g.setColour (live ? green : dim);
+        // Mashed = lit up green, clear as day. Off = dim.
+        g.setColour (on ? green.darker (0.45f) : juce::Colour (0xff1d2025));
+        g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+        g.setColour (on ? green : panelEdge);
+        g.drawRoundedRectangle (r, r.getHeight() * 0.5f, on ? 1.8f : 1.0f);
+        if (on) { g.setColour (green.withAlpha (0.35f));
+                  g.fillRoundedRectangle (r.expanded (3.0f), r.getHeight() * 0.5f); }
+        g.setColour (on ? green.brighter (0.4f) : dim);
         g.fillEllipse (r.getX() + 9.0f, r.getCentreY() - 4.0f, 8.0f, 8.0f);
         g.setColour (white); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
-        g.drawText (text, r.withTrimmedLeft (22.0f), juce::Justification::centredLeft);
+        g.drawText (juce::String (text) + (on ? " ON" : ""), r.withTrimmedLeft (22.0f),
+                    juce::Justification::centredLeft);
     };
-    pill ({ eq.getX() + 12, eq.getY() + 10, 104, 22 }, "SC1 VOCAL", proc.sc1LevelDb.load() > -45.0f);
-    pill ({ eq.getRight() - 116, eq.getY() + 10, 104, 22 }, "SC2 KICK", proc.sc2LevelDb.load() > -45.0f);
+    pill ({ eq.getX() + 12, eq.getY() + 10, 104, 22 }, "SC1 VOCAL",
+          proc.apvts.getRawParameterValue ("sc1on")->load() > 0.5f);
+    pill ({ eq.getRight() - 116, eq.getY() + 10, 104, 22 }, "SC2 KICK",
+          proc.apvts.getRawParameterValue ("sc2on")->load() > 0.5f);
     auto bass = juce::Rectangle<float> (eq.getX() + 12, eq.getBottom() - 52, 104, 30);
     g.setColour (juce::Colour (0xff1d2025)); g.fillRoundedRectangle (bass, 6.0f);
     g.setColour (panelEdge); g.drawRoundedRectangle (bass, 6.0f, 1.0f);
@@ -423,6 +447,15 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
     g.drawText ("dynamics", juce::Rectangle<float> (18, 442, 76, 14), juce::Justification::centredLeft);
     g.drawText ("trim", juce::Rectangle<float> (414, 442, 76, 14), juce::Justification::centredLeft);
+    // Bipolar labels: - left, 0 middle, + right (both rows)
+    g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+    for (auto row : { juce::Rectangle<float> (96, 452, 276, 14),
+                      juce::Rectangle<float> (492, 452, 262, 14) })
+    {
+        g.drawText ("-", row.withWidth (20), juce::Justification::centredLeft);
+        g.drawText ("0", row, juce::Justification::centred);
+        g.drawText ("+", row.withTrimmedLeft (row.getWidth() - 20), juce::Justification::centredRight);
+    }
 
     // ---- Producer box: covered by default, Class Is In Session centered ----
     auto box = juce::Rectangle<float> (18, 470, 804, 44);
@@ -456,7 +489,8 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
         g.drawFittedText (proc.teacherLine() + (quizIdx >= 0 ? " | " + quizA : juce::String()), juce::Rectangle<int> (36, 489, 660, 24),
                           juce::Justification::centredLeft, 2, 0.85f);
     }
-    openBtn.setButtonText (covered ? "OPEN" : "COVER");
+    // OPEN only works after LEARN; then the cover pops bright to tap.
+    openBtn.setButtonText (covered ? (ls == 2 ? "OPEN!" : "OPEN") : "COVER");
     openBtn.setColour (juce::TextButton::buttonColourId,
                        ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
     openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
