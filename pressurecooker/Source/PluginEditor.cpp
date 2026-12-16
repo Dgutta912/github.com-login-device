@@ -1,0 +1,479 @@
+#include "PluginEditor.h"
+#include "PressureFont.h"
+#include <cmath>
+
+static const juce::Colour bgTop { 0xff30353a }, bgBot { 0xff222428 },
+    panel { 0xff14161a }, panelEdge { 0xff4a5058 }, red { 0xffe01e2b },
+    gold { 0xfff2b33d }, cream { 0xfffff3d6 }, dim { 0xff9aa3ad },
+    green { 0xff35d461 }, white { 0xffffffff };
+
+static juce::Font scriptFont (float h)
+{
+    static juce::Typeface::Ptr face = []
+    {
+        juce::MemoryOutputStream mos;
+        juce::Base64::convertFromBase64 (mos, pressureFontBase64);
+        return juce::Typeface::createSystemTypefaceFor (mos.getData(), mos.getDataSize());
+    }();
+    return juce::Font (juce::FontOptions (face).withHeight (h));
+}
+
+struct GuttaPressureCookerEditor::Look : juce::LookAndFeel_V4
+{
+    // Black Boss cap sliding side-to-side on a line. No red circles.
+    void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h,
+                           float pos, float, float,
+                           juce::Slider::SliderStyle, juce::Slider& sl) override
+    {
+        float cy = (float) y + h * 0.5f;
+        g.setColour (juce::Colour (0xff0c0d10));
+        g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
+        g.setColour (red.withAlpha (0.9f));
+        g.fillRoundedRectangle ((float) x, cy - 2.0f, juce::jmax (0.0f, pos - (float) x), 4.0f, 2.0f);
+        float r = 14.0f;
+        auto cap = juce::Rectangle<float> (pos - r, cy - r, r * 2.0f, r * 2.0f);
+        g.setColour (juce::Colour (0xff0a0a0c));
+        g.fillEllipse (cap.expanded (2.0f));
+        juce::ColourGradient grad (juce::Colour (0xff3a3f46), cap.getX(), cap.getY(),
+                                   juce::Colour (0xff101114), cap.getX(), cap.getBottom(), false);
+        g.setGradientFill (grad);
+        g.fillEllipse (cap);
+        g.setColour (panelEdge);
+        g.drawEllipse (cap, 1.4f);
+        double ang = -2.35 + 4.7 * sl.valueToProportionOfLength (sl.getValue());
+        g.setColour (cream);
+        g.drawLine (pos, cy, pos + (float) std::sin (ang) * (r - 4.0f),
+                    cy - (float) std::cos (ang) * (r - 4.0f), 2.4f);
+        g.setColour (juce::Colour (0xff050506));
+        g.fillEllipse (pos - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+    }
+    void drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int,
+                       juce::ComboBox&) override
+    {
+        auto r = juce::Rectangle<float> (0.5f, 0.5f, (float) w - 1.0f, (float) h - 1.0f);
+        g.setColour (juce::Colour (0xff191c20));
+        g.fillRoundedRectangle (r, 7.0f);
+        g.setColour (panelEdge);
+        g.drawRoundedRectangle (r, 7.0f, 1.2f);
+        juce::Path tri;
+        float tx = (float) w - 22.0f, ty = h * 0.5f;
+        tri.addTriangle (tx - 6.0f, ty - 3.5f, tx + 6.0f, ty - 3.5f, tx, ty + 4.5f);
+        g.setColour (dim);
+        g.fillPath (tri);
+    }
+    juce::Font getComboBoxFont (juce::ComboBox&) override
+    { return juce::Font (juce::FontOptions (15.0f, juce::Font::bold)); }
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    { label.setBounds (12, 0, box.getWidth() - 40, box.getHeight()); }
+};
+
+GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcessor& p)
+    : AudioProcessorEditor (&p), proc (p), look (std::make_unique<Look>())
+{
+    setLookAndFeel (look.get());
+    for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
+    {
+        auto& s = knobs[k];
+        s.setName (GuttaPressureCookerProcessor::knobId (k));
+        s.setSliderStyle (juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
+        s.setColour (juce::Slider::textBoxTextColourId, cream);
+        s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        s.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+        s.setDoubleClickReturnValue (false, 0.0); // double-click = take control, not reset
+        addAndMakeVisible (s);
+        att[k] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            proc.apvts, GuttaPressureCookerProcessor::knobId (k), s);
+        learnedVal[k] = (float) s.getValue();
+    }
+    knobs[0].textFromValueFunction = [] (double v) { return (v >= 0 ? "+" : "") + juce::String (v, 1); };
+    knobs[1].textFromValueFunction = [] (double v) { return juce::String (v, 0); };
+    knobs[2].textFromValueFunction = [] (double v) { return juce::String (v, v < 10 ? 1 : 0) + ":1"; };
+    knobs[3].textFromValueFunction = [] (double v) { return juce::String (v, v < 10 ? 1 : 0) + "ms"; };
+    knobs[4].textFromValueFunction = [] (double v) { return juce::String (v, 0) + "ms"; };
+    knobs[5].textFromValueFunction = [] (double v) { return juce::String (v >= 10 ? "SOFT" : v >= 3 ? "MED" : "HARD"); };
+    knobs[6].textFromValueFunction = [] (double v) { return (v >= 0 ? "+" : "") + juce::String (v, 1); };
+    knobs[7].textFromValueFunction = [] (double v) { return juce::String (v, 0) + "%"; };
+    knobs[8].textFromValueFunction = [] (double v) { return juce::String (v, 1); };
+    for (auto& s : knobs) s.updateText();
+
+    for (int i = 0; i < GuttaPressureCookerProcessor::numPresets; ++i)
+        presetBox.addItem (GuttaPressureCookerProcessor::presetName (i), i + 1);
+    presetBox.setColour (juce::ComboBox::textColourId, white);
+    presetBox.onChange = [this]
+    {
+        int idx = presetBox.getSelectedId() - 1;
+        if (idx >= 0 && idx != lastPreset) { lastPreset = idx; proc.applyPreset (idx); }
+    };
+    lastPreset = (int) proc.apvts.getRawParameterValue ("preset")->load();
+    presetBox.changeItemText (1, juce::String ("AUTO - ")
+        + GuttaPressureCookerProcessor::presetName (juce::jlimit (1, 4, proc.detectedSource.load())));
+    presetBox.setSelectedId (lastPreset + 1, juce::dontSendNotification);
+    addAndMakeVisible (presetBox);
+
+    auto styleBtn = [this] (juce::TextButton& btn)
+    {
+        btn.setColour (juce::TextButton::textColourOffId, white);
+        btn.setColour (juce::TextButton::textColourOnId, white);
+        addAndMakeVisible (btn);
+    };
+    styleBtn (aBtn); styleBtn (bBtn); styleBtn (learnBtn); styleBtn (openBtn);
+    aBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); repaint(); };
+    bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); repaint(); };
+    learnBtn.onClick = [this]
+    {
+        covered = true;
+        for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k) unlocked[k] = false;
+        if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
+        proc.startLearn(); repaint();
+    };
+    openBtn.onClick = [this]
+    {
+        if (proc.learnState.load() == 2) { covered = ! covered; repaint(); }
+    };
+    setResizable (true, true);
+    if (auto* c = getConstrainer()) c->setFixedAspectRatio (840.0 / 525.0);
+    setResizeLimits (840, 525, 1050, 656);
+    setSize (840, 525);
+    startTimerHz (20);
+}
+
+GuttaPressureCookerEditor::~GuttaPressureCookerEditor() { setLookAndFeel (nullptr); }
+
+void GuttaPressureCookerEditor::timerCallback()
+{
+    int preset = (int) proc.apvts.getRawParameterValue ("preset")->load();
+    if (preset != lastPreset)
+    {
+        lastPreset = preset;
+        presetBox.setSelectedId (preset + 1, juce::dontSendNotification);
+    }
+    auto autoText = juce::String ("AUTO - ")
+        + GuttaPressureCookerProcessor::presetName (juce::jlimit (1, 4, proc.detectedSource.load()));
+    if (presetBox.getItemText (0) != autoText)
+    {
+        presetBox.changeItemText (1, autoText);
+        presetBox.repaint();
+    }
+    int ls = proc.learnState.load();
+    if (ls == 2 && lastLearnState != 2) // just learned: lock the lesson in
+        for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
+        { learnedVal[k] = (float) knobs[k].getValue(); unlocked[k] = (k == GuttaPressureCookerProcessor::Taste); snapCountdown[k] = 0; }
+    lastLearnState = ls;
+    if (ls == 2)
+    {
+        for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
+        {
+            if (unlocked[k]) continue;
+            float v = (float) knobs[k].getValue();
+            if (std::abs (v - learnedVal[k]) > 0.001f)
+            {
+                if (++snapCountdown[k] > 24) // hear it mess up, then roll home
+                    knobs[k].setValue (v + (learnedVal[k] - v) * 0.35, juce::sendNotificationSync);
+            }
+            else snapCountdown[k] = 0;
+        }
+    }
+    repaint();
+}
+
+void GuttaPressureCookerEditor::resized()
+{
+    float s = getWidth() / 840.0f;
+    auto R = [s] (int x, int y, int w, int h)
+    { return juce::Rectangle<int> ((int) (x * s), (int) (y * s), (int) (w * s), (int) (h * s)); };
+    presetBox.setBounds (R (18, 58, 272, 34));
+    aBtn.setBounds (R (306, 58, 34, 34));
+    bBtn.setBounds (R (342, 58, 34, 34));
+    learnBtn.setBounds (R (650, 54, 172, 40));
+    for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
+        knobs[k].setBounds (R (18 + k * 91, 356, 84, 52));
+    openBtn.setBounds (R (712, 478, 110, 34));
+}
+
+void GuttaPressureCookerEditor::mouseDown (const juce::MouseEvent& ev)
+{
+    float s = getWidth() / 840.0f;
+    auto p = ev.position / s;
+    // GAIN MATCH knob above the gauge: click toggles same-loudness A/B.
+    if (juce::Rectangle<float> (492, 104, 116, 30).contains (p))
+    {
+        bool on = proc.apvts.getRawParameterValue ("gainmatch")->load() > 0.5f;
+        if (auto* par = proc.apvts.getParameter ("gainmatch"))
+            par->setValueNotifyingHost (on ? 0.0f : 1.0f);
+        repaint(); return;
+    }
+    // Pressure gauge: click to hear only what's squeezed (delta).
+    if (juce::Rectangle<float> (492, 140, 116, 128).contains (p))
+    {
+        bool on = proc.apvts.getRawParameterValue ("delta")->load() > 0.5f;
+        if (auto* par = proc.apvts.getParameter ("delta"))
+            par->setValueNotifyingHost (on ? 0.0f : 1.0f);
+        repaint();
+    }
+}
+
+void GuttaPressureCookerEditor::mouseDoubleClick (const juce::MouseEvent& ev)
+{
+    // Double-click a knob after LEARN = take control, it holds your spot.
+    if (proc.learnState.load() != 2) return;
+    for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
+        if (knobs[k].getBounds().contains (ev.getPosition()))
+        { unlocked[k] = true; snapCountdown[k] = 0; repaint(); }
+}
+
+void GuttaPressureCookerEditor::paint (juce::Graphics& g)
+{
+    float s = getWidth() / 840.0f;
+    g.addTransform (juce::AffineTransform::scale (s));
+    auto full = juce::Rectangle<float> (0, 0, 840, 525);
+    juce::ColourGradient bg (bgTop, 0, 0, bgBot, 0, 525, false);
+    g.setGradientFill (bg);
+    g.fillRect (full);
+    g.setColour (panelEdge);
+    g.drawRect (full.reduced (1.0f), 1.5f);
+
+    juce::Path crown;
+    crown.startNewSubPath (18, 44); crown.lineTo (18, 24); crown.lineTo (28, 34);
+    crown.lineTo (36, 18); crown.lineTo (44, 34); crown.lineTo (54, 24);
+    crown.lineTo (54, 44); crown.closeSubPath();
+    g.setColour (gold); g.fillPath (crown);
+    g.fillRect (18.0f, 46.0f, 36.0f, 4.0f);
+    g.setColour (white);
+    g.setFont (juce::Font (juce::FontOptions (29.0f, juce::Font::bold)));
+    g.drawText ("GUTTA", juce::Rectangle<float> (60, 16, 118, 34), juce::Justification::centredLeft);
+    g.setColour (red);
+    g.setFont (scriptFont (40.0f));
+    // Seated down, back off the A (v7).
+    g.drawText ("Da Pressure Cooker", juce::Rectangle<float> (180, 10, 280, 42), juce::Justification::centredLeft);
+    g.setColour (white);
+    g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
+    g.drawText ("TEACHES COMPRESSION", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
+    g.setColour (dim);
+    g.setFont (juce::Font (juce::FontOptions (11.5f)));
+    g.drawText ("stop all the guessing - v1.0.0", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("A original - B cooked", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
+
+    bool cooked = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
+    aBtn.setColour (juce::TextButton::buttonColourId, cooked ? juce::Colour (0xff2a2e34) : red.darker (0.2f));
+    bBtn.setColour (juce::TextButton::buttonColourId, cooked ? green.darker (0.25f) : juce::Colour (0xff2a2e34));
+    int ls = proc.learnState.load();
+    learnBtn.setButtonText (ls == 1 ? "LEARNING " + juce::String ((int) (proc.learnProgress.load() * 100)) + "%"
+                          : ls == 2 ? "LEARNED" : ls == 3 ? "NO SIGNAL" : "LEARN");
+    learnBtn.setColour (juce::TextButton::buttonColourId,
+                        ls == 2 ? green.darker (0.3f) : ls == 1 ? juce::Colour (0xffd97a16) : red.darker (0.15f));
+
+    // ---- IN-OUT curve + pressure gauge in one big box ----
+    auto big = juce::Rectangle<float> (18, 104, 612, 196);
+    g.setColour (panel); g.fillRoundedRectangle (big, 10.0f);
+    g.setColour (panelEdge); g.drawRoundedRectangle (big, 10.0f, 1.2f);
+    auto curve = juce::Rectangle<float> (42, 128, 392, 128);
+    g.setColour (juce::Colour (0xff101216)); g.fillRoundedRectangle (curve, 8.0f);
+    g.setColour (panelEdge); g.drawRoundedRectangle (curve, 8.0f, 1.0f);
+    g.setColour (dim);
+    for (int i = 1; i < 4; ++i)
+    {
+        float y = curve.getY() + i * curve.getHeight() / 4.0f;
+        g.setColour (juce::Colour (0xff262a30));
+        g.drawLine (curve.getX() + 8, y, curve.getRight() - 8, y, 1.0f);
+    }
+    float thr = proc.apvts.getRawParameterValue ("threshold")->load();
+    float ratio = juce::jmax (1.0f, proc.apvts.getRawParameterValue ("ratio")->load());
+    float knee = proc.apvts.getRawParameterValue ("knee")->load();
+    auto xForDb = [&curve] (float db) { return curve.getX() + 18 + (db + 48.0f) / 48.0f * (curve.getWidth() - 36); };
+    auto yForDb = [&curve] (float db) { return curve.getBottom() - 14 - (db + 48.0f) / 48.0f * (curve.getHeight() - 28); };
+    // threshold dashed line, contained inside the box, silver
+    {
+        float tx = xForDb (thr);
+        g.setColour (dim);
+        for (float y = curve.getY() + 22; y < curve.getBottom() - 24; y += 9.0f)
+            g.fillRect (tx - 0.75f, y, 1.5f, 5.0f);
+        g.setColour (red.brighter (0.2f));
+        g.setFont (juce::Font (juce::FontOptions (10.5f)));
+        g.drawText ("threshold", juce::Rectangle<float> (tx - 34, curve.getBottom() - 18, 68, 13), juce::Justification::centred);
+    }
+    juce::Path line;
+    for (float db = -48.0f; db <= 0.0f; db += 1.0f)
+    {
+        float over = db - thr, gr;
+        if (knee > 0.1f && over > -knee * 0.5f && over < knee * 0.5f)
+        { float t = over + knee * 0.5f; gr = (1.0f - 1.0f / ratio) * t * t / (2.0f * knee); }
+        else gr = over > 0 ? over * (1.0f - 1.0f / ratio) : 0.0f;
+        float x = xForDb (db), y = yForDb (db - gr);
+        if (db == -48.0f) line.startNewSubPath (x, y); else line.lineTo (x, y);
+    }
+    g.setColour (red);
+    g.strokePath (line, juce::PathStrokeType (2.4f));
+    float dotDb = juce::jlimit (-48.0f, 0.0f, proc.inLevelDb.load());
+    float dotOver = dotDb - thr;
+    float dotGr = dotOver > 0 ? dotOver * (1.0f - 1.0f / ratio) : 0.0f;
+    g.setColour (cream);
+    g.fillEllipse (xForDb (dotDb) - 4, yForDb (dotDb - dotGr) - 4, 8, 8);
+    g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    g.drawText ("IN - OUT", curve.translated (12, 8).withHeight (15), juce::Justification::topLeft);
+    float gr = proc.grDb.load();
+    auto grPill = juce::Rectangle<float> (curve.getRight() - 104, curve.getY() + 8, 92, 20);
+    g.setColour (juce::Colour (0xff1d2025)); g.fillRoundedRectangle (grPill, 10.0f);
+    g.setColour (gr < -8.0f ? red : cream);
+    g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+    g.drawText (gr < -8.0f ? "OVERCOOKED" : "GR " + juce::String (gr, 1) + " dB",
+                grPill, juce::Justification::centred);
+    g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+    g.drawText ("squeeze only what needs it", juce::Rectangle<float> (42, 262, 392, 14), juce::Justification::centred);
+
+    // GAIN MATCH above the gauge
+    bool gm = proc.apvts.getRawParameterValue ("gainmatch")->load() > 0.5f;
+    bool delta = proc.apvts.getRawParameterValue ("delta")->load() > 0.5f;
+    g.setColour (white); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+    g.drawText ("GAIN MATCH", juce::Rectangle<float> (452, 112, 92, 15), juce::Justification::centredRight);
+    g.setColour (gm ? green : dim);
+    g.fillEllipse (552, 114, 9, 9);
+    g.drawText (gm ? "ON" : "OFF", juce::Rectangle<float> (565, 112, 36, 15), juce::Justification::centredLeft);
+    // little black knob right above the circle
+    {
+        auto cap = juce::Rectangle<float> (538, 128, 24, 24);
+        g.setColour (juce::Colour (0xff0a0a0c)); g.fillEllipse (cap.expanded (1.5f));
+        juce::ColourGradient grad (juce::Colour (0xff3a3f46), cap.getX(), cap.getY(),
+                                   juce::Colour (0xff101114), cap.getX(), cap.getBottom(), false);
+        g.setGradientFill (grad); g.fillEllipse (cap);
+        g.setColour (panelEdge); g.drawEllipse (cap, 1.2f);
+        g.setColour (cream);
+        g.drawLine (550, 140, 550, 131, 2.2f);
+    }
+    // Pressure gauge, words reading around the outside
+    {
+        float cx = 550, cy = 216, r = 56;
+        g.setColour (juce::Colour (0xff101216)); g.fillEllipse (cx - r, cy - r, r * 2, r * 2);
+        g.setColour (panelEdge); g.drawEllipse (cx - r, cy - r, r * 2, r * 2, 2.0f);
+        // red pressure arc, grows with squeeze
+        float frac = juce::jlimit (0.0f, 1.0f, -gr / 12.0f);
+        juce::Path arc;
+        arc.addCentredArc (cx, cy, r - 7, r - 7, 0, -2.35f, -2.35f + 4.7f * frac, true);
+        g.setColour (red);
+        g.strokePath (arc, juce::PathStrokeType (5.0f));
+        for (int i = 0; i <= 10; ++i)
+        {
+            float a = -2.35f + 4.7f * i / 10.0f;
+            g.setColour (dim);
+            g.drawLine (cx + std::sin (a) * (r - 14), cy - std::cos (a) * (r - 14),
+                        cx + std::sin (a) * (r - 9), cy - std::cos (a) * (r - 9), 1.4f);
+        }
+        float na = -2.35f + 4.7f * frac;
+        g.setColour (red.brighter (0.25f));
+        g.drawLine (cx, cy, cx + std::sin (na) * (r - 18), cy - std::cos (na) * (r - 18), 3.2f);
+        g.setColour (cream); g.fillEllipse (cx - 5, cy - 5, 10, 10);
+        g.setColour (white); g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        g.drawText (delta ? "SQUEEZE ONLY" : "PRESSURE",
+                    juce::Rectangle<float> (cx - 52, cy + 24, 104, 14), juce::Justification::centred);
+        auto word = [&g, cx, cy] (const char* t, float ang, juce::Colour c, float rot)
+        {
+            float wx = cx + std::sin (ang) * 74.0f, wy = cy - std::cos (ang) * 74.0f;
+            g.setColour (c); g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+            g.saveState();
+            g.addTransform (juce::AffineTransform::rotation (rot, wx, wy));
+            g.drawText (t, juce::Rectangle<float> (wx - 44, wy - 8, 88, 16), juce::Justification::centred);
+            g.restoreState();
+        };
+        word ("SIMMER", -0.95f, white, -0.95f);
+        word ("SQUEEZE", 0.95f, white, 0.95f);
+        word ("COOK", 2.25f, red.brighter (0.2f), 2.25f - 3.14159f);
+        word ("SERVE", -2.25f, red.brighter (0.2f), -2.25f + 3.14159f);
+        g.setColour (red); g.fillEllipse (cx - 82, cy - 3, 6, 6); g.fillEllipse (cx + 76, cy - 3, 6, 6);
+    }
+
+    // ---- LEVELS IN/OUT ----
+    auto lv = juce::Rectangle<float> (644, 104, 178, 196);
+    g.setColour (panel); g.fillRoundedRectangle (lv, 10.0f);
+    g.setColour (panelEdge); g.drawRoundedRectangle (lv, 10.0f, 1.2f);
+    g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    g.drawText ("LEVELS", lv.withHeight (24).translated (0, 6), juce::Justification::centred);
+    g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.0f)));
+    g.drawText ("dB", juce::Rectangle<float> (lv.getRight() - 26, lv.getY() + 34, 20, 12), juce::Justification::centred);
+    static const char* marks[] = { "0", "-3", "-6", "-12", "-24" };
+    static const float markDb[] = { 0, -3, -6, -12, -24 };
+    for (int i = 0; i < 5; ++i)
+    {
+        float y = lv.getY() + 36 + (1.0f - (markDb[i] + 30.0f) / 30.0f) * 128.0f;
+        g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.0f)));
+        g.drawText (marks[i], juce::Rectangle<float> (lv.getX() + 14, y - 6, 26, 12), juce::Justification::centredRight);
+    }
+    auto meter = [&g, &lv] (float x, float db, const char* label)
+    {
+        auto well = juce::Rectangle<float> (x, lv.getY() + 36, 30, 128);
+        g.setColour (juce::Colour (0xff0c0d10)); g.fillRoundedRectangle (well, 4.0f);
+        g.setColour (panelEdge); g.drawRoundedRectangle (well, 4.0f, 1.0f);
+        const int segs = 22;
+        for (int i = 0; i < segs; ++i)
+        {
+            float segDb = -30.0f + (i / (float) (segs - 1)) * 30.0f;
+            float y = well.getBottom() - 4.0f - (i + 1) * ((well.getHeight() - 8.0f) / segs);
+            juce::Colour c = segDb > -3.0f ? red : segDb > -9.0f ? gold : green;
+            g.setColour (db >= segDb ? c : c.withAlpha (0.16f));
+            g.fillRect (well.getX() + 3.0f, y, well.getWidth() - 6.0f, 3.4f);
+        }
+        float tickDb = juce::jlimit (-30.0f, 0.0f, db);
+        float ty = well.getBottom() - 4.0f - ((tickDb + 30.0f) / 30.0f) * (well.getHeight() - 8.0f);
+        g.setColour (white);
+        g.fillRect (well.getX() + 2.0f, ty - 1.0f, well.getWidth() - 4.0f, 2.0f);
+        g.setColour (white); g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        g.drawText (label, juce::Rectangle<float> (x - 6, well.getBottom() + 5, 42, 15), juce::Justification::centred);
+    };
+    meter (lv.getX() + 52, proc.inLevelDb.load(), "IN");
+    meter (lv.getX() + 104, proc.outLevelDb.load(), "OUT");
+
+    // ---- Knob names ----
+    g.setColour (red.brighter (0.25f));
+    g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    g.drawText ("SET THE PRESSURE", juce::Rectangle<float> (18, 312, 180, 16), juce::Justification::centredLeft);
+    g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
+    g.drawText ("double-tap a knob to take control", juce::Rectangle<float> (560, 312, 262, 16), juce::Justification::centredRight);
+    static const char* sub[] = { "trim in", "where it grabs", "how hard", "catch speed",
+                                 "let go", "soft / hard", "bring it back", "dry + cooked", "seasoning" };
+    for (int k = 0; k < 9; ++k)
+    {
+        float x = 18.0f + k * 91.0f;
+        g.setColour (white);
+        g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        g.drawText (GuttaPressureCookerProcessor::knobName (k),
+                    juce::Rectangle<float> (x - 4, 328, 92, 17), juce::Justification::centred);
+        g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+        g.drawText (sub[k], juce::Rectangle<float> (x - 4, 344, 92, 14), juce::Justification::centred);
+        knobs[k].setColour (juce::Slider::textBoxTextColourId,
+                            k == 5 ? red.brighter (0.3f) : cream);
+    }
+
+    // ---- Producer box covered, Class centered ----
+    auto box = juce::Rectangle<float> (18, 470, 804, 44);
+    g.setColour (juce::Colour (0xff191c20)); g.fillRoundedRectangle (box, 8.0f);
+    g.setColour (panelEdge); g.drawRoundedRectangle (box, 8.0f, 1.2f);
+    g.setColour (red); g.fillRoundedRectangle (box.withWidth (6.0f), 3.0f);
+    g.setColour (white); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    g.drawText ("PRODUCER IN THE ROOM", juce::Rectangle<float> (36, 476, 190, 16), juce::Justification::centredLeft);
+    if (covered)
+    {
+        auto tag = juce::Rectangle<float> (228, 477, 66, 15);
+        g.setColour (panelEdge); g.drawRoundedRectangle (tag, 7.0f, 1.0f);
+        g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+        g.drawText ("COVERED", tag, juce::Justification::centred);
+        g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.drawText (ls == 2 ? "tap OPEN - cover back anytime"
+                            : "after LEARN, tap OPEN - cover back anytime",
+                    juce::Rectangle<float> (36, 493, 262, 15), juce::Justification::centredLeft);
+        auto pillR = juce::Rectangle<float> (420 - 118, 474, 236, 36);
+        g.setColour (juce::Colour (0xff101216)); g.fillRoundedRectangle (pillR, 18.0f);
+        g.setColour (gold.withAlpha (0.55f)); g.drawRoundedRectangle (pillR, 18.0f, 1.2f);
+        g.setColour (red.brighter (0.15f));
+        g.setFont (scriptFont (30.0f));
+        g.drawText ("Class Is In Session", pillR, juce::Justification::centred);
+    }
+    else
+    {
+        g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+        g.drawFittedText (proc.teacherLine(), juce::Rectangle<int> (36, 488, 660, 26),
+                          juce::Justification::centredLeft, 3, 0.8f);
+    }
+    openBtn.setButtonText (covered ? "OPEN" : "COVER");
+    openBtn.setColour (juce::TextButton::buttonColourId,
+                       ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
+    openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
+}

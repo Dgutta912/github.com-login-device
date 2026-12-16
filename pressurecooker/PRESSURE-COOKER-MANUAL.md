@@ -1,0 +1,44 @@
+# GUTTA DA PRESSURE COOKER v1.0.0 — plain English
+
+Chef, your copy. No lock. Do not share.
+
+The compression teacher. Stop all the guessing — every move is a lesson.
+Class Is In Session.
+
+Install: quit LUNA, right-click the .pkg, Open, password once, restart LUNA,
+RESCAN ALL, search DGUTTA912.
+
+Use: put it on a vocal, a beat, bass, or the whole mix. Hit LEARN and play
+about 3 seconds. It reads the pressure, sets all 8 knobs itself, and holds.
+A = original. B = cooked.
+
+The 8 moves, in order:
+INPUT trim in first · THRESHOLD where it grabs · RATIO how hard ·
+ATTACK catch speed (lets the punch through) · RELEASE let go (in time with
+the song, no pumping) · KNEE soft = smooth, hard = obvious ·
+MAKEUP bring it back · MIX dry + cooked (parallel squeeze) ·
+TASTE seasoning (warm saturation) — starts at zero, LEARN never touches
+it, that one is your hand only, like Da Kitchen.
+
+GAIN MATCH (above the pressure gauge) keeps B the same loudness as A, so
+your ear judges the squeeze, not the volume. Louder ain't better.
+Click it to turn it off.
+Click the pressure gauge to hear ONLY what's being squeezed. Click again
+to go back. SIMMER → SQUEEZE → COOK → SERVE. About 2–4 dB of squeeze
+(GR) is cooking. Way more and it calls OVERCOOKED.
+
+The PRODUCER IN THE ROOM box stays covered. After LEARN, tap OPEN and he
+tells you every move he made plus all the compression rules. Cover him
+back up anytime.
+
+Double-click any knob to take control after LEARN — your spot holds.
+Just dragging rolls back home to the lesson. LEARN again resets it.
+
+Presets: AUTO (smart ears hear VOCAL / BEAT / BASS / MIX BUS), or pick
+one yourself. Sidechain: route another track to the SIDECHAIN input and
+the squeeze follows that track instead — nothing hooked up, it listens
+to itself. Ceiling locked at -1, it never busts.
+
+Not passed till your LUNA ear calls it.
+
+Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
