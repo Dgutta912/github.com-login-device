@@ -6,7 +6,7 @@ static int fails=0;
 static float rms(juce::AudioBuffer<float>&b){double s=0;for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i)s+=b.getSample(c,i)*b.getSample(c,i);return (float)std::sqrt(s/(b.getNumChannels()*b.getNumSamples()));}
 static void fill(juce::AudioBuffer<float>&b,float f,float a,double sr){for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i)b.setSample(c,i,a*std::sin(2*3.14159265*f*i/sr));}
 static void setP(GuttaPreciseCutProcessor&p,const char*id,float v){auto*par=p.apvts.getParameter(id);par->setValueNotifyingHost(par->convertTo0to1(v));}
-int main(){
+int main(int argc,char**argv){
  juce::ScopedJuceInitialiser_GUI init;
  GuttaPreciseCutProcessor p; p.setPlayConfigDetails(2,2,44100,512); p.prepareToPlay(44100,512);
  juce::MidiBuffer midi;
@@ -41,9 +41,65 @@ int main(){
  for(int blk=0;blk<500;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,90+blk%5000,0.9,44100); p.processBlock(x,midi);
    for(int c=0;c<2;++c)for(int i=0;i<512;++i){float v=x.getSample(c,i); finite&=std::isfinite(v); peak=std::max(peak,std::abs(v));} }
  CHECK(finite&&peak<=0.892f,"soak finite, ceiling -1 holds");
+
+ // ---- GENRE TEST MATRIX: smart ears through all genres ----
+ // Synthetic genre profiles (freq, amp): RAP punchy+words, R&B warm+smooth,
+ // ALL balanced (classical/jazz/techno stand-in). Each: AUTO LEARN, genre
+ // call, cut-before-boost caps, truthful teacher numbers, ceiling.
+ struct Prof{const char*name;int expect;float f[5];float a[5];};
+ Prof profs[3]={{"RAP",1,{90,300,600,3000,12000},{0.65f,0.55f,0.25f,0.35f,0.15f}},
+                {"R&B",2,{90,180,600,3000,12000},{0.25f,0.6f,0.2f,0.2f,0.3f}},
+                {"ALL",3,{90,300,600,3000,6500},{0.3f,0.3f,0.3f,0.3f,0.3f}}};
+ for(auto&pr:profs){
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   g.applyPreset(0); setP(g,"learn",1);
+   float peak=0;
+   for(int blk=0;blk<300;++blk){ juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;float v=0;
+       for(int k=0;k<5;++k)v+=pr.a[k]*std::sin(2*3.14159*pr.f[k]*n/44100);
+       x.setSample(c,i,v*0.5f);}
+     g.processBlock(x,midi);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i)peak=std::max(peak,std::abs(x.getSample(c,i))); }
+   char msg[128];
+   snprintf(msg,128,"GENRE %s -> ears call %s (want %s)",pr.name,
+     GuttaPreciseCutProcessor::presetName(g.detectedGenre.load()),
+     GuttaPreciseCutProcessor::presetName(pr.expect));
+   CHECK(g.detectedGenre.load()==pr.expect,msg);
+   CHECK(g.learnState.load()==2,"  LEARN holds");
+   bool cutsOk=true,boostOk=true;
+   for(int b=0;b<3;++b)cutsOk&=g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()<=0.51f;
+   for(int b=3;b<7;++b)boostOk&=g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()<=2.51f;
+   CHECK(cutsOk&&boostOk,"  cut before boost, caps hold");
+   float mud=g.apvts.getRawParameterValue("mud")->load();
+   juce::String mudTxt=juce::String("MUD ")+(mud>=0?"+":"")+juce::String(mud,1);
+   CHECK(g.teacherLine().contains(mudTxt),"  teacher numbers truthful (match knobs)");
+   CHECK(g.teacherLine().contains("6 RULES"),"  six EQ rules taught");
+   CHECK(peak<=0.892f,"  ceiling -1 holds");
+   printf("  %s teacher: %s\n",pr.name,g.teacherLine().toRawUTF8());
+ }
+ // Every genre preset applies + holds its numbers
+ for(int pi=1;pi<=3;++pi){ GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512);
+   g.prepareToPlay(44100,512); g.applyPreset(pi);
+   char msg[96]; snprintf(msg,96,"PRESET %s numbers set",GuttaPreciseCutProcessor::presetName(pi));
+   CHECK((int)g.apvts.getRawParameterValue("preset")->load()==pi,msg); }
+ // BREATHE dynamics: hot mud cuts deeper with breathe up
+ { float r[2]; for(int k=0;k<2;++k){ GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,4096);
+     g.prepareToPlay(44100,4096); for(int b=0;b<7;++b)setP(g,GuttaPreciseCutProcessor::bandId(b),0);
+     setP(g,"breathe",k?10.0f:0.0f); setP(g,"output",0);
+     juce::AudioBuffer<float> x(2,16384); fill(x,300,0.7,44100); g.processBlock(x,midi); r[k]=rms(x); }
+   char msg[96]; snprintf(msg,96,"BREATHE dynamics breathe (%.3f -> %.3f)",r[0],r[1]);
+   CHECK(r[1]<r[0]*0.92f,msg); }
  // editor render size
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
- CHECK(ed&&ed->getWidth()==960&&ed->getHeight()==600,"editor 960x600 right-sized");
+ CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 v14 right-sized");
+ CHECK(p.detectedGenre.load()>=1&&p.detectedGenre.load()<=3,"smart ears genre detected");
+ printf("genre: %s preset: %.0f\n",GuttaPreciseCutProcessor::presetName(p.detectedGenre.load()),p.apvts.getRawParameterValue("preset")->load());
+ if(argc>1){ std::unique_ptr<juce::AudioProcessorEditor> e2(p.createEditor());
+   e2->setBounds(0,0,840,525);
+   auto img=e2->createComponentSnapshot(e2->getLocalBounds(),true,2.0f);
+   juce::File f(argv[1]); f.deleteFile();
+   juce::FileOutputStream os(f); juce::PNGImageFormat png; png.writeImageToStream(img,os);
+   printf("rendered %s\n",argv[1]); }
  printf(fails?"HARNESS FAIL %d\n":"HARNESS ALL PASS\n",fails);
  return fails?1:0;
 }

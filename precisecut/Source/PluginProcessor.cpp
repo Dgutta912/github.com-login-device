@@ -9,7 +9,7 @@ const char* GuttaPreciseCutProcessor::bandId (int b)
 float GuttaPreciseCutProcessor::bandFreq (int b)
 { static const float f[] = {300.0f,600.0f,6500.0f,180.0f,90.0f,3000.0f,12000.0f}; return f[b]; }
 const char* GuttaPreciseCutProcessor::presetName (int i)
-{ static const char* n[] = {"GUTTA PRECISE CUT","TWO TRACK","VOCAL SPACE","BEAT CLEAN","WARM KITCHEN"}; return n[juce::jlimit(0,4,i)]; }
+{ static const char* n[] = {"AUTO","GUTTA RAP","GUTTA R&B","GUTTA ALL GENRES"}; return n[juce::jlimit(0,3,i)]; }
 
 juce::AudioProcessorValueTreeState::ParameterLayout GuttaPreciseCutProcessor::createLayout()
 {
@@ -27,7 +27,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuttaPreciseCutProcessor::cr
     l.add (std::make_unique<AudioParameterFloat> (ParameterID{"output",1},"OUTPUT",
         NormalisableRange<float> (-12.0f,6.0f,0.1f), 0.0f));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID{"preset",1},"PRESET",
-        StringArray {"GUTTA PRECISE CUT","TWO TRACK","VOCAL SPACE","BEAT CLEAN","WARM KITCHEN"}, 0));
+        StringArray {"AUTO","GUTTA RAP","GUTTA R&B","GUTTA ALL GENRES"}, 0));
     l.add (std::make_unique<AudioParameterBool> (ParameterID{"ab",1},"A/B (B=carved)", true));
     l.add (std::make_unique<AudioParameterBool> (ParameterID{"learn",1},"LEARN", false));
     return l;
@@ -103,13 +103,12 @@ void GuttaPreciseCutProcessor::setBandpass (Biquad& f, float freq, float q)
 void GuttaPreciseCutProcessor::applyPreset (int index)
 {
     // mud boxy harsh warmth punch presence air breathe
-    static const float p[5][8] = {
-        {-1.5f,-1.0f,-0.8f, 0.8f,1.0f,0.8f,0.7f,5.0f},   // GUTTA PRECISE CUT
-        {-2.0f,-1.5f,-1.2f, 0.5f,0.8f,1.2f,1.0f,6.0f},   // TWO TRACK
-        {-2.5f,-2.0f,-0.5f, 0.0f,0.5f,-1.5f,0.3f,8.0f},  // VOCAL SPACE (carve for vocal)
-        {-1.0f,-0.5f,-1.5f, 1.0f,1.5f,0.5f,0.5f,4.0f},   // BEAT CLEAN
-        {-1.2f,-0.8f,-1.8f, 1.8f,1.2f,0.3f,-0.3f,5.0f}}; // WARM KITCHEN
-    index = juce::jlimit (0, 4, index);
+    static const float p[4][8] = {
+        {-1.5f,-1.0f,-0.8f, 0.8f,1.0f,0.8f,0.7f,5.0f},   // AUTO (smart ears; LEARN decides)
+        {-2.0f,-1.2f,-1.0f, 0.6f,1.4f,1.0f,0.8f,6.0f},   // GUTTA RAP (punch + words up)
+        {-1.2f,-0.8f,-1.6f, 1.6f,0.7f,0.5f,0.6f,4.0f},   // GUTTA R&B (warm, harsh tamed)
+        {-1.5f,-1.0f,-0.8f, 0.8f,1.0f,0.8f,0.7f,5.0f}};  // GUTTA ALL GENRES (notices everything)
+    index = juce::jlimit (0, 3, index);
     for (int b = 0; b < NumBands; ++b)
         if (auto* par = apvts.getParameter (bandId (b))) par->setValueNotifyingHost (par->convertTo0to1 (p[index][b]));
     if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (p[index][7]));
@@ -150,6 +149,15 @@ void GuttaPreciseCutProcessor::finishLearn()
     set[Punch]    = juce::jlimit (-1.5f, 2.5f, -0.30f * excess (Punch)    + 0.8f);
     set[Presence] = juce::jlimit (-1.5f, 2.5f, -0.30f * excess (Presence) + 0.6f);
     set[Air]      = juce::jlimit (-1.5f, 2.5f, -0.30f * excess (Air)      + 0.5f);
+    // Smart ears read the genre/vibe through the dynamics.
+    {
+        float lowHit = excess (Punch) + excess (Mud), smooth = excess (Warmth) - excess (Harsh);
+        int g = (lowHit > 3.0f && excess (Presence) > -2.0f) ? 1
+              : (smooth > 2.0f && excess (Harsh) < 1.0f) ? 2 : 3;
+        detectedGenre = g;
+        if ((int) apvts.getRawParameterValue ("preset")->load() == 0)
+            if (auto* par = apvts.getParameter ("preset")) par->setValueNotifyingHost (par->convertTo0to1 ((float) g));
+    }
     juce::String line = "CUT FIRST: ";
     for (int b = 0; b < NumBands; ++b)
     {
@@ -159,6 +167,11 @@ void GuttaPreciseCutProcessor::finishLearn()
         line += juce::String (bandName (b)) + " " + (set[b] >= 0 ? "+" : "") + juce::String (set[b], 1)
               + (b < NumBands - 1 ? "  " : " - delicious.");
     }
+    // Six EQ rules, taught every time he opens the box. Numbers above are
+    // the real knob values, in LEARN order - truthful, never dressed up.
+    line += " | 6 RULES: 1 cut before boost 2 cut narrow, boost wide "
+            "3 small moves win 4 fix mud/boxy/harsh first "
+            "5 season last, taste it 6 A/B it, trust your ear.";
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false;
@@ -248,8 +261,10 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         }
     }
 
+    inEnv += (blockPeak > inEnv ? atk : rel) * (blockPeak - inEnv);
+    inLevelDb = juce::Decibels::gainToDecibels (inEnv, -60.0f);
     bool carved = apvts.getRawParameterValue ("ab")->load() > 0.5f;
-    if (! carved) return; // A = original, untouched
+    if (! carved) { outLevelDb = inLevelDb.load(); return; } // A = original, untouched
 
     float breathe = apvts.getRawParameterValue ("breathe")->load() / 10.0f;
     // Dynamics breathes: hot problem bands cut deeper only when they
@@ -267,7 +282,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     dyn[Punch]    += -1.2f * breathe * kick;
     for (int b = 0; b < NumBands; ++b)
     {
-        dynSmooth[b] += 0.25f * (dyn[b] - dynSmooth[b]);
+        dynSmooth[b] += (1.0f - std::exp (-(float) n / (0.050f * (float) sr))) * (dyn[b] - dynSmooth[b]);
         dynCutDb[b] = dynSmooth[b];
         float gain = apvts.getRawParameterValue (bandId (b))->load() + dynSmooth[b];
         if (std::abs (gain - lastGain[b]) > 0.02f)
@@ -294,6 +309,10 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             d[i] = juce::jlimit (-ceil, ceil, x); // ceiling -1, never busts
         }
     }
+    float outPeak = 0;
+    for (int c = 0; c < chs; ++c) outPeak = juce::jmax (outPeak, mainBus.getMagnitude (c, 0, n));
+    outEnv += (outPeak > outEnv ? atk : rel) * (outPeak - outEnv);
+    outLevelDb = juce::Decibels::gainToDecibels (outEnv, -60.0f);
 }
 
 void GuttaPreciseCutProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -301,6 +320,7 @@ void GuttaPreciseCutProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto state = apvts.copyState();
     state.setProperty ("learnState", learnState.load(), nullptr);
     state.setProperty ("teacher", teacherLine(), nullptr);
+    state.setProperty ("detectedGenre", detectedGenre.load(), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
 }
 void GuttaPreciseCutProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -312,6 +332,7 @@ void GuttaPreciseCutProcessor::setStateInformation (const void* data, int sizeIn
         {
             apvts.replaceState (state);
             learnState = (int) state.getProperty ("learnState", (int) LearnState::Idle);
+            detectedGenre = (int) state.getProperty ("detectedGenre", 1);
             const juce::ScopedLock sl (teacherLock);
             teacher = state.getProperty ("teacher", teacher).toString();
         }

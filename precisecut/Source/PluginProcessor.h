@@ -45,13 +45,15 @@ public:
     static float bandFreq (int b);
     void applyPreset (int index);
     static const char* presetName (int i);
-    static constexpr int numPresets = 5;
+    static constexpr int numPresets = 4; // AUTO, GUTTA RAP, GUTTA R&B, GUTTA ALL GENRES (3rd genre TBD by Gutta)
 
     enum class LearnState { Idle, Learning, Learned, NoSignal };
     std::atomic<int> learnState { (int) LearnState::Idle };
     std::atomic<float> learnProgress { 0.0f };
     std::atomic<float> bandLevelDb[NumBands];
     std::atomic<float> sc1LevelDb { -60.0f }, sc2LevelDb { -60.0f };
+    std::atomic<float> inLevelDb { -60.0f }, outLevelDb { -60.0f };
+    std::atomic<int> detectedGenre { 1 }; // 1 RAP, 2 R&B, 3 ALL GENRES
     std::atomic<float> dynCutDb[NumBands];
     juce::String teacherLine();
     void startLearn();
@@ -80,7 +82,7 @@ private:
     Biquad eq[2][NumBands];
     Biquad ears[NumBands];           // internal analysis (the bus inside)
     float earEnv[NumBands] {};
-    float sc1Env = 0, sc2Env = 0;
+    float sc1Env = 0, sc2Env = 0, inEnv = 0, outEnv = 0;
     float dynSmooth[NumBands] {};
     float lastGain[NumBands] { 999,999,999,999,999,999,999 };
     bool learnWasOn = false;

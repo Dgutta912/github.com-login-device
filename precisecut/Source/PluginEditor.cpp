@@ -1,207 +1,463 @@
 #include "PluginEditor.h"
+#include "PreciseFont.h"
 #include <cmath>
 
-static const juce::Colour bg { 0xff12060a }, panel { 0xff1e0a10 }, red { 0xffe01e2b },
-    gold { 0xfff2b33d }, cream { 0xfffff3d6 }, dim { 0xffb8a58a }, green { 0xff35d461 };
+// Final Boss gray/black/red (bundle law) — no burgundy, no yellow rings.
+static const juce::Colour bgTop { 0xff30353a }, bgBot { 0xff222428 },
+    panel { 0xff14161a }, panelEdge { 0xff4a5058 }, red { 0xffe01e2b },
+    gold { 0xfff2b33d }, cream { 0xfffff3d6 }, dim { 0xff9aa3ad },
+    green { 0xff35d461 }, white { 0xffffffff };
 
-struct PreciseLook : juce::LookAndFeel_V4
+static juce::Font scriptFont (float h)
 {
+    static juce::Typeface::Ptr face = []
+    {
+        juce::MemoryOutputStream mos;
+        juce::Base64::convertFromBase64 (mos, preciseFontBase64);
+        return juce::Typeface::createSystemTypefaceFor (mos.getData(), mos.getDataSize());
+    }();
+    return juce::Font (juce::FontOptions (face).withHeight (h));
+}
+
+struct GuttaPreciseCutEditor::Look : juce::LookAndFeel_V4
+{
+    // Black Boss knob cap sliding side-to-side on a line. No arcade bars.
     void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h,
                            float pos, float, float,
                            juce::Slider::SliderStyle, juce::Slider& sl) override
     {
-        auto track = juce::Rectangle<float> ((float) x, (float) y + h * 0.5f - 2.0f, (float) w, 4.0f);
-        g.setColour (juce::Colour (0xff000000)); g.fillRoundedRectangle (track, 2.0f);
-        g.setColour (red.withAlpha (0.75f)); g.fillRoundedRectangle (track.withWidth (pos - (float) x), 2.0f);
-        float zx = (float) x + (float) w * (float) sl.valueToProportionOfLength (0.0);
-        g.setColour (dim); g.fillRect (zx - 1.0f, track.getY() - 5.0f, 2.0f, 14.0f);
-        auto handle = juce::Rectangle<float> (pos - 5.0f, (float) y + 3.0f, 10.0f, (float) h - 6.0f);
-        g.setColour (juce::Colour (0xff2a2a30)); g.fillRoundedRectangle (handle, 3.0f);
-        g.setColour (gold); g.drawRoundedRectangle (handle, 3.0f, 1.8f);
-        g.setColour (cream); g.fillRect (pos - 1.0f, handle.getY() + 3.0f, 2.0f, handle.getHeight() - 6.0f);
+        float cy = (float) y + h * 0.5f;
+        bool wide = w > 160; // BREATHE / OUTPUT long lines
+        g.setColour (juce::Colour (0xff0c0d10));
+        g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
+        if (sl.getName() == "breathe")
+        {
+            g.setColour (red);
+            g.fillRoundedRectangle ((float) x, cy - 2.0f, pos - (float) x, 4.0f, 2.0f);
+        }
+        else if (! wide)
+        {
+            float zx = (float) x + (float) w * (float) sl.valueToProportionOfLength (0.0);
+            g.setColour (red.withAlpha (0.85f));
+            g.fillRoundedRectangle (juce::jmin (zx, pos), cy - 2.0f, std::abs (pos - zx), 4.0f, 2.0f);
+            g.setColour (dim);
+            g.fillRect (zx - 1.0f, cy - 6.0f, 2.0f, 12.0f);
+        }
+        float r = wide ? 13.0f : 15.0f;
+        auto cap = juce::Rectangle<float> (pos - r, cy - r, r * 2.0f, r * 2.0f);
+        g.setColour (juce::Colour (0xff0a0a0c));
+        g.fillEllipse (cap.expanded (2.0f));
+        juce::ColourGradient grad (juce::Colour (0xff3a3f46), cap.getX(), cap.getY(),
+                                   juce::Colour (0xff101114), cap.getX(), cap.getBottom(), false);
+        g.setGradientFill (grad);
+        g.fillEllipse (cap);
+        g.setColour (red);
+        g.drawEllipse (cap, 2.2f);
+        // pointer line, seated like a Boss knob
+        double ang = -2.35 + 4.7 * sl.valueToProportionOfLength (sl.getValue());
+        g.setColour (cream);
+        g.drawLine (pos, cy, pos + (float) std::sin (ang) * (r - 4.0f),
+                    cy - (float) std::cos (ang) * (r - 4.0f), 2.4f);
+        g.setColour (juce::Colour (0xff050506));
+        g.fillEllipse (pos - 3.0f, cy - 3.0f, 6.0f, 6.0f);
     }
+    void drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int,
+                       juce::ComboBox&) override
+    {
+        auto r = juce::Rectangle<float> (0.5f, 0.5f, (float) w - 1.0f, (float) h - 1.0f);
+        g.setColour (juce::Colour (0xff191c20));
+        g.fillRoundedRectangle (r, 7.0f);
+        g.setColour (panelEdge);
+        g.drawRoundedRectangle (r, 7.0f, 1.2f);
+        juce::Path tri;
+        float tx = (float) w - 22.0f, ty = h * 0.5f;
+        tri.addTriangle (tx - 6.0f, ty - 3.5f, tx + 6.0f, ty - 3.5f, tx, ty + 4.5f);
+        g.setColour (dim);
+        g.fillPath (tri);
+    }
+    juce::Font getComboBoxFont (juce::ComboBox&) override
+    { return juce::Font (juce::FontOptions (15.0f, juce::Font::bold)); }
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    { label.setBounds (12, 0, box.getWidth() - 40, box.getHeight()); }
 };
 
 GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
-    : AudioProcessorEditor (&p), proc (p)
+    : AudioProcessorEditor (&p), proc (p), look (std::make_unique<Look>())
 {
-    setLookAndFeel (new PreciseLook());
+    setLookAndFeel (look.get());
+    auto setupSlider = [this] (juce::Slider& s, const char* id, bool valueBelow)
+    {
+        s.setName (id);
+        s.setSliderStyle (juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle (valueBelow ? juce::Slider::TextBoxBelow : juce::Slider::TextBoxRight,
+                           false, 56, 16);
+        s.setColour (juce::Slider::textBoxTextColourId, cream);
+        s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        s.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+        addAndMakeVisible (s);
+    };
     for (int b = 0; b < GuttaPreciseCutProcessor::NumBands; ++b)
     {
-        knobs[b].setSliderStyle (juce::Slider::LinearHorizontal);
-        knobs[b].setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 20);
-        knobs[b].setColour (juce::Slider::textBoxTextColourId, gold);
-        knobs[b].setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        addAndMakeVisible (knobs[b]);
+        setupSlider (knobs[b], GuttaPreciseCutProcessor::bandId (b), true);
         att[b] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             proc.apvts, GuttaPreciseCutProcessor::bandId (b), knobs[b]);
     }
-    for (auto* s : { &breathe, &output })
-    {
-        s->setSliderStyle (juce::Slider::LinearHorizontal);
-        s->setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 20);
-        s->setColour (juce::Slider::textBoxTextColourId, gold);
-        s->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        addAndMakeVisible (*s);
-    }
+    setupSlider (breathe, "breathe", false);
+    setupSlider (output, "output", false);
     attBreathe = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "breathe", breathe);
     attOutput  = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "output", output);
-    for (int i = 0; i < GuttaPreciseCutProcessor::numPresets; ++i) presetBox.addItem (GuttaPreciseCutProcessor::presetName (i), i + 1);
-    presetBox.setColour (juce::ComboBox::backgroundColourId, panel);
-    presetBox.setColour (juce::ComboBox::textColourId, gold);
-    presetBox.setColour (juce::ComboBox::outlineColourId, gold);
-    presetBox.setSelectedId ((int) proc.apvts.getRawParameterValue ("preset")->load() + 1, juce::dontSendNotification);
-    presetBox.onChange = [this] { proc.applyPreset (presetBox.getSelectedId() - 1); };
+
+    for (int i = 0; i < GuttaPreciseCutProcessor::numPresets; ++i)
+        presetBox.addItem (GuttaPreciseCutProcessor::presetName (i), i + 1);
+    presetBox.setColour (juce::ComboBox::textColourId, white);
+    presetBox.onChange = [this]
+    {
+        int idx = presetBox.getSelectedId() - 1;
+        if (idx >= 0 && idx != lastPreset) { lastPreset = idx; proc.applyPreset (idx); }
+    };
+    lastPreset = (int) proc.apvts.getRawParameterValue ("preset")->load();
+    presetBox.setSelectedId (lastPreset + 1, juce::dontSendNotification);
     addAndMakeVisible (presetBox);
+
     auto styleBtn = [this] (juce::TextButton& btn)
     {
-        btn.setColour (juce::TextButton::buttonColourId, panel);
-        btn.setColour (juce::TextButton::textColourOffId, cream);
+        btn.setColour (juce::TextButton::textColourOffId, white);
+        btn.setColour (juce::TextButton::textColourOnId, white);
         addAndMakeVisible (btn);
     };
-    styleBtn (aBtn); styleBtn (bBtn); styleBtn (learnBtn);
+    styleBtn (aBtn); styleBtn (bBtn); styleBtn (learnBtn); styleBtn (openBtn);
     aBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); repaint(); };
     bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); repaint(); };
     learnBtn.onClick = [this]
     {
+        covered = true; // cover goes back on while he works
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
         proc.startLearn(); repaint();
     };
+    openBtn.onClick = [this]
+    {
+        if (proc.learnState.load() == 2) { covered = ! covered; repaint(); }
+    };
     setResizable (true, true);
-    setResizeLimits (720, 450, 1200, 750);
-    setSize (960, 600); // right-sized on his 1280x800, no dragging owed
-    startTimerHz (15);
+    if (auto* c = getConstrainer()) c->setFixedAspectRatio (840.0 / 525.0);
+    setResizeLimits (840, 525, 1050, 656);
+    setSize (840, 525); // right-sized on his 1280x800, no dragging owed
+    startTimerHz (20);
 }
+
+GuttaPreciseCutEditor::~GuttaPreciseCutEditor() { setLookAndFeel (nullptr); }
 
 void GuttaPreciseCutEditor::timerCallback()
 {
-    repaint (curveArea); repaint (teacherArea); repaint (titleArea);
+    int preset = (int) proc.apvts.getRawParameterValue ("preset")->load();
+    if (preset != lastPreset)
+    {
+        lastPreset = preset;
+        presetBox.setSelectedId (preset + 1, juce::dontSendNotification);
+    }
+    // Pill shows the detected genre: AUTO · GUTTA RAP
+    auto autoText = juce::String ("AUTO - ")
+        + GuttaPreciseCutProcessor::presetName (juce::jlimit (1, 3, proc.detectedGenre.load()));
+    if (presetBox.getItemText (0) != autoText)
+    {
+        presetBox.changeItemText (1, autoText);
+        presetBox.repaint();
+    }
+    repaint();
 }
 
 void GuttaPreciseCutEditor::resized()
 {
-    auto r = getLocalBounds().reduced (16);
-    titleArea = r.removeFromTop (54);
-    auto top = r.removeFromTop (40);
-    presetBox.setBounds (top.removeFromLeft (230).reduced (2));
-    aBtn.setBounds (top.removeFromLeft (52).reduced (2));
-    bBtn.setBounds (top.removeFromLeft (52).reduced (2));
-    learnBtn.setBounds (top.removeFromRight (150).reduced (2));
-    curveArea = r.removeFromTop ((int) (r.getHeight() * 0.34f)).reduced (4);
-    teacherArea = r.removeFromBottom (34);
-    auto rows = r.reduced (4); int rh = rows.getHeight() / 3;
-    auto placeRow = [&] (juce::Slider** sl, int count) { auto row = rows.removeFromTop (rh); int cw = row.getWidth() / count;
-        for (int i = 0; i < count; ++i) sl[i]->setBounds (row.removeFromLeft (cw).reduced (64, 10)); };
-    juce::Slider* row1[] = { &knobs[0], &knobs[1], &knobs[2] };
-    juce::Slider* row2[] = { &knobs[3], &knobs[4], &knobs[5], &knobs[6] };
-    juce::Slider* row3[] = { &breathe, &output };
-    placeRow (row1, 3); placeRow (row2, 4); placeRow (row3, 2);
+    float s = getWidth() / 840.0f;
+    auto R = [s] (int x, int y, int w, int h)
+    { return juce::Rectangle<int> ((int) (x * s), (int) (y * s), (int) (w * s), (int) (h * s)); };
+    presetBox.setBounds (R (18, 58, 272, 34));
+    aBtn.setBounds (R (306, 58, 34, 34));
+    bBtn.setBounds (R (342, 58, 34, 34));
+    learnBtn.setBounds (R (650, 54, 172, 40));
+    // 7 sliding knobs in LEARN order, one row, lines on paper
+    for (int b = 0; b < GuttaPreciseCutProcessor::NumBands; ++b)
+        knobs[b].setBounds (R (18 + b * 116, 356, 104, 52));
+    breathe.setBounds (R (96, 424, 276, 34));
+    output.setBounds (R (492, 424, 262, 34));
+    openBtn.setBounds (R (712, 478, 110, 34));
+}
+
+
+void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
+{
+    float s = getWidth() / 840.0f;
+    auto dot = juce::Rectangle<float> (788 * s, 110 * s, 30 * s, 30 * s);
+    if (! dot.contains (ev.position) || proc.learnState.load() != 2) return;
+    if (quizFace) { quizFace = false; repaint(); return; }
+    quizFace = true;
+    // Teacher quiz: question out loud, answer waits in the covered box.
+    quizIdx = (quizIdx + 1) % 3;
+    covered = true;
+    auto val = [this] (int b)
+    { return proc.apvts.getRawParameterValue (GuttaPreciseCutProcessor::bandId (b))->load(); };
+    if (quizIdx == 0)
+    {
+        int big = 0; for (int b = 1; b < 3; ++b) if (val (b) < val (big)) big = b;
+        quizQ = "QUIZ: which cut did I make deepest? Say it out loud...";
+        quizA = juce::String ("ANSWER: ") + GuttaPreciseCutProcessor::bandName (big)
+              + " at " + juce::String (val (big), 1) + " - cuts first, always.";
+    }
+    else if (quizIdx == 1)
+    {
+        quizQ = "QUIZ: did I boost the air before cutting the mud?";
+        quizA = "ANSWER: never. Rule 1 - cut before boost, every time.";
+    }
+    else
+    {
+        quizQ = "QUIZ: what genre did my smart ears hear?";
+        quizA = juce::String ("ANSWER: ")
+              + GuttaPreciseCutProcessor::presetName (juce::jlimit (1, 3, proc.detectedGenre.load())) + ".";
+    }
+    repaint();
 }
 
 void GuttaPreciseCutEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (bg);
-    g.setColour (gold); g.drawRect (getLocalBounds().reduced (6), 2);
-    // Final Boss family face; teacher box, no pro standards shown
-    g.setColour (gold); g.setFont (juce::Font (30.0f, juce::Font::bold));
-    g.drawText ("GUTTA", titleArea.withWidth (150), juce::Justification::centredLeft);
+    float s = getWidth() / 840.0f;
+    g.addTransform (juce::AffineTransform::scale (s));
+    auto full = juce::Rectangle<float> (0, 0, 840, 525);
+    juce::ColourGradient bg (bgTop, 0, 0, bgBot, 0, 525, false);
+    g.setGradientFill (bg);
+    g.fillRect (full);
     g.setColour (red);
-    g.drawText ("PRECISE CUT", titleArea.withTrimmedLeft (150).withWidth (230), juce::Justification::centredLeft);
-    g.setColour (dim); g.setFont (13.0f);
-    g.drawText ("simple learning EQ - cut first, then delicious  v1.0.0",
-                titleArea.withTrimmedLeft (390), juce::Justification::centredLeft);
-    // LEARN state on the button
+    g.fillRect (0.0f, 7.0f, 840.0f, 2.0f);
+    g.setColour (panelEdge);
+    g.drawRect (full.reduced (1.0f), 1.5f);
+
+    // Crown + GUTTA even with crown, Precise Cut script down inside the box
+    juce::Path crown;
+    crown.startNewSubPath (18, 44); crown.lineTo (18, 24); crown.lineTo (28, 34);
+    crown.lineTo (36, 18); crown.lineTo (44, 34); crown.lineTo (54, 24);
+    crown.lineTo (54, 44); crown.closeSubPath();
+    g.setColour (gold); g.fillPath (crown);
+    g.fillRect (18.0f, 46.0f, 36.0f, 4.0f);
+    g.setColour (white);
+    g.setFont (juce::Font (juce::FontOptions (29.0f, juce::Font::bold)));
+    g.drawText ("GUTTA", juce::Rectangle<float> (60, 16, 118, 34), juce::Justification::centredLeft);
+    g.setColour (red);
+    g.setFont (scriptFont (38.0f));
+    g.drawText ("Precise Cut", juce::Rectangle<float> (180, 8, 170, 44), juce::Justification::centredLeft);
+    g.setColour (white);
+    g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
+    g.drawText ("CUT FIRST  -  THEN SEASON", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
+    g.setColour (dim);
+    g.setFont (juce::Font (juce::FontOptions (11.5f)));
+    g.drawText ("simple learning EQ  -  v1.0.0", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("A original - B carved", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
+
+    // A / B / LEARN states (notes from the working plugins: red fresh,
+    // orange learning, green learned and staying green)
+    bool carved = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
+    aBtn.setColour (juce::TextButton::buttonColourId, carved ? juce::Colour (0xff2a2e34) : red.darker (0.2f));
+    bBtn.setColour (juce::TextButton::buttonColourId, carved ? green.darker (0.25f) : juce::Colour (0xff2a2e34));
     int ls = proc.learnState.load();
     learnBtn.setButtonText (ls == 1 ? "LEARNING " + juce::String ((int) (proc.learnProgress.load() * 100)) + "%"
-                          : ls == 2 ? "LEARNED" : "LEARN");
-    learnBtn.setColour (juce::TextButton::buttonColourId, ls == 2 ? green.darker() : ls == 1 ? gold.darker() : red.darker());
-    bool carved = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
-    aBtn.setColour (juce::TextButton::buttonColourId, carved ? panel : red.darker());
-    bBtn.setColour (juce::TextButton::buttonColourId, carved ? green.darker() : panel);
-    // Curve window: filled waterfall, truthful band levels + knob gains
-    auto ca = curveArea.toFloat();
-    const int nb = GuttaPreciseCutProcessor::NumBands;
-    g.setColour (panel); g.fillRoundedRectangle (ca, 8.0f);
-    for (float dx = ca.getX() + 14.0f; dx < ca.getRight() - 8.0f; dx += 22.0f)
-        for (float dy = ca.getY() + 12.0f; dy < ca.getBottom() - 20.0f; dy += 18.0f)
-        {
-            float t = (dx - ca.getX()) / ca.getWidth(); float lvl = 0;
-            for (int b = 0; b < nb; ++b) { float bt = std::log10 (GuttaPreciseCutProcessor::bandFreq (b) / 40.0f) / std::log10 (16000.0f / 40.0f);
-                float w = std::exp (-std::pow ((t - bt) * 4.5f, 2.0f));
-                lvl = juce::jmax (lvl, w * juce::jlimit (0.0f, 1.0f, (proc.bandLevelDb[b].load() + 50.0f) / 44.0f)); }
-            bool lit = (1.0f - (dy - ca.getY()) / ca.getHeight()) < lvl * 0.85f;
-            int col = ((int) ((dx - ca.getX()) / 22.0f) + (int) ((dy - ca.getY()) / 18.0f)) % 3;
-            g.setColour (lit ? (col == 0 ? red : col == 1 ? gold : cream).withAlpha (0.85f) : juce::Colour (0xff000000).withAlpha (0.55f));
-            g.fillEllipse (dx - 3.0f, dy - 3.0f, 6.0f, 6.0f);
-        }
-    g.setColour (gold); g.drawRoundedRectangle (ca, 8.0f, 1.5f);
-    float midY = ca.getCentreY();
-    g.setColour (dim.withAlpha (0.5f)); g.drawHorizontalLine ((int) midY, ca.getX(), ca.getRight());
-    juce::Path curve;
-    for (int i = 0; i <= 60; ++i)
+                          : ls == 2 ? "LEARNED" : ls == 3 ? "NO SIGNAL" : "LEARN");
+    learnBtn.setColour (juce::TextButton::buttonColourId,
+                        ls == 2 ? green.darker (0.3f) : ls == 1 ? juce::Colour (0xffd97a16) : red.darker (0.15f));
+
+    // ---- Dots-only 2078 EQ: dots jump truthfully with the real bands ----
+    auto eq = juce::Rectangle<float> (18, 104, 612, 196);
+    g.setColour (panel); g.fillRoundedRectangle (eq, 10.0f);
+    g.setColour (panelEdge); g.drawRoundedRectangle (eq, 10.0f, 1.2f);
+    static const int order[] = { 4, 3, 0, 1, 2, 5, 6 }; // PUNCH WARMTH MUD BOXY HARSH PRESENCE AIR
+    const int cols = 34, rows = 9;
+    for (int cx = 0; cx < cols; ++cx)
     {
-        float t = i / 60.0f;
-        float gain = 0, wsum = 0;
-        for (int b = 0; b < nb; ++b)
+        float t = cx / (float) (cols - 1);
+        float lvl = 0.0f;
+        for (int li = 0; li < 7; ++li)
         {
-            float bt = std::log10 (GuttaPreciseCutProcessor::bandFreq (b) / 40.0f) / std::log10 (16000.0f / 40.0f);
-            float w = std::exp (-std::pow ((t - bt) * 4.5f, 2.0f));
-            gain += w * (proc.apvts.getRawParameterValue (GuttaPreciseCutProcessor::bandId (b))->load()
-                         + proc.dynCutDb[b].load());
-            wsum += w;
+            int b = order[li];
+            float bt = li / 6.0f;
+            float w = std::exp (-std::pow ((t - bt) * 3.2f, 2.0f));
+            float band = juce::jlimit (0.0f, 1.0f, (proc.bandLevelDb[b].load() + 52.0f) / 46.0f);
+            // knob gain lifts/drops its dots too — dots never lie
+            band = juce::jlimit (0.0f, 1.0f, band + proc.apvts.getRawParameterValue (
+                        GuttaPreciseCutProcessor::bandId (b))->load() * 0.03f);
+            lvl = juce::jmax (lvl, w * band);
         }
-        gain /= juce::jmax (0.001f, wsum);
-        float x = ca.getX() + t * ca.getWidth();
-        float y = midY - gain * ca.getHeight() * 0.055f;
-        if (i == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
+        for (int ry = 0; ry < rows; ++ry)
+        {
+            float x = eq.getX() + 26.0f + t * (eq.getWidth() - 52.0f);
+            float y = eq.getY() + 34.0f + ry * 15.5f;
+            float frac = 1.0f - ry / (float) (rows - 1); // 1 top .. 0 bottom
+            bool lit = frac <= lvl * 1.05f;
+            juce::Colour c = frac < 0.34f ? red : frac < 0.72f ? gold : cream;
+            if (lit)
+            {
+                g.setColour (c.withAlpha (0.28f)); // 2078 glow
+                g.fillEllipse (x - 6.0f, y - 6.0f, 12.0f, 12.0f);
+                g.setColour (c);
+                g.fillEllipse (x - 3.0f, y - 3.0f, 6.0f, 6.0f);
+                g.setColour (white.withAlpha (0.85f));
+                g.fillEllipse (x - 1.2f, y - 1.2f, 2.4f, 2.4f);
+            }
+            else
+            {
+                g.setColour (juce::Colour (0xff2c3036));
+                g.fillEllipse (x - 2.2f, y - 2.2f, 4.4f, 4.4f);
+            }
+        }
     }
-    juce::Path fill = curve;
-    fill.lineTo (ca.getRight(), ca.getBottom()); fill.lineTo (ca.getX(), ca.getBottom()); fill.closeSubPath();
-    g.setColour (red.withAlpha (0.35f)); g.fillPath (fill);
-    g.setColour (gold); g.strokePath (curve, juce::PathStrokeType (2.5f));
-    // Band level bars + sidechain lights
-    g.setFont (11.0f);
-    float lastLabelX = -100.0f;
-    static const int labelOrder[] = { 4, 3, 0, 1, 5, 2, 6 };
-    for (int li = 0; li < nb; ++li)
+    // SC pills + BASS BASE + band names (names teach, no frequency numbers)
+    auto pill = [&g] (juce::Rectangle<float> r, const char* text, bool live)
     {
-        int b = labelOrder[li];
-        float bt = std::log10 (GuttaPreciseCutProcessor::bandFreq (b) / 40.0f) / std::log10 (16000.0f / 40.0f);
-        float x = juce::jmax (ca.getX() + bt * ca.getWidth(), lastLabelX + 72.0f);
-        lastLabelX = x;
-        g.setColour (cream);
+        g.setColour (juce::Colour (0xff1d2025)); g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+        g.setColour (panelEdge); g.drawRoundedRectangle (r, r.getHeight() * 0.5f, 1.0f);
+        g.setColour (live ? green : dim);
+        g.fillEllipse (r.getX() + 9.0f, r.getCentreY() - 4.0f, 8.0f, 8.0f);
+        g.setColour (white); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+        g.drawText (text, r.withTrimmedLeft (22.0f), juce::Justification::centredLeft);
+    };
+    pill ({ eq.getX() + 12, eq.getY() + 10, 104, 22 }, "SC1 VOCAL", proc.sc1LevelDb.load() > -45.0f);
+    pill ({ eq.getRight() - 116, eq.getY() + 10, 104, 22 }, "SC2 KICK", proc.sc2LevelDb.load() > -45.0f);
+    auto bass = juce::Rectangle<float> (eq.getX() + 12, eq.getBottom() - 52, 104, 30);
+    g.setColour (juce::Colour (0xff1d2025)); g.fillRoundedRectangle (bass, 6.0f);
+    g.setColour (panelEdge); g.drawRoundedRectangle (bass, 6.0f, 1.0f);
+    g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    g.drawText ("BASS BASE", bass.withTrimmedLeft (9).withHeight (15), juce::Justification::bottomLeft);
+    g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.0f)));
+    g.drawText ("low end holds", bass.withTrimmedLeft (9).withTrimmedTop (15), juce::Justification::topLeft);
+    g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+    for (int li = 0; li < 7; ++li)
+    {
+        float x = eq.getX() + 26.0f + (li / 6.0f) * (eq.getWidth() - 52.0f);
+        g.setColour (li >= 2 && li <= 4 ? red.brighter (0.2f) : white);
+        g.drawText (GuttaPreciseCutProcessor::bandName (order[li]),
+                    juce::Rectangle<float> (x - 42, eq.getBottom() - 19, 84, 15), juce::Justification::centred);
+    }
+
+    // ---- LEVELS IN/OUT like Da Kitchen, peak tick inside the well ----
+    auto lv = juce::Rectangle<float> (644, 104, 178, 196);
+    g.setColour (panel); g.fillRoundedRectangle (lv, 10.0f);
+    g.setColour (panelEdge); g.drawRoundedRectangle (lv, 10.0f, 1.2f);
+    g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    g.drawText ("L E V E L S", lv.withHeight (24).translated (0, 6), juce::Justification::centred);
+    // Little circle dot in the corner, like the LEARN dot:
+    // red before, green when learned. Click flips meter to questions.
+    {
+        auto dotR = juce::Rectangle<float> (lv.getRight() - 24, lv.getY() + 8, 14, 14);
+        g.setColour (ls == 2 ? green : red);
+        g.fillEllipse (dotR);
+        g.setColour (white.withAlpha (0.9f));
+        g.fillEllipse (dotR.reduced (4.5f));
+        if (quizFace && ls == 2)
+        {
+            g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+            g.drawText ("TEACHER QUIZ", lv.withHeight (24).translated (0, 30), juce::Justification::centred);
+            g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (14.0f)));
+            g.drawFittedText (quizQ, juce::Rectangle<int> ((int) lv.getX() + 14, (int) lv.getY() + 62,
+                              (int) lv.getWidth() - 28, 84), juce::Justification::centred, 4, 0.9f);
+            g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.drawFittedText ("think out loud, then OPEN the box for the answer",
+                              juce::Rectangle<int> ((int) lv.getX() + 14, (int) lv.getBottom() - 44,
+                              (int) lv.getWidth() - 28, 34), juce::Justification::centred, 2, 0.9f);
+        }
+    }
+    g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.0f)));
+    g.drawText ("dB", juce::Rectangle<float> (lv.getRight() - 26, lv.getY() + 34, 20, 12), juce::Justification::centred);
+    static const char* marks[] = { "0", "-3", "-6", "-12", "-24" };
+    static const float markDb[] = { 0, -3, -6, -12, -24 };
+    auto meter = [&g, &lv] (float x, float db, const char* label)
+    {
+        auto well = juce::Rectangle<float> (x, lv.getY() + 36, 30, 128);
+        g.setColour (juce::Colour (0xff0c0d10)); g.fillRoundedRectangle (well, 4.0f);
+        g.setColour (panelEdge); g.drawRoundedRectangle (well, 4.0f, 1.0f);
+        const int segs = 22;
+        for (int i = 0; i < segs; ++i)
+        {
+            float segDb = -30.0f + (i / (float) (segs - 1)) * 30.0f;
+            float y = well.getBottom() - 4.0f - (i + 1) * ((well.getHeight() - 8.0f) / segs);
+            juce::Colour c = segDb > -3.0f ? red : segDb > -9.0f ? gold : green;
+            g.setColour (db >= segDb ? c : c.withAlpha (0.16f));
+            g.fillRect (well.getX() + 3.0f, y, well.getWidth() - 6.0f, 3.4f);
+        }
+        float tickDb = juce::jlimit (-30.0f, 0.0f, db);
+        float ty = well.getBottom() - 4.0f - ((tickDb + 30.0f) / 30.0f) * (well.getHeight() - 8.0f);
+        g.setColour (white);
+        g.fillRect (well.getX() + 2.0f, ty - 1.0f, well.getWidth() - 4.0f, 2.0f); // inside the well
+        g.setColour (white); g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        g.drawText (label, juce::Rectangle<float> (x - 6, well.getBottom() + 5, 42, 15), juce::Justification::centred);
+    };
+    for (int i = 0; i < 5 && ! quizFace; ++i)
+    {
+        float y = lv.getY() + 36 + (1.0f - (markDb[i] + 30.0f) / 30.0f) * 128.0f;
+        g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.0f)));
+        g.drawText (marks[i], juce::Rectangle<float> (lv.getX() + 14, y - 6, 26, 12), juce::Justification::centredRight);
+    }
+    if (! quizFace)
+    {
+        meter (lv.getX() + 52, proc.inLevelDb.load(), "IN");
+        meter (lv.getX() + 104, proc.outLevelDb.load(), "OUT");
+    }
+
+    // ---- Knob names: CUT FIRST (red) then THEN SEASON ----
+    g.setColour (red.brighter (0.25f));
+    g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    g.drawText ("CUT FIRST", juce::Rectangle<float> (18, 312, 140, 16), juce::Justification::centredLeft);
+    g.setColour (white);
+    g.drawText ("THEN SEASON", juce::Rectangle<float> (366, 312, 160, 16), juce::Justification::centredLeft);
+    static const char* sub[] = { "mud out", "box out", "harsh out", "warm up", "hit up", "words up", "shine up" };
+    for (int b = 0; b < 7; ++b)
+    {
+        float x = 18.0f + b * 116.0f;
+        g.setColour (b < 3 ? red.brighter (0.25f) : white);
+        g.setFont (juce::Font (juce::FontOptions (14.5f, juce::Font::bold)));
         g.drawText (GuttaPreciseCutProcessor::bandName (b),
-                    juce::Rectangle<float> (x - 34, ca.getBottom() - 16, 68, 14), juce::Justification::centred);
+                    juce::Rectangle<float> (x, 328, 104, 17), juce::Justification::centred);
+        g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.drawText (sub[b], juce::Rectangle<float> (x, 344, 104, 14), juce::Justification::centred);
+        // value colour: cuts red, season cream (textbox text set in timer-free way)
+        knobs[b].setColour (juce::Slider::textBoxTextColourId, b < 3 ? red.brighter (0.3f) : cream);
     }
-    auto scText = [this] (const char* name, float db)
-    { return juce::String (name) + (db > -45.0f ? " LIVE" : " -"); };
-    g.setColour (proc.sc1LevelDb.load() > -45.0f ? green : dim);
-    g.drawText (scText ("SC1 VOCAL", proc.sc1LevelDb.load()), ca.reduced (10).removeFromTop (16), juce::Justification::topLeft);
-    g.setColour (proc.sc2LevelDb.load() > -45.0f ? green : dim);
-    g.drawText (scText ("SC2 KICK", proc.sc2LevelDb.load()), ca.reduced (10).removeFromTop (16), juce::Justification::topRight);
-    // Knob labels + little down/up words
-    static const char* sub[] = {"mud out","box out","harsh out","warm up","hit up","words up","shine up"};
-    g.setFont (juce::Font (14.0f, juce::Font::bold));
-    for (int b = 0; b < nb; ++b)
+    g.setColour (white); g.setFont (juce::Font (juce::FontOptions (13.5f, juce::Font::bold)));
+    g.drawText ("BREATHE", juce::Rectangle<float> (18, 426, 76, 16), juce::Justification::centredLeft);
+    g.drawText ("OUTPUT", juce::Rectangle<float> (414, 426, 76, 16), juce::Justification::centredLeft);
+    g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
+    g.drawText ("dynamics", juce::Rectangle<float> (18, 442, 76, 14), juce::Justification::centredLeft);
+    g.drawText ("trim", juce::Rectangle<float> (414, 442, 76, 14), juce::Justification::centredLeft);
+
+    // ---- Producer box: covered by default, Class Is In Session centered ----
+    auto box = juce::Rectangle<float> (18, 470, 804, 44);
+    g.setColour (juce::Colour (0xff191c20)); g.fillRoundedRectangle (box, 8.0f);
+    g.setColour (panelEdge); g.drawRoundedRectangle (box, 8.0f, 1.2f);
+    g.setColour (red); g.fillRoundedRectangle (box.withWidth (6.0f), 3.0f);
+    g.setColour (white); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    g.drawText ("PRODUCER IN THE ROOM", juce::Rectangle<float> (36, 476, 190, 16), juce::Justification::centredLeft);
+    if (covered)
     {
-        auto kb = knobs[b].getBounds();
-        g.setColour (b < 3 ? red : gold);
-        g.drawText (GuttaPreciseCutProcessor::bandName (b), juce::Rectangle<int> (kb.getX() - 62, kb.getY(), 60, 18), juce::Justification::centredRight);
-        g.setColour (dim); g.setFont (11.0f);
-        g.drawText (sub[b], juce::Rectangle<int> (kb.getX() - 62, kb.getY() + 18, 60, 13), juce::Justification::centredRight);
-        g.setFont (juce::Font (14.0f, juce::Font::bold));
+        auto tag = juce::Rectangle<float> (228, 477, 66, 15);
+        g.setColour (panelEdge); g.drawRoundedRectangle (tag, 7.0f, 1.0f);
+        g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+        g.drawText ("COVERED", tag, juce::Justification::centred);
+        g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.drawText (quizIdx >= 0 ? quizQ
+                    : ls == 2 ? "tap OPEN - cover back anytime"
+                            : "after LEARN, tap OPEN - cover back anytime",
+                    juce::Rectangle<float> (36, 493, 262, 15), juce::Justification::centredLeft);
+        // Class Is In Session right in the middle of the closed box
+        auto pillR = juce::Rectangle<float> (420 - 118, 474, 236, 36);
+        g.setColour (juce::Colour (0xff101216)); g.fillRoundedRectangle (pillR, 18.0f);
+        g.setColour (gold.withAlpha (0.55f)); g.drawRoundedRectangle (pillR, 18.0f, 1.2f);
+        g.setColour (red.brighter (0.15f));
+        g.setFont (scriptFont (30.0f));
+        g.drawText ("Class Is In Session", pillR, juce::Justification::centred);
     }
-    for (auto* s : { &breathe, &output })
+    else
     {
-        auto kb = s->getBounds();
-        g.setColour (gold);
-        g.drawText (s == &breathe ? "BREATHE" : "OUTPUT", juce::Rectangle<int> (kb.getX() - 62, kb.getY(), 60, 18), juce::Justification::centredRight);
-        g.setColour (dim); g.setFont (11.0f);
-        g.drawText (s == &breathe ? "dynamics" : "trim", juce::Rectangle<int> (kb.getX() - 62, kb.getY() + 18, 60, 13), juce::Justification::centredRight);
-        g.setFont (juce::Font (14.0f, juce::Font::bold));
+        g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (11.5f)));
+        g.drawFittedText (proc.teacherLine() + (quizIdx >= 0 ? " | " + quizA : juce::String()), juce::Rectangle<int> (36, 489, 660, 24),
+                          juce::Justification::centredLeft, 2, 0.85f);
     }
-    // Teacher line
-    g.setColour (panel); g.fillRoundedRectangle (teacherArea.toFloat(), 6.0f);
-    g.setColour (cream); g.setFont (14.0f);
-    g.drawText (proc.teacherLine(), teacherArea.reduced (10, 0), juce::Justification::centredLeft, true);
+    openBtn.setButtonText (covered ? "OPEN" : "COVER");
+    openBtn.setColour (juce::TextButton::buttonColourId,
+                       ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
+    openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
 }
