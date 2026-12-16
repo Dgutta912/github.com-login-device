@@ -15,20 +15,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuttaPressureCookerProcessor
     AudioProcessorValueTreeState::ParameterLayout l;
     auto add = [&l] (const char* id, const char* name, NormalisableRange<float> r, float def)
     { l.add (std::make_unique<AudioParameterFloat> (ParameterID{id,1}, name, r, def)); };
-    add ("input",     "INPUT",     { -12.0f, 12.0f, 0.1f }, -2.0f);
-    add ("threshold", "THRESHOLD", { -40.0f, 0.0f, 0.1f }, -18.0f);
+    add ("input",     "INPUT",     { -12.0f, 12.0f, 0.1f }, 0.0f); // fresh zero
+    add ("threshold", "THRESHOLD", { -40.0f, 0.0f, 0.1f }, 0.0f);
     auto ratioRange = NormalisableRange<float> (1.0f, 20.0f, 0.1f);
     ratioRange.setSkewForCentre (4.0f);
-    add ("ratio", "RATIO", ratioRange, 3.0f);
+    add ("ratio", "RATIO", ratioRange, 1.0f);
     auto atkRange = NormalisableRange<float> (0.1f, 100.0f, 0.1f);
     atkRange.setSkewForCentre (10.0f);
-    add ("attack", "ATTACK", atkRange, 10.0f);
+    add ("attack", "ATTACK", atkRange, 0.1f);
     auto relRange = NormalisableRange<float> (10.0f, 1000.0f, 1.0f);
     relRange.setSkewForCentre (120.0f);
-    add ("release", "RELEASE", relRange, 120.0f);
-    add ("knee",   "KNEE",   { 0.0f, 24.0f, 0.1f }, 12.0f);
-    add ("makeup", "MAKEUP", { -6.0f, 18.0f, 0.1f }, 3.2f);
-    add ("mix",    "MIX",    { 0.0f, 100.0f, 1.0f }, 100.0f);
+    add ("release", "RELEASE", relRange, 10.0f);
+    add ("knee",   "KNEE",   { 0.0f, 24.0f, 0.1f }, 0.0f);
+    add ("makeup", "MAKEUP", { -6.0f, 18.0f, 0.1f }, 0.0f);
+    add ("mix",    "MIX",    { 0.0f, 100.0f, 1.0f }, 0.0f);
     add ("taste",  "TASTE",  { 0.0f, 10.0f, 0.1f }, 0.0f); // starts zero, LEARN never touches it
     l.add (std::make_unique<AudioParameterChoice> (ParameterID{"preset",1}, "PRESET",
         StringArray {"AUTO","VOCAL","BEAT","BASS","MIX BUS"}, 0));
@@ -74,33 +74,38 @@ void GuttaPressureCookerProcessor::prepareToPlay (double sampleRate, int)
 
 void GuttaPressureCookerProcessor::applyPreset (int index)
 {
-    // input threshold ratio attack release knee makeup mix
-    static const float p[5][8] = {
-        {-2,-18,3,10,120,12,3.2f,100},   // AUTO (smart ears; LEARN decides)
-        {-2,-18,3,10,120,12,3.2f,100},   // VOCAL smooth squeeze
-        {-3,-16,4,30,180, 6,2.5f, 85},   // BEAT punch through, parallel
-        {-2,-20,4,25,220, 9,2.0f,100},   // BASS hold it steady
-        {-4,-14,2,30,200,18,1.5f, 70}};  // MIX BUS glue, gentle
     index = juce::jlimit (0, 4, index);
-    for (int k = 0; k < NumKnobs - 1; ++k) // TASTE is his hand only, presets never touch it
+    // Choosing ANY preset (same one mashed too) lines knobs to ZERO,
+    // A/red waiting. Only LEARN sets them. TASTE is his, never touched.
+    static const float zero[8] = {0,0,1,0.1f,10,0,0,0};
+    for (int k = 0; k < NumKnobs - 1; ++k)
         if (auto* par = apvts.getParameter (knobId (k)))
-            par->setValueNotifyingHost (par->convertTo0to1 (p[index][k]));
+            par->setValueNotifyingHost (par->convertTo0to1 (zero[k]));
     if (auto* par = apvts.getParameter ("preset"))
         par->setValueNotifyingHost (par->convertTo0to1 ((float) index));
+    if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
+    if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
+    if (auto* par = apvts.getParameter ("delta")) par->setValueNotifyingHost (0.0f);
+    learnWasOn = false;
+    learnState = (int) LearnState::Idle;
+    learnProgress = 0.0f;
     const juce::ScopedLock sl (teacherLock);
-    teacher = juce::String ("PRODUCER IN THE ROOM: ") + presetName (index)
-            + " - trim in first, squeeze only what needs it.";
+    teacher = juce::String ("GAIN STAGE first: peak sits about -12 (stage ")
+            + juce::String (stageDb.load(), 1) + ") before any squeeze | "
+            + presetName (index) + " waiting zero/A/red - hit LEARN.";
 }
 
 void GuttaPressureCookerProcessor::startLearn()
 {
     learnSignal = learnTotal = learnSumSq = learnLowSq = 0;
     learnPeak = 0; prevEnv = 0; prevSample = 0;
-    learnTransients = 0; learnZeroCross = 0;
+    learnTransients = 0; learnZeroCross = 0; learnArmed = true;
+    lowState = 0; // reset ears: leftover state was lying (v1.0.0 wrong)
+    learnPresetAtStart = juce::jlimit (0, 4, (int) apvts.getRawParameterValue ("preset")->load());
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
     const juce::ScopedLock sl (teacherLock);
-    teacher = "LEARNING... play it, I'm reading the pressure.";
+    teacher = "GAIN STAGE first, then LEARNING... play it, I'm reading the pressure.";
 }
 
 void GuttaPressureCookerProcessor::finishLearn()
@@ -114,16 +119,38 @@ void GuttaPressureCookerProcessor::finishLearn()
 
     // Smart ears: what is this?
     int src = 1; // VOCAL
-    if (lowRatio > 0.45f) src = 3;                              // BASS
-    else if (crest > 15.0f || transPerSec > 6.0f) src = 2;      // BEAT
-    else if (rmsDb > -15.0f && crest < 10.0f) src = 4;          // MIX BUS
+    if (lowRatio > 0.55f) src = 3;                              // BASS
+    else if (crest > 12.0f || transPerSec > 4.0f) src = 2;      // BEAT
+    else if (rmsDb > -13.0f && crest < 7.0f) src = 4;          // MIX BUS
+    if (learnPresetAtStart != 0) src = learnPresetAtStart; // chosen preset learned for real
     detectedSource = src;
-    // preset stays AUTO; pill shows AUTO - detected source
-
-    // 1 trim in first: peak lands near -6 so the squeeze has headroom.
-    float input = juce::jlimit (-9.0f, 6.0f, -6.0f - peakDb);
-    // 2 threshold where it grabs: just under the body of the sound.
-    float thr = juce::jlimit (-36.0f, -6.0f, rmsDb + input - 1.0f);
+    // Repeat LEARN same song+preset: exact same numbers, no restage.
+    {
+        auto& s = sigs[learnPresetAtStart];
+        if (s.valid && std::abs (crest - s.crest) <= 6.0f
+            && std::abs (lowRatio - s.lowRatio) <= 0.30f
+            && std::abs (transPerSec - s.transPerSec) <= 8.0f
+            && std::abs (peakDb - s.peakDb) <= 6.0f)
+        {
+            for (int k = 0; k < NumKnobs - 1; ++k)
+                if (auto* par = apvts.getParameter (knobId (k)))
+                    par->setValueNotifyingHost (par->convertTo0to1 (s.set[k]));
+            stageDb = s.stage; learnPeakDb = s.peakDb; detectedSource = s.src;
+            if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
+            if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
+            learnWasOn = false; learnProgress = 1.0f;
+            learnState = (int) LearnState::Learned;
+            const juce::ScopedLock sl (teacherLock);
+            teacher = s.teacher + " | LEARN AGAIN: same song, same numbers held.";
+            return;
+        }
+    }
+    // 1 GAIN STAGE first (top lesson): peak to about -12 under the hood.
+    float stage = std::round (juce::jlimit (-18.0f, 6.0f, -12.0f - peakDb) * 10.0f) / 10.0f;
+    stageDb = stage; learnPeakDb = peakDb;
+    float input = 0.0f; // INPUT knob = your trim after staging
+    // 2 threshold where it grabs: just under staged body.
+    float thr = juce::jlimit (-36.0f, -6.0f, rmsDb + stage - 1.0f);
     // 3 ratio how hard, by how wild the peaks are.
     float ratio = src == 4 ? 2.0f : (crest > 14.0f || src == 3) ? 4.0f : 3.0f;
     // 4/5 attack lets punch through, release in time with the song.
@@ -133,7 +160,7 @@ void GuttaPressureCookerProcessor::finishLearn()
     float knee = src == 2 ? 6.0f : src == 3 ? 9.0f : src == 4 ? 18.0f : 12.0f;
     // 7 makeup brings back about what the squeeze took (2-4 dB cooking).
     float estGr = juce::jlimit (0.0f, 8.0f,
-        (peakDb + input - thr) * (1.0f - 1.0f / ratio) * 0.55f);
+        (peakDb + stage - thr) * (1.0f - 1.0f / ratio) * 0.55f);
     float makeup = std::round (estGr * 10.0f) / 10.0f;
     float mix = src == 2 ? 85.0f : src == 4 ? 70.0f : 100.0f;
 
@@ -147,13 +174,15 @@ void GuttaPressureCookerProcessor::finishLearn()
     auto fmt = [] (float v, int dec = 1)
     { return (v >= 0 ? "+" : "") + juce::String (v, dec); };
     juce::String line =
-        "I HEARD " + juce::String (presetName (src)) + ": INPUT " + fmt (set[0])
+        "GAIN STAGED: peak " + juce::String (peakDb, 1) + " pulled "
+        + fmt (stage) + " to about -12 first | I HEARD "
+        + juce::String (presetName (src)) + ": INPUT " + fmt (set[0])
         + " THRESHOLD " + juce::String (set[1], 0) + " RATIO " + juce::String (set[2], 0) + ":1"
         + " ATTACK " + juce::String (set[3], 0) + "ms RELEASE " + juce::String (set[4], 0) + "ms"
         + " KNEE " + juce::String (set[5] >= 10 ? "SOFT" : set[5] >= 3 ? "MED" : "HARD")
         + " MAKEUP " + fmt (set[6]) + " MIX " + juce::String (set[7], 0) + "%"
         + " - squeeze about " + juce::String (estGr, 1) + "dB. "
-        "RULES: 1 trim in first 2 threshold = where it grabs 3 ratio = how hard "
+        "RULES: 1 GAIN STAGE first, peak about -12 2 threshold = where it grabs 3 ratio = how hard "
         "4 attack lets the punch through 5 release in time with the song, no pumping "
         "6 knee soft = smooth, hard = obvious 7 makeup brings it back "
         "8 mix = parallel squeeze 9 gain-match A/B same loudness, louder ain't better "
@@ -165,6 +194,14 @@ void GuttaPressureCookerProcessor::finishLearn()
     learnWasOn = false;
     learnProgress = 1.0f;
     learnState = (int) LearnState::Learned;
+    {
+        LearnSig s; s.valid = true; s.peakDb = peakDb; s.stage = stage;
+        s.crest = crest; s.lowRatio = lowRatio; s.transPerSec = transPerSec;
+        s.src = src; s.teacher = line;
+        for (int k = 0; k < NumKnobs - 1; ++k) s.set[k] = set[k];
+        sigs[learnPresetAtStart] = s;
+        if (learnPresetAtStart == 0) sigs[src] = s;
+    }
     const juce::ScopedLock sl (teacherLock);
     teacher = line;
 }
@@ -208,7 +245,22 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
     const bool cooked = param ("ab") > 0.5f;
     const bool gainMatch = param ("gainmatch") > 0.5f;
     const bool delta = param ("delta") > 0.5f;
-    const float inGain = juce::Decibels::decibelsToGain (inputDb);
+    // AUTO GAIN-STAGE when put in: peak hold -> about -12, B only.
+    // After LEARN the learned stage holds exact. A untouched.
+    if (learnState.load() != (int) LearnState::Learned)
+    {
+        float rawPeak = 0;
+        for (int c = 0; c < chs; ++c) rawPeak = juce::jmax (rawPeak, mainBus.getMagnitude (c, 0, n));
+        if (rawPeak > 0.003f)
+        {
+            float peakDb = juce::Decibels::gainToDecibels (rawPeak, -60.0f);
+            autoPeakHoldDb = juce::jmax (peakDb, autoPeakHoldDb - 0.5f * (float) n / (float) sr);
+            stageDb = std::round (juce::jlimit (-18.0f, 6.0f, -12.0f - autoPeakHoldDb) * 10.0f) / 10.0f;
+        }
+    }
+    stageSmoothDb += (1.0f - std::exp (-(float) n / (0.030f * (float) sr)))
+                     * (stageDb.load() - stageSmoothDb);
+    const float inGain = juce::Decibels::decibelsToGain (inputDb + stageSmoothDb);
     const float ceil = juce::Decibels::decibelsToGain (-1.0f);
 
     const float atkCoef = 1.0f - std::exp (-1.0f / (0.001f * attackMs * (float) sr));
@@ -224,7 +276,7 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
             float d = scChs > 0 ? scData[juce::jmin (c, scChs - 1)][i] * inGain : dry[c];
             det = juce::jmax (det, std::abs (d)); // stereo-linked
         }
-        float mono = dry[0];
+        float mono = mainBus.getSample (0, i); // gain-match vs A original
         blockPeakIn = juce::jmax (blockPeakIn, std::abs (mainBus.getSample (0, i)));
 
         if (learning)
@@ -239,8 +291,10 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
                 learnLowSq += (double) lowState * lowState;
                 learnPeak = juce::jmax (learnPeak, std::abs (raw));
                 float env = std::abs (raw);
-                if (env > prevEnv * 2.2f && env > 0.08f) ++learnTransients;
-                prevEnv += 0.002f * (env - prevEnv);
+                // Hysteresis transient count (v1.0.0 read ~700/sec, lying).
+                prevEnv += 0.02f * (env - prevEnv);
+                if (learnArmed && prevEnv > 0.25f) { ++learnTransients; learnArmed = false; }
+                else if (! learnArmed && prevEnv < 0.12f) learnArmed = true;
                 if ((raw >= 0) != (prevSample >= 0)) ++learnZeroCross;
                 prevSample = raw;
             }
@@ -336,6 +390,16 @@ void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destD
     state.setProperty ("learnState", learnState.load(), nullptr);
     state.setProperty ("teacher", teacherLine(), nullptr);
     state.setProperty ("detectedSource", detectedSource.load(), nullptr);
+    state.setProperty ("stageDb", stageDb.load(), nullptr);
+    state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
+    for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
+    {
+        juce::String s = juce::String (sigs[k].peakDb,3)+","+juce::String (sigs[k].stage,3)
+            +","+juce::String (sigs[k].crest,3)+","+juce::String (sigs[k].lowRatio,3)
+            +","+juce::String (sigs[k].transPerSec,3)+","+juce::String (sigs[k].src);
+        for (int i = 0; i < 8; ++i) s += "," + juce::String (sigs[k].set[i],3);
+        state.setProperty ("sig"+juce::String (k), s + "\n" + sigs[k].teacher, nullptr);
+    }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
 }
 void GuttaPressureCookerProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -348,6 +412,23 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
             apvts.replaceState (state);
             learnState = (int) state.getProperty ("learnState", (int) LearnState::Idle);
             detectedSource = (int) state.getProperty ("detectedSource", 1);
+            stageDb = (float) state.getProperty ("stageDb", 0.0);
+            stageSmoothDb = stageDb.load();
+            learnPeakDb = (float) state.getProperty ("learnPeakDb", -60.0);
+            for (int k = 0; k < numPresets; ++k)
+            {
+                auto raw = state.getProperty ("sig"+juce::String (k), "").toString();
+                if (raw.isEmpty()) continue;
+                auto parts = juce::StringArray::fromTokens (raw.upToFirstOccurrenceOf ("\n",false,false), ",", "");
+                if (parts.size() < 14) continue;
+                LearnSig s; s.valid=true; s.peakDb=parts[0].getFloatValue();
+                s.stage=parts[1].getFloatValue(); s.crest=parts[2].getFloatValue();
+                s.lowRatio=parts[3].getFloatValue(); s.transPerSec=parts[4].getFloatValue();
+                s.src=parts[5].getIntValue();
+                for (int i=0;i<8;++i) s.set[i]=parts[6+i].getFloatValue();
+                s.teacher = raw.fromFirstOccurrenceOf ("\n",false,false);
+                sigs[k]=s;
+            }
             const juce::ScopedLock sl (teacherLock);
             teacher = state.getProperty ("teacher", teacher).toString();
         }

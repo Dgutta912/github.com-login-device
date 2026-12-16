@@ -3,7 +3,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
 
-// GUTTA DA PRESSURE COOKER v1.0.0 - compression teacher, Class Is In Session.
+// GUTTA DA PRESSURE COOKER v1.0.1 - compression teacher, Class Is In Session.
 // Dynamic LEARN sets all 8 knobs + teaches every compression rule with
 // truthful numbers. Gain-match A/B (same loudness, louder ain't better),
 // double-click a knob to take control, holds after LEARN, ceiling -1.
@@ -48,6 +48,8 @@ public:
     std::atomic<float> inLevelDb { -60.0f }, outLevelDb { -60.0f };
     std::atomic<float> grDb { 0.0f };              // gain reduction, <= 0
     std::atomic<int> detectedSource { 1 };          // 1 VOCAL 2 BEAT 3 BASS 4 MIX BUS
+    std::atomic<float> stageDb { 0.0f };            // GAIN STAGE first: peak to about -12
+    std::atomic<float> learnPeakDb { -60.0f };
     juce::String teacherLine();
     void startLearn();
     void finishLearnNowForTest() { finishLearn(); }
@@ -60,13 +62,19 @@ private:
     float inEnv = 0, outEnv = 0, grEnv = 0;
     float rmsIn = 0, rmsOut = 0, matchCompDb = 0;   // gain-match servo
     float lowState = 0;
+    float autoPeakHoldDb = -60.0f, stageSmoothDb = 0.0f;
+    int learnPresetAtStart = 0;
     bool learnWasOn = false;
+    // LEARN TRUTH: song+preset signature, repeat = exact same numbers.
+    struct LearnSig { bool valid=false; float peakDb=-60, stage=0, crest=0, lowRatio=0, transPerSec=0;
+                      int src=1; float set[8] {}; juce::String teacher; };
+    LearnSig sigs[5];
     double learnSignal = 0, learnTotal = 0, learnSumSq = 0, learnLowSq = 0;
     float learnPeak = 0, prevEnv = 0;
-    long learnTransients = 0, learnZeroCross = 0;
+    long learnTransients = 0, learnZeroCross = 0; bool learnArmed = true;
     float prevSample = 0;
     juce::CriticalSection teacherLock;
-    juce::String teacher { "PRODUCER IN THE ROOM: hit LEARN, I set the pressure and teach every move." };
+    juce::String teacher { "GAIN STAGE first: peak sits about -12 before any squeeze. Hit LEARN, I set the pressure and teach every move." };
     std::atomic<float>* learnParam = nullptr;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaPressureCookerProcessor)
 };

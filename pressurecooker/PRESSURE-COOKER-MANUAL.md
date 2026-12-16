@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.0 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.1 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -8,9 +8,14 @@ Class Is In Session.
 Install: quit LUNA, right-click the .pkg, Open, password once, restart LUNA,
 RESCAN ALL, search DGUTTA912.
 
+GAIN STAGE first, top lesson: peak sits about -12 before any squeeze,
+auto under the hood. Fresh insert zero/A/red. Picking any preset waits
+zero/A/red - only LEARN sets the knobs. LEARN again on the same song +
+preset holds the exact same numbers, no volume cut.
 Use: put it on a vocal, a beat, bass, or the whole mix. Hit LEARN and play
 about 3 seconds. It reads the pressure, sets all 8 knobs itself, and holds.
-A = original. B = cooked.
+A = original. B = cooked. After LEARN click LEVELS for the compression
+quiz: press A or B, wrong stays red then OPEN checks, right turns green.
 
 The 8 moves, in order:
 INPUT trim in first · THRESHOLD where it grabs · RATIO how hard ·

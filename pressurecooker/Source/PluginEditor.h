@@ -17,6 +17,12 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    // Compression quiz (LEVELS click after LEARN): red start, answer
+    // A/B, wrong stays red + OPEN checks, right turns green + OPEN.
+    void toggleQuiz(); void answerQuiz (int picked);
+    bool quizActive() const { return quizFace; }
+    int quizAnswerState() const { return quizAnswered; }
+    bool openLocked() const { return quizIdx >= 0 && quizAnswered < 0 && covered; }
 private:
     void timerCallback() override;
     GuttaPressureCookerProcessor& proc;
@@ -25,6 +31,10 @@ private:
         att[GuttaPressureCookerProcessor::NumKnobs];
     juce::ComboBox presetBox;
     juce::TextButton aBtn { "A" }, bBtn { "B" }, learnBtn { "LEARN" }, openBtn { "OPEN" };
+    juce::TextButton quizBtnA { "A" }, quizBtnB { "B" };
+    bool quizFace = false; int quizIdx = -1, quizCorrect = 0;
+    int quizAnswered = -1, quizPicked = -1; // -1 red/unanswered 0 wrong/red 1 right/green
+    juce::String quizQ, quizA;
     bool covered = true;
     int lastPreset = -1;
     // LEARN-lock / double-click takeover
