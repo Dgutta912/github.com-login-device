@@ -9,6 +9,7 @@
 // covered PRODUCER IN THE ROOM, Class Is In Session centered, OPEN right.
 // Double-click a knob to take control after LEARN; drag alone snaps home.
 class GuttaPressureCookerEditor : public juce::AudioProcessorEditor, private juce::Timer
+// (Component already is a MouseListener: knob double-taps land here.)
 {
 public:
     explicit GuttaPressureCookerEditor (GuttaPressureCookerProcessor&);
@@ -23,6 +24,16 @@ public:
     bool quizActive() const { return quizFace; }
     int quizAnswerState() const { return quizAnswered; }
     bool openLocked() const { return quizIdx >= 0 && quizAnswered < 0 && covered; }
+    // Knob takeover (v1.0.2): click never jumps, drag never fights the
+    // LEARN-lock, double-tap unlocks and the spot holds.
+    void snapbackTick();
+    bool knobUnlockedForTest (int k) const { return unlocked[k]; }
+    bool knobSnapsToMouseForTest (int k) const { return knobs[k].getSliderSnapsToMousePosition(); }
+    double knobValueForTest (int k) const { return knobs[k].getValue(); }
+    void setKnobForTest (int k, double v) { knobs[k].setValue (v, juce::sendNotificationSync); }
+    void knobDragStartForTest (int k) { if (knobs[k].onDragStart) knobs[k].onDragStart(); }
+    void knobDragEndForTest (int k) { if (knobs[k].onDragEnd) knobs[k].onDragEnd(); }
+    void knobDoubleTapForTest (int k) { unlockKnob (k); }
 private:
     void timerCallback() override;
     GuttaPressureCookerProcessor& proc;
@@ -38,8 +49,10 @@ private:
     bool covered = true;
     int lastPreset = -1;
     // LEARN-lock / double-click takeover
+    void unlockKnob (int k);
     float learnedVal[GuttaPressureCookerProcessor::NumKnobs] {};
     bool unlocked[GuttaPressureCookerProcessor::NumKnobs] {};
+    bool dragging[GuttaPressureCookerProcessor::NumKnobs] {};
     int snapCountdown[GuttaPressureCookerProcessor::NumKnobs] {};
     int lastLearnState = 0;
     struct Look;

@@ -81,6 +81,14 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
         s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         s.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
         s.setDoubleClickReturnValue (false, 0.0); // double-click = take control, not reset
+        s.setSliderSnapsToMousePosition (false); // click NEVER jumps the knob; drag is relative + smooth
+        s.onDragStart = [this, k] { dragging[k] = true; snapCountdown[k] = 0; };
+        s.onDragEnd = [this, k]
+        {
+            dragging[k] = false; snapCountdown[k] = 0;
+            if (unlocked[k]) learnedVal[k] = (float) knobs[k].getValue(); // his spot holds
+        };
+        s.addMouseListener (this, false); // double-tap on the knob itself reaches us
         addAndMakeVisible (s);
         att[k] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             proc.apvts, GuttaPressureCookerProcessor::knobId (k), s);
@@ -170,20 +178,50 @@ void GuttaPressureCookerEditor::timerCallback()
         for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
         { learnedVal[k] = (float) knobs[k].getValue(); unlocked[k] = (k == GuttaPressureCookerProcessor::Taste); snapCountdown[k] = 0; }
     lastLearnState = ls;
-    if (ls == 2)
+    if (ls == 2 && proc.numbersGliding())
     {
+        // Numbers still counting gradual to the lesson: follow them,
+        // never snapback-fight the glide.
         for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
-        {
-            if (unlocked[k]) continue;
-            float v = (float) knobs[k].getValue();
-            if (std::abs (v - learnedVal[k]) > 0.001f)
-            {
-                if (++snapCountdown[k] > 24) // hear it mess up, then roll home
-                    knobs[k].setValue (v + (learnedVal[k] - v) * 0.35, juce::sendNotificationSync);
-            }
-            else snapCountdown[k] = 0;
-        }
+            if (! unlocked[k]) learnedVal[k] = (float) knobs[k].getValue();
     }
+    else if (ls == 2) snapbackTick();
+    repaint();
+}
+
+void GuttaPressureCookerEditor::snapbackTick()
+{
+    // LEARN-lock roll-home: NEVER while his hand is on the knob (that
+    // fight was the jumping back/forth), only after he lets go, and
+    // then smooth + monotonic, landing exact. Double-tapped knobs hold.
+    for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
+    {
+        if (unlocked[k] || dragging[k] || knobs[k].isMouseButtonDown())
+        { snapCountdown[k] = 0; continue; }
+        float v = (float) knobs[k].getValue();
+        float diff = learnedVal[k] - v;
+        if (std::abs (diff) > 0.001f)
+        {
+            if (++snapCountdown[k] > 24) // hear it mess up, then roll home
+            {
+                float step = diff * 0.15f;
+                // Land exact once within a few parameter intervals:
+                // interval snapping otherwise sticks it just short.
+                float land = (float) juce::jmax (0.35, knobs[k].getInterval() * 4.0);
+                knobs[k].setValue (std::abs (diff) < land ? learnedVal[k] : v + step,
+                                   juce::sendNotificationSync);
+            }
+        }
+        else snapCountdown[k] = 0;
+    }
+}
+
+void GuttaPressureCookerEditor::unlockKnob (int k)
+{
+    if (proc.learnState.load() != 2) return;
+    unlocked[k] = true;
+    snapCountdown[k] = 0;
+    learnedVal[k] = (float) knobs[k].getValue();
     repaint();
 }
 
@@ -229,11 +267,14 @@ void GuttaPressureCookerEditor::mouseDown (const juce::MouseEvent& ev)
 
 void GuttaPressureCookerEditor::mouseDoubleClick (const juce::MouseEvent& ev)
 {
-    // Double-click a knob after LEARN = take control, it holds your spot.
+    // Double-tap a knob after LEARN = take control, it holds your spot.
+    // Heard via MouseListener on each knob: the slider eats the event,
+    // so the editor alone never saw it (takeover never unlocked).
     if (proc.learnState.load() != 2) return;
     for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
-        if (knobs[k].getBounds().contains (ev.getPosition()))
-        { unlocked[k] = true; snapCountdown[k] = 0; repaint(); }
+        if (ev.eventComponent == &knobs[k]
+            || knobs[k].getBounds().contains (ev.getEventRelativeTo (this).getPosition()))
+            unlockKnob (k);
 }
 
 void GuttaPressureCookerEditor::answerQuiz (int picked)
@@ -308,7 +349,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.drawText ("TEACHES COMPRESSION", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("stop all the guessing - v1.0.1", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("stop all the guessing - v1.0.2", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B cooked", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     bool cooked = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;

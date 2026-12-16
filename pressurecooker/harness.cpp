@@ -20,9 +20,11 @@ static void fillGenre(juce::AudioBuffer<float>&b,int start,int genre){
   else if(genre==2){x=0.85f*std::sin(2*3.14159*55*n/44100);}
   else {x=0.55f*std::sin(2*3.14159*160*n/44100)+0.35f*std::sin(2*3.14159*440*n/44100)+0.2f*std::sin(2*3.14159*1320*n/44100);}
   b.setSample(c,i,juce::jlimit(-0.98f,0.98f,x));}}
+static void pump(){juce::MessageManager::getInstance()->runDispatchLoopUntil(1900);}
 static void learnGenre(GuttaPressureCookerProcessor&p,int genre,int offset=0){
  juce::MidiBuffer midi; setP(p,"learn",1);
- for(int blk=0;blk<320;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,offset+blk*512,genre);p.processBlock(x,midi);}}
+ for(int blk=0;blk<760;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,offset+blk*512,genre);p.processBlock(x,midi);}
+ pump();} // 760*512/44100 = 8.8s turtle LEARN + message-thread finish
 static float run(GuttaPressureCookerProcessor&p,int blocks,float f=220){
  juce::MidiBuffer midi; double s=0; long cnt=0;
  for(int blk=0;blk<blocks;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,f);p.processBlock(x,midi);
@@ -32,7 +34,8 @@ static void base(GuttaPressureCookerProcessor&p){
  p.setPlayConfigDetails(2,2,44100,512);p.prepareToPlay(44100,512);
  setP(p,"ab",1);setP(p,"gainmatch",0);setP(p,"delta",0);
  setP(p,"input",0);setP(p,"threshold",-18);setP(p,"ratio",3);setP(p,"attack",10);
- setP(p,"release",120);setP(p,"knee",12);setP(p,"makeup",0);setP(p,"mix",100);setP(p,"taste",0);}
+ setP(p,"release",120);setP(p,"knee",12);setP(p,"makeup",0);setP(p,"mix",100);setP(p,"taste",0);
+ p.resetAllForTest();} // fresh insert each time, restart-state preserved only in restart test
 int main(int argc,char**argv){
  juce::ScopedJuceInitialiser_GUI init; juce::MidiBuffer midi;
  // fresh state: A original, LEARN red/idle, gain match on
@@ -44,7 +47,7 @@ int main(int argc,char**argv){
    // auto gain stage hot B
    { GuttaPressureCookerProcessor g; g.setPlayConfigDetails(2,2,44100,512);g.prepareToPlay(44100,512);
      setP(g,"ab",1); setP(g,"gainmatch",0); float pk=0;
-     for(int blk=0;blk<80;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100);g.processBlock(x,midi);if(blk>60)pk=juce::jmax(pk,peak(x));}
+     for(int blk=0;blk<320;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100);g.processBlock(x,midi);if(blk>300)pk=juce::jmax(pk,peak(x));}
      char m[96];snprintf(m,96,"AUTO GAIN STAGE stage %.1f B peak %.3f",g.stageDb.load(),pk);
      CHECK(g.stageDb.load()<-8.0f&&pk<0.40f,m); }
    juce::AudioBuffer<float> b(2,512);fillDyn(b,0,44100);auto orig=b;p.processBlock(b,midi);
@@ -76,7 +79,14 @@ int main(int argc,char**argv){
  // LEARN dynamic on vocal-ish programme
  GuttaPressureCookerProcessor p; base(p); setP(p,"ab",0); setP(p,"gainmatch",1); setP(p,"taste",5); setP(p,"learn",1);
  for(int blk=0;blk<320;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,220);p.processBlock(x,midi);}
- CHECK(p.learnState.load()==2,"LEARN learned + holds (green)");
+ pump();
+ CHECK(p.learnState.load()==1,"turtle LEARN still cooking at 3.7s (not fast)");
+ for(int blk=320;blk<760;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,220);p.processBlock(x,midi);}
+ pump();
+ CHECK(p.learnState.load()==2,"LEARN learned + holds (green) after 8s");
+ { char m[128];snprintf(m,128,"SLOW COOK gentle atk %.0f rel %.0f ratio %.1f makeup %.1f thr %.1f",
+     getP(p,"attack"),getP(p,"release"),getP(p,"ratio"),getP(p,"makeup"),getP(p,"threshold"));
+   CHECK(getP(p,"attack")>=30&&getP(p,"release")>=180&&getP(p,"ratio")<=3.5f&&getP(p,"makeup")<=4.5f,m); }
  CHECK(getP(p,"ab")>0.5f,"after LEARN on B cooked");
  CHECK(std::abs(getP(p,"taste")-5.0f)<0.01f,"LEARN does not touch TASTE");
  printf("learned: in %.1f thr %.1f ratio %.1f atk %.0f rel %.0f knee %.0f makeup %.1f mix %.0f src %s\n",
@@ -103,9 +113,9 @@ int main(int argc,char**argv){
  { juce::String thrTxt="THRESHOLD "+juce::String(getP(p,"threshold"),0);
    CHECK(p.teacherLine().contains(thrTxt),"teacher numbers match knobs"); }
  // gain match: B loudness close to A loudness
- { GuttaPressureCookerProcessor a; base(a); setP(a,"ab",0); float ra=run(a,300);
+ { GuttaPressureCookerProcessor a; base(a); setP(a,"ab",0); float ra=run(a,700);
    GuttaPressureCookerProcessor b; base(b); setP(b,"gainmatch",1); setP(b,"makeup",8); setP(b,"threshold",-24);
-   float rb=run(b,300); char m[96];
+   float rb=run(b,700); char m[96];
    snprintf(m,96,"GAIN MATCH B %.3f near A %.3f",rb,ra);
    CHECK(std::abs(20*std::log10(rb/ra))<2.5f,m); }
  // delta: hear only squeeze, quieter than full, not silent
@@ -154,8 +164,8 @@ int main(int argc,char**argv){
    juce::AudioBuffer<float> x(2,512);fillDyn(x,0,44100);g.processBlock(x,midi);
    CHECK(g.learnState.load()!=1,"bounce freeze no LEARN flip"); }
  { GuttaPressureCookerProcessor g;base(g);setP(g,"learn",1);
-   for(int blk=0;blk<950;++blk){juce::AudioBuffer<float> x(2,512);x.clear();g.processBlock(x,midi);}
-   CHECK(g.learnState.load()==3,"no signal honest"); }
+   for(int blk=0;blk<1300;++blk){juce::AudioBuffer<float> x(2,512);x.clear();g.processBlock(x,midi);}
+   pump(); CHECK(g.learnState.load()==3,"no signal honest"); }
  // sidechain detector drives squeeze
  { GuttaPressureCookerProcessor g;
    juce::AudioProcessor::BusesLayout lay;
@@ -164,18 +174,20 @@ int main(int argc,char**argv){
    lay.outputBuses.add(juce::AudioChannelSet::stereo());
    bool ok=g.setBusesLayout(lay); g.setPlayConfigDetails(4,2,44100,512);g.prepareToPlay(44100,512);
    setP(g,"ab",1);setP(g,"gainmatch",0);setP(g,"threshold",-24);setP(g,"ratio",8);setP(g,"mix",100);
-   for(int blk=0;blk<80;++blk){juce::AudioBuffer<float> x(4,512);x.clear();
+   for(int blk=0;blk<240;++blk){juce::AudioBuffer<float> x(4,512);x.clear();
      for(int i=0;i<512;++i){x.setSample(0,i,0.05f);x.setSample(1,i,0.05f);
        float s=0.9f*std::sin(2*3.14159*100*(blk*512+i)/44100);x.setSample(2,i,s);x.setSample(3,i,s);}
      g.processBlock(x,midi);}
-   char m[96];snprintf(m,96,"SIDECHAIN drives GR %.2f ok %d",g.grDb.load(),(int)ok);
+   char m[128];snprintf(m,128,"SIDECHAIN drives GR %.2f ok %d stage %.1f thr %.1f ratio %.1f atk %.1f rel %.0f",
+     g.grDb.load(),(int)ok,g.stageDb.load(),getP(g,"threshold"),getP(g,"ratio"),getP(g,"attack"),getP(g,"release"));
    CHECK(ok&&g.grDb.load()<-1.0f,m); }
  // source ears: bass-heavy programme calls BASS
  { GuttaPressureCookerProcessor g; base(g); setP(g,"learn",1);
-   for(int blk=0;blk<320;++blk){juce::AudioBuffer<float> x(2,512);
+   for(int blk=0;blk<760;++blk){juce::AudioBuffer<float> x(2,512);
      for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;
        x.setSample(c,i,0.8f*std::sin(2*3.14159*55*n/44100));}
      g.processBlock(x,midi);}
+   pump();
    char m[96];snprintf(m,96,"smart ears bass -> %s",GuttaPressureCookerProcessor::presetName(g.detectedSource.load()));
    CHECK(g.detectedSource.load()==3,m); }
  // state restore holds
@@ -191,6 +203,137 @@ int main(int argc,char**argv){
      for(int c=0;c<2;++c)for(int i=0;i<512;++i)finite&=std::isfinite(x.getSample(c,i));}
    char m[80];snprintf(m,80,"soak finite, ceiling -1 peak %.3f",pk);
    CHECK(finite&&pk<=0.892f,m); }
+
+ // RESTART stability: stop/start + reprepare must not swell/cut
+ { float r1=run(p,240); float gr1=p.grDb.load();
+   p.releaseResources(); p.prepareToPlay(44100,512);
+   float r2=run(p,240); float gr2=p.grDb.load(); char m[128];
+   snprintf(m,128,"RESTART stable rms %.3f->%.3f GR %.2f->%.2f",r1,r2,gr1,gr2);
+   CHECK(std::abs(20*std::log10(r2/r1))<1.5f&&std::abs(gr2-gr1)<1.5f,m);
+   p.prepareToPlay(48000,512); float r3=run(p,120);
+   snprintf(m,128,"RESTART 48k finite rms %.3f",r3);
+   CHECK(std::isfinite(r3)&&r3>0.01f,m); p.prepareToPlay(44100,512); }
+ // NaN/inf from upstream chain can never kill the Cooker
+ { GuttaPressureCookerProcessor g; base(g);
+   juce::AudioBuffer<float> x(2,512);
+   for(int c=0;c<2;++c)for(int i=0;i<512;++i)x.setSample(c,i,i%3==0?NAN:(i%3==1?INFINITY:-INFINITY));
+   g.processBlock(x,midi);
+   float r=run(g,160); char m[96];
+   snprintf(m,96,"NaN guard recovers rms %.3f GR %.2f",r,g.grDb.load());
+   CHECK(std::isfinite(r)&&r>0.01f&&std::isfinite(g.grDb.load()),m); }
+ // A/B fades in slow, never a hard cut
+ { GuttaPressureCookerProcessor g; base(g); setP(g,"makeup",12); setP(g,"ab",0);
+   run(g,160);
+   juce::AudioBuffer<float> xa(2,512); fillDyn(xa,0,44100); g.processBlock(xa,midi);
+   float ra=rms(xa); setP(g,"ab",1);
+   juce::AudioBuffer<float> x(2,512); fillDyn(x,0,44100); g.processBlock(x,midi);
+   float first=rms(x); run(g,300);
+   juce::AudioBuffer<float> xb(2,512); fillDyn(xb,0,44100); g.processBlock(xb,midi);
+   float rb=rms(xb); char m[128];
+   snprintf(m,128,"A/B fade A %.3f first-block %.3f full-B %.3f",ra,first,rb);
+   CHECK(std::abs(first-ra)<std::abs(rb-ra)*0.6f,m); }
+
+ // GRADUAL NUMBERS: LEARN lands turtle, numbers count, never snap
+ { GuttaPressureCookerProcessor g;
+   g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512); setP(g,"taste",3);
+   setP(g,"learn",1);
+   for(int blk=0;blk<760;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,blk*512,0);g.processBlock(x,midi);}
+   juce::MessageManager::getInstance()->runDispatchLoopUntil(250);
+   float midThr=getP(g,"threshold"); bool wasGliding=g.numbersGliding();
+   float prev=midThr; bool mono=true;
+   for(int i=0;i<8;++i){ juce::MessageManager::getInstance()->runDispatchLoopUntil(220);
+     float v=getP(g,"threshold"); if(v>prev+0.001f)mono=false; prev=v; }
+   char m[128];
+   snprintf(m,128,"GRADUAL numbers gliding %d thr mid %.1f landed %.1f mono %d taste %.1f",
+     (int)wasGliding,midThr,getP(g,"threshold"),(int)mono,getP(g,"taste"));
+   CHECK(wasGliding&&midThr<0&&midThr>getP(g,"threshold")&&mono
+     &&!g.numbersGliding()&&std::abs(getP(g,"taste")-3)<0.01f,m); }
+ // KNOBS: click never jumps, drag never fights, double-tap holds.
+ // Every knob, 10x click + 10x locked drag + 10x unlocked drag.
+ { GuttaPressureCookerProcessor g;
+   g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512); setP(g,"taste",3);
+   learnGenre(g,0);
+   auto* ed=dynamic_cast<GuttaPressureCookerEditor*>(g.createEditor());
+   juce::MessageManager::getInstance()->runDispatchLoopUntil(180); // timer locks lesson
+   const double target[9]={6,-10,8,80,600,4,12,40,7};
+   for(int k=0;k<9;++k){
+     double home=ed->knobValueForTest(k);
+     char m[128];
+     snprintf(m,128,"KNOB %s click no-jump (relative drag)",GuttaPressureCookerProcessor::knobName(k));
+     CHECK(!ed->knobSnapsToMouseForTest(k),m);
+     bool clickOk=true, fightOk=true, homeOk=true, holdOk=true, monoOk=true;
+     for(int rep=0;rep<10;++rep){ // click alone: value must not move
+       ed->knobDragStartForTest(k); ed->knobDragEndForTest(k);
+       clickOk&=std::abs(ed->knobValueForTest(k)-home)<0.001; }
+     if(k!=8){ // TASTE is always his, never locked
+       for(int rep=0;rep<10;++rep){ // locked drag: no fight while held, smooth roll home after
+         ed->knobDragStartForTest(k); ed->setKnobForTest(k,target[k]);
+         for(int t=0;t<60;++t)ed->snapbackTick();
+         fightOk&=std::abs(ed->knobValueForTest(k)-target[k])<0.001;
+         ed->knobDragEndForTest(k);
+         double prevDist=std::abs(ed->knobValueForTest(k)-home);
+         for(int t=0;t<300;++t){ ed->snapbackTick();
+           if(t%20==0){ double d=std::abs(ed->knobValueForTest(k)-home);
+             monoOk&=d<=prevDist+0.001; prevDist=d; } }
+         homeOk&=std::abs(ed->knobValueForTest(k)-home)<0.02;
+         if(rep==0)printf("knob %d home %.3f target %.3f after-roll %.3f unlocked %d\n",
+           k,home,target[k],ed->knobValueForTest(k),(int)ed->knobUnlockedForTest(k)); }
+     }
+     ed->knobDoubleTapForTest(k); // double-tap law: take over + hold
+     holdOk&=ed->knobUnlockedForTest(k);
+     for(int rep=0;rep<10;++rep){
+       ed->knobDragStartForTest(k); ed->setKnobForTest(k,target[k]); ed->knobDragEndForTest(k);
+       for(int t=0;t<200;++t)ed->snapbackTick();
+       holdOk&=std::abs(ed->knobValueForTest(k)-target[k])<0.001; }
+     snprintf(m,128,"KNOB %s click10 %d drag-no-fight10 %d roll-home %d mono %d double-tap-hold10 %d",
+       GuttaPressureCookerProcessor::knobName(k),(int)clickOk,(int)fightOk,(int)homeOk,(int)monoOk,(int)holdOk);
+     CHECK(clickOk&&fightOk&&homeOk&&monoOk&&holdOk,m);
+     ed->setKnobForTest(k,home);
+   }
+   delete ed; }
+
+ // SQUEEZE POPS: transients 10x, measure max sample-to-sample delta.
+ // Pop = output delta far beyond the input's own delta.
+ { float worstLearned=0, worstFast=0, worstJump=0;
+   for(int rep=0;rep<10;++rep){
+     float f=90.0f+rep*70.0f;
+     auto burstDelta=[&](GuttaPressureCookerProcessor&g){
+       float maxIn=0,maxOut=0,prevIn=0,prevOut=0; bool first=true;
+       for(int blk=0;blk<200;++blk){ juce::AudioBuffer<float> x(2,512);
+         for(int c=0;c<2;++c)for(int i=0;i<512;++i){int nn=blk*512+i;
+           float env=((nn/11025)%2==0)?0.95f:0.08f; // abrupt loud/quiet steps
+           x.setSample(c,i,env*std::sin(2*3.14159265*f*nn/44100));}
+         juce::AudioBuffer<float> orig=x; g.processBlock(x,midi);
+         for(int i=0;i<512;++i){ if(!first){
+             maxIn=juce::jmax(maxIn,std::abs(orig.getSample(0,i)-prevIn));
+             maxOut=juce::jmax(maxOut,std::abs(x.getSample(0,i)-prevOut)); }
+           first=false; prevIn=orig.getSample(0,i); prevOut=x.getSample(0,i); } }
+       return maxOut/juce::jmax(1e-6f,maxIn); };
+     { GuttaPressureCookerProcessor g; base(g); // learned-style gentle squeeze
+       setP(g,"threshold",-24);setP(g,"ratio",2.5f);setP(g,"attack",35);
+       setP(g,"release",300);setP(g,"knee",16);setP(g,"makeup",3);
+       worstLearned=juce::jmax(worstLearned,burstDelta(g)); }
+     { GuttaPressureCookerProcessor g; base(g); // manual fastest/hardest squeeze
+       setP(g,"threshold",-36);setP(g,"ratio",20);setP(g,"attack",0.1f);
+       setP(g,"release",10);setP(g,"knee",0);setP(g,"makeup",6);
+       worstFast=juce::jmax(worstFast,burstDelta(g)); }
+     { GuttaPressureCookerProcessor g; base(g); // abrupt makeup/threshold jump mid-sine
+       float maxOut=0,prevOut=0; bool first=true; long nn=0;
+       for(int blk=0;blk<200;++blk){ if(blk==100){setP(g,"makeup",12);setP(g,"threshold",-36);}
+         juce::AudioBuffer<float> x(2,512);
+         for(int c=0;c<2;++c)for(int i=0;i<512;++i)
+           x.setSample(c,i,0.5f*std::sin(2*3.14159265*f*(nn+i)/44100));
+         nn+=512; g.processBlock(x,midi);
+         if(blk>=95)for(int i=0;i<512;++i){ if(!first)
+             maxOut=juce::jmax(maxOut,std::abs(x.getSample(0,i)-prevOut));
+           first=false; prevOut=x.getSample(0,i); } }
+       float sineDelta=0.5f*2*3.14159265f*f/44100.0f;
+       worstJump=juce::jmax(worstJump,maxOut/juce::jmax(1e-6f,sineDelta)); }
+   }
+   char m[160];
+   snprintf(m,160,"SQUEEZE POP 10x max-delta ratio learned %.2f fast-manual %.2f knob-jump %.2f",
+     worstLearned,worstFast,worstJump);
+   CHECK(worstLearned<1.35f&&worstFast<1.80f&&worstJump<3.20f,m); }
  // editor
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 v7 right-sized");

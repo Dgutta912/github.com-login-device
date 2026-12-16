@@ -3,18 +3,23 @@
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
 
-// GUTTA DA PRESSURE COOKER v1.0.1 - compression teacher, Class Is In Session.
-// Dynamic LEARN sets all 8 knobs + teaches every compression rule with
-// truthful numbers. Gain-match A/B (same loudness, louder ain't better),
-// double-click a knob to take control, holds after LEARN, ceiling -1.
-// Optional sidechain ear; click the pressure gauge to hear only the squeeze.
-class GuttaPressureCookerProcessor : public juce::AudioProcessor
+// GUTTA DA PRESSURE COOKER v1.0.2 - compression teacher, Class Is In Session.
+// SLOW COOK (v1.0.2): LEARN listens a full turtle 8 seconds, learned
+// attack/release/ratio/makeup are gentler, detector + gain reduction are
+// smoothed so it never pumps or cuts in/out, gain-stage and gain-match
+// glide slow instead of jumping, A/B fades instead of switching hard,
+// and LEARN finishing happens on the message thread, never the audio
+// thread. Gain-match A/B, double-click a knob to take control, holds
+// after LEARN, ceiling -1. Optional sidechain ear; click the pressure
+// gauge to hear only the squeeze.
+class GuttaPressureCookerProcessor : public juce::AudioProcessor,
+                                     private juce::AsyncUpdater, private juce::Timer
 {
 public:
     GuttaPressureCookerProcessor();
-    ~GuttaPressureCookerProcessor() override = default;
+    ~GuttaPressureCookerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -24,7 +29,7 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return 1.0; } // release tail, no hard cut
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -41,6 +46,7 @@ public:
     void applyPreset (int index);
     static const char* presetName (int i);
     static constexpr int numPresets = 5; // AUTO VOCAL BEAT BASS MIX BUS
+    static constexpr double learnSeconds = 8.0; // turtle pace, like Precise
 
     enum class LearnState { Idle, Learning, Learned, NoSignal };
     std::atomic<int> learnState { (int) LearnState::Idle };
@@ -53,18 +59,38 @@ public:
     juce::String teacherLine();
     void startLearn();
     void finishLearnNowForTest() { finishLearn(); }
+    bool numbersGliding() const { return gliding.load(); } // knob numbers counting to the lesson
+    void resetAllForTest(); // fresh-insert state for harness isolation
 
 private:
+    void handleAsyncUpdate() override;
+    void timerCallback() override;
+    void startNumberGlide (const float target[8]);
+    std::atomic<bool> gliding { false };
+    float glideFrom[8] {}, glideTo[8] {}; int glideStep = 0;
+    static constexpr int glideSteps = 40; // 40 x 40ms = 1.6s gradual numbers
     void finishLearn();
-    float param (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
+    void resetLearnCounters(); // audio thread only
+    void snapSmoothToParams();
     double sr = 44100.0;
+    bool preparedOnce = false;
     float grSmoothDb = 0.0f;                        // smoothed gain reduction (positive amount)
+    float grStage1Db = 0.0f;                       // 2nd-order GR: slope ramps, never pops
+    float inGainLin = 1.0f, makeupGainLin = 1.0f, matchGainLin = 1.0f; // per-sample gain glide
+    float detEnvSq = 0.0f;                          // smoothed detector (no waveform grabbing)
     float inEnv = 0, outEnv = 0, grEnv = 0;
-    float rmsIn = 0, rmsOut = 0, matchCompDb = 0;   // gain-match servo
+    float rmsIn = 0, rmsOut = 0, matchCompDb = 0;   // gain-match servo (slow, rate-limited)
     float lowState = 0;
     float autoPeakHoldDb = -60.0f, stageSmoothDb = 0.0f;
+    float abFade = 0.0f, deltaFade = 0.0f;          // no hard switching clicks/cuts
+    // per-block parameter smoothing (zipper/cut killer)
+    float smInput=0, smThr=0, smRatio=1, smAttack=0.1f, smRelease=10, smKnee=0, smMakeup=0, smMix=0;
     int learnPresetAtStart = 0;
     bool learnWasOn = false;
+    std::atomic<bool> learnResetRequest { false };
+    std::atomic<bool> pendingFinish { false };
+    std::atomic<bool> pendingNoSignal { false };
+    std::atomic<bool> pendingTeacherStart { false };
     // LEARN TRUTH: song+preset signature, repeat = exact same numbers.
     struct LearnSig { bool valid=false; float peakDb=-60, stage=0, crest=0, lowRatio=0, transPerSec=0;
                       int src=1; float set[8] {}; juce::String teacher; };
@@ -74,7 +100,14 @@ private:
     long learnTransients = 0, learnZeroCross = 0; bool learnArmed = true;
     float prevSample = 0;
     juce::CriticalSection teacherLock;
-    juce::String teacher { "GAIN STAGE first: peak sits about -12 before any squeeze. Hit LEARN, I set the pressure and teach every move." };
-    std::atomic<float>* learnParam = nullptr;
+    juce::String teacher { "GAIN STAGE first: peak sits about -12 before any squeeze. Hit LEARN, I slow-cook it for 8 seconds and teach every move." };
+    // cached parameter pointers: no string lookups on the audio thread
+    std::atomic<float>* pInput=nullptr; std::atomic<float>* pThr=nullptr;
+    std::atomic<float>* pRatio=nullptr; std::atomic<float>* pAttack=nullptr;
+    std::atomic<float>* pRelease=nullptr; std::atomic<float>* pKnee=nullptr;
+    std::atomic<float>* pMakeup=nullptr; std::atomic<float>* pMix=nullptr;
+    std::atomic<float>* pTaste=nullptr; std::atomic<float>* pPreset=nullptr;
+    std::atomic<float>* pAb=nullptr; std::atomic<float>* pLearn=nullptr;
+    std::atomic<float>* pGainMatch=nullptr; std::atomic<float>* pDelta=nullptr;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaPressureCookerProcessor)
 };

@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.1 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.2 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -13,7 +13,9 @@ auto under the hood. Fresh insert zero/A/red. Picking any preset waits
 zero/A/red - only LEARN sets the knobs. LEARN again on the same song +
 preset holds the exact same numbers, no volume cut.
 Use: put it on a vocal, a beat, bass, or the whole mix. Hit LEARN and play
-about 3 seconds. It reads the pressure, sets all 8 knobs itself, and holds.
+a full 8 seconds minimum, turtle pace - slow cook, gentle squeeze, no
+pumping, no pops. The knob numbers count gradual to the lesson, never
+snap. It reads the pressure, sets all 8 knobs itself, and holds.
 A = original. B = cooked. After LEARN click LEVELS for the compression
 quiz: press A or B, wrong stays red then OPEN checks, right turns green.
 
@@ -36,8 +38,10 @@ The PRODUCER IN THE ROOM box stays covered. After LEARN, tap OPEN and he
 tells you every move he made plus all the compression rules. Cover him
 back up anytime.
 
-Double-click any knob to take control after LEARN — your spot holds.
-Just dragging rolls back home to the lesson. LEARN again resets it.
+Clicking a knob never jumps it. Double-tap any knob to take control
+after LEARN, then drag — your spot holds smooth. Just dragging without
+the double-tap rolls back home to the lesson after you let go.
+LEARN again resets it.
 
 Presets: AUTO (smart ears hear VOCAL / BEAT / BASS / MIX BUS), or pick
 one yourself. Sidechain: route another track to the SIDECHAIN input and
