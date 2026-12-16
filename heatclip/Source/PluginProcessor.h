@@ -31,6 +31,9 @@ public:
     ~GuttaHeatClipProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    // v1.0.2: release is a no-op on purpose. State is preserved so a
+    // same-rate re-prepare (stop/start, buffer change) continues from
+    // the FIFO/oversampler state instead of punching a silence hole.
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -270,6 +273,12 @@ private:
         float at (int i) const { return data[(size_t) (head + i)]; }
         void push (float v)
         {
+            if (data.empty()) return; // never write out of bounds
+            if (count >= (int) data.size()) // full: drop oldest, never overflow
+            {
+                ++head; --count;
+                if (count == 0) head = 0;
+            }
             if (head + count >= (int) data.size()) // compact
             {
                 std::memmove (data.data(), data.data() + head, sizeof (float) * (size_t) count);
@@ -306,10 +315,27 @@ private:
     Fifo dlyL, dlyR, reqGain;      // delayed audio + required-gain stream
     juce::dsp::Oversampling<float> weldOversampler { 2, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple };
     juce::AudioBuffer<float> detScratch; // detector copy of the welded block
+    juce::AudioBuffer<float> dryScratch; // dry copy for the insert fade
     int tamerDelay = 50;           // detector latency + lookahead, set in prepare
     int tamerLookahead = 48;       // ~1 ms, set in prepare
     float tamerGain = 1.0f;
     float tamerCeiling = 0.0f;     // finalC of the most recent block
+
+    //--- v1.0.2 restart-hole + oversize-crash fix state -------------------
+    // preparedMaxBlock is the largest block the oversamplers/scratch
+    // are sized for; processBlock chunks anything bigger down to it,
+    // so an oversize/variable block can never overrun a buffer.
+    // A same-rate re-prepare preserves ALL DSP state (oversamplers,
+    // FIFO, smoothers, meter): stop/start continues the stream with
+    // no zero-primed silence hole. A fresh insert / rate change has
+    // no history to preserve, so it arms a latency-length dry->wet
+    // fade: the first samples are the (ceiling-clamped) dry signal,
+    // crossfading to the wet path as its FIFO fills. No hole, no pop.
+    double preparedSampleRate = 0.0;
+    int preparedMaxBlock = 0;
+    int insertFadeTotal = 0;       // samples; 0 = no fade armed
+    int insertFadePos = 0;         // samples of fade already played
+    void processChunk (juce::AudioBuffer<float>& buffer);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaHeatClipProcessor)
 };

@@ -42,8 +42,32 @@ bool GuttaHeatClipProcessor::isBusesLayoutSupported (const BusesLayout& layouts)
 
 void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    if (! (sampleRate > 0.0)) sampleRate = 44100.0;
+    samplesPerBlock = juce::jmax (1, samplesPerBlock);
+
+    // v1.0.2 RESTART HOLE FIX: a same-rate re-prepare (host stop/start,
+    // buffer-size change, bounce prep) must NOT reset the oversamplers
+    // or zero-prime the tamer FIFO - that punched a 156-sample silence
+    // hole into every restart (40/40 measured). Preserve every piece
+    // of DSP state and continue the stream exactly where it left off.
+    // Even if the host now announces a bigger block, do NOT grow the
+    // buffers here: juce::dsp::Oversampling::initProcessing ends with
+    // reset(), which clears the filter state and re-opens the hole
+    // (measured 38 samples). processBlock already chunks oversize
+    // blocks down to preparedMaxBlock, so nothing needs to grow.
+    if (preparedSampleRate > 0.0 && sampleRate == preparedSampleRate
+        && preparedMaxBlock > 0)
+        return; // latency unchanged, state preserved, no hole
+
+    // Fresh insert or sample-rate change: no history exists, so state
+    // starts clean and the insert fade (armed below) covers the
+    // latency while the FIFO fills - dry first, wet fading in.
+    preparedSampleRate = sampleRate;
+    preparedMaxBlock = juce::jmax (preparedMaxBlock, samplesPerBlock);
+    const int maxBlock = preparedMaxBlock;
+
     oversampler.reset();
-    oversampler.initProcessing (static_cast<size_t> (samplesPerBlock));
+    oversampler.initProcessing (static_cast<size_t> (maxBlock));
 
     // Smoothers run at the oversampled rate: processBlock advances them
     // once per oversampled sample.
@@ -73,11 +97,12 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
 
     // True-peak tamer: detector oversampler + ~1 ms lookahead.
     weldOversampler.reset();
-    weldOversampler.initProcessing (static_cast<size_t> (samplesPerBlock));
-    detScratch.setSize (2, samplesPerBlock);
+    weldOversampler.initProcessing (static_cast<size_t> (maxBlock));
+    detScratch.setSize (2, maxBlock);
+    dryScratch.setSize (2, maxBlock);
     tamerLookahead = juce::jmax (8, (int) std::round (sampleRate * 0.001));
     tamerDelay = (int) std::round (weldOversampler.getLatencyInSamples()) + tamerLookahead;
-    const int fifoCap = 4 * (samplesPerBlock + tamerDelay + 128);
+    const int fifoCap = 4 * (maxBlock + tamerDelay + 128);
     dlyL.reset (fifoCap); dlyR.reset (fifoCap); reqGain.reset (fifoCap);
     for (int k = 0; k < tamerDelay; ++k) { dlyL.push (0.0f); dlyR.push (0.0f); reqGain.push (1.0f); }
     tamerGain = 1.0f;
@@ -95,7 +120,14 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     mascotState.store (0);
     signalPresent.store (false);
 
-    setLatencySamples ((int) std::ceil (oversampler.getLatencyInSamples()) + tamerDelay);
+    const int latency = (int) std::ceil (oversampler.getLatencyInSamples()) + tamerDelay;
+    // Arm the insert fade for exactly the latency: dry (clamped to
+    // the final ceiling) crossfades to wet while the zero-primed
+    // FIFO and oversampler filters fill, so inserting mid-stream
+    // has no silence hole and no pop.
+    insertFadeTotal = juce::jmax (1, latency);
+    insertFadePos = 0;
+    setLatencySamples (latency);
 }
 
 //==============================================================================
@@ -260,10 +292,25 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
 {
     juce::ScopedNoDenormals noDenormals;
 
+    // Never crash on an unprepared/oversize call: if a host (or a
+    // bounce/buffer-change path) hands us audio before prepare, or a
+    // block bigger than the announced maximum, we still process it -
+    // chunked internally to the prepared maximum. v1.0.1 segfaulted
+    // here (detScratch sized to the announced max, copyFrom ran past
+    // it on a 1024 block prepared at 256).
+    if (preparedMaxBlock <= 0)
+        prepareToPlay (getSampleRate() > 0.0 ? getSampleRate() : 44100.0,
+                       juce::jmax (512, buffer.getNumSamples()));
+
+    const int numCh = buffer.getNumChannels();
+    const int total = buffer.getNumSamples();
+    if (numCh <= 0 || total <= 0)
+        return;
+
     // Input peak for the mascot's IDLE detection (both paths).
     float inputPeak = 0.0f;
-    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
-        inputPeak = juce::jmax (inputPeak, buffer.getMagnitude (ch, 0, buffer.getNumSamples()));
+    for (int ch = 0; ch < numCh; ++ch)
+        inputPeak = juce::jmax (inputPeak, buffer.getMagnitude (ch, 0, total));
 
     // Bypass is a true bypass: the buffer leaves exactly as it arrived.
     // The mascot still watches: no bend is happening, so the activity
@@ -277,6 +324,44 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         inLevel.store (inputPeak); outLevel.store (inputPeak);
         return;
     }
+
+    // Normal path: one chunk, exactly the v1.0.1 DSP. Oversize or
+    // variable blocks are sliced into prepared-max chunks (views on
+    // the host buffer, no allocation) so no internal buffer - the
+    // oversamplers, detScratch, the tamer FIFOs - can be overrun.
+    if (total <= preparedMaxBlock && numCh <= 2)
+    {
+        processChunk (buffer);
+        return;
+    }
+
+    const int viewCh = juce::jmin (numCh, 2);
+    for (int offset = 0; offset < total;)
+    {
+        const int n = juce::jmin (preparedMaxBlock, total - offset);
+        float* ptrs[2] = { buffer.getWritePointer (0) + offset,
+                           viewCh > 1 ? buffer.getWritePointer (1) + offset : nullptr };
+        juce::AudioBuffer<float> view (ptrs, viewCh, n);
+        processChunk (view);
+        offset += n;
+    }
+}
+
+void GuttaHeatClipProcessor::processChunk (juce::AudioBuffer<float>& buffer)
+{
+    // Input peak for the mascot's IDLE detection.
+    float inputPeak = 0.0f;
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        inputPeak = juce::jmax (inputPeak, buffer.getMagnitude (ch, 0, buffer.getNumSamples()));
+
+    // Insert fade: keep the dry signal so the first latency-worth of
+    // samples can crossfade dry -> wet instead of starting silent.
+    const bool fading = insertFadePos < insertFadeTotal;
+    if (fading)
+        for (int ch = 0; ch < 2; ++ch)
+            dryScratch.copyFrom (ch, 0, buffer,
+                                 juce::jmin (ch, buffer.getNumChannels() - 1),
+                                 0, buffer.getNumSamples());
 
     meterErr2 = meterSig2 = meterErr2B = meterSig2B = 0.0;
 
@@ -410,6 +495,37 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
                 dlyR.pop();
             reqGain.pop();
         }
+    }
+
+    // Insert fade blend (fresh insert / rate change only; a same-rate
+    // restart preserves state and never fades). Equal-power dry -> wet
+    // over the reported latency, dry clamped to the final ceiling so
+    // even a hot insert cannot pass 0 dBFS. After the fade the wet
+    // path is bit-identical to v1.0.1 steady state.
+    if (fading)
+    {
+        const int n = buffer.getNumSamples();
+        const int numCh = buffer.getNumChannels();
+        const float finalC = finalCeilingLin (capLin);
+        for (int i = 0; i < n; ++i)
+        {
+            const float t = juce::jmin (1.0f, (float) (insertFadePos + i + 1)
+                                              / (float) insertFadeTotal);
+            // Equal-power: dry stays near full while the wet FIFO is
+            // still filling, and the midpoint dip (dry vs delayed wet
+            // partly out of phase) is far shallower than a linear fade.
+            const float dryGain = std::cos (t * juce::MathConstants<float>::halfPi);
+            const float wetGain = std::sin (t * juce::MathConstants<float>::halfPi);
+            for (int ch = 0; ch < numCh; ++ch)
+            {
+                const float dry = juce::jlimit (-finalC, finalC,
+                                                dryScratch.getSample (juce::jmin (ch, 1), i));
+                const float wet = buffer.getSample (ch, i);
+                buffer.setSample (ch, i, juce::jlimit (-finalC, finalC,
+                                                       dry * dryGain + wet * wetGain));
+            }
+        }
+        insertFadePos = juce::jmin (insertFadeTotal, insertFadePos + n);
     }
 
     // Mascot meter: this block's distortion ratio (main + safety

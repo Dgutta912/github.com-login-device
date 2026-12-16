@@ -1,6 +1,11 @@
 # GUTTA MIXTAPE — manual
 
-Version 1.0.1. The mixtape boombox, same red and black, on
+Version 1.0.2. Same boombox, same sound as 1.0.1 — this
+update only fixes two chain bugs: stopping/starting the
+song no longer punches a tiny silence hole, and a big
+buffer/block from the DAW can no longer crash it.
+Inserting it mid-song fades in clean, no hole, no pop.
+The mixtape boombox, same red and black, on
 an all-black background with red screws. Black and red music
 notes dance and blink with the beat in the black band inside
 the handle, and the lights flash each face's own mood —
