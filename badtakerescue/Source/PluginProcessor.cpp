@@ -64,6 +64,13 @@ BadTakeRescueProcessor::BadTakeRescueProcessor()
     for (auto& a : waveOut) a.store(0);
 }
 BadTakeRescueProcessor::~BadTakeRescueProcessor() { cancelPendingUpdate(); stopTimer(); stemCache.stop(); }
+namespace {
+// dladdr anchor: a plain static function, because casting a member
+// function pointer (&BadTakeRescueProcessor::modelPath) to void* is
+// ill-formed and fails the Mac CI compile. This function's address
+// still lives in the plugin binary, so dladdr resolves the bundle.
+void rescueModelAnchor() {}
+} // namespace
 juce::String BadTakeRescueProcessor::modelPath() const {
     // v1.0.29 MODEL-LOAD FIX (his LUNA test: vocals boxy, not clean
     // like the stems sent): currentExecutableFile inside a DAW can
@@ -74,7 +81,7 @@ juce::String BadTakeRescueProcessor::modelPath() const {
     juce::Array<juce::File> candidates;
 #if defined(__APPLE__) || defined(__linux__)
     Dl_info info{};
-    if (dladdr((const void*) &BadTakeRescueProcessor::modelPath, &info) && info.dli_fname) {
+    if (dladdr(reinterpret_cast<const void*> (&rescueModelAnchor), &info) && info.dli_fname) {
         auto bin = juce::File(juce::String::fromUTF8(info.dli_fname));
         auto dir = bin.getParentDirectory();
         candidates.add(dir.getParentDirectory().getChildFile("Resources/scnet.int8.onnx"));
