@@ -1,4 +1,7 @@
-// GUTTA BAD TAKE RESCUE v1.0.28 — offline AI stem cache (SCNet int8).
+// GUTTA BAD TAKE RESCUE v1.0.29 — offline AI stem cache (SCNet int8).
+// v1.0.29: model-load fix (dladdr in processor), position-keyed
+// capture (seek/replay), truthful failed/rendering/ready state,
+// faster 0.75 step render so cache keeps up on a 2017 Mac.
 // LUNA/BandLab workflow, principles only, no proprietary code:
 // LEARN captures the song as it plays; a background thread renders
 // vocal + instrumental stems offline; playback then plays plain
@@ -19,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <chrono>
 #include <vector>
 #ifdef DGUTTA_HAVE_ORT
 #include <onnxruntime_c_api.h>
@@ -52,6 +56,10 @@ inline void fft4096(std::complex<float>* x, bool inverse) {
 struct StemCache {
     std::vector<float> capL, capR;       // captured mix @44.1k
     std::vector<float> vocL, vocR, wsum; // rendered vocal accumulators
+    std::vector<uint8_t> filled;         // capture filled map (seek/gap truth)
+    static constexpr int kStep = kSeg * 3 / 4; // v1.0.29 faster render
+    std::atomic<int64_t> firstCapIdx{-1};    // first captured sample idx
+    std::atomic<int64_t> dirtyFrom{INT64_MAX}; // re-render needed from here
     std::atomic<int64_t> capWrite{0};    // samples captured @44.1k
     std::atomic<int64_t> rendered{0};    // samples with cache ready
     std::atomic<bool> capturing{false}, rendering{false}, failed{false};
@@ -65,7 +73,8 @@ struct StemCache {
     void allocate() {
         size_t n = (size_t)kSr * kMaxSec;
         if (capL.size() != n) { capL.assign(n,0); capR.assign(n,0);
-            vocL.assign(n,0); vocR.assign(n,0); wsum.assign(n,0); }
+            vocL.assign(n,0); vocR.assign(n,0); wsum.assign(n,0);
+            filled.assign(n,0); }
     }
     // message thread (LEARN click): reset + start capture/render
     void startLearn(int64_t hostPos, double sr, const std::string& model) {
@@ -74,8 +83,19 @@ struct StemCache {
         std::fill(vocL.begin(), vocL.end(), 0.0f);
         std::fill(vocR.begin(), vocR.end(), 0.0f);
         std::fill(wsum.begin(), wsum.end(), 0.0f);
+        std::fill(filled.begin(), filled.end(), (uint8_t)0);
+        std::fill(capL.begin(), capL.end(), 0.0f);
+        std::fill(capR.begin(), capR.end(), 0.0f);
         capWrite.store(0); rendered.store(0); progress.store(0);
-        failed.store(false); startPosHost = hostPos; hostSr = sr;
+        firstCapIdx.store(-1); dirtyFrom.store(INT64_MAX);
+        lastCapHostEnd = INT64_MIN; capPhase = 0;
+        failed.store(false);
+        // v1.0.29 anchor at song start when LEARN is mashed early in
+        // the timeline, so replay-from-the-top hits the cache. Late
+        // timeline: anchor 30s before the click.
+        startPosHost = hostPos < (int64_t)(sr * 330) ? 0
+                       : hostPos - (int64_t)(sr * 30);
+        hostSr = sr;
         modelPath = model; stopWorker.store(false);
         capturing.store(true); rendering.store(true);
         worker = std::thread([this]{ renderLoop(); });
@@ -90,23 +110,50 @@ struct StemCache {
     // audio thread: append input (host sr -> 44.1k linear, good
     // enough for a separation cache; combined path stays original)
     double capPhase = 0; float capPrevL = 0, capPrevR = 0;
-    void capture(const float* L, const float* R, int n) {
+    int64_t lastCapHostEnd = INT64_MIN; int64_t lastWriteEnd = 0;
+    // v1.0.29 POSITION-KEYED capture: samples land at their song
+    // position, so seek/replay/loop overwrite the same place instead
+    // of appending and shifting every stem out of line (v1.0.28 bug).
+    void capture(int64_t hostPos, const float* L, const float* R, int n) {
         if (!capturing.load()) return;
         double ratio = (double)kSr / hostSr;
-        int64_t w = capWrite.load();
+        bool contiguous = (hostPos == lastCapHostEnd);
+        int64_t w = contiguous ? lastWriteEnd
+            : (int64_t)std::llround((double)(hostPos - startPosHost) * ratio);
+        if (!contiguous) { capPhase = 0; capPrevL = L[0]; capPrevR = R[0]; }
+        if (w < 0) { // before anchor: skip until position catches up
+            lastCapHostEnd = hostPos + n; return;
+        }
+        int64_t first = firstCapIdx.load();
+        if (first < 0 || w < first) firstCapIdx.store(w);
         for (int i = 0; i < n; ++i) {
             capPhase += ratio;
             while (capPhase >= 1.0) { capPhase -= 1.0;
                 if (w < (int64_t)capL.size()) {
-                    float t = (float)capPhase;
-                    capL[(size_t)w] = capPrevL + (L[i] - capPrevL) * (1 - t);
-                    capR[(size_t)w] = capPrevR + (R[i] - capPrevR) * (1 - t);
+                    float tt = (float)capPhase;
+                    float nl = capPrevL + (L[i] - capPrevL) * (1 - tt);
+                    float nr = capPrevR + (R[i] - capPrevR) * (1 - tt);
+                    // New/changed audio inside already-rendered
+                    // ground (seek to a different part, tail fill):
+                    // mark dirty so the worker re-renders from there.
+                    // Identical replay samples do not dirty the cache.
+                    if (w < rendered.load() &&
+                        (!filled[(size_t)w] ||
+                         std::abs(nl - capL[(size_t)w]) > 0.05f ||
+                         std::abs(nr - capR[(size_t)w]) > 0.05f)) {
+                        int64_t d = dirtyFrom.load();
+                        while (w < d && !dirtyFrom.compare_exchange_weak(d, w)) {}
+                    }
+                    capL[(size_t)w] = nl; capR[(size_t)w] = nr;
+                    filled[(size_t)w] = 1;
                     ++w;
                 } else capturing.store(false);
             }
             capPrevL = L[i]; capPrevR = R[i];
         }
-        capWrite.store(w);
+        lastWriteEnd = w; lastCapHostEnd = hostPos + n;
+        int64_t cw = capWrite.load();
+        while (w > cw && !capWrite.compare_exchange_weak(cw, w)) {}
     }
     // audio thread: cached stems at host position; false = not ready
     // (caller falls back to realtime split, never silence/glitch)
@@ -144,22 +191,55 @@ private:
         OrtSessionOptions* opts = nullptr;
         if (ort->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "rescue", &env) ||
             ort->CreateSessionOptions(&opts)) { failed.store(true); return; }
-        ort->SetIntraOpNumThreads(opts, 2);
+        ort->SetIntraOpNumThreads(opts, 4); // 2017 i5: use all threads
+        ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
         ort->SetInterOpNumThreads(opts, 1);
         if (ort->CreateSession(env, modelPath.c_str(), opts, &sess)) {
             failed.store(true); rendering.store(false); return; }
-        const int step = kSeg / 2; // step0.5: RTF0.90 bench, ~0.1dB cost
-        int64_t nextStart = 0;
+        const int step = kStep; // v1.0.29 step0.75: ~1/3 less render work
+        // Wait for first capture, start at its segment (LEARN mashed
+        // mid-song must not render minutes of silence from zero).
+        int64_t nextStart = -1;
+        while (!stopWorker.load() && nextStart < 0) {
+            int64_t fc = firstCapIdx.load();
+            if (fc >= 0) nextStart = (fc / step) * step;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        }
+        if (nextStart < 0) { rendering.store(false); return; }
+        int64_t lastHave = -1;
+        auto lastGrow = std::chrono::steady_clock::now();
         std::vector<float> input((size_t)4 * kBins * kFrames);
         std::vector<std::complex<float>> spec((size_t)2 * kFrames * kBins);
         while (!stopWorker.load()) {
+            // Dirty ground (seek/new audio in rendered region):
+            // rewind and re-render from there, clearing accumulators
+            // (read() divides by wsum, so a single fresh contribution
+            // is full level; sequential overlap rebuilds after).
+            int64_t dirty = dirtyFrom.exchange(INT64_MAX);
+            if (dirty < nextStart) {
+                nextStart = (dirty / step) * step;
+                for (int64_t k = nextStart; k < (int64_t)vocL.size(); ++k) {
+                    vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
+                }
+                if (rendered.load() > nextStart) rendered.store(nextStart);
+            }
             int64_t have = capWrite.load();
+            if (have != lastHave) { lastHave = have;
+                lastGrow = std::chrono::steady_clock::now(); }
+            bool idle = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - lastGrow).count() > 2000;
             if (have < nextStart + kSeg) {
-                if (!capturing.load() && have > nextStart + kSr) {
-                    // tail: render final partial segment once
+                // Tail: playback stopped / song ended with a partial
+                // segment captured. Render it (zero-padded) so the
+                // end of the song solos clean too, then keep waiting
+                // in case capture resumes (dirty logic re-renders).
+                if ((idle || !capturing.load()) && have > nextStart + kSr) {
                     if (!renderSegment(ort, sess, nextStart, input, spec)) break;
                     rendered.store(std::min(have, nextStart + kSeg));
-                    break;
+                    progress.store(1.0f);
+                    nextStart += step;
+                    lastGrow = std::chrono::steady_clock::now();
+                    continue;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(120));
                 continue;
@@ -293,12 +373,13 @@ private:
         for (int i=0;i<kSeg;++i){ float iw=1.0f/std::max(segW[(size_t)i],1e-6f);
             mL+=segV[(size_t)i]*iw; mR+=segV[(size_t)kSeg+i]*iw; }
         mL/=kSeg; mR/=kSeg;
-        const int step = kSeg / 2; // raised-cosine full overlap, sums to 1
+        const int step = kStep; const int overlap = kSeg - step;
+        // raised-cosine overlap (2.75s), sequential weights sum to 1
         for (int i = 0; i < kSeg; ++i) { int64_t k = start + i;
             if (k >= (int64_t)capL.size()) break;
             float w = 1.0f;
-            if (start > 0 && i < step) { float x=(float)M_PI*0.5f*(float)i/step; w=std::sin(x)*std::sin(x); }
-            if (i >= step) { float x=(float)M_PI*0.5f*(float)(i-step)/step; w=std::min(w, std::cos(x)*std::cos(x)); }
+            if (start > 0 && i < overlap) { float x=(float)M_PI*0.5f*(float)i/overlap; w=std::sin(x)*std::sin(x); }
+            if (i >= step) { float x=(float)M_PI*0.5f*(float)(i-step)/overlap; w=std::min(w, std::cos(x)*std::cos(x)); }
             float invW = 1.0f / std::max(segW[(size_t)i], 1e-6f);
             vocL[(size_t)k] += (segV[(size_t)i] * invW - (float)mL) * (float)stdv * w;
             vocR[(size_t)k] += (segV[(size_t)kSeg + i] * invW - (float)mR) * (float)stdv * w;

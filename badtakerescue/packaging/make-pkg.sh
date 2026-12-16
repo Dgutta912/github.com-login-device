@@ -16,10 +16,17 @@ OUT="$ARTEFACTS/AU/GUTTA BAD TAKE RESCUE Installer.pkg"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/root/Library/Audio/Plug-Ins/Components" \
-         "$STAGE/root/Library/Audio/Plug-Ins/VST3"
+         "$STAGE/root/Library/Audio/Plug-Ins/VST3" \
+         "$STAGE/root/Library/Application Support/DGUTTA912"
 # Bundle names NEVER renamed (renaming a signed AU breaks LUNA validation).
 ditto "$AU_SRC" "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
 ditto "$VST3_SRC" "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
+# v1.0.29 model backup (system App Support): plugin resolves the
+# model from its own bundle first (dladdr), this is belt-and-braces
+# so a bundle-path miss can never silently kill the AI stems again.
+MODEL_SRC="$AU_SRC/Contents/Resources/scnet.int8.onnx"
+[ -f "$MODEL_SRC" ] || { echo "FAILED: model missing in AU bundle: $MODEL_SRC"; exit 1; }
+cp "$MODEL_SRC" "$STAGE/root/Library/Application Support/DGUTTA912/scnet.int8.onnx"
 # Component plist: relocatable=false so Installer can never drop the
 # bundles into a stray user-Library copy instead of /Library.
 cat > "$STAGE/components.plist" <<'PLIST'

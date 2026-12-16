@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.28 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.29 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -25,9 +25,13 @@ masters it. Works on a live vocal and whole MP3/WAV files.
 - OFFLINE AI STEMS (new): mash LEARN and play the song through.
   While it plays, Rescue renders the split in the background like
   LUNA/BandLab — finished vocal + beat stems cached, then BEAT/VOCAL
-  buttons just mute a finished stem. First play-through the buttons
-  use the old realtime split until the cache catches up; replay and
-  the stems are the clean offline ones. Under the hood: Drums /
+  buttons just mute a finished stem. Bottom line tells the truth:
+  STEMS RENDERING = keep playing, not clean yet; STEMS READY =
+  replay and solo, clean offline stems; STEMS FAILED = model did
+  not load, tell Muse. First play-through the buttons use the old
+  realtime split until STEMS READY; replay and the stems are the
+  clean offline ones. Seek/replay is position-keyed, stems stay
+  lined up with the song. Under the hood: Drums /
   Bass / Other / Vocals boxes grouped vocal vs instrumental.
   Honest bench: PULL UP intro bleed about -16 dB (was -5), not
   silent, your LUNA ear judges. Render takes real time on an older

@@ -41,6 +41,10 @@ public:
     std::atomic<int> learnState{0};
     std::atomic<float> learnProgress{0};
     std::atomic<bool> learnRequest{false};
+    // v1.0.29 truthful stems state for the face:
+    // 0 idle, 1 rendering, 2 ready at playhead, 3 failed (model load)
+    std::atomic<int> stemStateUi{0};
+    std::atomic<float> stemProgressUi{0};
     std::array<std::atomic<float>, 160> waveIn{}, waveOut{};
     std::atomic<int> wavePos{0};
     int presetIndex = 0;

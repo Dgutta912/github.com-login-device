@@ -1,5 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#if defined(__APPLE__) || defined(__linux__)
+#include <dlfcn.h>
+#endif
 
 const char* BadTakeRescueProcessor::presetNames(int i) {
     static const char* n[] = {"GUTTA CLEAN MIC", "GUTTA PHONE TAKE", "GUTTA CLOSET BOX", "GUTTA 1AM DEMO"}; // v1.0.7 always starts CLEAN MIC
@@ -62,14 +65,56 @@ BadTakeRescueProcessor::BadTakeRescueProcessor()
 }
 BadTakeRescueProcessor::~BadTakeRescueProcessor() { cancelPendingUpdate(); stopTimer(); stemCache.stop(); }
 juce::String BadTakeRescueProcessor::modelPath() const {
+    // v1.0.29 MODEL-LOAD FIX (his LUNA test: vocals boxy, not clean
+    // like the stems sent): currentExecutableFile inside a DAW can
+    // resolve to the LUNA host, not this plugin bundle, so v1.0.28
+    // looked for the model beside LUNA, missed, and silently fell
+    // back to the old realtime split. Resolve from THIS binary via
+    // dladdr instead, then App Support backups (user + system).
+    juce::Array<juce::File> candidates;
+#if defined(__APPLE__) || defined(__linux__)
+    Dl_info info{};
+    if (dladdr((const void*) &BadTakeRescueProcessor::modelPath, &info) && info.dli_fname) {
+        auto bin = juce::File(juce::String::fromUTF8(info.dli_fname));
+        auto dir = bin.getParentDirectory();
+        candidates.add(dir.getParentDirectory().getChildFile("Resources/scnet.int8.onnx"));
+        candidates.add(dir.getChildFile("Resources/scnet.int8.onnx"));
+        candidates.add(dir.getParentDirectory().getParentDirectory()
+                           .getChildFile("Resources/scnet.int8.onnx"));
+    }
+#endif
     auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-    auto res = exe.getParentDirectory().getParentDirectory()
-                  .getChildFile("Resources/scnet.int8.onnx");
-    if (res.existsAsFile()) return res.getFullPathName();
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-        .getChildFile("DGUTTA912/scnet.int8.onnx").getFullPathName();
+    candidates.add(exe.getParentDirectory().getParentDirectory()
+                       .getChildFile("Resources/scnet.int8.onnx"));
+    auto userBackup = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                          .getChildFile("DGUTTA912/scnet.int8.onnx");
+    candidates.add(userBackup);
+    candidates.add(juce::File("/Library/Application Support/DGUTTA912/scnet.int8.onnx"));
+    for (auto& c : candidates) {
+        if (c.existsAsFile() && c.getSize() > 1000000) {
+            // Keep a user App Support backup warm (message thread
+            // only: modelPath is called from timerCallback).
+            if (c != userBackup && !userBackup.existsAsFile()) {
+                userBackup.getParentDirectory().createDirectory();
+                c.copyFileTo(userBackup);
+            }
+            return c.getFullPathName();
+        }
+    }
+    // Nothing found: return bundle candidate so the cache fails
+    // truthfully (STEMS FAILED on the face), never silent fallback
+    // pretending to be AI stems.
+    return candidates.isEmpty() ? userBackup.getFullPathName()
+                                : candidates[0].getFullPathName();
 }
 void BadTakeRescueProcessor::timerCallback() {
+    // v1.0.29 truthful stems state (face bottom line)
+    if (stemCache.failed.load()) { stemStateUi.store(3); stemProgressUi.store(0); }
+    else if (stemCache.rendering.load() || stemCache.capturing.load()) {
+        bool ready = stemCache.readyAt(hostPos.load() - 1023);
+        stemStateUi.store(ready ? 2 : 1);
+        stemProgressUi.store(stemCache.progress.load());
+    }
     if (learnRequest.exchange(false)) {
         stemCache.startLearn(hostPos.load(), preparedSr > 0 ? preparedSr : 44100.0,
                              modelPath().toStdString());
@@ -147,7 +192,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     if (!offline) { // capture original before any processing
         const float* cL = buffer.getReadPointer(0);
         const float* cR = ch > 1 ? buffer.getReadPointer(1) : cL;
-        stemCache.capture(cL, cR, n);
+        stemCache.capture(pos, cL, cR, n); // v1.0.29 position-keyed (seek/replay safe)
     }
 
     engine.p.clean = apvts.getRawParameterValue("clean")->load();
