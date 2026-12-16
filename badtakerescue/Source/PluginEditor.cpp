@@ -227,8 +227,9 @@ void BadTakeRescueEditor::timerCallback() {
     // v1.0.31 stems truth on the face: rendering / ready / failed
     int stemState = proc.stemStateUi.load();
     float stemProg = proc.stemProgressUi.load();
-    if (stemState != lastStemState || std::abs(stemProg - lastStemProg) > 0.05f) {
-        lastStemState = stemState; lastStemProg = stemProg;
+    int soloClean = proc.stemSoloCleanUi.load() ? 1 : 0;
+    if (stemState != lastStemState || soloClean != lastSoloClean || std::abs(stemProg - lastStemProg) > 0.05f) {
+        lastStemState = stemState; lastStemProg = stemProg; lastSoloClean = soloClean;
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(48 * getHeight() / 620.0f)));
     }
@@ -593,11 +594,17 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     int stemState = proc.stemStateUi.load();
     juce::String status = "RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
     juce::Colour statusColour = grey;
-    if (stemState == 1) {
-        status = "v1.0.31 STEMS RENDERING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - KEEP PLAYING";
+    bool soloing = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f
+                || proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f;
+    if (soloing && !proc.stemSoloCleanUi.load() && stemState != 3) {
+        // v1.0.32 truth: solo before cache covers playhead is realtime
+        status = "v1.0.32 SOLO ROUGH - REPLAY FOR CLEAN STEMS";
+        statusColour = juce::Colour(0xffff8c1a);
+    } else if (stemState == 1) {
+        status = "v1.0.32 STEMS RENDERING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.31 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.32 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 3) {
         status = "STEMS FAILED - MODEL DID NOT LOAD";

@@ -203,13 +203,22 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         if (p->getTimeInSamples()) pos = *p->getTimeInSamples();
         isPlaying = p->getIsPlaying();
     }
+    // v1.0.32 IDLE BUZZ FIX (his picture: stopped, B green, input flat,
+    // output full green bars buzzing): stopped transport freezes host
+    // position, so the cache re-read the SAME slice every block -- a
+    // looped buzz at block rate. Cache only sounds while playing AND
+    // advancing; stopped = realtime path on actual input (silence in =
+    // silence out, meters fall).
+    const bool advancing = offline || pos != lastBlockPos;
+    lastBlockPos = pos;
+    const bool transportLive = offline || scnetcache::cacheUsable(isPlaying, advancing);
     hostPos.store(pos + n);
     if (!offline) { // capture original before any processing
         const float* cL = buffer.getReadPointer(0);
         const float* cR = ch > 1 ? buffer.getReadPointer(1) : cL;
         // v1.0.31 capture ONLY while playing: stopped/silence
         // blocks never overwrite/dirty the rendered cache.
-        stemCache.capture(pos, cL, cR, n, isPlaying);
+        stemCache.capture(pos, cL, cR, n, isPlaying && advancing);
     }
 
     engine.p.clean = apvts.getRawParameterValue("clean")->load();
@@ -246,7 +255,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         // ways with lookahead: fade down starts while cache is
         // still readable (readyAt 1s margin), realtime kept warm
         // near the boundary, no hard switch pop/beat-skip.
-        bool cacheTarget = !offline && stemCache.readyAt(pos - 1023);
+        bool cacheTarget = transportLive && !offline && stemCache.readyAt(pos - 1023);
         bool nearEnd = stemCache.cacheAhead(pos - 1023) < (int64_t)(getSampleRate() * 3.0);
         bool cacheReadable = false;
         if (!offline) {
@@ -262,7 +271,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
             }
         }
         float target = (cacheTarget && cacheReadable) ? 1.0f : 0.0f;
-        bool needAlt = cacheMix < 1.0f || target < 1.0f || nearEnd || !cacheReadable;
+        bool needAlt = true; // v1.0.32 realtime kept warm always (cold resume at cache end was a dreamy burst); split CPU is small vs render
         if (needAlt) {
             if (altBuf.getNumChannels() < 6 || altBuf.getNumSamples() < n) altBuf.setSize(6, n, false, false, true);
             monitor.split(inChans, ch, n, altBuf.getWritePointer(0), altBuf.getWritePointer(1),
@@ -278,7 +287,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
                     dryBuf.setSample(0,i,prevCache[4]*dec);   dryBuf.setSample(1,i,prevCache[5]*dec);
                 }
             }
-            float inc = 1.0f / std::max(1.0, getSampleRate() * 0.05); // 50ms
+            float inc = 1.0f / std::max(1.0, getSampleRate() * (transportLive ? 0.05 : 0.008)); // 50ms crossfade; 8ms kill on stop (no buzz tail)
             for (int i = 0; i < n; ++i) {
                 cacheMix = juce::jlimit(0.0f, 1.0f,
                     cacheMix + (target > cacheMix ? inc : -inc));
@@ -320,20 +329,31 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         engineBeat.process(bChans, 2, n, false);
         const bool soloBeat = muteWordsP && !offline;
         const bool soloWords = muteBeatP && !offline;
+        stemSoloCleanUi.store(cacheMix > 0.99f && target > 0.99f && transportLive);
+        // v1.0.32 vocal-solo de-mud: HP75 on vocal stem only (kick/bass
+        // bleed out, voice body stays), state runs always = no click.
+        {
+            float aHp = (float)std::exp(-2.0 * juce::MathConstants<double>::pi * 75.0 / getSampleRate());
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < n; ++i) {
+                    float x = wordsBuf.getSample(c, i);
+                    soloHpState[c] = aHp * soloHpState[c] + (1.0f - aHp) * x;
+                    if (soloWords) wordsBuf.setSample(c, i, x - soloHpState[c]);
+                }
+        }
         for (int c = 0; c < ch; ++c)
             for (int i = 0; i < n; ++i) {
-                // solo vocals zoned up +2dB to hunt remaining beat;
-                // summed stems soft ceiling (was hard clamp = red flash)
-                // v1.0.27 RESIDUAL combined: original (delayed) +
-                // only the changes each stem engine made. Beat is
-                // bit-clean unless he moved beat knobs. NO tanh
-                // saturation, safety clamp 0.999 only.
-                float v = soloWords ? wordsBuf.getSample(c, i)
-                        : soloBeat ? beatBuf.getSample(c, i)
+                // v1.0.32 solo solid gain-comp (+2.5dB vocal/+0.5dB beat)
+                // through soft ceiling -- v1.0.31 hard clamp at 0.999 on
+                // 1.14-peak vocals was clip buzz; below 0.92 bit-clean.
+                // RESIDUAL combined: original (delayed) + only the
+                // changes each stem engine made.
+                float v = soloWords ? wordsBuf.getSample(c, i) * rescue::kSoloVocalGain
+                        : soloBeat ? beatBuf.getSample(c, i) * rescue::kSoloBeatGain
                         : dryBuf.getSample(c, i)
                           + (wordsBuf.getSample(c, i) - rawBuf.getSample(c, i))
                           + (beatBuf.getSample(c, i) - rawBuf.getSample(c + 2, i));
-                buffer.setSample(c, i, juce::jlimit(-0.999f, 0.999f, v));
+                buffer.setSample(c, i, rescue::flushTiny(rescue::softCeiling(v)));
             }
         for (int c = 0; c < ch; ++c) {
             outPeak = std::max(outPeak, buffer.getMagnitude(c, 0, n));

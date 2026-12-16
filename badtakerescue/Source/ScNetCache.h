@@ -1,4 +1,13 @@
-// GUTTA BAD TAKE RESCUE v1.0.31 — offline AI stem cache (SCNet int8).
+// GUTTA BAD TAKE RESCUE v1.0.32 — offline AI stem cache (SCNet int8).
+// v1.0.32 solid-solo/buzz fix (his LUNA: gloomy/dreamy, beat not
+// cutting out, idle output buzzing stopped): (1) stopped/frozen
+// transport disengages cache -- frozen playhead was re-reading the
+// same cache slice every block = looped buzz, full bars, silence in;
+// (2) Wiener mask REMOVED: it ate vocal verse -2.7dB in segment
+// domain (gloomy/quiet solo); raw model vocal + LF bleed cut only;
+// (3) windowed-sinc capture + cubic read resampling (linear 48k<->44.1k
+// aliased = buzz/gloom in combined dry too); (4) no soft-clip of
+// vocal into beat; (5) ORT 2 threads + utility QoS (chain/CPU).
 // v1.0.31: model-load fix (dladdr in processor), position-keyed
 // capture (seek/replay), truthful failed/rendering/ready state,
 // faster 0.75 step render so cache keeps up on a 2017 Mac.
@@ -24,11 +33,16 @@
 #include <thread>
 #include <chrono>
 #include <vector>
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
 #ifdef DGUTTA_HAVE_ORT
 #include <onnxruntime_c_api.h>
 #endif
 
 namespace scnetcache {
+// v1.0.32: cache may only sound while transport plays AND advances.
+inline bool cacheUsable(bool playing,bool advancing){ return playing&&advancing; }
 
 static constexpr int kSr = 44100;
 static constexpr int kSeg = 485100;      // 11s segment (model card)
@@ -92,6 +106,7 @@ struct StemCache {
     std::atomic<bool> stopWorker{false};
 
     void allocate() {
+        if (!readTableReady) buildReadTable();
         size_t n = (size_t)kSr * kMaxSec;
         if (capL.size() != n) { capL.assign(n,0); capR.assign(n,0);
             vocL.assign(n,0); vocR.assign(n,0); wsum.assign(n,0);
@@ -109,7 +124,7 @@ struct StemCache {
         std::fill(capR.begin(), capR.end(), 0.0f);
         capWrite.store(0); rendered.store(0); progress.store(0); readyLatched.store(false); transportPlaying.store(true);
         firstCapIdx.store(-1); dirtyFrom.store(INT64_MAX);
-        lastCapHostEnd = INT64_MIN; capPhase = 0;
+        lastCapHostEnd = INT64_MIN; capPhase = 0; capPrimed = false; histPos = 0; nextOutIdx = 0;
         failed.store(false);
         // v1.0.31 anchor at song start when LEARN is mashed early in
         // the timeline, so replay-from-the-top hits the cache. Late
@@ -128,79 +143,146 @@ struct StemCache {
     }
     ~StemCache() { stop(); }
 
-    // audio thread: append input (host sr -> 44.1k linear, good
-    // enough for a separation cache; combined path stays original)
-    double capPhase = 0; float capPrevL = 0, capPrevR = 0;
+    // audio thread: append input (host sr -> 44.1k windowed-sinc,
+    // anti-aliased; v1.0.31 linear interp aliased HF into buzz/gloom,
+    // and combined dry came from that aliased capture too)
+    double capPhase = 0; float capPrevL = 0, capPrevR = 0; // legacy, unused
     int64_t lastCapHostEnd = INT64_MIN; int64_t lastWriteEnd = 0;
+    // sinc capture state: input history ring (host domain, rel. anchor)
+    static constexpr int kHist = 256;
+    float histL[kHist] = {}, histR[kHist] = {};
+    int64_t histPos = 0;        // next input index to write (rel anchor)
+    int64_t nextOutIdx = 0;     // next 44.1k output index to emit
+    bool capPrimed = false;
+    float histAt(const float* h, int64_t idx) const {
+        if (idx < 0 || idx >= histPos || idx < histPos - kHist) return 0.0f;
+        return h[(size_t)(idx & (kHist - 1))];
+    }
     // v1.0.31 POSITION-KEYED capture: samples land at their song
     // position, so seek/replay/loop overwrite the same place instead
     // of appending and shifting every stem out of line (v1.0.28 bug).
     void capture(int64_t hostPos, const float* L, const float* R, int n, bool playing = true) {
         transportPlaying.store(playing);
-        if (!capturing.load() || !playing) return; // v1.0.31 stopped/silence never overwrites cache
+        if (!capturing.load() || !playing) return; // stopped/silence never overwrites cache
         double ratio = (double)kSr / hostSr;
-        bool contiguous = (hostPos == lastCapHostEnd);
-        int64_t w = contiguous ? lastWriteEnd
-            : (int64_t)std::llround((double)(hostPos - startPosHost) * ratio);
-        if (!contiguous) { capPhase = 0; capPrevL = L[0]; capPrevR = R[0]; }
-        if (w < 0) { // before anchor: skip until position catches up
-            lastCapHostEnd = hostPos + n; return;
+        bool contiguous = capPrimed && (hostPos == lastCapHostEnd);
+        if (!contiguous) {
+            int64_t rel = hostPos - startPosHost;
+            histPos = rel; nextOutIdx = (int64_t)std::llround((double)rel * ratio);
+            capPrimed = true;
+            int64_t fc = firstCapIdx.load();
+            if (fc < 0 || nextOutIdx < fc) firstCapIdx.store(nextOutIdx);
+            if (rel < 0) { lastCapHostEnd = hostPos + n; capPrimed = false; return; }
         }
-        int64_t first = firstCapIdx.load();
-        if (first < 0 || w < first) firstCapIdx.store(w);
+        const double cutoff = std::min(1.0, ratio) * 0.94;
+        const int half = 12; // 24-tap windowed sinc
         for (int i = 0; i < n; ++i) {
-            capPhase += ratio;
-            while (capPhase >= 1.0) { capPhase -= 1.0;
-                if (w < (int64_t)capL.size()) {
-                    float tt = (float)capPhase;
-                    float nl = capPrevL + (L[i] - capPrevL) * (1 - tt);
-                    float nr = capPrevR + (R[i] - capPrevR) * (1 - tt);
-                    // New/changed audio inside already-rendered
-                    // ground (seek to a different part, tail fill):
-                    // mark dirty so the worker re-renders from there.
-                    // Identical replay samples do not dirty the cache.
-                    if (filled[(size_t)w]) { ++w; continue; } // v1.0.31 first-capture-wins: replay/stop never dirties
+            histL[(size_t)(histPos & (kHist - 1))] = L[i];
+            histR[(size_t)(histPos & (kHist - 1))] = R[i];
+            ++histPos;
+            // emit every output whose sinc window is fully in history
+            while (true) {
+                double p = (double)nextOutIdx / ratio; // host-domain centre
+                if (p + half >= (double)histPos) break;
+                int64_t w = nextOutIdx;
+                if (w >= (int64_t)capL.size()) { capturing.store(false); break; }
+                if (w >= 0 && !filled[(size_t)w]) { // first-capture-wins
+                    float nl, nr;
+                    if (hostSr == (double)kSr) { nl = histAt(histL, w); nr = histAt(histR, w); }
+                    else {
+                        double accL = 0, accR = 0, wsumS = 0;
+                        int64_t c = (int64_t)std::floor(p);
+                        for (int64_t k = c - half + 1; k <= c + half; ++k) {
+                            double d = p - (double)k;
+                            double sinc = std::abs(d) < 1e-9 ? cutoff
+                                : std::sin(M_PI * cutoff * d) / (M_PI * d);
+                            double win = 0.5 + 0.5 * std::cos(M_PI * d / half); // Hann
+                            double coef = sinc * win;
+                            accL += coef * histAt(histL, k);
+                            accR += coef * histAt(histR, k);
+                            wsumS += coef;
+                        }
+                        double inv = wsumS != 0 ? 1.0 / wsumS : 0.0;
+                        nl = (float)(accL * inv); nr = (float)(accR * inv);
+                    }
                     if (w < rendered.load()) { // gap fill inside rendered ground only
                         int64_t d = dirtyFrom.load();
                         while (w < d && !dirtyFrom.compare_exchange_weak(d, w)) {}
                     }
                     capL[(size_t)w] = nl; capR[(size_t)w] = nr;
                     filled[(size_t)w] = 1;
-                    ++w;
-                } else capturing.store(false);
+                }
+                ++nextOutIdx;
             }
-            capPrevL = L[i]; capPrevR = R[i];
         }
-        lastWriteEnd = w; lastCapHostEnd = hostPos + n;
+        lastWriteEnd = nextOutIdx; lastCapHostEnd = hostPos + n;
         int64_t cw = capWrite.load();
-        while (w > cw && !capWrite.compare_exchange_weak(cw, w)) {}
+        while (nextOutIdx > cw && !capWrite.compare_exchange_weak(cw, nextOutIdx)) {}
     }
     // audio thread: cached stems at host position; false = not ready
     // (caller falls back to realtime split, never silence/glitch)
+    // v1.0.32 windowed-sinc read table (1024 phases x 24 taps, built in
+    // allocate() off audio thread): cubic read still imaged 18kHz at
+    // -7.6dB; sinc read is the buzz/gloom killer at 48k/96k sessions.
+    static constexpr int kPhases = 1024, kTaps = 24;
+    float readTable[kPhases][kTaps] = {};
+    bool readTableReady = false;
+    void buildReadTable() {
+        const double cutoff = 0.94; const int half = kTaps / 2;
+        for (int ph = 0; ph < kPhases; ++ph) {
+            double frac = (double)ph / kPhases; double sum = 0;
+            for (int j = 0; j < kTaps; ++j) {
+                double d = frac - (j - half + 1);
+                double sinc = std::abs(d) < 1e-9 ? cutoff
+                    : std::sin(M_PI * cutoff * d) / (M_PI * d);
+                double win = 0.5 + 0.5 * std::cos(M_PI * d / half);
+                readTable[ph][j] = (float)(sinc * win); sum += sinc * win;
+            }
+            for (int j = 0; j < kTaps; ++j) readTable[ph][j] /= (float)sum;
+        }
+        readTableReady = true;
+    }
     bool read(int64_t hostPos, int i, float& vL, float& vR,
               float& bL, float& bR, float& dryL, float& dryR) const {
         double idx = (double)(hostPos + i - startPosHost) * (double)kSr / hostSr;
-        int64_t k = (int64_t)idx;
-        if (k < 0 || k + 1 >= rendered.load() || k + 1 >= (int64_t)capL.size())
+        int64_t k = (int64_t)std::floor(idx);
+        if (k < kTaps/2 || k + kTaps/2 >= rendered.load() || k + kTaps/2 >= (int64_t)capL.size())
             return false;
-        float t = (float)(idx - (double)k);
-        auto mix = [&](const std::vector<float>& a, const std::vector<float>& w) {
-            float w0 = std::max(w[(size_t)k], 1e-6f), w1 = std::max(w[(size_t)k+1], 1e-6f);
-            return (a[(size_t)k]/w0) * (1-t) + (a[(size_t)k+1]/w1) * t; };
-        vL = mix(vocL, wsum); vR = mix(vocR, wsum);
-        // de-pop: soft headroom -1dB, never hard-clip vocal peaks
-        auto soft = [](float v){ float a=std::abs(v);
-            float o=std::min(a,0.891f)+0.1f*std::tanh(std::max(a-0.891f,0.0f)/0.1f);
-            return v<0?-o:o; };
-        vL = soft(vL); vR = soft(vR);
-        dryL = capL[(size_t)k]*(1-t) + capL[(size_t)k+1]*t;
-        dryR = capR[(size_t)k]*(1-t) + capR[(size_t)k+1]*t;
+        double frac = idx - (double)k;
+        if (hostSr == (double)kSr || frac < 1e-9) { // bit-clean 44.1k
+            vL = vocL[(size_t)k] / std::max(wsum[(size_t)k], 1e-6f);
+            vR = vocR[(size_t)k] / std::max(wsum[(size_t)k], 1e-6f);
+            dryL = capL[(size_t)k]; dryR = capR[(size_t)k];
+            bL = dryL - vL; bR = dryR - vR;
+            return true;
+        }
+        int ph = std::min(kPhases - 1, (int)(frac * kPhases));
+        const float* coef = readTable[ph];
+        auto stem = [&](const std::vector<float>& a, const std::vector<float>& w) {
+            double acc = 0;
+            for (int j = 0; j < kTaps; ++j) {
+                int64_t kk = k - kTaps/2 + 1 + j;
+                acc += coef[j] * a[(size_t)kk] / std::max(w[(size_t)kk], 1e-6f);
+            }
+            return (float)acc;
+        };
+        auto plain = [&](const std::vector<float>& a) {
+            double acc = 0;
+            for (int j = 0; j < kTaps; ++j) acc += coef[j] * a[(size_t)(k - kTaps/2 + 1 + j)];
+            return (float)acc;
+        };
+        vL = stem(vocL, wsum); vR = stem(vocR, wsum);
+        // v1.0.32 NO soft-clip here: clipping vocal peaks pushed vocal
+        // residue into beat solo. Peak safety is softCeiling at output.
+        dryL = plain(capL); dryR = plain(capR);
         bL = dryL - vL; bR = dryR - vR; // residual: sums back exact
+        auto fl = [](float x){ return std::abs(x)<1e-18f?0.0f:x; };
+        vL=fl(vL); vR=fl(vR); bL=fl(bL); bR=fl(bR); dryL=fl(dryL); dryR=fl(dryR);
         return true;
     }
     bool readyAt(int64_t hostPos) const {
         double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
-        return idx >= 0 && idx < (double)rendered.load() - kSr; // 1s margin
+        return idx >= 1 && idx < (double)rendered.load() - kSr/4; // v1.0.32 0.25s margin (fade lookahead only): clean solo sooner on replay
     }
     // v1.0.31: render caught up with everything captured (song end /
     // stopped) = READY truth even if playhead sits past the cache.
@@ -217,13 +299,17 @@ struct StemCache {
 
 private:
     void renderLoop() {
+#if defined(__APPLE__)
+        // v1.0.32 background render must never starve the audio chain
+        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
 #ifdef DGUTTA_HAVE_ORT
         const OrtApi* ort = OrtGetApiBase()->GetApi(ORT_API_VERSION);
         OrtEnv* env = nullptr; OrtSession* sess = nullptr;
         OrtSessionOptions* opts = nullptr;
         if (ort->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "rescue", &env) ||
             ort->CreateSessionOptions(&opts)) { failed.store(true); return; }
-        ort->SetIntraOpNumThreads(opts, 4); // 2017 i5: use all threads
+        ort->SetIntraOpNumThreads(opts, 2); // v1.0.32 chain law: 4 threads fought LUNA/other plugins for his 4 cores = buzz/dropouts; 2 leaves headroom
         ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
         ort->SetInterOpNumThreads(opts, 1);
         ort->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
@@ -394,32 +480,25 @@ private:
             if (inV) ort->ReleaseValue(inV); if (outV) ort->ReleaseValue(outV);
             ort->ReleaseMemoryInfo(mem); return false; }
         // vocals = source 3 of 4: channels 12..15 (Lre,Lim,Rre,Rim)
-        // Wiener polish pow0.5 vs instrumental spectrum (bench win)
+        // v1.0.32 MASK REMOVED (segment-domain bench, real model):
+        // old Wiener mask on model vocal ate verse -2.71dB PULL UP /
+        // -2.54dB Made and pushed vocal leak into beat proj 0.37 --
+        // that was the gloomy/quiet solo. Raw model vocal: verse
+        // retain 0.00/+0.01dB, beat-only bleed -51.6/-44.4dB, leak
+        // proj 0.099/0.105 (best). Sigmoid/mix-phase mask was worse
+        // in segment domain (-3.74dB) despite Hann-bench promise --
+        // rejected honestly. Only a low-frequency bleed cut remains
+        // (kick/bass under voice), no HF cut (centroid stays up).
         std::vector<float> segV((size_t)2 * kSeg, 0), segW(kSeg, 0);
         for (int ch = 0; ch < 2; ++ch) {
-            std::vector<float> prevMask(kBins, 0.0f), curMask(kBins, 0.0f);
             for (int t = 0; t < kFrames; ++t) {
                 for (int b = 0; b < kBins; ++b) {
                     size_t base = ((size_t)(12 + ch*2) * kBins + b) * kFrames + t;
                     std::complex<float> v(out[base],
                         out[((size_t)(13 + ch*2) * kBins + b) * kFrames + t]);
-                    auto mixS = spec[((size_t)ch * kFrames + t) * kBins + b];
-                    auto inst = mixS - v;
-                    float pv = std::norm(v), pi = std::norm(inst);
-                    float m = std::sqrt(pv / (pv + pi + 1e-12f)); // v1.0.31 pow(x,0.5)==sqrt, ~2M pow/segment was pure waste
-                    curMask[(size_t)b] = std::max(m, 0.01f); // mask floor
-                }
-                // de-pop: freq 3-tap + time smoothing, no mask chatter
-                for (int b = 0; b < kBins; ++b) {
-                    float lo = curMask[(size_t)std::max(b-1,0)];
-                    float hi = curMask[(size_t)std::min(b+1,kBins-1)];
-                    float m = 0.25f*lo + 0.5f*curMask[(size_t)b] + 0.25f*hi;
-                    if (t > 0) m = 0.5f*prevMask[(size_t)b] + 0.5f*m;
-                    prevMask[(size_t)b] = m;
-                    size_t base = ((size_t)(12 + ch*2) * kBins + b) * kFrames + t;
-                    std::complex<float> v(out[base],
-                        out[((size_t)(13 + ch*2) * kBins + b) * kFrames + t]);
-                    frame[(size_t)b] = v * m * std::sqrt((float)kNfft);
+                    float freq = (float)b * kSr / kNfft;
+                    float lf = std::clamp((freq - 70.0f) / 80.0f, 0.05f, 1.0f);
+                    frame[(size_t)b] = v * lf * std::sqrt((float)kNfft);
                 }
                 for (int b = 1; b < kNfft/2; ++b)
                     frame[(size_t)(kNfft - b)] = std::conj(frame[(size_t)b]);

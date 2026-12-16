@@ -32,6 +32,6 @@ private:
     int lastLearnState = -1; float lastProgress = -1;
     float lastKnob[4] = {999.0f, 999.0f, 999.0f, 999.0f};
     int lastSideB = -1; int lastPreset = -1; int lastMute = -1;
-    int lastStemState = -1; float lastStemProg = -1;
+    int lastStemState = -1; float lastStemProg = -1; int lastSoloClean = -1;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueEditor)
 };

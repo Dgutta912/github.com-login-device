@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.31 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.32 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -33,9 +33,16 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   clean offline ones. Seek/replay is position-keyed, stems stay
   lined up with the song. Under the hood: Drums /
   Bass / Other / Vocals boxes grouped vocal vs instrumental.
-  Honest bench: PULL UP intro bleed about -16 dB (was -5), not
-  silent, your LUNA ear judges. Render takes real time on an older
-  Mac — let the song play, turtle pace. v1.0.31 count only climbs and holds, never backwards; STEMS
+  Honest bench: beat-only intro bleed about -52 dB PULL UP /
+  -44 dB Made For This on rendered stems, NOT silent, your LUNA
+  ear judges. Solo before the stems cover the playhead is the
+  rough realtime split and the face now says SOLO ROUGH - REPLAY
+  FOR CLEAN STEMS. Replay = clean solid stems, vocal solo zoned
+  up +2.5 dB with mud/kick bleed cut under the voice.
+- IDLE LAW (v1.0.32): transport stopped = silence in, silence out,
+  meters fall. No buzzing output sitting still, plays well in a
+  chain with your other plugins. Render takes real time on an older
+  Mac — let the song play, turtle pace. v1.0.32 count only climbs and holds, never backwards; STEMS
   READY latches at 100 and holds, even while the beat keeps
   playing long. Replay for clean solo. Solo only sounds clean once STEMS READY / on replay —
   before that it is the old realtime split, still together.
@@ -61,4 +68,4 @@ Quit LUNA, unzip, RIGHT-CLICK Installer.pkg, choose Open, Install,
 Mac password once. Restart LUNA, RESCAN ALL, search DGUTTA912.
 No Terminal, no dragging files.
 
-De-pop polish: smoothed mask, soft headroom, no hard clipping.
+De-pop polish: smoothed mask, soft ceiling, no hard clipping, no idle buzz.
