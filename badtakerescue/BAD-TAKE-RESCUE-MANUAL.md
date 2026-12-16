@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.29 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.30 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -35,7 +35,10 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   Bass / Other / Vocals boxes grouped vocal vs instrumental.
   Honest bench: PULL UP intro bleed about -16 dB (was -5), not
   silent, your LUNA ear judges. Render takes real time on an older
-  Mac — let the song play, turtle pace.
+  Mac — let the song play, turtle pace. v1.0.30 renders faster
+  (bigger steps, less wasted math) and the % is rendered vs played,
+  truthful. Solo only sounds clean once STEMS READY / on replay —
+  before that it is the old realtime split, still together.
 - Stem model credit: SCNet (MIT licence), checkpoint via
   ZFTurbo/MSST, ONNX export via audiojs. Attribution kept here.
 - Bounce/export always full mix with both boxes holding, never a solo.

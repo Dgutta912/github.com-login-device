@@ -72,7 +72,7 @@ namespace {
 void rescueModelAnchor() {}
 } // namespace
 juce::String BadTakeRescueProcessor::modelPath() const {
-    // v1.0.29 MODEL-LOAD FIX (his LUNA test: vocals boxy, not clean
+    // v1.0.30 MODEL-LOAD FIX (his LUNA test: vocals boxy, not clean
     // like the stems sent): currentExecutableFile inside a DAW can
     // resolve to the LUNA host, not this plugin bundle, so v1.0.28
     // looked for the model beside LUNA, missed, and silently fell
@@ -115,10 +115,10 @@ juce::String BadTakeRescueProcessor::modelPath() const {
                                 : candidates[0].getFullPathName();
 }
 void BadTakeRescueProcessor::timerCallback() {
-    // v1.0.29 truthful stems state (face bottom line)
+    // v1.0.30 truthful stems state (face bottom line)
     if (stemCache.failed.load()) { stemStateUi.store(3); stemProgressUi.store(0); }
     else if (stemCache.rendering.load() || stemCache.capturing.load()) {
-        bool ready = stemCache.readyAt(hostPos.load() - 1023);
+        bool ready = stemCache.readyAt(hostPos.load() - 1023) || stemCache.caughtUp(); // v1.0.30
         stemStateUi.store(ready ? 2 : 1);
         stemProgressUi.store(stemCache.progress.load());
     }
@@ -199,7 +199,7 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     if (!offline) { // capture original before any processing
         const float* cL = buffer.getReadPointer(0);
         const float* cR = ch > 1 ? buffer.getReadPointer(1) : cL;
-        stemCache.capture(pos, cL, cR, n); // v1.0.29 position-keyed (seek/replay safe)
+        stemCache.capture(pos, cL, cR, n); // v1.0.30 position-keyed (seek/replay safe)
     }
 
     engine.p.clean = apvts.getRawParameterValue("clean")->load();

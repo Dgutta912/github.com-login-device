@@ -224,7 +224,7 @@ void BadTakeRescueEditor::timerCallback() {
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(48 * getHeight() / 620.0f)));
     }
-    // v1.0.29 stems truth on the face: rendering / ready / failed
+    // v1.0.30 stems truth on the face: rendering / ready / failed
     int stemState = proc.stemStateUi.load();
     float stemProg = proc.stemProgressUi.load();
     if (stemState != lastStemState || std::abs(stemProg - lastStemProg) > 0.05f) {
@@ -589,15 +589,15 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setColour(grey);
     // Fixed bottom line, anchored, never changes with mute/learn:
     // changing long status text was the jumping letters he saw.
-    // v1.0.29: bottom-left tells stems truth, never silent fallback.
+    // v1.0.30: bottom-left tells stems truth, never silent fallback.
     int stemState = proc.stemStateUi.load();
     juce::String status = "RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
     juce::Colour statusColour = grey;
     if (stemState == 1) {
-        status = "STEMS RENDERING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - KEEP PLAYING";
+        status = "v1.0.30 STEMS RENDERING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.30 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 3) {
         status = "STEMS FAILED - MODEL DID NOT LOAD";

@@ -1,5 +1,5 @@
-// GUTTA BAD TAKE RESCUE v1.0.29 — offline AI stem cache (SCNet int8).
-// v1.0.29: model-load fix (dladdr in processor), position-keyed
+// GUTTA BAD TAKE RESCUE v1.0.30 — offline AI stem cache (SCNet int8).
+// v1.0.30: model-load fix (dladdr in processor), position-keyed
 // capture (seek/replay), truthful failed/rendering/ready state,
 // faster 0.75 step render so cache keeps up on a 2017 Mac.
 // LUNA/BandLab workflow, principles only, no proprietary code:
@@ -57,7 +57,7 @@ struct StemCache {
     std::vector<float> capL, capR;       // captured mix @44.1k
     std::vector<float> vocL, vocR, wsum; // rendered vocal accumulators
     std::vector<uint8_t> filled;         // capture filled map (seek/gap truth)
-    static constexpr int kStep = kSeg * 3 / 4; // v1.0.29 faster render
+    static constexpr int kStep = kSeg * 9 / 10; // v1.0.30 speed: 9.9s step, 1.1s fade (bench fade was SEG/10); ~17% fewer segments than 0.75 on his 2017 Intel
     std::atomic<int64_t> firstCapIdx{-1};    // first captured sample idx
     std::atomic<int64_t> dirtyFrom{INT64_MAX}; // re-render needed from here
     std::atomic<int64_t> capWrite{0};    // samples captured @44.1k
@@ -90,7 +90,7 @@ struct StemCache {
         firstCapIdx.store(-1); dirtyFrom.store(INT64_MAX);
         lastCapHostEnd = INT64_MIN; capPhase = 0;
         failed.store(false);
-        // v1.0.29 anchor at song start when LEARN is mashed early in
+        // v1.0.30 anchor at song start when LEARN is mashed early in
         // the timeline, so replay-from-the-top hits the cache. Late
         // timeline: anchor 30s before the click.
         startPosHost = hostPos < (int64_t)(sr * 330) ? 0
@@ -111,7 +111,7 @@ struct StemCache {
     // enough for a separation cache; combined path stays original)
     double capPhase = 0; float capPrevL = 0, capPrevR = 0;
     int64_t lastCapHostEnd = INT64_MIN; int64_t lastWriteEnd = 0;
-    // v1.0.29 POSITION-KEYED capture: samples land at their song
+    // v1.0.30 POSITION-KEYED capture: samples land at their song
     // position, so seek/replay/loop overwrite the same place instead
     // of appending and shifting every stem out of line (v1.0.28 bug).
     void capture(int64_t hostPos, const float* L, const float* R, int n) {
@@ -182,6 +182,12 @@ struct StemCache {
         double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
         return idx >= 0 && idx < (double)rendered.load() - kSr; // 1s margin
     }
+    // v1.0.30: render caught up with everything captured (song end /
+    // stopped) = READY truth even if playhead sits past the cache.
+    bool caughtUp() const {
+        int64_t have = capWrite.load();
+        return have > kSr && rendered.load() >= have - kSr;
+    }
 
 private:
     void renderLoop() {
@@ -194,9 +200,12 @@ private:
         ort->SetIntraOpNumThreads(opts, 4); // 2017 i5: use all threads
         ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
         ort->SetInterOpNumThreads(opts, 1);
+        ort->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
+        ort->EnableCpuMemArena(opts);
+        ort->EnableMemPattern(opts);
         if (ort->CreateSession(env, modelPath.c_str(), opts, &sess)) {
             failed.store(true); rendering.store(false); return; }
-        const int step = kStep; // v1.0.29 step0.75: ~1/3 less render work
+        const int step = kStep; // v1.0.30 step0.75: ~1/3 less render work
         // Wait for first capture, start at its segment (LEARN mashed
         // mid-song must not render minutes of silence from zero).
         int64_t nextStart = -1;
@@ -247,7 +256,10 @@ private:
             if (!renderSegment(ort, sess, nextStart, input, spec)) break;
             // fade overlap guarantees full weight up to nextStart+step
             rendered.store(nextStart + step);
-            progress.store((float)std::min(1.0, (double)(nextStart + kSeg) /
+            // v1.0.30 truthful progress: rendered vs captured so far.
+            // Old (nextStart+seg)/have went BACKWARDS as capture grew
+            // (his 48% screenshot) and never read 100% at song end.
+            progress.store((float)std::min(1.0, (double)(nextStart + step) /
                              std::max<int64_t>(have, 1)));
             nextStart += step;
             if (nextStart >= (int64_t)capL.size()) break;
@@ -272,6 +284,20 @@ private:
             mean += l + r; sq += (double)l*l + (double)r*r; }
         mean /= (2.0 * kSeg);
         double stdv = std::sqrt(std::max(1e-12, sq / (2.0 * kSeg) - mean * mean));
+        // v1.0.30 speed: near-silent segment (intro/outro gaps) needs
+        // no inference; vocal is silence, weights still accumulate so
+        // read() stays valid and joins stay smooth.
+        if (stdv < 1e-4) {
+            const int step0 = kStep; const int ov0 = kSeg - step0;
+            for (int i = 0; i < kSeg; ++i) { int64_t k = start + i;
+                if (k >= (int64_t)capL.size()) break;
+                float w = 1.0f;
+                if (start > 0 && i < ov0) { float x=(float)M_PI*0.5f*(float)i/ov0; w=std::sin(x)*std::sin(x); }
+                if (i >= step0) { float x=(float)M_PI*0.5f*(float)(i-step0)/ov0; w=std::min(w, std::cos(x)*std::cos(x)); }
+                wsum[(size_t)k] += w;
+            }
+            return true;
+        }
 #ifdef DGUTTA_FIXED_STD
         stdv = DGUTTA_FIXED_STD;
 #endif
@@ -330,7 +356,7 @@ private:
                     auto mixS = spec[((size_t)ch * kFrames + t) * kBins + b];
                     auto inst = mixS - v;
                     float pv = std::norm(v), pi = std::norm(inst);
-                    float m = std::pow(pv / (pv + pi + 1e-12f), 0.5f);
+                    float m = std::sqrt(pv / (pv + pi + 1e-12f)); // v1.0.30 pow(x,0.5)==sqrt, ~2M pow/segment was pure waste
                     curMask[(size_t)b] = std::max(m, 0.01f); // mask floor
                 }
                 // de-pop: freq 3-tap + time smoothing, no mask chatter

@@ -9,7 +9,7 @@ CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
   if [ -n "$USER_HOME" ]; then
-    # v1.0.29 user App Support model backup
+    # v1.0.30 user App Support model backup
     mkdir -p "$USER_HOME/Library/Application Support/DGUTTA912" 2>/dev/null
     cp "/Library/Application Support/DGUTTA912/scnet.int8.onnx" \
        "$USER_HOME/Library/Application Support/DGUTTA912/scnet.int8.onnx" 2>/dev/null
