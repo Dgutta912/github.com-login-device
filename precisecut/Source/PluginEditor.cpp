@@ -161,10 +161,14 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     g.setColour (gold); g.strokePath (curve, juce::PathStrokeType (2.5f));
     // Band level bars + sidechain lights
     g.setFont (11.0f);
-    for (int b = 0; b < nb; ++b)
+    float lastLabelX = -100.0f;
+    static const int labelOrder[] = { 4, 3, 0, 1, 5, 2, 6 };
+    for (int li = 0; li < nb; ++li)
     {
+        int b = labelOrder[li];
         float bt = std::log10 (GuttaPreciseCutProcessor::bandFreq (b) / 40.0f) / std::log10 (16000.0f / 40.0f);
-        float x = ca.getX() + bt * ca.getWidth();
+        float x = juce::jmax (ca.getX() + bt * ca.getWidth(), lastLabelX + 72.0f);
+        lastLabelX = x;
         g.setColour (cream);
         g.drawText (GuttaPreciseCutProcessor::bandName (b),
                     juce::Rectangle<float> (x - 34, ca.getBottom() - 16, 68, 14), juce::Justification::centred);
