@@ -1,0 +1,15 @@
+#!/bin/bash
+# Remove ALL old PRECISE CUT copies (any name variant) before payload
+# lands, so no duplicate VST3 survives and no stale AU blocks rescan.
+# Never fail the install.
+CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+USER_HOME=""
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+fi
+for DIR in "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" \
+           "$USER_HOME/Library/Audio/Plug-Ins/Components" "$USER_HOME/Library/Audio/Plug-Ins/VST3"; do
+  [ -n "$DIR" ] && [ -d "$DIR" ] || continue
+  rm -rf "$DIR"/*PRECISE*CUT* "$DIR"/*Precise*Cut* "$DIR"/*precise*cut* 2>/dev/null
+done
+exit 0
