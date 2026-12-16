@@ -123,7 +123,7 @@ void BadTakeRescueProcessor::timerCallback() {
         // play streaming catch-up); never flips back to rendering.
         bool ready = stemCache.readyLatched.load()
             || stemCache.updateStreamingReady()
-            || stemCache.readyAt(hostPos.load() - 1023)
+            || stemCache.readyAt(hostPos.load())
             || stemCache.caughtUp();
         stemStateUi.store(ready ? 2 : 1);
         stemProgressUi.store(ready ? 1.0f : stemCache.progress.load());
@@ -137,7 +137,7 @@ void BadTakeRescueProcessor::timerCallback() {
     if (learnRequest.exchange(false)) {
         stemCache.startLearn(hostPos.load(), preparedSr > 0 ? preparedSr : 44100.0,
                              modelPath().toStdString());
-        engine.startLearn(); monitor.startDeepLearn();
+        engineCombined.startLearn(); engine.cancelLearn();
     }
 }
 
@@ -184,6 +184,8 @@ void BadTakeRescueProcessor::resetTransientState() {
     engine.p.level = apvts.getRawParameterValue("level")->load();
     engine.resetTransient();
     engineBeat.resetTransient();
+    engineCombined.p = engine.p;
+    engineCombined.resetTransient();
     monitor.resetTransient();
     cacheMix = 0.0f;
     for (auto& v : prevCache) v = 0.0f;
@@ -196,13 +198,15 @@ void BadTakeRescueProcessor::resetTransientState() {
     fadeRequest.store(true);
 }
 
-void BadTakeRescueProcessor::updateReportedLatency(bool stemsEngaged) {
-    // v1.0.33 fresh A/zero latency-transparent: 0 until stems engage
-    // (LEARN done or BEAT/VOCAL solo), then the true 1023 split
-    // delay. Reporting 1023 on a dry fresh insert made the host
-    // delay-comp shift the track = pop/cut on insert, others off.
-    int lat = stemsEngaged ? 1023 : 0;
-    stemLatencyOn.store(stemsEngaged);
+void BadTakeRescueProcessor::updateReportedLatency(bool) {
+    // v1.0.34 CONSTANT ZERO latency, always. The realtime split
+    // (the only 1023-delay stage) no longer sounds at all: solo
+    // plays position-keyed offline cache stems or holds the clean
+    // combined mix, both undelayed. Flipping reported latency
+    // mid-song (v1.0.33) made the host re-compensate the whole
+    // chain = pop/change/cut in Precise+Cooker+Boss. Never again.
+    int lat = 0;
+    stemLatencyOn.store(false);
     if (lat != reportedLatency) {
         reportedLatency = lat;
         setLatencySamples(lat);
@@ -214,6 +218,7 @@ void BadTakeRescueProcessor::prepareToPlay(double sr, int samplesPerBlock) {
     if (preparedSr != sr) {
         engine.prepare(sr);
         engineBeat.prepare(sr);
+        engineCombined.prepare(sr);
         monitor.prepare(sr);
         preparedSr = sr;
     }
@@ -272,7 +277,8 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     }
     const bool offline = isNonRealtime();
     engine.freezeDynamics = offline; // v1.0.8 bounce guard (Move On intro eaten)
-    if (offline && engine.learning) engine.freezeLearn(); // never finish/flip mid-bounce
+    engineCombined.freezeDynamics = offline;
+    if (offline && engineCombined.learning) engineCombined.freezeLearn(); // never finish/flip mid-bounce
     int64_t pos = hostPos.load(); bool isPlaying = true;
     if (auto* ph = getPlayHead()) if (auto p = ph->getPosition()) {
         if (p->getTimeInSamples()) pos = *p->getTimeInSamples();
@@ -290,9 +296,11 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     const bool transportLive = offline || scnetcache::cacheUsable(isPlaying, advancing);
     hostPos.store(pos + n);
     if (fadeRequest.exchange(false)) fadeIn = 0.0f;
-    if (seekJump) { // v1.0.33 seek/loop/restart: kill stale held
-        for (auto& v : prevCache) v = 0.0f; // cache sample, short fade
-        fadeIn = std::min(fadeIn, 0.0f);
+    if (seekJump) { // seek/loop/restart: back to clean-combined
+        for (auto& v : prevCache) v = 0.0f; // hold, short fade, no
+        fadeIn = std::min(fadeIn, 0.0f);     // stale stem sample
+        cacheMix = 0.0f;
+        soloGainC = 1.0f; soloGainV = 0.0f; soloGainB = 0.0f;
     }
     // Keep the original; capture + dry ring always primed so the
     // delayed-dry path is warm the moment stems engage.
@@ -304,17 +312,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         stemCache.capture(pos, inBuf.getReadPointer(0), inBuf.getReadPointer(1),
                           n, isPlaying && advancing);
     }
-    // Delayed dry (1023) into scratch; undelayed dry is inBuf.
-    if (scratch.getNumChannels() < 2 || scratch.getNumSamples() < n)
-        scratch.setSize(2, n, false, false, true);
-    for (int i = 0; i < n; ++i) {
-        dryRing[0][dryRingPos] = inBuf.getSample(0, i);
-        dryRing[1][dryRingPos] = inBuf.getSample(1, i);
-        int rp = (dryRingPos - 1023 + 2048) & 2047;
-        scratch.setSample(0, i, dryRing[0][rp]);
-        scratch.setSample(1, i, dryRing[1][rp]);
-        dryRingPos = (dryRingPos + 1) & 2047;
-    }
+    // v1.0.34 zero latency: no delayed-dry ring in the path.
 
     engine.p.clean = apvts.getRawParameterValue("clean")->load();
     engine.p.debox = apvts.getRawParameterValue("debox")->load();
@@ -338,67 +336,64 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     if (wetBuf.getNumChannels() < 2 || wetBuf.getNumSamples() < n)
         wetBuf.setSize(2, n, false, false, true);
     if (stemEngaged) {
+        // ===== v1.0.34 STEMS FIX (his LUNA v1.0.33 verdict) =====
+        // Solo/mute NEVER plays the realtime mask split again.
+        // That rough/dreamy realtime stem (-4.9/-4.7dB bleed) is
+        // OUT of the audible path entirely -- monitor.split() is
+        // not called here, which also frees its FFT/20-pass CPU
+        // from the chain (Precise+Cooker+Boss pop/cut suspect).
+        // Until the offline cache covers the playhead, solo HOLDS
+        // the clean combined rescued mix (v1.0.11 engine, regular
+        // knobs) and the face says SOLO WAITING. When cache stems
+        // cover the playhead they crossfade in peacefully
+        // (300ms combined morph, then 120ms solo crossfade).
+        // Combined = clean combined morphing to dry + stem-box
+        // deltas, so recombine is peaceful and the beat itself is
+        // never re-synthesised. Zero latency throughout.
         if (wordsBuf.getNumChannels() < 2 || wordsBuf.getNumSamples() < n) {
             wordsBuf.setSize(2, n, false, false, true); beatBuf.setSize(2, n, false, false, true);
         }
-        float* inChans[2] = {inBuf.getWritePointer(0), inBuf.getWritePointer(1)};
-        // RT solo mask blends in/out over 80ms inside the split
-        // (soloBlend); output gains crossfade 50ms below.
-        monitor.soloSide = offline ? 0 : (muteBeatP ? 1 : (muteWordsP ? 2 : 0));
+        monitor.soloSide = 0;
         if (dryBuf.getNumChannels() < 2 || dryBuf.getNumSamples() < n) dryBuf.setSize(2, n, false, false, true);
-        bool cacheTarget = transportLive && !offline && stemCache.readyAt(pos - 1023);
+        for (int c = 0; c < 2; ++c) dryBuf.copyFrom(c, 0, inBuf, c, 0, n); // undelayed clean dry
+        bool cacheTarget = transportLive && !offline && stemCache.readyAt(pos);
         bool cacheReadable = false;
         if (!offline) {
             cacheReadable = true;
             for (int i = 0; i < n && cacheReadable; ++i) {
                 float vL,vR,bL,bR,dL,dR;
-                cacheReadable = stemCache.read(pos - 1023, i, vL, vR, bL, bR, dL, dR);
+                cacheReadable = stemCache.read(pos, i, vL, vR, bL, bR, dL, dR);
                 if (cacheReadable) {
                     wordsBuf.setSample(0,i,vL); wordsBuf.setSample(1,i,vR);
                     beatBuf.setSample(0,i,bL);  beatBuf.setSample(1,i,bR);
-                    dryBuf.setSample(0,i,dL);   dryBuf.setSample(1,i,dR);
                 }
             }
         }
+        if (!cacheReadable) { wordsBuf.clear(0, n); beatBuf.clear(0, n); }
         float target = (cacheTarget && cacheReadable) ? 1.0f : 0.0f;
-        // v1.0.32 realtime kept warm always (cold resume burst)
-        if (altBuf.getNumChannels() < 6 || altBuf.getNumSamples() < n) altBuf.setSize(6, n, false, false, true);
-        monitor.split(inChans, 2, n, altBuf.getWritePointer(0), altBuf.getWritePointer(1),
-                      altBuf.getWritePointer(2), altBuf.getWritePointer(3),
-                      altBuf.getWritePointer(4), altBuf.getWritePointer(5));
-        if (!cacheReadable) {
-            for (int i = 0; i < n; ++i) {
-                float dec = std::exp(-(float)i / std::max(1.0f, (float)sr * 0.02f));
-                wordsBuf.setSample(0,i,prevCache[0]*dec); wordsBuf.setSample(1,i,prevCache[1]*dec);
-                beatBuf.setSample(0,i,prevCache[2]*dec);  beatBuf.setSample(1,i,prevCache[3]*dec);
-                dryBuf.setSample(0,i,prevCache[4]*dec);   dryBuf.setSample(1,i,prevCache[5]*dec);
-            }
-        }
-        float inc = 1.0f / std::max(1.0, sr * (transportLive ? 0.05 : 0.008));
+        // Peaceful arrival (300ms) / quicker honest return to the
+        // clean hold when cache is lost (80ms). Stems scale by
+        // sin(mix); at mix 0 they contribute exactly nothing.
+        float incUp = 1.0f / std::max(1.0, sr * 0.300);
+        float incDn = 1.0f / std::max(1.0, sr * 0.080);
+        float mixStart = cacheMix;
         for (int i = 0; i < n; ++i) {
             cacheMix = juce::jlimit(0.0f, 1.0f,
-                cacheMix + (target > cacheMix ? inc : -inc));
+                cacheMix + (target > cacheMix ? incUp : -incDn));
             float a = std::sin(cacheMix * juce::MathConstants<float>::halfPi);
-            float b = std::cos(cacheMix * juce::MathConstants<float>::halfPi);
-            wordsBuf.setSample(0,i,wordsBuf.getSample(0,i)*a+altBuf.getSample(0,i)*b);
-            wordsBuf.setSample(1,i,wordsBuf.getSample(1,i)*a+altBuf.getSample(1,i)*b);
-            beatBuf.setSample(0,i,beatBuf.getSample(0,i)*a+altBuf.getSample(2,i)*b);
-            beatBuf.setSample(1,i,beatBuf.getSample(1,i)*a+altBuf.getSample(3,i)*b);
-            dryBuf.setSample(0,i,dryBuf.getSample(0,i)*a+altBuf.getSample(4,i)*b);
-            dryBuf.setSample(1,i,dryBuf.getSample(1,i)*a+altBuf.getSample(5,i)*b);
+            wordsBuf.setSample(0,i,wordsBuf.getSample(0,i)*a);
+            wordsBuf.setSample(1,i,wordsBuf.getSample(1,i)*a);
+            beatBuf.setSample(0,i,beatBuf.getSample(0,i)*a);
+            beatBuf.setSample(1,i,beatBuf.getSample(1,i)*a);
         }
-        if (cacheReadable && n > 0) {
-            prevCache[0]=wordsBuf.getSample(0,n-1); prevCache[1]=wordsBuf.getSample(1,n-1);
-            prevCache[2]=beatBuf.getSample(0,n-1);  prevCache[3]=beatBuf.getSample(1,n-1);
-            prevCache[4]=dryBuf.getSample(0,n-1);   prevCache[5]=dryBuf.getSample(1,n-1);
-        }
+        (void)mixStart;
         if (rawBuf.getNumChannels() < 4 || rawBuf.getNumSamples() < n) rawBuf.setSize(4, n, false, false, true);
         rawBuf.copyFrom(0,0,wordsBuf,0,0,n); rawBuf.copyFrom(1,0,wordsBuf,1,0,n);
         rawBuf.copyFrom(2,0,beatBuf,0,0,n); rawBuf.copyFrom(3,0,beatBuf,1,0,n);
         auto gp = [&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
-        // v1.0.17 SEPARATE BOXES PERIOD (unchanged): each stem reads
-        // only its own memory column; combined display never moves
-        // volume/knobs.
+        // Separate boxes period (unchanged): each stem reads only
+        // its own memory column; combined display never moves
+        // volume/knobs. Beat box DE-BOX, vocal box MUD (face).
         rescue::Params vocalP{gp("vocalClean"),gp("vocalDebox"),gp("vocalClear"),gp("vocalLevel")};
         auto rel=[&](const char* id,const char* base){ return juce::jlimit(-5.0f,5.0f,gp(id)-gp(base)); };
         rescue::Params beatP{rel("beatClean","baseClean"),rel("beatDebox","baseDebox"),rel("beatClear","baseClear"),rel("beatLevel","baseLevel")};
@@ -409,33 +404,47 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         float* bChans[2] = {beatBuf.getWritePointer(0), beatBuf.getWritePointer(1)};
         engine.process(wChans, 2, n, false);
         engineBeat.process(bChans, 2, n, false);
-        stemSoloCleanUi.store(cacheMix > 0.99f && target > 0.99f && transportLive);
-        // v1.0.32 vocal-solo de-mud HP75, state runs always
+        // Clean combined rescued mix (regular knobs) into altBuf
+        // ch0/1: the SOLO WAITING hold + combined before cache.
+        if (altBuf.getNumChannels() < 6 || altBuf.getNumSamples() < n) altBuf.setSize(6, n, false, false, true);
+        for (int c = 0; c < 2; ++c) altBuf.copyFrom(c, 0, inBuf, c, 0, n);
+        engineCombined.p = rescue::Params{gp("clean"),gp("debox"),gp("clear"),gp("level")};
+        engineCombined.stemMode = false;
+        float* combChans[2] = {altBuf.getWritePointer(0), altBuf.getWritePointer(1)};
+        engineCombined.process(combChans, 2, n, false);
+        const bool cacheArrived = target > 0.5f && cacheMix > 0.98f;
+        stemSoloCleanUi.store(cacheArrived && transportLive);
+        // Vocal-solo de-mud HP75 on the CACHE vocal only, state
+        // runs always so engage has no step. HP copy in altBuf 4/5.
         {
             float aHp = (float)std::exp(-2.0 * juce::MathConstants<double>::pi * 75.0 / sr);
             for (int c = 0; c < 2; ++c)
                 for (int i = 0; i < n; ++i) {
                     float x = wordsBuf.getSample(c, i);
                     soloHpState[c] = aHp * soloHpState[c] + (1.0f - aHp) * x;
-                    altBuf.setSample(c, i, x - soloHpState[c]); // HP copy for solo; combined delta stays raw (v1.0.32 sound)
+                    altBuf.setSample(4 + c, i, x - soloHpState[c]);
                 }
         }
-        // v1.0.33 solo engage/disengage crossfade (was a hard
-        // switch = pop). Gains move 50ms, equal-power shaped but
-        // normalised by their SUM: combined/solo are correlated,
-        // sqrt-normalised equal-power overshot to 1.2 (measured
-        // delta 0.167 on tone, ceiling broken mid-fade).
-        const float tC = (!muteBeatP && !muteWordsP) || offline ? 1.0f : 0.0f;
-        const float tV = (muteBeatP && !offline) ? 1.0f : 0.0f;
-        const float tB = (muteWordsP && !offline) ? 1.0f : 0.0f;
+        // Solo targets: a stem only sounds once cache has fully
+        // arrived; before that combined holds at full level.
+        // Offline bounce is always the full combined mix.
+        const bool soloV = muteBeatP && !offline && cacheArrived;
+        const bool soloB = muteWordsP && !offline && cacheArrived;
+        const float tC = (!soloV && !soloB) ? 1.0f : 0.0f;
+        const float tV = soloV ? 1.0f : 0.0f;
+        const float tB = soloB ? 1.0f : 0.0f;
         if (!wetMixInit) { soloGainC = tC; soloGainV = tV; soloGainB = tB; }
-        const float soloInc = 1.0f / std::max(1.0, sr * 0.050);
+        const float soloInc = 1.0f / std::max(1.0, sr * 0.120); // 120ms peaceful
         auto moveGain = [&](float g, float t) {
             return juce::jlimit(0.0f, 1.0f, g + (t > g ? soloInc : -soloInc));
         };
-        // Gains move per SAMPLE (both channels together): moving
-        // them inside the channel loop stepped the right channel
-        // once per block = pop at every block boundary (measured).
+        // Combined morph weight follows cacheMix (block-smoothed
+        // by the 300ms ramp above): 0 = clean combined engine,
+        // 1 = dry + stem deltas. Sum-normalised, no overshoot.
+        float aMix = std::sin(cacheMix * juce::MathConstants<float>::halfPi);
+        float bMix = std::cos(cacheMix * juce::MathConstants<float>::halfPi);
+        float gCache = aMix / std::max(1e-6f, aMix + bMix);
+        float gComb = bMix / std::max(1e-6f, aMix + bMix);
         for (int i = 0; i < n; ++i) {
             soloGainC = moveGain(soloGainC, tC);
             soloGainV = moveGain(soloGainV, tV);
@@ -443,40 +452,39 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
             float norm = soloGainC + soloGainV + soloGainB;
             if (norm < 1e-6f) norm = 1.0f;
             for (int c = 0; c < 2; ++c) {
-                float combined = dryBuf.getSample(c, i)
+                float combinedCache = dryBuf.getSample(c, i)
                     + (wordsBuf.getSample(c, i) - rawBuf.getSample(c, i))
                     + (beatBuf.getSample(c, i) - rawBuf.getSample(c + 2, i));
+                float combined = gComb * altBuf.getSample(c, i)
+                               + gCache * combinedCache;
                 float v = (soloGainC * combined
-                    + soloGainV * altBuf.getSample(c, i) * rescue::kSoloVocalGain
+                    + soloGainV * altBuf.getSample(4 + c, i) * rescue::kSoloVocalGain
                     + soloGainB * beatBuf.getSample(c, i) * rescue::kSoloBeatGain) / norm;
                 wetBuf.setSample(c, i, rescue::flushTiny(rescue::softCeiling(v)));
             }
         }
     } else {
         engine.stemMode = false; engineBeat.stemMode = false;
-        // v1.0.33 prime the split during LEARN so stems are warm
-        // (no zeroed-OLA jump) when LEARN flips to B.
-        if (engine.learning && !offline) {
-            if (altBuf.getNumChannels() < 6 || altBuf.getNumSamples() < n) altBuf.setSize(6, n, false, false, true);
-            float* inChans[2] = {inBuf.getWritePointer(0), inBuf.getWritePointer(1)};
-            monitor.soloSide = 0;
-            monitor.split(inChans, 2, n, altBuf.getWritePointer(0), altBuf.getWritePointer(1),
-                          altBuf.getWritePointer(2), altBuf.getWritePointer(3),
-                          altBuf.getWritePointer(4), altBuf.getWritePointer(5));
-        }
+        // v1.0.34: no realtime-split priming during LEARN (CPU +
+        // dreamy path gone). LEARN analysis runs on the clean
+        // combined engine, same numbers every repeat.
         for (int c = 0; c < 2; ++c) wetBuf.copyFrom(c, 0, inBuf, c, 0, n);
+        engineCombined.p = engine.p;
+        engineCombined.stemMode = false;
         float* chans[2] = {wetBuf.getWritePointer(0), wetBuf.getWritePointer(1)};
-        engine.process(chans, 2, n, false);
+        engineCombined.process(chans, 2, n, false);
+        cacheMix = 0.0f;
+        stemSoloCleanUi.store(false);
     }
 
-    // ---- v1.0.33 output: A/B equal-power crossfade + insert fade.
-    // Dry side is time-aligned with wet: delayed 1023 once stems
-    // engage, undelayed (bit-identical after fade) when fresh.
+    // ---- output: A/B crossfade + insert fade. A is the undelayed
+    // original (bit-identical after fade), B undelayed rescued:
+    // always time-aligned, host never re-compensates the chain.
     const float wetTarget = sideB ? 1.0f : 0.0f;
     if (!wetMixInit) { wetMix = wetTarget; wetMixInit = true; }
     const float wetInc = 1.0f / std::max(1.0, sr * 0.060); // 60ms A/B
-    const float fadeInc = 1.0f / std::max(1.0, sr * (stemLatencyOn.load() ? 0.025 : 0.010));
-    const bool delayedDry = stemLatencyOn.load();
+    const float fadeInc = 1.0f / std::max(1.0, sr * 0.010); // v1.0.34 insert fade, zero latency
+    const bool delayedDry = false; // v1.0.34 A = undelayed original, always aligned
     float outPeak = 0; double outSq = 0;
     for (int i = 0; i < n; ++i) {
         wetMix = juce::jlimit(0.0f, 1.0f, wetMix + (wetTarget > wetMix ? wetInc : -wetInc));
@@ -501,18 +509,16 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         double r = buffer.getRMSLevel(c, 0, n); outSq += r * r;
     }
 
-    if (engine.learnJustFinished) {
-        engine.learnJustFinished = false;
-        monitor.finishDeepLearn();
-        pendingClean.store(engine.learned.clean);
-        pendingDebox.store(engine.learned.debox);
-        pendingClear.store(engine.learned.clear);
-        pendingLevel.store(engine.learned.level);
+    if (engineCombined.learnJustFinished) {
+        engineCombined.learnJustFinished = false;
+        pendingClean.store(engineCombined.learned.clean);
+        pendingDebox.store(engineCombined.learned.debox);
+        pendingClear.store(engineCombined.learned.clear);
+        pendingLevel.store(engineCombined.learned.level);
         triggerAsyncUpdate();
     }
-    if (!engine.learning && engine.learnState == 0 && monitor.deepLearning) monitor.cancelDeepLearn();
-    learnState.store(engine.learnState);
-    learnProgress.store(engine.learnProgress);
+    learnState.store(engineCombined.learnState);
+    learnProgress.store(engineCombined.learnProgress);
     inLevel.store(inPeak); outLevel.store(outPeak);
 
     waveAccumIn += inSq * n; waveAccumOut += outSq * n; waveSamples += n;
@@ -535,7 +541,7 @@ juce::AudioProcessorEditor* BadTakeRescueProcessor::createEditor() {
 
 void BadTakeRescueProcessor::getStateInformation(juce::MemoryBlock& dest) {
     auto state = apvts.copyState();
-    state.setProperty("learnState", engine.learnState, nullptr);
+    state.setProperty("learnState", engineCombined.learnState, nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, dest);
 }
@@ -544,8 +550,8 @@ void BadTakeRescueProcessor::setStateInformation(const void* data, int size) {
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, size));
     if (xml && xml->hasTagName(apvts.state.getType())) {
         auto tree = juce::ValueTree::fromXml(*xml);
-        engine.learnState = juce::jlimit(0, 2, (int)tree.getProperty("learnState", 0));
-        learnState.store(engine.learnState);
+        engineCombined.learnState = juce::jlimit(0, 2, (int)tree.getProperty("learnState", 0));
+        learnState.store(engineCombined.learnState);
         apvts.replaceState(tree);
         // v1.0.33 restored session: numbers/boxes exactly as saved,
         // transient state reset + fade-in (restored B used to jump

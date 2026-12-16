@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.33 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.34 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -8,8 +8,11 @@ masters it. Works on a live vocal and whole MP3/WAV files.
 
 ## Use it
 1. Put it before GUTTA FINAL BOSS aka DA KITCHEN.
-2. Mash the lifesaver (LEARN), play the song, let it turtle-walk
-   about 8 seconds, turtle pace. Red waiting, orange learning, green RESCUED done.
+2. Gain-stage first (Lesson #1): pull the dragged-in song down to
+   about -12, not 0, then mash the lifesaver (LEARN), play the
+   song, let it turtle-walk about 12 seconds, turtle pace. Red
+   waiting, orange learning, green RESCUED done. Same song +
+   same preset LEARNed again = exact same numbers, no volume cut.
 3. A = original. B = rescued, loudness-matched.
 4. Lines: thin when nothing playing, build like DAW lines —
    piano subtle, hi-hat/beat hits move them.
@@ -22,34 +25,32 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   DE-BOX knob reads MUD (mud out of vocals). Mute vocals, knobs work
   beat only, knob reads DE-BOX. Each side remembers its own numbers.
 - Vocal air/static between words cut to silence, beat untouched.
-- OFFLINE AI STEMS (new): mash LEARN and play the song through.
-  While it plays, Rescue renders the split in the background like
-  LUNA/BandLab — finished vocal + beat stems cached, then BEAT/VOCAL
-  buttons just mute a finished stem. Bottom line tells the truth:
-  STEMS RENDERING = keep playing, not clean yet; STEMS READY =
-  replay and solo, clean offline stems; STEMS FAILED = model did
-  not load, tell Muse. First play-through the buttons use the old
-  realtime split until STEMS READY; replay and the stems are the
-  clean offline ones. Seek/replay is position-keyed, stems stay
-  lined up with the song. Under the hood: Drums /
-  Bass / Other / Vocals boxes grouped vocal vs instrumental.
-  Honest bench: beat-only intro bleed about -52 dB PULL UP /
-  -44 dB Made For This on rendered stems, NOT silent, your LUNA
-  ear judges. Solo before the stems cover the playhead is the
-  rough realtime split and the face now says SOLO ROUGH - REPLAY
-  FOR CLEAN STEMS. Replay = clean solid stems, vocal solo zoned
-  up +2.5 dB with mud/kick bleed cut under the voice.
-- INSERT LAW (v1.0.33): fresh insert is clean dry, no pop, no
-  freeze, no delay shift on the track. Delay only starts once
-  stems engage (LEARN done or BEAT/VOCAL), A/B and solo switches
-  fade smooth, stop/start and reopened sessions fade in clean.
-- IDLE LAW (v1.0.32): transport stopped = silence in, silence out,
-  meters fall. No buzzing output sitting still, plays well in a
-  chain with your other plugins. Render takes real time on an older
-  Mac — let the song play, turtle pace. count only climbs and holds, never backwards; STEMS
-  READY latches at 100 and holds, even while the beat keeps
-  playing long. Replay for clean solo. Solo only sounds clean once STEMS READY / on replay —
-  before that it is the old realtime split, still together.
+- OFFLINE STEMS + SOLO WAITING (v1.0.34 fix): mash LEARN and
+  play the song through. Rescue renders clean vocal + beat stems
+  in the background and caches them by song position. BEAT/VOCAL
+  solo NEVER plays a rough realtime split anymore. If you solo
+  before the clean stems cover where the playhead is, Rescue
+  HOLDS the clean full mix and the bottom line says SOLO WAITING
+  - CLEAN MIX HELD - KEEP PLAYING. Keep playing / replay from
+  the top, and when the clean stems arrive they crossfade in
+  smooth, no pop, no dreamy/swirl, no song change. STEMS
+  RENDERING = keep playing. STEMS READY = replay and solo clean.
+  STEMS FAILED = model did not load, tell Muse; solo then holds
+  the clean mix, never garbage. MASH LEARN FIRST = solo pressed
+  before LEARN, clean mix held. Seek/loop to a spot the stems
+  have not covered yet = back to SOLO WAITING clean hold until
+  they cover it. Honest bench on rendered stems: beat-only intro
+  bleed about -52 dB PULL UP / -44 dB Made For This, NOT silent,
+  your LUNA ear judges. Vocal solo zoned up +2.5 dB with mud/kick
+  bleed cut under the voice. Stem knobs answer quicker now.
+- INSERT / CHAIN LAW (v1.0.34): zero latency always, insert
+  mid-song fades in clean, no delay shift, no pop/change/cut to
+  Precise Cut + Pressure Cooker + Final Boss in the chain.
+  Stop/start and reopened sessions fade in clean, numbers hold.
+- IDLE LAW: transport stopped = silence in, silence out, meters
+  fall, no buzz sitting still. Render takes real time on an
+  older Mac — let the song play, turtle pace. Count only climbs
+  and holds; STEMS READY latches and holds.
 - Stem model credit: SCNet (MIT licence), checkpoint via
   ZFTurbo/MSST, ONNX export via audiojs. Attribution kept here.
 - Bounce/export always full mix with both boxes holding, never a solo.
@@ -72,4 +73,5 @@ Quit LUNA, unzip, RIGHT-CLICK Installer.pkg, choose Open, Install,
 Mac password once. Restart LUNA, RESCAN ALL, search DGUTTA912.
 No Terminal, no dragging files.
 
-De-pop polish: smoothed mask, soft ceiling, no hard clipping, no idle buzz.
+Bad Take Rescue was Muse's idea at Gutta's ask, built for Gutta.
+De-pop polish: peaceful crossfades, soft ceiling, no hard clipping, no idle buzz.

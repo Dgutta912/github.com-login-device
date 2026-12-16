@@ -186,7 +186,7 @@ struct Engine {
     // in/out interleaved-free: process block in place, 1 or 2 channels.
     // bypass=true is side A (original, untouched).
     void process(float* const* chans,int numCh,int n,bool bypass){
-        { float aK=(float)std::exp(-(double)n/(sr*0.30)); // v1.0.14 no trailing lag behind knobs/LEARN (was 0.9s glide)
+        { float aK=(float)std::exp(-(double)n/(sr*(stemMode?0.10:0.30))); // v1.0.34 stem knobs answer faster (his order); combined glide unchanged
           pSm.clean=aK*pSm.clean+(1-aK)*p.clean; pSm.debox=aK*pSm.debox+(1-aK)*p.debox;
           pSm.clear=aK*pSm.clear+(1-aK)*p.clear; pSm.level=aK*pSm.level+(1-aK)*p.level; }
         float clean01=(pSm.clean+5)/10.0f;
@@ -219,15 +219,15 @@ struct Engine {
                 // true gap only: continuous pro programme between kicks is NOT hiss
                 if(noiseFloor<=0) noiseFloor=(float)blkRms; else noiseFloor=std::min(noiseFloor,(float)blkRms*1.5f);
             }
-            // v1.0.33 TURTLE LEARN ~8s (bundle law: every plugin
-            // LEARNs turtle-slow ~8s, never rabbit; Rescue was 17s
-            // so chain LEARNs flipped minutes apart). 8s of
-            // programme, gradual progress; sparse take finishes by
-            // 16s with >=3s heard; pure silence 16s -> red.
-            learnProgress=(float)std::clamp(learnTime/8.0,0.0,1.0);
-            if(learnTime>=8.0 && voicedTime>=4.0) finishLearn();
-            else if(learnTime>16.0 && voicedTime>=3.0) finishLearn();
-            else if(learnTime>16.0) cancelLearn();
+            // v1.0.34 LEARN slow a little (his order 2026-12-16):
+            // 12s of programme (was 8s, turtle catches, rabbit
+            // misses); sparse take finishes by 20s with >=3s heard;
+            // pure silence 20s -> red. Repeat LEARN same song =
+            // exact same numbers (deterministic analysis).
+            learnProgress=(float)std::clamp(learnTime/12.0,0.0,1.0);
+            if(learnTime>=12.0 && voicedTime>=4.0) finishLearn();
+            else if(learnTime>20.0 && voicedTime>=3.0) finishLearn();
+            else if(learnTime>20.0) cancelLearn();
         }
 
         // slow RMS tracking for A/B loudness match

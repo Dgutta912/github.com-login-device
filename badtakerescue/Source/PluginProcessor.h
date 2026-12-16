@@ -34,6 +34,7 @@ public:
     rescue::Engine engine;
     rescue::MonitorSplit monitor; // stem split
     rescue::Engine engineBeat; // v1.0.14 beat stem own remembered settings
+    rescue::Engine engineCombined; // v1.0.34 clean combined (v1.0.11 path) + LEARN analysis
     scnetcache::StemCache stemCache; // v1.0.28 offline AI stems
     std::atomic<int64_t> hostPos{0};
     // editor-facing truthful state
