@@ -4,18 +4,29 @@
 #include <array>
 #include <atomic>
 
-// GUTTA PRECISE CUT (name on hold, Gutta choosing) - simple learning EQ.
+// GUTTA PRECISE CUT - simple learning EQ.
 // Cut before boost, in order. Dynamics breathes. Two sidechains,
 // bus inside the EQ: SC1 VOCAL carves space, SC2 KICK ducks mud.
 // No sidechain hooked up? Internal band ears do the same job.
-class GuttaPreciseCutProcessor : public juce::AudioProcessor
+//
+// v1.0.4 chain fixes: B is level-matched to A (gain-stage to about
+// -12 under the hood before the EQ, makeup after it - teacher still
+// says GAIN STAGED first), A/B crossfades, LEARN finishes on the
+// message thread (AsyncUpdater - no lock/alloc/host-notify on the
+// audio thread), BREATHE detector rescaled so it is clearly audible
+// at staged level, stage glide + hysteresis (no pumping), insert /
+// restart / restore fades with state sync, sidechain hysteresis,
+// NaN guards, per-sample smoothing of every audible gain.
+class GuttaPreciseCutProcessor : public juce::AudioProcessor,
+                                 private juce::AsyncUpdater
 {
 public:
+    static constexpr const char* version = "1.0.4";
     GuttaPreciseCutProcessor();
-    ~GuttaPreciseCutProcessor() override = default;
+    ~GuttaPreciseCutProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -45,7 +56,7 @@ public:
     static float bandFreq (int b);
     void applyPreset (int index);
     static const char* presetName (int i);
-    static constexpr int numPresets = 4; // AUTO, GUTTA RAP, GUTTA R&B, GUTTA ALL GENRES (3rd genre TBD by Gutta)
+    static constexpr int numPresets = 4; // AUTO, GUTTA RAP, GUTTA R&B, GUTTA ALL GENRES
 
     enum class LearnState { Idle, Learning, Learned, NoSignal };
     std::atomic<int> learnState { (int) LearnState::Idle };
@@ -59,51 +70,95 @@ public:
     std::atomic<float> learnPeakDb { -60.0f }; // raw peak LEARN heard
     std::atomic<int> editorCovered { 1 };      // producer box cover survives reopen
     std::atomic<float> dynCutDb[NumBands];
-    juce::String teacherLine();
-    void startLearn();
+    std::atomic<float> makeupDb { 0.0f }; // level-match makeup correction, diagnostics
+    juce::String teacherLine(); // message thread only
+    void startLearn();          // message thread only: arms, audio thread consumes
     // test hooks
-    void finishLearnNowForTest() { finishLearn(); }
+    void finishLearnNowForTest();
 
 private:
     struct Biquad
     {
         float b0=1,b1=0,b2=0,a1=0,a2=0, x1=0,x2=0,y1=0,y2=0;
+        float tb0=1,tb1=0,tb2=0,ta1=0,ta2=0; // coefficient targets, lerped per sample
         void reset() { x1=x2=y1=y2=0; }
+        void snapToTarget() { b0=tb0; b1=tb1; b2=tb2; a1=ta1; a2=ta2; }
+        void smoothTowardTarget (float k)
+        {
+            b0 += k * (tb0 - b0); b1 += k * (tb1 - b1); b2 += k * (tb2 - b2);
+            a1 += k * (ta1 - a1); a2 += k * (ta2 - a2);
+        }
         float process (float x)
         {
+            if (! std::isfinite (x)) x = 0.0f;
             float y = b0*x + b1*x1 + b2*x2 - a1*y1 - a2*y2;
             x2=x1; x1=x; y2=y1; y1=y;
             if (! std::isfinite (y)) { reset(); return 0.0f; }
+            if (std::abs (y) < 1.0e-18f) { y = 0.0f; y1 = 0.0f; }
             return y;
         }
     };
     void setPeak (Biquad& f, float freq, float q, float gainDb);
     void setShelf (Biquad& f, float freq, float gainDb, bool high);
     void setBandpass (Biquad& f, float freq, float q);
-    void finishLearn();
+    void finishLearn();                 // message thread only
+    void provisionalLearn();            // message thread only, gradual numbers
+    void handleAsyncUpdate() override;  // message thread only
+    void snapshotLearn();               // audio thread: atomics only
+    void computeSet (const float db[NumBands], int effGenre,
+                     float set[NumBands], float& breatheOut) const;
+    void syncAudioState();              // prepare/restore: no jumps, fade in
 
     double sr = 44100.0;
     Biquad eq[2][NumBands];
     Biquad ears[NumBands];           // internal analysis (the bus inside)
     float earEnv[NumBands] {};
     float sc1Env = 0, sc2Env = 0, inEnv = 0, outEnv = 0;
-    float dynSmooth[NumBands] {};
-    float lastGain[NumBands] { 999,999,999,999,999,999,999 };
-    bool learnWasOn = false;
+    bool sc1External = false, sc2External = false; // hysteresis state
+    float dynSmooth[NumBands] {}, dynTarget[NumBands] {};
+    float lastTargetGain[NumBands] { 999,999,999,999,999,999,999 };
+    bool coeffSync = true;
+    int coeffCounter = 0;
+    // Per-sample smoothed audible gains (no block steps, no zipper).
+    float stageSmoothDb = 0.0f;
+    float mixSmooth = 0.0f;          // 0 = A original, 1 = B carved
+    float fadeGain = 0.0f;           // insert/restart/restore fade-in
+    float breatheSmooth = 0.0f, outputSmoothDb = 0.0f;
+    float warmthSmooth = 0.0f, presSmooth = 0.0f, airSmooth = 0.0f;
+    float presFast[2] {}, presSlow[2] {};
+    // Loudness-match servo: slow makeup correction so B sits level
+    // with A even after deep cuts/BREATHE. OUTPUT trim stays on top.
+    double drySqEnv = 0.0, wetSqEnv = 0.0;
+    float makeupCorrDb = 0.0f, makeupCorrSmoothDb = 0.0f;
+    bool makeupAcquired = false;
+    // LEARN analysis: audio thread owns these; message thread only
+    // ever reads the atomic snapshot taken when LEARN finishes.
+    std::atomic<bool> learnWasOn { false };
+    std::atomic<bool> learnArm { false };
+    std::atomic<bool> pendingFinish { false }, pendingNoSignal { false };
+    std::atomic<bool> pendingProvisional { false }, pendingStarted { false };
     double learnSignalSamples = 0, learnTotalSamples = 0;
     double learnEnergy[NumBands] {};
     float learnPeak = 0.0f;
+    double lastProvisionalSamples = 0;
+    std::atomic<double> snapEnergy[NumBands];
+    std::atomic<double> snapSignalSamples { 0.0 };
+    std::atomic<float> snapPeak { 0.0f };
     // LEARN TRUTH: song+preset signature. Repeat LEARN same song+preset
     // returns EXACT stored numbers/stage - no drift, no volume cut.
     struct LearnSig { bool valid=false; float rel[NumBands]{}; float peakDb=-60;
         float set[NumBands]{}; float breathe=0, stage=0; int genre=3; juce::String teacher; };
     LearnSig sigs[numPresets];
-    int learnPresetAtStart = 0;
-    float stageSmoothDb = 0.0f;
-    float autoPeakHoldDb = -60.0f; // slow-decay peak hold: stable, no pumping
-    float presFast[2] {}, presSlow[2] {};
-    juce::CriticalSection teacherLock;
-    juce::String teacher { "PRODUCER IN THE ROOM: auto gain-stage first, beat sits about -12, then I cut, then I season." };
+    std::atomic<int> learnPresetAtStart { 0 };
+    float autoPeakHoldDb = -60.0f;
+    bool stageAcquired = false;      // first strong peak stages at once (makeup hides it)
+    // Cached raw parameter pointers: no map lookup / String alloc on audio thread.
+    std::atomic<float>* bandParam[NumBands] {};
+    std::atomic<float>* breatheParam = nullptr, *outputParam = nullptr;
+    std::atomic<float>* abParam = nullptr, *presetParam = nullptr;
+    std::atomic<float>* sc1Param = nullptr, *sc2Param = nullptr;
     std::atomic<float>* learnParam = nullptr;
+    juce::CriticalSection teacherLock; // message thread only, never audio
+    juce::String teacher { "PRODUCER IN THE ROOM: auto gain-stage first, beat sits about -12, then I cut, then I season." };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaPreciseCutProcessor)
 };

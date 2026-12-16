@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.3 — plain English
+# GUTTA PRECISE CUT v1.0.4 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -17,7 +17,8 @@ No sidechain needed: its inside ears read the MP3/WAV words and beat.
 Sidechains are optional extra ears only.
 First it gain-stages under the hood - pulls the peak to about -12
 before the EQ works - then flips to B, LEARN green and holding.
-A stays the untouched original. OPEN tells you the staging number too.
+A stays the untouched original. B comes back level with A - staging is under
+the hood, not a volume cut, so A/B is a fair taste. OPEN tells you the staging number too.
 It cuts first — MUD, BOXY, HARSH — then seasons WARMTH, PUNCH, PRESENCE, AIR.
 The PRODUCER IN THE ROOM box stays covered — Class Is In Session.
 OPEN only works after LEARN - then it pops bright. Tap OPEN and he tells you every move he made, in order.
@@ -35,7 +36,7 @@ LEARN sets the knobs. LEARN again on the same song + preset comes back
 to the exact same numbers, no volume cut.
 A = original. B = carved. It holds after it learns.
 Slide the bottom lines side to side to taste. BREATHE = bipolar dynamics: - left calms, 0 middle off, + right
-breathes/carves with the beat. OUTPUT = bipolar trim, 0 in the middle.
+breathes/carves with the beat - you can hear it working now, even halfway. OUTPUT = bipolar trim, 0 in the middle.
 
 Two sidechains, bus inside the EQ: mash SC1 VOCAL or SC2 KICK -
 the pill lights up green ON and it works right then, even at BREATHE 0.

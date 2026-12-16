@@ -149,8 +149,9 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
         covered = true; proc.editorCovered = 1; // cover goes back on while he works
         quizFace = false; quizIdx = -1; quizAnswered = -1; quizPicked = -1;
         quizBtnA.setVisible (false); quizBtnB.setVisible (false);
+        proc.startLearn();
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
-        proc.startLearn(); repaint();
+        repaint();
     };
     covered = proc.editorCovered.load() != 0; // reopen exactly as left
     openBtn.onClick = [this]
@@ -341,7 +342,7 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     g.drawText ("CUT FIRST  -  THEN SEASON", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("simple learning EQ  -  v1.0.2", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText (juce::String ("simple learning EQ  -  v") + GuttaPreciseCutProcessor::version, juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B carved", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     // A / B / LEARN states (notes from the working plugins: red fresh,
