@@ -36,6 +36,12 @@ public:
     // Play-well-with-others repaint budget (blueprint 19b):
     // counters the gauntlet reads to prove idle = no repaint,
     // active = dirty regions only, never full-face per frame.
+    // v1.0.1 background dance readout (harness/proof): the
+    // beat the notes/lights are dancing to. Faces never blink;
+    // only the background notes + mood lights pulse.
+    double getBeatBpm() const { return beatBpm; }
+    double getBeatPhase() const { return beatPhase; }
+    float getBeatPulse() const { return beatPulse; }
     int getPaintCount() const { return paintCount; }
     int getRepaintRequestCount() const { return repaintRequests; }
     int getSkippedFrameCount() const { return skippedFrames; }
@@ -99,6 +105,14 @@ private:
     void drawWindow (juce::Graphics& g);   // live curve in cassette window
     void drawReadouts (juce::Graphics& g); // knob numbers inside tape screen
     void drawMascotPanel (juce::Graphics& g); // Gutta's own 5-panel mascot art
+    // v1.0.1: all-black background, boombox plate clipped to
+    // its own silhouette (same red/black boombox), red screws,
+    // black/red notes + mood lights dancing in the black band
+    // inside the handle. Nothing here touches knobs, numbers,
+    // mascot panels or audio.
+    void drawPlate (juce::Graphics& g, juce::Rectangle<int> clip);
+    void drawBackgroundFX (juce::Graphics& g); // notes/lights/screws
+    juce::Rectangle<int> backgroundDirtyRect() const;
     float liveIn = 0.0f, liveOut = 0.0f;
     int idleFrames = 0; // transport stopped: face falls cool
     float flicker = 0.0f;                  // fire flicker phase
@@ -115,6 +129,16 @@ private:
     float lastDrive = 1.0e9f, lastWarmth = 1.0e9f, lastOutput = 1.0e9f;
     bool lastSignal = false, lastBypassed = false, timerFast = true;
     int flickerBucket = -1;
+    // Smart beat read (editor only, no audio change): onset
+    // detector on the input peak envelope + smoothed tempo.
+    // Cool face dances on-time at the read tempo; hotter/off
+    // faces (and no tempo lock) dance faster. Phase/pulse
+    // drive ONLY notes+lights, never the mascot face.
+    double beatPhase = 0.0, beatBpm = 100.0;
+    double lastOnsetMs = 0.0, lastTimerMs = 0.0;
+    float beatPulse = 0.0f, onsetEnv = 0.0f;
+    bool beatLocked = false;
+    int lastAnimBucket = -9999;
     void rebuildScaledCache();
     juce::Rectangle<int> windowDirtyRect() const;
     juce::Rectangle<int> mascotDirtyRect() const;

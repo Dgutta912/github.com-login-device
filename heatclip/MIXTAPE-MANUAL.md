@@ -1,21 +1,25 @@
 # GUTTA MIXTAPE — manual
 
-The mixtape boombox. Three knobs, one
-cassette window, nothing else. No bypass button, no presets
-— same as the pepper. (Your DAW's own bypass still works.)
+Version 1.0.1. The mixtape boombox, same red and black, on
+an all-black background with red screws. Black and red music
+notes dance and blink with the beat in the black band inside
+the handle, and the lights flash each face's own mood —
+cool stays calm and on-time, hotter faces flash faster. His
+face changes like always; the face itself never blinks.
+Three knobs, one cassette window, nothing else. No bypass
+button, no presets. (Your DAW's own bypass still works.)
 
-Same numbers, same spots as the pepper: the knob numbers
+Ready-go, every song: the knob numbers
 live inside the tape screen, top strip — DRIVE, WARMTH, OUT.
 
 ## The three knobs
 
 - **DRIVE** — input gain, -24 to **+24 dB**
-  like the pepper's INPUT GAIN. Pointer straight up reads
+  Pointer straight up reads
   **0.0 dB**. Turn right and it gets louder and dirtier —
   no hidden compensation cancelling you. His face squinches
   at the slightest touch past straight up.
-- **WARMTH** — the threshold itself, in dB, like the
-  pepper's THRESHOLD. Opens at **-4.0 dB near 3 o'clock**,
+- **WARMTH** — the threshold itself, in dB. Opens at **-4.0 dB near 3 o'clock**,
   straight up reads **-11.1 dB**, and it goes all the way
   down past -51.8. Drag it back and he crushes harder and
   burns up at the end, but the sound never cuts out dead:
@@ -33,7 +37,7 @@ live inside the tape screen, top strip — DRIVE, WARMTH, OUT.
   3 o'clock reads **+0.0 dB**, where it opens. OUT never
   moves the face. Nothing passes 0 dBFS, sample or true peak.
 
-Factory open is pepper-fresh: DRIVE 0.0, WARMTH -4.0,
+Factory open is ready-go: DRIVE 0.0, WARMTH -4.0,
 OUT +0.0, cool face. Peaks shave to the -4 threshold;
 loudness stays about where it was on a hot track.
 
@@ -43,8 +47,7 @@ The orange curve is the real transfer. The dashed line
 across is your WARMTH threshold; the standing dashed line
 is where the driven signal reaches it. The bright dot is
 your signal right now, riding the curve. SAT and BIAS are
-printed on the tape — tape words for the jobs the pepper
-labels TRIM and KNEE. Your three knob numbers sit in the
+printed on the tape. Your three knob numbers sit in the
 strip at the top of the screen.
 
 ## The cassette mascot — your six faces
@@ -61,7 +64,7 @@ real distortion too:
 6. **BURNT** — WARMTH (2nd knob) dragged back to the end:
    charred black, crown still gold, spiral eyes, tongue out,
    smoke curling, tape unraveled at his feet and spilling
-   burnt inside the tape window. That's the pepper burnt-up
+   burnt inside the tape window. That's the burnt-up
    end. Bring WARMTH back and he un-burns.
 
 Back the knobs down and he calms back through the faces.

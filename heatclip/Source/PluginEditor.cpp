@@ -23,6 +23,113 @@ static float burntAmount (float warmthDb)
     return juce::jlimit (0.0f, 1.0f, (-28.0f - warmthDb) / 23.8f);
 }
 
+//==============================================================================
+// v1.0.1 BACKGROUND (Gutta: boombox same red/black, background
+// all black, red screws, black/red music notes in the
+// background blink/dance with the beat, lights react to each
+// face, each face its own mood/tone flash, faces change but
+// do NOT blink). All of it lives in the black band inside the
+// handle (plate x344-1136, y54-152) plus four corner screws,
+// so knobs/numbers/mascot/header are never covered.
+namespace bgfx
+{
+    struct Mood { juce::Colour colour; float speed, base, flash; };
+    // One mood/tone per face: 1 cool calm deep-red on-time,
+    // then brighter/hotter/faster through 5 angry, 6 burnt
+    // ember. Speed multiplies the read tempo (off = faster).
+    inline const Mood& moodForFace (int face)
+    {
+        static const Mood moods[6] = {
+            { juce::Colour (0xffc22414), 1.00f, 0.35f, 0.35f }, // 1 cool
+            { juce::Colour (0xffe0341e), 1.15f, 0.45f, 0.50f }, // 2 smirk
+            { juce::Colour (0xffff5a24), 1.35f, 0.55f, 0.65f }, // 3 OH
+            { juce::Colour (0xffff7a1e), 1.60f, 0.65f, 0.80f }, // 4 grin
+            { juce::Colour (0xffff2a1a), 2.00f, 0.75f, 1.00f }, // 5 angry
+            { juce::Colour (0xffff6a1e), 2.30f, 0.60f, 0.90f }, // 6 burnt
+        };
+        return moods[juce::jlimit (1, 6, face) - 1];
+    }
+
+    // Red screw: red cap, darker rim, one slot, tiny highlight.
+    inline void drawScrew (juce::Graphics& g, juce::Point<float> c,
+                           float r, float slotAngle)
+    {
+        g.setColour (juce::Colour (0xff5c0d08));
+        g.fillEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f);
+        juce::ColourGradient grad (juce::Colour (0xffff4a3a), c.x - r * 0.5f, c.y - r * 0.6f,
+                                   juce::Colour (0xff8f1610), c.x + r * 0.4f, c.y + r, false);
+        g.setGradientFill (grad);
+        g.fillEllipse (c.x - r * 0.86f, c.y - r * 0.86f, r * 1.72f, r * 1.72f);
+        const float dx = std::cos (slotAngle) * r * 0.62f;
+        const float dy = std::sin (slotAngle) * r * 0.62f;
+        g.setColour (juce::Colour (0xff2a0503));
+        g.drawLine (c.x - dx, c.y - dy, c.x + dx, c.y + dy, r * 0.30f);
+        g.setColour (juce::Colour (0x66ffffff));
+        g.fillEllipse (c.x - r * 0.48f, c.y - r * 0.58f, r * 0.34f, r * 0.22f);
+    }
+
+    // Vector music note (no font/emoji dependency): tilted
+    // head, stem, flag; doubleNote = beamed pair. Black notes
+    // get a red rim so they read on the all-black background;
+    // red notes get a dark rim. Alpha is the blink.
+    inline void drawNote (juce::Graphics& g, juce::Point<float> c, float size,
+                          juce::Colour colour, float alpha, float tilt,
+                          bool doubleNote, bool blackNote)
+    {
+        const auto fill = blackNote ? juce::Colour (0xff0a0a0a) : colour;
+        const auto rim  = blackNote ? colour : juce::Colour (0xff2a0503);
+        auto head = [&] (juce::Point<float> h)
+        {
+            juce::Path p;
+            p.addEllipse (-size * 0.30f, -size * 0.21f, size * 0.60f, size * 0.42f);
+            const auto t = juce::AffineTransform::rotation (-0.32f + tilt)
+                               .translated (h.x, h.y);
+            g.setColour (fill.withAlpha (alpha));
+            g.fillPath (p, t);
+            g.setColour (rim.withAlpha (juce::jmin (1.0f, alpha + 0.25f)));
+            g.strokePath (p, juce::PathStrokeType (juce::jmax (1.2f, size * 0.055f)), t);
+        };
+        const float stemTop = c.y - size * 0.95f;
+        const float stemX = c.x + size * 0.27f;
+        g.setColour (fill.withAlpha (alpha));
+        g.drawLine (stemX, c.y - size * 0.05f, stemX, stemTop,
+                    juce::jmax (2.0f, size * 0.11f));
+        g.setColour (rim.withAlpha (juce::jmin (1.0f, alpha + 0.25f)));
+        g.drawLine (stemX, c.y - size * 0.05f, stemX, stemTop,
+                    juce::jmax (1.0f, size * 0.045f));
+        if (doubleNote)
+        {
+            const float x2 = c.x + size * 0.92f;
+            g.setColour (fill.withAlpha (alpha));
+            g.drawLine (x2, c.y - size * 0.18f, x2, stemTop - size * 0.10f,
+                        juce::jmax (2.0f, size * 0.11f));
+            juce::Path beam;
+            beam.addQuadrilateral (stemX, stemTop, x2 + size * 0.05f, stemTop - size * 0.10f,
+                                   x2 + size * 0.05f, stemTop + size * 0.16f,
+                                   stemX, stemTop + size * 0.26f);
+            g.fillPath (beam);
+            g.setColour (rim.withAlpha (juce::jmin (1.0f, alpha + 0.25f)));
+            g.strokePath (beam, juce::PathStrokeType (juce::jmax (1.0f, size * 0.04f)));
+            head ({ x2 - size * 0.27f, c.y - size * 0.13f });
+        }
+        else
+        {
+            juce::Path flag;
+            flag.startNewSubPath (stemX, stemTop);
+            flag.quadraticTo (stemX + size * 0.42f, stemTop + size * 0.10f,
+                              stemX + size * 0.34f, stemTop + size * 0.52f);
+            flag.quadraticTo (stemX + size * 0.16f, stemTop + size * 0.30f,
+                              stemX, stemTop + size * 0.34f);
+            flag.closeSubPath();
+            g.setColour (fill.withAlpha (alpha));
+            g.fillPath (flag);
+            g.setColour (rim.withAlpha (juce::jmin (1.0f, alpha + 0.25f)));
+            g.strokePath (flag, juce::PathStrokeType (juce::jmax (1.0f, size * 0.04f)));
+        }
+        head (c);
+    }
+}
+
 
 // ---- Unraveled cassette tape (Gutta grade 2026-12-11: "F -
 // Tape"; his panel 5): REAL ribbon, not stroked arcs. Each
@@ -292,6 +399,18 @@ juce::Rectangle<int> GuttaHeatClipEditor::mascotDirtyRect() const
             .getIntersection (getLocalBounds());
 }
 
+// Animated background band only (notes+lights inside the
+// handle): ~9% of face pixels. Screws are static and drawn
+// on full paint; they never drive a repaint.
+juce::Rectangle<int> GuttaHeatClipEditor::backgroundDirtyRect() const
+{
+    const float sx = (float) getWidth() / (float) faceW;
+    const float sy = (float) getHeight() / (float) faceH;
+    return juce::Rectangle<float> (344.0f * sx, 54.0f * sy, 792.0f * sx, 98.0f * sy)
+               .getSmallestIntegerContainer()
+               .getIntersection (getLocalBounds());
+}
+
 void GuttaHeatClipEditor::timerCallback()
 {
     if (proc.getInLevel() < 1.0e-3f) ++idleFrames; else idleFrames = 0;
@@ -321,9 +440,55 @@ void GuttaHeatClipEditor::timerCallback()
     const int bucket = burnt ? (int) (flicker * 3.0f) : -1;
     const bool flickerChanged = bucket != flickerBucket;
 
+    // --- Smart beat read (notes/lights only, face never blinks)
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    const double dt = lastTimerMs > 0.0
+        ? juce::jlimit (0.0, 0.10, (nowMs - lastTimerMs) / 1000.0) : 1.0 / 30.0;
+    lastTimerMs = nowMs;
+    const float inLevel = proc.getInLevel();
+    if (signal && inLevel > 0.18f && inLevel > onsetEnv * 1.55f + 0.06f
+        && nowMs - lastOnsetMs > 220.0)
+    {
+        const double interval = nowMs - lastOnsetMs;
+        if (lastOnsetMs > 0.0 && interval >= 333.0 && interval <= 1000.0)
+        {
+            const double instBpm = 60000.0 / interval; // 60..180
+            beatBpm = beatLocked ? beatBpm * 0.65 + instBpm * 0.35 : instBpm;
+            beatLocked = true;
+        }
+        lastOnsetMs = nowMs;
+        beatPulse = 1.0f;
+        // On-time lock: a hit landing near the beat snaps the
+        // dance onto it; an off-beat hit does not jerk it.
+        const double frac = beatPhase - std::floor (beatPhase);
+        if (frac > 0.72)      beatPhase = std::ceil (beatPhase);
+        else if (frac < 0.18) beatPhase = std::floor (beatPhase);
+    }
+    onsetEnv = juce::jmax (inLevel, onsetEnv * (float) std::exp (-dt * 6.0));
+    if (signal)
+    {
+        // Cool = on-time at the read tempo. Hotter face, or no
+        // tempo lock (off), = faster dance.
+        const bool locked = beatLocked && nowMs - lastOnsetMs < 2500.0;
+        const float speed = bgfx::moodForFace (faceState).speed * (locked ? 1.0f : 1.25f);
+        beatPhase += dt * (beatBpm / 60.0) * (double) speed;
+        beatPulse *= (float) std::exp (-dt * (faceState >= 5 ? 7.0 : 5.0));
+    }
+    else
+    {
+        beatPulse *= (float) std::exp (-dt * 5.0);
+        if (beatPulse < 0.01f) beatPulse = 0.0f;
+    }
+    // Bucketed animation (~8 steps/beat): repaint the small
+    // background band only when the dance visibly moved, the
+    // face/mood changed, or signal came/went. Idle = nothing.
+    const int animBucket = (int) (beatPhase * 8.0) * 10 + (int) (beatPulse * 4.0f);
+    const bool needBg = (signal && animBucket != lastAnimBucket)
+                     || (lastFaceState != -1 && (faceChanged || signal != lastSignal));
+
     const bool needWindow = paramsChanged || dotMoved || flickerChanged
                          || signal != lastSignal;
-    if (! needWindow && ! faceChanged)
+    if (! needWindow && ! faceChanged && ! needBg)
     {
         ++skippedFrames; // idle/still: paint nothing, free the thread
         if (! signal && timerFast) { timerFast = false; startTimerHz (4); }
@@ -332,10 +497,11 @@ void GuttaHeatClipEditor::timerCallback()
     if (signal && ! timerFast) { timerFast = true; startTimerHz (30); }
     if (needWindow) { repaint (win); ++repaintRequests; }
     if (faceChanged) { repaint (mascotDirtyRect()); ++repaintRequests; }
+    if (needBg) { repaint (backgroundDirtyRect()); ++repaintRequests; }
     lastDrive = drive; lastWarmth = warmth; lastOutput = output;
     lastBypassed = bypassed; lastSignal = signal;
     lastFaceState = faceState; lastDotX = dotX; lastDotY = dotY;
-    flickerBucket = bucket;
+    flickerBucket = bucket; lastAnimBucket = animBucket;
 }
 
 
@@ -617,6 +783,114 @@ void GuttaHeatClipEditor::rebuildScaledCache()
     lastFaceState = -1; lastDrive = 1.0e9f; // force one full refresh
 }
 
+// Boombox plate on an ALL-BLACK background (v1.0.1): fill
+// black, then draw the same red/black boombox artwork clipped
+// to its own silhouette (body + handle rail/posts, measured
+// off the plate). The plate's old brown backdrop never shows;
+// inside the silhouette every pixel is his artwork unchanged.
+void GuttaHeatClipEditor::drawPlate (juce::Graphics& g, juce::Rectangle<int> clip)
+{
+    g.setColour (juce::Colours::black);
+    g.fillRect (clip);
+    const float sx = (float) getWidth() / (float) faceW;
+    const float sy = (float) getHeight() / (float) faceH;
+    juce::Path silhouette;
+    auto plateRect = [&] (float x, float y, float w, float h, float r)
+    {
+        silhouette.addRoundedRectangle (x * sx, y * sy, w * sx, h * sy, r * sx);
+    };
+    plateRect (24.0f, 140.0f, 1216.0f, 524.0f, 30.0f);   // body
+    plateRect (92.0f, 12.0f, 1080.0f, 46.0f, 18.0f);     // handle rail
+    plateRect (92.0f, 12.0f, 50.0f, 142.0f, 14.0f);      // left post
+    plateRect (1122.0f, 12.0f, 50.0f, 142.0f, 14.0f);    // right post
+    juce::Graphics::ScopedSaveState ss (g);
+    g.reduceClipRegion (silhouette);
+    if (scaledFace.isValid()
+        && scaledFace.getWidth() == getWidth() && scaledFace.getHeight() == getHeight())
+        g.drawImage (scaledFace, clip.getX(), clip.getY(), clip.getWidth(), clip.getHeight(),
+                     clip.getX(), clip.getY(), clip.getWidth(), clip.getHeight());
+    else if (face.isValid())
+        g.drawImage (face, getLocalBounds().toFloat(),
+                     juce::RectanglePlacement::stretchToFit);
+}
+
+// Notes + mood lights + red screws. Notes blink/bob and the
+// lights flash with beatPulse/beatPhase; colour, brightness
+// and speed come from the CURRENT face's mood. The mascot
+// panel itself is drawn separately at constant opacity -
+// faces change, they never blink. Idle: notes/lights rest
+// dim and still (and the timer requests no repaint).
+void GuttaHeatClipEditor::drawBackgroundFX (juce::Graphics& g)
+{
+    const float sx = (float) getWidth() / (float) faceW;
+    const float sy = (float) getHeight() / (float) faceH;
+    const bool bypassed = proc.apvts.getRawParameterValue ("bypass")->load() > 0.5f;
+    const bool idle = bypassed || ! proc.getSignalPresent() || idleFrames > 10;
+    const int faceState = idle ? 1 : juce::jlimit (1, 6, proc.getFaceState());
+    const auto& mood = bgfx::moodForFace (faceState);
+    const float pulse = idle ? 0.0f : beatPulse;
+    const float glow = mood.base + mood.flash * pulse; // 0.35..1.75
+
+    // Mood/tone flash wash inside the handle band only.
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (backgroundDirtyRect());
+        const juce::Rectangle<float> band (344.0f * sx, 54.0f * sy, 792.0f * sx, 98.0f * sy);
+        juce::ColourGradient wash (mood.colour.withAlpha (juce::jlimit (0.0f, 0.34f, glow * 0.20f)),
+                                   band.getCentreX(), band.getCentreY(),
+                                   mood.colour.withAlpha (0.0f),
+                                   band.getX(), band.getCentreY(), true);
+        g.setGradientFill (wash);
+        g.fillRect (band);
+
+        // Lights row: reacts to the face (colour/brightness)
+        // and flashes on the beat, alternating phase.
+        for (int i = 0; i < 9; ++i)
+        {
+            const float lx = (380.0f + 87.5f * (float) i) * sx;
+            const float ly = 68.0f * sy;
+            const float tw = 0.65f + 0.35f * std::sin ((float) (beatPhase * juce::MathConstants<double>::twoPi)
+                                                        + (float) i * 1.05f);
+            const float a = idle ? 0.30f
+                                 : juce::jlimit (0.08f, 1.0f, (mood.base * 0.7f + mood.flash * pulse) * tw);
+            const float r = 5.0f * sx * (1.0f + 0.35f * pulse);
+            g.setColour (mood.colour.withAlpha (a * 0.35f));
+            g.fillEllipse (lx - r * 2.6f, ly - r * 2.6f, r * 5.2f, r * 5.2f);
+            g.setColour (mood.colour.withAlpha (a));
+            g.fillEllipse (lx - r, ly - r, r * 2.0f, r * 2.0f);
+            g.setColour (juce::Colour (0xffffe2b0).withAlpha (a * 0.8f));
+            g.fillEllipse (lx - r * 0.38f, ly - r * 0.38f, r * 0.76f, r * 0.76f);
+        }
+
+        // Black/red notes dancing: bob + tilt + blink on the
+        // beat, each note offset so the row ripples.
+        static const float noteX[7] = { 400.0f, 505.0f, 610.0f, 715.0f, 820.0f, 925.0f, 1030.0f };
+        for (int i = 0; i < 7; ++i)
+        {
+            const double ph = beatPhase + (double) i * 0.14;
+            const float bob = idle ? 0.0f
+                : (float) std::sin (ph * juce::MathConstants<double>::twoPi) * 4.5f * sy;
+            const float blink = idle ? 0.55f
+                : juce::jlimit (0.30f, 1.0f, 0.55f + 0.45f * pulse
+                                              + 0.18f * (float) std::sin (ph * juce::MathConstants<double>::twoPi));
+            const float size = (40.0f + (i % 3) * 4.0f) * sx * (1.0f + 0.10f * pulse);
+            const float cy = ((i % 2 == 0) ? 112.0f : 104.0f) * sy + bob;
+            const float tilt = idle ? 0.0f
+                : (float) std::sin (ph * juce::MathConstants<double>::twoPi) * 0.10f;
+            bgfx::drawNote (g, { noteX[i] * sx, cy }, size,
+                            (i % 2 == 0) ? mood.colour : juce::Colour (0xffd8402e),
+                            blink, tilt, i == 1 || i == 4, i % 2 == 1);
+        }
+    }
+
+    // Red screws on the shell corners (static, full paint).
+    const float sr = 12.0f * sx;
+    bgfx::drawScrew (g, { 52.0f * sx, 172.0f * sy }, sr, 0.6f);
+    bgfx::drawScrew (g, { 1212.0f * sx, 172.0f * sy }, sr, -0.4f);
+    bgfx::drawScrew (g, { 52.0f * sx, 606.0f * sy }, sr, 1.1f);
+    bgfx::drawScrew (g, { 1212.0f * sx, 606.0f * sy }, sr, 0.2f);
+}
+
 void GuttaHeatClipEditor::paint (juce::Graphics& g)
 {
     ++paintCount;
@@ -624,18 +898,24 @@ void GuttaHeatClipEditor::paint (juce::Graphics& g)
     paintedPixels += (long long) clip.getWidth() * (long long) clip.getHeight();
     // Only the clipped region is drawn: a window-only repaint
     // never touches the plate, speakers or mascot.
-    if (scaledFace.isValid()
-        && scaledFace.getWidth() == getWidth() && scaledFace.getHeight() == getHeight())
-        g.drawImage (scaledFace, clip.getX(), clip.getY(), clip.getWidth(), clip.getHeight(),
-                     clip.getX(), clip.getY(), clip.getWidth(), clip.getHeight());
-    else
+    drawPlate (g, clip);
+    // Background FX when the band or a screw corner is in the
+    // clip (full paint and band repaints; window/mascot-only
+    // repaints skip it entirely).
+    const float sx = (float) getWidth() / (float) faceW;
+    const float sy = (float) getHeight() / (float) faceH;
+    auto screwRect = [&] (float x, float y)
     {
-        g.setColour (juce::Colour (0xff14090a));
-        g.fillRect (clip);
-        if (face.isValid())
-            g.drawImage (face, getLocalBounds().toFloat(),
-                         juce::RectanglePlacement::stretchToFit);
-    }
+        return juce::Rectangle<float> ((x - 16.0f) * sx, (y - 16.0f) * sy,
+                                       32.0f * sx, 32.0f * sy)
+                   .getSmallestIntegerContainer();
+    };
+    if (clip.intersects (backgroundDirtyRect())
+        || clip.intersects (screwRect (52.0f, 172.0f))
+        || clip.intersects (screwRect (1212.0f, 172.0f))
+        || clip.intersects (screwRect (52.0f, 606.0f))
+        || clip.intersects (screwRect (1212.0f, 606.0f)))
+        drawBackgroundFX (g);
     if (clip.intersects (windowDirtyRect()))
     {
         { juce::Graphics::ScopedSaveState ss (g); drawWindow (g); }
@@ -647,12 +927,10 @@ void GuttaHeatClipEditor::paint (juce::Graphics& g)
         // visible together): redraw the boombox plate over the
         // FULL mascot union rect before the new panel, even if
         // the host clipped this paint smaller - old panel alpha
-        // can never survive under the new face.
+        // can never survive under the new face. drawPlate keeps
+        // the background around the crown all black.
         const auto md = mascotDirtyRect();
-        if (scaledFace.isValid()
-            && scaledFace.getWidth() == getWidth() && scaledFace.getHeight() == getHeight())
-            g.drawImage (scaledFace, md.getX(), md.getY(), md.getWidth(), md.getHeight(),
-                         md.getX(), md.getY(), md.getWidth(), md.getHeight());
+        drawPlate (g, md);
         drawMascotPanel (g);
     }
 }
