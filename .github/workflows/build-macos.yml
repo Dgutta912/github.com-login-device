@@ -1,7 +1,6 @@
 name: Build Mac Plugins
 
 on:
-  push:
   workflow_dispatch:
 
 jobs:

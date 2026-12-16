@@ -1,7 +1,6 @@
 name: Build Twin Clip Mac
 
 on:
-  push:
   workflow_dispatch:
 
 jobs:

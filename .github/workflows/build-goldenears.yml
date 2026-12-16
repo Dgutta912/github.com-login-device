@@ -1,7 +1,6 @@
 name: Build Golden Ears Mac
 
 on:
-  push:
   workflow_dispatch:
 
 jobs:
