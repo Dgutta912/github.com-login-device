@@ -1,4 +1,5 @@
 #include "Source/PluginProcessor.h"
+#include "Source/PluginEditor.h"
 #include <cmath>
 #include <cstdio>
 static int fails=0;
@@ -194,6 +195,32 @@ int main(int argc,char**argv){
    CHECK(g.learnState.load()==1,"LEARN turtle: still listening at ~3.5s");
    for(int blk=0;blk<500;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
    CHECK(g.learnState.load()==2,"LEARN done after words+beat listen (~8s)"); }
+
+ // QUIZ A/B press: black start, wrong red + PRESS OPEN, right green
+ { std::unique_ptr<juce::AudioProcessorEditor> qe(p.createEditor()); qe->setBounds(0,0,1024,640);
+   auto* ed=dynamic_cast<GuttaPreciseCutEditor*>(qe.get());
+   auto clickDot=[&]{ float sc=1024/840.0f; juce::Point<float> pos(803*sc,125*sc);
+     juce::MouseEvent ev(juce::Desktop::getInstance().getMainMouseSource(),pos,juce::ModifierKeys(),0,0,0,0,0,ed,ed,juce::Time::getCurrentTime(),pos,juce::Time::getCurrentTime(),1,false);
+     ed->mouseDown(ev); };
+   auto findBtn=[&](const char*pre)->juce::TextButton*{ for(int i=0;i<qe->getNumChildComponents();++i)
+     if(auto*b=dynamic_cast<juce::TextButton*>(qe->getChildComponent(i))) if(b->getButtonText().startsWith(pre)) return b; return nullptr; };
+   auto boxPixel=[&]{ auto img=qe->createComponentSnapshot(qe->getLocalBounds(),true,1.0f);
+     return img.getPixelAt((int)(650*1024/840.0f),(int)(492*1024/840.0f)); };
+   clickDot(); auto*a=findBtn("A:"); auto*b=findBtn("B:");
+   CHECK(a&&b&&a->isVisible()&&b->isVisible(),"QUIZ A/B press buttons show");
+   auto c0=boxPixel(); CHECK(c0.getRed()<25&&c0.getGreen()<25&&c0.getBlue()<25,"QUIZ box black start after LEARN");
+   a->onClick(); auto c1=boxPixel();
+   CHECK(c1.getGreen()>c1.getRed()+20,"QUIZ right A turns box green");
+   clickDot(); clickDot(); a=findBtn("A:"); b=findBtn("B:");
+   auto c2=boxPixel(); CHECK(c2.getRed()<25&&c2.getGreen()<25,"QUIZ next question resets black");
+   a->onClick(); auto c3=boxPixel();
+   CHECK(c3.getRed()>c3.getGreen()+20,"QUIZ wrong A turns box red");
+   bool pressOpen=false; for(int i=0;i<qe->getNumChildComponents();++i)
+     if(auto*btn=dynamic_cast<juce::TextButton*>(qe->getChildComponent(i))) pressOpen|=btn->getButtonText()=="PRESS OPEN";
+   CHECK(pressOpen,"QUIZ wrong says PRESS OPEN");
+   b->onClick(); auto c4=boxPixel();
+   CHECK(c4.getRed()>c4.getGreen()+20,"QUIZ answer locks, colour triggers only first answer");
+ }
  // editor render size
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==1024&&ed->getHeight()==640,"editor 1024x640 v14 face bigger right-sized");
@@ -201,6 +228,10 @@ int main(int argc,char**argv){
  printf("genre: %s preset: %.0f\n",GuttaPreciseCutProcessor::presetName(p.detectedGenre.load()),p.apvts.getRawParameterValue("preset")->load());
  if(argc>1){ std::unique_ptr<juce::AudioProcessorEditor> e2(p.createEditor());
    e2->setBounds(0,0,1024,640);
+   auto*ed2=dynamic_cast<GuttaPreciseCutEditor*>(e2.get()); float sc=1024/840.0f;
+   juce::Point<float> pos(803*sc,125*sc);
+   juce::MouseEvent ev(juce::Desktop::getInstance().getMainMouseSource(),pos,juce::ModifierKeys(),0,0,0,0,0,ed2,ed2,juce::Time::getCurrentTime(),pos,juce::Time::getCurrentTime(),1,false);
+   ed2->mouseDown(ev); // render quiz black start + A/B buttons
    auto img=e2->createComponentSnapshot(e2->getLocalBounds(),true,2.0f);
    juce::File f(argv[1]); f.deleteFile();
    juce::FileOutputStream os(f); juce::PNGImageFormat png; png.writeImageToStream(img,os);

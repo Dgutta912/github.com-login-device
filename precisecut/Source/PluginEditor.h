@@ -23,10 +23,14 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attBreathe, attOutput;
     juce::ComboBox presetBox;
     juce::TextButton aBtn { "A" }, bBtn { "B" }, learnBtn { "LEARN" }, openBtn { "OPEN" };
+    juce::TextButton quizBtnA { "A" }, quizBtnB { "B" };
     bool covered = true;      // producer box covered by default
     int quizIdx = -1;
     bool quizFace = false; // LEVELS flipped to questions         // teacher quiz, click LEVELS after LEARN
-    juce::String quizQ, quizA;
+    juce::String quizQ, quizA, quizChoiceA, quizChoiceB;
+    int quizCorrect = 0;      // 0 = A, 1 = B
+    int quizAnswered = -1;    // -1 black/unanswered, 0 wrong/red, 1 right/green
+    int quizPicked = -1;
     int lastPreset = -1;
     struct Look;
     std::unique_ptr<Look> look;

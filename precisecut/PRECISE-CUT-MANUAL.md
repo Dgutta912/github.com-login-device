@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.1 — plain English
+# GUTTA PRECISE CUT v1.0.2 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -20,8 +20,10 @@ It cuts first — MUD, BOXY, HARSH — then seasons WARMTH, PUNCH, PRESENCE, AIR
 The PRODUCER IN THE ROOM box stays covered — Class Is In Session.
 OPEN only works after LEARN - then it pops bright. Tap OPEN and he tells you every move he made, in order.
 Cover him back up anytime.
-Teacher quiz: after LEARN, tap the LEVELS meters. He asks a question -
-think it out loud, then tap OPEN for the answer in the box.
+Teacher quiz: after LEARN, tap the green dot by LEVELS. Read the question,
+then press A or B. The box starts black. Right answer turns it green.
+Wrong answer turns it red and tells you to press OPEN to check the answer.
+No microphone needed. Talk-to-it is saved for a later update.
 
 Presets are genres: AUTO (smart ears read the vibe and pick), GUTTA RAP,
 GUTTA R&B, GUTTA ALL GENRES for everybody else. Third genre still your pick.

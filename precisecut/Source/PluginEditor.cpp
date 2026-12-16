@@ -129,11 +129,24 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
         addAndMakeVisible (btn);
     };
     styleBtn (aBtn); styleBtn (bBtn); styleBtn (learnBtn); styleBtn (openBtn);
+    styleBtn (quizBtnA); styleBtn (quizBtnB);
+    quizBtnA.setVisible (false); quizBtnB.setVisible (false);
+    auto answerQuiz = [this] (int picked)
+    {
+        if (! quizFace || quizAnswered >= 0) return;
+        quizPicked = picked;
+        quizAnswered = (picked == quizCorrect) ? 1 : 0;
+        repaint();
+    };
+    quizBtnA.onClick = [answerQuiz] { answerQuiz (0); };
+    quizBtnB.onClick = [answerQuiz] { answerQuiz (1); };
     aBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); repaint(); };
     bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); repaint(); };
     learnBtn.onClick = [this]
     {
         covered = true; proc.editorCovered = 1; // cover goes back on while he works
+        quizFace = false; quizIdx = -1; quizAnswered = -1; quizPicked = -1;
+        quizBtnA.setVisible (false); quizBtnB.setVisible (false);
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
         proc.startLearn(); repaint();
     };
@@ -186,6 +199,8 @@ void GuttaPreciseCutEditor::resized()
     breathe.setBounds (R (96, 424, 276, 34));
     output.setBounds (R (492, 424, 262, 34));
     openBtn.setBounds (R (712, 478, 110, 34));
+    quizBtnA.setBounds (R (658, 236, 150, 25));
+    quizBtnB.setBounds (R (658, 266, 150, 25));
 }
 
 
@@ -205,31 +220,45 @@ void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
     if (sc2R.contains (ev.position)) { toggle ("sc2on"); return; }
     auto dot = juce::Rectangle<float> (788 * s, 110 * s, 30 * s, 30 * s);
     if (! dot.contains (ev.position) || proc.learnState.load() != 2) return;
-    if (quizFace) { quizFace = false; repaint(); return; }
+    if (quizFace) { quizFace = false; quizBtnA.setVisible (false); quizBtnB.setVisible (false); repaint(); return; }
     quizFace = true;
     // Teacher quiz: question out loud, answer waits in the covered box.
     quizIdx = (quizIdx + 1) % 3;
-    covered = true;
+    quizAnswered = -1; quizPicked = -1; // black start, colour triggers only on answer
+    covered = true; proc.editorCovered = 1;
     auto val = [this] (int b)
     { return proc.apvts.getRawParameterValue (GuttaPreciseCutProcessor::bandId (b))->load(); };
     if (quizIdx == 0)
     {
         int big = 0; for (int b = 1; b < 3; ++b) if (val (b) < val (big)) big = b;
-        quizQ = "QUIZ: which cut did I make deepest? Say it out loud...";
-        quizA = juce::String ("ANSWER: ") + GuttaPreciseCutProcessor::bandName (big)
+        int other = (big + 1) % 3;
+        quizQ = "QUIZ: which cut did I make deepest?";
+        quizChoiceA = GuttaPreciseCutProcessor::bandName (big);
+        quizChoiceB = GuttaPreciseCutProcessor::bandName (other);
+        quizCorrect = 0;
+        quizA = juce::String ("ANSWER: A - ") + GuttaPreciseCutProcessor::bandName (big)
               + " at " + juce::String (val (big), 1) + " - cuts first, always.";
     }
     else if (quizIdx == 1)
     {
         quizQ = "QUIZ: did I boost the air before cutting the mud?";
-        quizA = "ANSWER: never. Rule 1 - cut before boost, every time.";
+        quizChoiceA = "YES"; quizChoiceB = "NO"; quizCorrect = 1;
+        quizA = "ANSWER: B - never. Rule 1 - cut before boost, every time.";
     }
     else
     {
+        int heard = juce::jlimit (1, 3, proc.detectedGenre.load());
+        int other = heard == 3 ? 1 : heard + 1;
         quizQ = "QUIZ: what genre did my smart ears hear?";
-        quizA = juce::String ("ANSWER: ")
-              + GuttaPreciseCutProcessor::presetName (juce::jlimit (1, 3, proc.detectedGenre.load())) + ".";
+        quizChoiceA = GuttaPreciseCutProcessor::presetName (heard);
+        quizChoiceB = GuttaPreciseCutProcessor::presetName (other);
+        quizCorrect = 0;
+        quizA = juce::String ("ANSWER: A - ")
+              + GuttaPreciseCutProcessor::presetName (heard) + ".";
     }
+    quizBtnA.setButtonText ("A: " + quizChoiceA);
+    quizBtnB.setButtonText ("B: " + quizChoiceB);
+    quizBtnA.setVisible (true); quizBtnB.setVisible (true);
     repaint();
 }
 
@@ -264,7 +293,7 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     g.drawText ("CUT FIRST  -  THEN SEASON", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("simple learning EQ  -  v1.0.1", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("simple learning EQ  -  v1.0.2", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B carved", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     // A / B / LEARN states (notes from the working plugins: red fresh,
@@ -377,12 +406,18 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
             g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
             g.drawText ("TEACHER QUIZ", lv.withHeight (24).translated (0, 30), juce::Justification::centred);
             g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (14.0f)));
-            g.drawFittedText (quizQ, juce::Rectangle<int> ((int) lv.getX() + 14, (int) lv.getY() + 62,
-                              (int) lv.getWidth() - 28, 84), juce::Justification::centred, 4, 0.9f);
-            g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
-            g.drawFittedText ("think out loud, then OPEN the box for the answer",
-                              juce::Rectangle<int> ((int) lv.getX() + 14, (int) lv.getBottom() - 44,
-                              (int) lv.getWidth() - 28, 34), juce::Justification::centred, 2, 0.9f);
+            g.drawFittedText (quizQ, juce::Rectangle<int> ((int) lv.getX() + 14, (int) lv.getY() + 56,
+                              (int) lv.getWidth() - 28, 72), juce::Justification::centred, 4, 0.9f);
+            // A/B press buttons: black start, picked turns red/green only after answering.
+            auto paintQuizBtn = [this] (juce::TextButton& btn, int idx)
+            {
+                juce::Colour c = juce::Colour (0xff050506);
+                if (quizAnswered >= 0 && quizPicked == idx)
+                    c = quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.25f);
+                btn.setColour (juce::TextButton::buttonColourId, c);
+                btn.setColour (juce::TextButton::textColourOffId, white);
+            };
+            paintQuizBtn (quizBtnA, 0); paintQuizBtn (quizBtnB, 1);
         }
     }
     g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.0f)));
@@ -459,7 +494,11 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
 
     // ---- Producer box: covered by default, Class Is In Session centered ----
     auto box = juce::Rectangle<float> (18, 470, 804, 44);
-    g.setColour (juce::Colour (0xff191c20)); g.fillRoundedRectangle (box, 8.0f);
+    juce::Colour boxColour = juce::Colour (0xff191c20);
+    if (quizIdx >= 0 && ls == 2) // black after LEARN; colour triggers only on answer
+        boxColour = quizAnswered < 0 ? juce::Colour (0xff050506)
+                  : quizAnswered == 1 ? green.darker (0.55f) : red.darker (0.45f);
+    g.setColour (boxColour); g.fillRoundedRectangle (box, 8.0f);
     g.setColour (panelEdge); g.drawRoundedRectangle (box, 8.0f, 1.2f);
     g.setColour (red); g.fillRoundedRectangle (box.withWidth (6.0f), 3.0f);
     g.setColour (white); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
@@ -471,7 +510,9 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
         g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
         g.drawText ("COVERED", tag, juce::Justification::centred);
         g.setFont (juce::Font (juce::FontOptions (11.0f)));
-        g.drawText (quizIdx >= 0 ? quizQ
+        g.drawText (quizAnswered == 0 ? "Wrong - press OPEN to check the answer"
+                    : quizAnswered == 1 ? "Right! Press OPEN to see it"
+                    : quizIdx >= 0 ? "Press A or B to answer"
                     : ls == 2 ? "tap OPEN - cover back anytime"
                             : "after LEARN, tap OPEN - cover back anytime",
                     juce::Rectangle<float> (36, 493, 262, 15), juce::Justification::centredLeft);
@@ -490,8 +531,11 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
                           juce::Justification::centredLeft, 2, 0.85f);
     }
     // OPEN only works after LEARN; then the cover pops bright to tap.
-    openBtn.setButtonText (covered ? (ls == 2 ? "OPEN!" : "OPEN") : "COVER");
+    openBtn.setButtonText (! covered ? "COVER" : quizAnswered == 0 ? "PRESS OPEN" : ls == 2 ? "OPEN!" : "OPEN");
     openBtn.setColour (juce::TextButton::buttonColourId,
-                       ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
+                       quizIdx >= 0 && ls == 2 && covered
+                           ? (quizAnswered < 0 ? juce::Colour (0xff050506)
+                              : quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.15f))
+                           : ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
     openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
 }
