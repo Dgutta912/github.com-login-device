@@ -349,7 +349,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.drawText ("TEACHES COMPRESSION", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("stop all the guessing - v1.0.3", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("stop all the guessing - v1.0.4", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B cooked", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     bool cooked = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;

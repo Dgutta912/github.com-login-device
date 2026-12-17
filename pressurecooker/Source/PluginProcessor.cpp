@@ -149,7 +149,7 @@ void GuttaPressureCookerProcessor::applyPreset (int index)
     const juce::ScopedLock sl (teacherLock);
     teacher = juce::String ("GAIN STAGE first: peak sits about -12 (stage ")
             + juce::String (stageDb.load(), 1) + ") before any squeeze | "
-            + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook 12 seconds.";
+            + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook at least 25 seconds.";
 }
 
 void GuttaPressureCookerProcessor::resetLearnCounters()
@@ -173,7 +173,7 @@ void GuttaPressureCookerProcessor::startLearn()
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
     const juce::ScopedLock sl (teacherLock);
-    teacher = "GAIN STAGE first, then SLOW COOKING... play it a full 12 seconds, turtle pace, I'm reading the pressure.";
+    teacher = "GAIN STAGE first, then SLOW COOKING... play at least 25 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
 }
 
 void GuttaPressureCookerProcessor::handleAsyncUpdate()
@@ -195,7 +195,7 @@ void GuttaPressureCookerProcessor::handleAsyncUpdate()
         && learnState.load() == (int) LearnState::Learning)
     {
         const juce::ScopedLock sl (teacherLock);
-        teacher = "GAIN STAGE first, then SLOW COOKING... play it a full 12 seconds, turtle pace, I'm reading the pressure.";
+        teacher = "GAIN STAGE first, then SLOW COOKING... play at least 25 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
     }
 }
 
@@ -271,7 +271,7 @@ void GuttaPressureCookerProcessor::finishLearn()
     { return (v >= 0 ? "+" : "") + juce::String (v, dec); };
     juce::String line =
         "GAIN STAGED: peak " + juce::String (peakDb, 1) + " pulled "
-        + fmt (stage) + " to about -12 first | SLOW COOKED 12 seconds, I HEARD "
+        + fmt (stage) + " to about -12 first | SLOW COOKED 25 seconds, I HEARD "
         + juce::String (presetName (src)) + ": INPUT " + fmt (set[0])
         + " THRESHOLD " + juce::String (set[1], 0) + " RATIO " + juce::String (set[2], 1) + ":1"
         + " ATTACK " + juce::String (set[3], 0) + "ms RELEASE " + juce::String (set[4], 0) + "ms"
@@ -536,10 +536,11 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
             pendingFinish = true;
             triggerAsyncUpdate(); // finish on message thread, no audio-thread alloc/lock
         }
-        else if ((learnSignal < 0.5 * sr && learnTotal >= 12.0 * sr) || learnTotal >= 30.0 * sr)
+        else if (learnSignal < 0.5 * sr && learnTotal >= 30.0 * sr)
         {
-            if (learnSignal >= 2.0 * sr) { pendingFinish = true; }
-            else { pendingNoSignal = true; }
+            // NO SIGNAL only after a longer 30s wait; with signal it
+            // always cooks the full 25s, never finishes early.
+            pendingNoSignal = true;
             triggerAsyncUpdate();
         }
     }
@@ -589,7 +590,7 @@ void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destD
     state.setProperty ("detectedSource", detectedSource.load(), nullptr);
     state.setProperty ("stageDb", stageDb.load(), nullptr);
     state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
-    state.setProperty ("sigVer", 3, nullptr); // v1.0.3 timer-fix signatures only (12s/220cap/MIX100)
+    state.setProperty ("sigVer", 4, nullptr); // v1.0.4 signatures only (25s/220cap/MIX100)
     for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
     {
         juce::String s = juce::String (sigs[k].peakDb,3)+","+juce::String (sigs[k].stage,3)
@@ -615,9 +616,9 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
             stageDb = juce::jlimit (-18.0f, 6.0f, sane ((float) state.getProperty ("stageDb", 0.0)));
             stageSmoothDb = stageDb.load();
             learnPeakDb = juce::jlimit (-60.0f, 0.0f, sane ((float) state.getProperty ("learnPeakDb", -60.0)));
-            // Old signatures carry the old numbers (v1.0.2: 8s, RELEASE 340, MIX 90):
+            // Old signatures carry old numbers/timer (v1.0.3: 12s; v1.0.2: 8s, RELEASE 340, MIX 90):
             // drop them so the next LEARN turtle-cooks fresh, never holds stale.
-            bool sigOk = (int) state.getProperty ("sigVer", 0) == 3;
+            bool sigOk = (int) state.getProperty ("sigVer", 0) == 4;
             for (int k = 0; k < numPresets; ++k)
             {
                 sigs[k] = LearnSig {};

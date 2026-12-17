@@ -23,8 +23,8 @@ static void fillGenre(juce::AudioBuffer<float>&b,int start,int genre){
 static void pump(){juce::MessageManager::getInstance()->runDispatchLoopUntil(1900);}
 static void learnGenre(GuttaPressureCookerProcessor&p,int genre,int offset=0){
  juce::MidiBuffer midi; setP(p,"learn",1);
- for(int blk=0;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,offset+blk*512,genre);p.processBlock(x,midi);}
- pump();} // 1100*512/44100 = 12.8s turtle LEARN (12s +4) + message-thread finish
+ for(int blk=0;blk<2200;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,offset+blk*512,genre);p.processBlock(x,midi);}
+ pump();} // 2200*512/44100 = 25.5s turtle LEARN (at least 25s law) + message-thread finish
 static float run(GuttaPressureCookerProcessor&p,int blocks,float f=220){
  juce::MidiBuffer midi; double s=0; long cnt=0;
  for(int blk=0;blk<blocks;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,f);p.processBlock(x,midi);
@@ -86,7 +86,13 @@ int main(int argc,char**argv){
  CHECK(p.learnState.load()==1,"turtle LEARN still cooking at 8.8s (old 8s finish gone, +4)");
  for(int blk=760;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,220);p.processBlock(x,midi);}
  pump();
- CHECK(p.learnState.load()==2,"LEARN learned + holds (green) after 12s");
+ CHECK(p.learnState.load()==1,"turtle LEARN still cooking at 12.8s (old 12s finish gone, >=25 law)");
+ for(int blk=1100;blk<1750;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,220);p.processBlock(x,midi);}
+ pump();
+ CHECK(p.learnState.load()==1,"turtle LEARN still cooking at 20.3s (>=25 law)");
+ for(int blk=1750;blk<2200;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,220);p.processBlock(x,midi);}
+ pump();
+ CHECK(p.learnState.load()==2,"LEARN learned + holds (green) after 25s+");
  { char m[128];snprintf(m,128,"TIMER FIX atk %.0f rel %.0f (cap220) ratio %.1f makeup %.1f thr %.1f mix100",
      getP(p,"attack"),getP(p,"release"),getP(p,"ratio"),getP(p,"makeup"),getP(p,"threshold"));
    CHECK(getP(p,"attack")>=30&&getP(p,"release")>=180&&getP(p,"release")<=220&&getP(p,"mix")==100&&getP(p,"ratio")<=3.5f&&getP(p,"makeup")<=4.5f,m); }
@@ -101,7 +107,7 @@ int main(int argc,char**argv){
  CHECK(p.teacherLine().contains("RULES:"),"teacher teaches rules");
  CHECK(p.teacherLine().contains("threshold = where it grabs"),"teaching exact threshold = where it grabs");
  CHECK(p.teacherLine().contains("ratio = how hard it squeezes"),"teaching exact ratio = how hard it squeezes");
- CHECK(p.teacherLine().contains("SLOW COOKED 12 seconds"),"teacher says 12 seconds");
+ CHECK(p.teacherLine().contains("SLOW COOKED 25 seconds"),"teacher says 25 seconds");
  CHECK(std::abs(getP(p,"input"))<0.01f,"INPUT trim zero after staging");
  // repeat LEARN same song different section = exact same numbers
  { float before[8]; const char* ids[8]={"input","threshold","ratio","attack","release","knee","makeup","mix"};
@@ -171,8 +177,10 @@ int main(int argc,char**argv){
    juce::AudioBuffer<float> x(2,512);fillDyn(x,0,44100);g.processBlock(x,midi);
    CHECK(g.learnState.load()!=1,"bounce freeze no LEARN flip"); }
  { GuttaPressureCookerProcessor g;base(g);setP(g,"learn",1);
-   for(int blk=0;blk<1300;++blk){juce::AudioBuffer<float> x(2,512);x.clear();g.processBlock(x,midi);}
-   pump(); CHECK(g.learnState.load()==3,"no signal honest"); }
+   for(int blk=0;blk<1750;++blk){juce::AudioBuffer<float> x(2,512);x.clear();g.processBlock(x,midi);}
+   pump(); CHECK(g.learnState.load()==1,"no-signal waits longer: still cooking at 20.3s silence");
+   for(int blk=1750;blk<2700;++blk){juce::AudioBuffer<float> x(2,512);x.clear();g.processBlock(x,midi);}
+   pump(); CHECK(g.learnState.load()==3,"no signal honest after 30s+ silence"); }
  // sidechain detector drives squeeze
  { GuttaPressureCookerProcessor g;
    juce::AudioProcessor::BusesLayout lay;
@@ -190,7 +198,7 @@ int main(int argc,char**argv){
    CHECK(ok&&g.grDb.load()<-1.0f,m); }
  // source ears: bass-heavy programme calls BASS
  { GuttaPressureCookerProcessor g; base(g); setP(g,"learn",1);
-   for(int blk=0;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);
+   for(int blk=0;blk<2200;++blk){juce::AudioBuffer<float> x(2,512);
      for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;
        x.setSample(c,i,0.8f*std::sin(2*3.14159*55*n/44100));}
      g.processBlock(x,midi);}
@@ -246,7 +254,7 @@ int main(int argc,char**argv){
  { GuttaPressureCookerProcessor g;
    g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512); setP(g,"taste",3);
    setP(g,"learn",1);
-   for(int blk=0;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,blk*512,0);g.processBlock(x,midi);}
+   for(int blk=0;blk<2200;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,blk*512,0);g.processBlock(x,midi);}
    juce::MessageManager::getInstance()->runDispatchLoopUntil(250);
    float midThr=getP(g,"threshold"); bool wasGliding=g.numbersGliding();
    float prev=midThr; bool mono=true;

@@ -3,9 +3,9 @@
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
 
-// GUTTA DA PRESSURE COOKER v1.0.3 - compression teacher, Class Is In Session.
-// TIMER FIX (v1.0.3): LEARN listens a full turtle 12 seconds (+4, catches
-// bass/instruments after the intro), learned RELEASE capped at 220ms and
+// GUTTA DA PRESSURE COOKER v1.0.4 - compression teacher, Class Is In Session.
+// TIMER (v1.0.4): LEARN listens at least 25 seconds of signal, start or
+// middle on the hard part, never half a song. Learned RELEASE capped 220ms and
 // learned MIX always 100. SLOW COOK (v1.0.2): learned
 // attack/release/ratio/makeup are gentler, detector + gain reduction are
 // smoothed so it never pumps or cuts in/out, gain-stage and gain-match
@@ -48,7 +48,7 @@ public:
     void applyPreset (int index);
     static const char* presetName (int i);
     static constexpr int numPresets = 5; // AUTO VOCAL BEAT BASS MIX BUS
-    static constexpr double learnSeconds = 12.0; // turtle +4s (v1.0.3): catches bass/instruments
+    static constexpr double learnSeconds = 25.0; // v1.0.4 law: at least 25s signal, start/middle hard part
 
     enum class LearnState { Idle, Learning, Learned, NoSignal };
     std::atomic<int> learnState { (int) LearnState::Idle };
@@ -102,7 +102,7 @@ private:
     long learnTransients = 0, learnZeroCross = 0; bool learnArmed = true;
     float prevSample = 0;
     juce::CriticalSection teacherLock;
-    juce::String teacher { "GAIN STAGE first: peak sits about -12 before any squeeze. Hit LEARN, I slow-cook it for 12 seconds and teach every move." };
+    juce::String teacher { "GAIN STAGE first: peak sits about -12 before any squeeze. Hit LEARN, I slow-cook it for at least 25 seconds and teach every move." };
     // cached parameter pointers: no string lookups on the audio thread
     std::atomic<float>* pInput=nullptr; std::atomic<float>* pThr=nullptr;
     std::atomic<float>* pRatio=nullptr; std::atomic<float>* pAttack=nullptr;
