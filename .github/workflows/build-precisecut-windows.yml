@@ -1,0 +1,62 @@
+name: Build GUTTA PRECISE CUT (Windows)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["precisecut/**", ".github/workflows/build-precisecut-windows.yml"]
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S precisecut -B build-precisecut-win -DCMAKE_BUILD_TYPE=Release
+      - name: Build owner VST3 only
+        run: cmake --build build-precisecut-win --config Release --target GuttaPreciseCut_VST3
+      - name: Windows installer (Inno Setup) + zip
+        shell: pwsh
+        run: |
+          $vst3 = "build-precisecut-win/GuttaPreciseCut_artefacts/Release/VST3/GUTTA PRECISE CUT.vst3"
+          if (-not (Test-Path $vst3)) { throw "Owner VST3 missing at $vst3" }
+          New-Item -ItemType Directory -Force dist-win | Out-Null
+          Copy-Item -Recurse $vst3 "dist-win/"
+          Copy-Item "precisecut/PRECISE-CUT-MANUAL.md" "dist-win/"
+          if (Get-ChildItem -Recurse dist-win | Where-Object { $_.Name -match "Try|TRY" }) { throw "Try artefact in dist-win" }
+          @"
+          [Setup]
+          AppId={{84dfa63a-e4d9-4144-8ffe-33ebd3f2f47c}}
+          AppName=GUTTA PRECISE CUT
+          AppVersion=1.0.9
+          VersionInfoVersion=1.0.9
+          AppPublisher=DGUTTA912
+          DefaultDirName={commonpf64}\Common Files\VST3
+          DisableDirPage=yes
+          PrivilegesRequired=admin
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          UninstallDisplayName=GUTTA PRECISE CUT v1.0.9
+          OutputDir=dist-win
+          OutputBaseFilename=GUTTA-PRECISE-CUT-v1.0.9-Windows-Setup
+          Compression=lzma
+          SolidCompression=yes
+          [InstallDelete]
+          Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\GUTTA PRECISE CUT.vst3"
+          Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\*PRECISE*CUT*.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\GUTTA PRECISE CUT.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\*PRECISE*CUT*.vst3"
+          [Files]
+          Source: "dist-win\GUTTA PRECISE CUT.vst3\*"; DestDir: "{app}\GUTTA PRECISE CUT.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist-win\PRECISE-CUT-MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
+          "@ | Set-Content installer.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup missing - hard fail, no Windows ship" }
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Compress-Archive -Path "dist-win\GUTTA PRECISE CUT.vst3","dist-win\PRECISE-CUT-MANUAL.md" -DestinationPath "dist-win\GUTTA-PRECISE-CUT-v1.0.9-Windows.zip" -Force
+          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.9-Windows-Setup.exe -Algorithm SHA256
+          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.9-Windows.zip -Algorithm SHA256
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-PRECISE-CUT-Windows-v1.0.9
+          path: dist-win/**
+          if-no-files-found: error
