@@ -1,0 +1,48 @@
+name: Build GUTTA KITCHEN TIMER (Mac)
+on:
+  push:
+    paths:
+      - ".github/workflows/build-kitchentimer.yml"
+      - "kitchentimer/**"
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (universal)
+        run: cmake -S kitchentimer -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+      - name: Build AU + VST3
+        run: cmake --build build --config Release --target GuttaKitchenTimer_AU GuttaKitchenTimer_VST3
+      - name: Ad-hoc sign
+        run: |
+          codesign --force --deep -s - "build/GuttaKitchenTimer_artefacts/Release/AU/GUTTA KITCHEN TIMER.component"
+          codesign --force --deep -s - "build/GuttaKitchenTimer_artefacts/Release/VST3/GUTTA KITCHEN TIMER.vst3"
+      - name: auval Gkt1 Dgt9
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/GuttaKitchenTimer_artefacts/Release/AU/GUTTA KITCHEN TIMER.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -v aufx Gkt1 Dgt9 2>&1 | tee auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log
+          echo "auval Gkt1 Dgt9 PASS"
+      - name: Build installer pkg
+        run: cmake --build build --config Release --target GuttaKitchenTimerPkg
+      - name: Stage artifact
+        run: |
+          mkdir -p dist/AU dist/VST3
+          cp "build/GuttaKitchenTimer_artefacts/Release/AU/GUTTA KITCHEN TIMER Installer.pkg" dist/
+          cp kitchentimer/KITCHEN-TIMER-MANUAL.md dist/
+          cp auval.log dist/
+          cp -R "build/GuttaKitchenTimer_artefacts/Release/AU/GUTTA KITCHEN TIMER.component" dist/AU/
+          cp -R "build/GuttaKitchenTimer_artefacts/Release/VST3/GUTTA KITCHEN TIMER.vst3" dist/VST3/
+          find dist -maxdepth 3 -print
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-KITCHEN-TIMER-Mac
+          path: dist/
+          if-no-files-found: error
