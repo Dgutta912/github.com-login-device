@@ -138,6 +138,7 @@ void FinalBossProcessor::serviceLearn()
             }
             trimResetPending.store(true); snapGainPending.store(true); // makeup lands while still on A, no swell after flip
             if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
+            relearnFromZero.store(false); // fresh numbers landed, ZERO wait over
             learnState.store (2); // after flip: editor repaint sees B lit
         }
     }
@@ -192,7 +193,38 @@ void FinalBossProcessor::applyPreset (int idx)
     if (auto* par=apvts.getParameter ("preset"))
         par->setValueNotifyingHost (par->convertTo0to1 ((float)idx));
     learnState.store (0); learnGainDb.store(0); confidence.store (-1); learnReady.store(false); learnApplyPending.store(false);
+    relearnFromZero.store(false);
     reportValid.store(false); reportPresetPick.store(idx); // preset is HIS pick, never a stale LEARN report
+}
+void FinalBossProcessor::zeroAll()
+{
+    // ZERO law (Gutta 2026-12-17, restart button for Da Kitchen too):
+    // one click back to A original / LEARN red waiting / every knob
+    // zero on the face, TASTE/TESTER included, mutes cleared.
+    // Learned memory CLEARED (targets, report, makeup, lock spots):
+    // it stays zero, and LEARN after ZERO relearns fresh from zero
+    // on A - no instant B, no old numbers snapping back. B and the
+    // new numbers only land when LEARN finishes. Preset/profile/
+    // delivery/monitor are his settings, untouched. Timer untouched.
+    learnReady.store(false); learnApplyPending.store(false);
+    learnStartPending.store(false); learnMeasuring.store(false);
+    measActive.store(false); // cancel any pending glide/measure/flip
+    const struct{const char* id;float v;} zero[]={
+        {"pocket",6.2f},{"punch",6.4f},{"weight",7.1f},{"color",4.5f},
+        {"push",5.2f},{"ceiling",-0.8f},{"tone",1.2f},{"width",112.0f},
+        {"clip",2.8f},{"taste",0.0f},{"ab",0.0f},
+        {"muteTone",0},{"mutePunch",0},{"muteWidth",0},
+        {"muteClip",0},{"mutePush",0},{"muteTaste",0}};
+    for(auto&z:zero) if(auto*par=apvts.getParameter(z.id))
+        par->setValueNotifyingHost(par->convertTo0to1(z.v));
+    const float zt[9]={6.2f,6.4f,7.1f,4.5f,5.2f,-0.8f,1.2f,112.0f,2.8f};
+    for(int i=0;i<9;i++){ learnTarget[i].store(zt[i]);
+        knobUnlocked[i].store(false); lockGraceUntilMs[i].store(0); }
+    dragFaceKnob.store(-1);
+    learnState.store(0); confidence.store(-1); learnGainDb.store(0);
+    reportValid.store(false); reportPresetPick.store(-1);
+    prevLearnState=0; prevAb=false; prevLearnGainDb=0; // fail can never restore old
+    relearnFromZero.store(true);
 }
 bool FinalBossProcessor::takeControlKnob (int faceKnob)
 {
@@ -324,6 +356,20 @@ void FinalBossProcessor::startLearn()
     // Only his LEARN click calls this: LEARN never starts by itself.
     learnReady.store (false); learnApplyPending.store (false); learnMeasuring.store(false); measActive.store(false);
     for (auto& u: knobUnlocked) u.store (false); for(auto&g:lockGraceUntilMs) g.store(0); dragFaceKnob.store(-1); // re-LEARN: engineer takes whole sound back, lock live again
+    // v3.3.19 LEARN ALWAYS CAPTURES FROM ZERO (Gutta LUNA cooked Game
+    // PUSH still +2.5): the PUSH solve is relative to the knob spot
+    // at capture, so re-LEARN from a learned/preset/manual spot
+    // (PUSH already +2.5) pinned PUSH at the top on the next song.
+    // Engine knobs back to the zero lineup before capture - he is
+    // hearing A original while listening, TASTE untouched, timer
+    // untouched. Fresh insert was already zero: numbers unchanged.
+    // A failed capture restores via prev state + LEARN-LOCK glide.
+    { const struct{const char* id;float v;} zero[]={
+        {"pocket",6.2f},{"punch",6.4f},{"weight",7.1f},{"color",4.5f},
+        {"push",5.2f},{"ceiling",-0.8f},{"tone",1.2f},{"width",112.0f},
+        {"clip",2.8f}};
+      for(auto&z:zero) if(auto*par=apvts.getParameter(z.id))
+          par->setValueNotifyingHost(par->convertTo0to1(z.v)); }
     learnStartPending.store (true); learnState.store (1);
     // v3.1.4: LISTEN hears A original. Re-LEARN from B returns to A
     // (audio thread crossfades, no pop) instead of staying on processed
@@ -903,8 +949,16 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // Steady mastered capture (cooked crest 15.6) peak-
                 // normalises, so staged PUSH matches unity +1.7.
                 double stageDb=(peakDbRaw-inInt>16.0)?0.0
-                    :juce::jlimit(0.0,12.0,-1.0-peakDbRaw);
+                    :juce::jlimit(-12.0,12.0,-1.0-peakDbRaw); // v3.3.19 hot staging normalises down too
                 inLufs+=stageDb; inInt+=stageDb; bLufs+=stageDb; bInt+=stageDb;
+                if(peakDbRaw+stageDb-inInt<=16.0){
+                    // v3.3.19 steady capture: measured B is nonlinear
+                    // at extreme staging (limiter GR changes), so
+                    // normalising it lied (cooked -12dB PUSH +0.99,
+                    // +3dB PUSH 0). Predict B from normalised input
+                    // with the zero-lineup chain offset instead:
+                    // unity cooked numbers unchanged by construction.
+                    bInt=inInt+1.27; bLufs=inLufs+0.10; }
                 double baseAim = (int)get("delivery")==1 ? -10.0 : -12.0;
                 double aimDb = juce::jmax(baseAim, juce::jmin(inInt, baseAim+1.0)); // v3.3.15 clean push: already-loud cap -11 STREAM, was -9 blast
                 reportBLufs.store((float)bLufs);
@@ -950,8 +1004,20 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 learnTarget[0].store(lowR>0.55?4.2f:4.0f); learnTarget[1].store(lowR>0.55?5.6f:5.2f); // v3.2.8 pocket/punch down: vocal was above beat
                 learnTarget[2].store(weightT); learnTarget[3].store(colorT);
                 learnTarget[4].store(pushT); learnTarget[5].store(-1.0f);
-                learnTarget[6].store(juce::jlimit(-0.5f,1.3f,(float)(0.95+(0.18-highR)*1.6))); // v3.2.8 TONE display ~-0.25..+0.1, no vocal lift
-                { double sideR=learnSide/(learnMidS+learnSide+1e-12); learnTarget[7].store(sideR>0.18?112.0f:118.0f); } learnTarget[8].store(2.8f); // v3.2.8 WIDTH never narrows beat around vocal (was -12% display = vocal on top)
+                // v3.3.19 REPEAT STABILITY (Gutta repeat LEARN cooked:
+                // WIDTH +6, then TONE -0.2): raw highR/sideR swing by
+                // capture section, so TONE/WIDTH flipped repeat to
+                // repeat. Genre-anchored base + clamped song
+                // adjustment: same song reads same numbers from any
+                // section, still adjusted by what it heard.
+                { int gp = lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1;
+                  double toneBase = gp==3?0.70 : gp==1?1.10 : 0.95;
+                  double toneRef  = gp==3?0.34 : gp==1?0.09 : 0.18;
+                  double toneAdj  = juce::jlimit(-0.25,0.25,(toneRef-highR)*0.8);
+                  learnTarget[6].store(juce::jlimit(-0.5f,1.3f,(float)(toneBase+toneAdj)));
+                  double sideR=learnSide/(learnMidS+learnSide+1e-12);
+                  learnTarget[7].store(gp==3?112.0f : gp==1?118.0f : (sideR>0.06?112.0f:118.0f)); }
+                learnTarget[8].store(2.8f); // WIDTH never narrows beat around vocal
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
                 // v3.3.16 SMART EAR (Gutta: slow R&B "Game On Me" read

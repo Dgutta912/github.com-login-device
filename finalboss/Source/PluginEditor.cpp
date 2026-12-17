@@ -143,6 +143,7 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
                            else if(r>=10&&r<=16) safe->proc.applyPreset(r-10);
                            safe->repaint(); });
         return; }
+    if(hit(908,60,140,52)){ proc.zeroAll(); drawerOpen=false; standardsVisible=false; repaint(); return; } // ZERO restart (Gutta 2026-12-17)
     if(hit(796,60,104,52)){ proc.startLearn(); repaint(); return; } // whole painted LEARN button
     if(hit(1060,64,92,44)){ bool ab=proc.apvts.getRawParameterValue("ab")->load()>0.5f;
         setParam(proc,"ab",ab?0:1); repaint(); return; }
@@ -198,6 +199,17 @@ void FinalBossEditor::paint (juce::Graphics& g)
     if(ls!=0) coverText(R(796,60,104,52),
         ls==1?juce::Colour(0xffcc7700):ls==2?juce::Colour(0xff1d8a44):juce::Colour(0xff555555),
         ls==1?"LISTENING":ls==2?"LEARNED":"NO SIGNAL",juce::Colours::white,14,true);
+    // ZERO restart pill (Gutta 2026-12-17), top row gap LEARN..A/B.
+    // Lit red while zeroed and waiting for LEARN; dim otherwise.
+    { bool zeroWait=proc.relearnFromZero.load() && ls!=2;
+      auto zp=R(914,66,128,38);
+      g.setColour(zeroWait?juce::Colour(0xffa01818):juce::Colour(0xff1c1e22));
+      g.fillRoundedRectangle(zp,8*u);
+      g.setColour(zeroWait?juce::Colour(0xffff5040):juce::Colour(0xff8a1a1a));
+      g.drawRoundedRectangle(zp,8*u,1.6f*u);
+      g.setColour(zeroWait?juce::Colours::white:juce::Colour(0xffff7a6e));
+      g.setFont(juce::Font(juce::FontOptions(16*u,juce::Font::bold)));
+      g.drawText("ZERO",zp,juce::Justification::centred); }
     // FINISH single: one pill, one orange badge (v3.1.5: painted "2"
     // ghosted beside live badge = looked like 2 FINISHes). Always ours.
     {
@@ -221,7 +233,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
         g.setColour(juce::Colour(0xff14161a)); g.fillRoundedRectangle(pill,8*u);
         g.setColour(juce::Colour(0xff3a3d42)); g.drawRoundedRectangle(pill,8*u,1.2f*u);
         auto segA=R(1072,70,34,30), segB=R(1114,70,34,30);
-        if(!isB){ g.setColour(juce::Colour(0xff4a4d52)); g.fillRoundedRectangle(segA,6*u); } // A neutral, not red-lit for no reason
+        if(!isB){ g.setColour(proc.relearnFromZero.load()?juce::Colour(0xffa01818):juce::Colour(0xff4a4d52)); g.fillRoundedRectangle(segA,6*u); } // A red after ZERO (ZERO=A/red law), neutral otherwise
         else    { g.setColour(juce::Colour(0xff1d8a44)); g.fillRoundedRectangle(segB,6*u); }
         g.setFont(juce::Font(juce::FontOptions(17*u,juce::Font::bold)));
         g.setColour(!isB?juce::Colours::white:juce::Colour(0xff8a8d92));

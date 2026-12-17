@@ -43,6 +43,12 @@ public:
     bool takeControlKnob (int faceKnob);
     bool knobTakenControl (int faceKnob) const;
     void startLearn(); void failLearn(); int prevLearnState=0; bool prevAb=false; int listenWallTicks=0;
+    // ZERO restart (Gutta 2026-12-17): A/red/all knobs zero incl
+    // TASTE/TESTER, learned memory cleared, stays zero. LEARN after
+    // ZERO relearns fresh: no instant B, no old numbers, B only
+    // when LEARN finishes.
+    void zeroAll();
+    std::atomic<bool> relearnFromZero{false};
     // PRODUCER IN THE ROOM (v3.2.2): plain-English report of what
     // LEARN actually heard and did, shown in the red FINISH box.
     // Lines are built ONLY from the stored analysis values below

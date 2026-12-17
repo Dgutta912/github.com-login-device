@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.18)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.19)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -90,7 +90,16 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.18.
+Version check: this manual and the plugin face are v3.3.19.
+
+## ZERO restart button (v3.3.19)
+ZERO pill in the top row, between LEARN and A/B. One tap: back to A
+original, LEARN red waiting, every knob zero (TASTE/TESTER too),
+mutes cleared, old learned numbers gone. It stays zero. Hit LEARN
+and it relearns fresh from zero on A - no instant B, no old numbers
+snapping back; B lands only when LEARN finishes. LEARN also always
+captures from zero now, so re-LEARN on a new song reads that song,
+not the last song's knob spots.
 
 ## Knob MUTE buttons (v3.3.15, your idea)
 Small screw-size MUTE button outside every knob (right side): TONE / PUNCH / WIDTH / CLIP / PUSH /
