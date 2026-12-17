@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.11 — plain English
+# GUTTA PRECISE CUT v1.0.12 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -60,7 +60,7 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.11 copy is yours only - no try copy in this delivery.
+This v1.0.12 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
 ## v1.0.11 new — PRODUCER BOX YOU CAN READ
@@ -127,3 +127,6 @@ Nobody else was sent anything; you are the only one who shares your plugins.
 
 ## Sizing (v1.0.11)
 Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.
+
+## v1.0.12 new — NUMBERS DO NOT DRIFT WITH STAGING
+Gain-stage to -12 or leave it hot: LEARN reads the same numbers either way. Hot-master law reads the song crest (how squashed the master is), not how loud it hits the plugin. A different section relearns fresh - LEARN does not lock to the first capture. For the blueprint numbers, LEARN from the top of the song.

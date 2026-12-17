@@ -21,7 +21,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.11";
+    static constexpr const char* version = "1.0.12";
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -81,7 +81,7 @@ public:
     std::atomic<int> detectedGenre { 1 }; // 1 RAP, 2 R&B, 3 ALL GENRES
     std::atomic<float> stageDb { 0.0f };       // AUTO gain stage under hood, beat sits about -12 before EQ
     std::atomic<float> autoPeakDb { -60.0f };  // raw peak auto-stage heard
-    std::atomic<float> learnPeakDb { -60.0f }; // raw peak LEARN heard
+    std::atomic<float> learnPeakDb { -60.0f }; std::atomic<float> learnCrestDb { 99.0f }; // raw peak LEARN heard
     std::atomic<int> editorCovered { 1 };      // producer box cover survives reopen
     std::atomic<float> dynCutDb[NumBands];
     std::atomic<float> makeupDb { 0.0f }; // level-match makeup correction, diagnostics
@@ -168,12 +168,12 @@ private:
     std::atomic<bool> pendingFinish { false }, pendingNoSignal { false };
     std::atomic<bool> pendingProvisional { false }, pendingStarted { false };
     double learnSignalSamples = 0, learnTotalSamples = 0;
-    double learnEnergy[NumBands] {};
+    double learnEnergy[NumBands] {}; double learnMonoEnergy = 0; double learnEnergySamples = 0;
     float learnPeak = 0.0f;
     double lastProvisionalSamples = 0;
     std::atomic<double> snapEnergy[NumBands];
     std::atomic<double> snapSignalSamples { 0.0 };
-    std::atomic<float> snapPeak { 0.0f };
+    std::atomic<float> snapPeak { 0.0f }; std::atomic<double> snapMonoEnergy { 0.0 }; std::atomic<double> snapEnergySamples { 0.0 };
     // LEARN TRUTH: song+preset signature. Repeat LEARN same song+preset
     // returns EXACT stored numbers/stage - no drift, no volume cut.
     struct LearnSig { bool valid=false; float rel[NumBands]{}; float peakDb=-60;

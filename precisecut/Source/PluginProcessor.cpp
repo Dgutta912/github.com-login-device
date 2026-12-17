@@ -295,7 +295,7 @@ void GuttaPreciseCutProcessor::snapshotLearn()
     for (int b = 0; b < NumBands; ++b)
         snapEnergy[b] = std::isfinite (learnEnergy[b]) ? learnEnergy[b] : 0.0;
     snapSignalSamples = learnSignalSamples;
-    snapPeak = finiteOr (learnPeak, 0.0f);
+    snapPeak = finiteOr (learnPeak, 0.0f); snapMonoEnergy = learnMonoEnergy; snapEnergySamples = learnEnergySamples;
 }
 
 void GuttaPreciseCutProcessor::finishLearnNowForTest()
@@ -341,10 +341,11 @@ void GuttaPreciseCutProcessor::computeSet (const float db[NumBands], int effGenr
     // not wash out what the ears heard.
     for (int b = 0; b < NumBands; ++b) set[b] = 0.80f * set[b] + 0.20f * tgt[eff][b];
     breatheOut = tgt[eff][7];
-    // HOT-MASTER LAW: a song already mastered hot (peak >= -1) gets
+    // HOT-MASTER LAW: a song already mastered hot (crest <= 16.5 dB,
+    // staging-invariant: gain-staging to -12 must not change numbers) gets
     // CUTS ONLY - no PRESENCE/AIR/WARMTH/PUNCH seasoning boost on a
     // burn, and BREATHE at least 6 so the dynamics carve for real.
-    if (peakDb >= -1.0f)
+    if (peakDb <= 16.5f)
     {
         set[Presence] = juce::jmin (set[Presence], 0.0f);
         set[Air]      = juce::jmin (set[Air], 0.0f);
@@ -365,14 +366,16 @@ void GuttaPreciseCutProcessor::provisionalLearn()
     float db[NumBands];
     for (int b = 0; b < NumBands; ++b)
     {
-        double mean = snapEnergy[b].load() / juce::jmax (1.0, signal);
+        double mean = snapEnergy[b].load() / juce::jmax (1.0, snapEnergySamples.load());
         db[b] = (float) (10.0 * std::log10 (juce::jmax (0.0, mean) + 1e-12));
         if (! std::isfinite (db[b])) return;
     }
     int key = learnPresetAtStart.load();
     float set[NumBands], breatheTgt = 0.0f;
     float peakDb = juce::Decibels::gainToDecibels (finiteOr (snapPeak.load(), 0.0f), -60.0f);
-    computeSet (db, key == 0 ? detectedGenre.load() : key, peakDb, set, breatheTgt);
+    double rms = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapEnergySamples.load()));
+    float crestDb = peakDb - juce::Decibels::gainToDecibels ((float) rms, -60.0f);
+    computeSet (db, key == 0 ? detectedGenre.load() : key, crestDb, set, breatheTgt);
     const float glide = 0.35f; // turtle steps, B live: no audible step/pop
     for (int b = 0; b < NumBands; ++b)
     {
@@ -432,7 +435,7 @@ void GuttaPreciseCutProcessor::finishLearn()
     double signal = snapSignalSamples.load();
     for (int b = 0; b < NumBands; ++b)
     {
-        double mean = snapEnergy[b].load() / juce::jmax (1.0, signal);
+        double mean = snapEnergy[b].load() / juce::jmax (1.0, snapEnergySamples.load());
         db[b] = (float) (10.0 * std::log10 (juce::jmax (0.0, mean) + 1e-12));
         if (! std::isfinite (db[b])) db[b] = -120.0f;
         sorted[b] = db[b];
@@ -449,7 +452,7 @@ void GuttaPreciseCutProcessor::finishLearn()
         float maxDiff = 0;
         for (int b = 0; b < NumBands; ++b)
             maxDiff = juce::jmax (maxDiff, std::abs (rel[b] - sigs[key].rel[b]));
-        if (maxDiff <= 4.0f && std::abs (peakDbNow - sigs[key].peakDb) <= 6.0f)
+        if (maxDiff <= 0.6f) // tight: a different capture window must relearn, not lock to first numbers
         {
             for (int b = 0; b < NumBands; ++b)
                 if (auto* par = apvts.getParameter (bandId (b)))
@@ -502,7 +505,9 @@ void GuttaPreciseCutProcessor::finishLearn()
             if (auto* par = apvts.getParameter ("preset")) par->setValueNotifyingHost (par->convertTo0to1 ((float) genre));
     }
     float set[NumBands], breatheSet = 0.0f;
-    computeSet (db, key == 0 ? genre : key, peakDbNow, set, breatheSet);
+    double rmsF = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapEnergySamples.load()));
+    float crestDbF = peakDbNow - juce::Decibels::gainToDecibels ((float) rmsF, -60.0f);
+    computeSet (db, key == 0 ? genre : key, crestDbF, set, breatheSet);
     if (auto* par = apvts.getParameter ("breathe"))
         par->setValueNotifyingHost (par->convertTo0to1 (breatheSet));
     // Under-hood gain staging first: pull the raw peak to about -12
@@ -511,7 +516,7 @@ void GuttaPreciseCutProcessor::finishLearn()
     float peakDb = peakDbNow;
     float stage = juce::jlimit (-18.0f, 6.0f, -12.0f - peakDb);
     stage = std::round (stage * 10.0f) / 10.0f;
-    learnPeakDb = peakDb;
+    learnPeakDb = peakDb; learnCrestDb = crestDbF;
     stageDb = stage;
     stageAcquired = true;
     juce::String line = "GAIN STAGED: peak " + juce::String (peakDb, 1)
@@ -526,7 +531,7 @@ void GuttaPreciseCutProcessor::finishLearn()
         line += juce::String (bandName (b)) + " " + (set[b] >= 0 ? "+" : "") + juce::String (set[b], 1)
               + (b < NumBands - 1 ? "  " : " - delicious.");
     }
-    if (peakDb >= -1.0f)
+    if (crestDbF <= 16.5f)
         line += " | HOT MASTER LAW: hot master, no presence/air boost, cut first - "
                 "PRESENCE/AIR/WARMTH/PUNCH held at zero or under, BREATHE 6+ carves. "
                 "Seasoning a burn makes it worse; cuts make room.";
@@ -565,7 +570,7 @@ juce::StringArray GuttaPreciseCutProcessor::whyLessons()
     float br = paramOr (breatheParam, 0.0f);
     bool sc1 = paramOr (sc1Param, 0.0f) > 0.5f, sc2 = paramOr (sc2Param, 0.0f) > 0.5f;
     juce::StringArray L;
-    bool hotMaster = learnPeakDb.load() >= -1.0f;
+    bool hotMaster = learnCrestDb.load() <= 16.5f;
     L.add ("GAIN-STAGE WHY: peak " + juce::String (learnPeakDb.load(), 1) + " staged "
         + sgn (stageDb.load()) + " to about -12 before EQ - headroom so cuts/boosts work clean and never clip; makeup brings B back under the red so louder never fools your ear."
         + (hotMaster ? " HOT MASTER LAW: hot master, no presence/air boost, cut first - this song came in already mastered hot, so PRESENCE/AIR/WARMTH/PUNCH stay at zero or under and BREATHE sits 6+; seasoning a burn makes it worse." : ""));
@@ -637,7 +642,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     if (learnArm.exchange (false))
     {
         learnSignalSamples = learnTotalSamples = 0;
-        learnPeak = 0.0f;
+        learnPeak = 0.0f; learnMonoEnergy = 0; learnEnergySamples = 0;
         lastProvisionalSamples = 0;
         for (int b = 0; b < NumBands; ++b)
         { learnEnergy[b] = 0; ears[b].reset(); earEnv[b] = 0; }
@@ -671,7 +676,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     const float dynRelK = 1.0f - std::exp (-1.0f / (0.180f * (float) sr));
 
     // ---- Ears pass: mono sum, band envelopes, SC envelopes, LEARN ----
-    double blockEnergy[NumBands] {};
+    double blockEnergy[NumBands] {}; double blockMonoEnergy = 0;
     float blockPeak = 0.0f;
     for (int i = 0; i < n; ++i)
     {
@@ -679,7 +684,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         for (int c = 0; c < chs; ++c)
             mono += finiteOr (mainBus.getSample (c, i), 0.0f);
         mono /= (float) chs;
-        blockPeak = juce::jmax (blockPeak, std::abs (mono));
+        blockPeak = juce::jmax (blockPeak, std::abs (mono)); blockMonoEnergy += (double) mono * mono;
         for (int b = 0; b < NumBands; ++b)
         {
             float y = ears[b].process (mono);
@@ -714,11 +719,12 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     {
         learnTotalSamples += n;
         learnPeak = juce::jmax (learnPeak, rawPeak);
-        if (blockPeak > 0.003f)
-        {
-            learnSignalSamples += n;
-            for (int b = 0; b < NumBands; ++b) learnEnergy[b] += blockEnergy[b];
-        }
+        // Energy accumulates on EVERY block (gain/block-size invariant);
+        // only the signal clock is gated. Gating energy made numbers
+        // drift with staging and host buffer size.
+        for (int b = 0; b < NumBands; ++b) learnEnergy[b] += blockEnergy[b];
+        learnMonoEnergy += blockMonoEnergy; learnEnergySamples += n;
+        if (blockPeak > 0.00003f) learnSignalSamples += n; // near-silence only
         learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignalSamples / (25.0 * sr)); // Gutta law 2026-12-16: at least 25s signal, start or middle hard part, not half the song
         if (learnSignalSamples >= 25.0 * sr)
         {
