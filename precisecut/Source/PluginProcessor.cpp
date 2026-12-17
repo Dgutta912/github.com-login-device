@@ -26,7 +26,7 @@ const char* GuttaPreciseCutProcessor::bandId (int b)
 { static const char* n[] = {"mud","boxy","harsh","warmth","punch","presence","air"}; return n[b]; }
 float GuttaPreciseCutProcessor::bandFreq (int b)
 { static const float f[] = {300.0f,800.0f,4500.0f,160.0f,90.0f,3000.0f,14000.0f}; return f[b]; } // v1.0.5 distinct homes: mud 300 / boxy 800 / harsh 4.5k / warmth 160 shelf
-// v1.0.7: face numbers match the DSP homes above (Q widths in processBlock).
+// v1.0.8: face numbers match the DSP homes above (Q widths in processBlock).
 const char* GuttaPreciseCutProcessor::bandFreqLabel (int b)
 { static const char* n[] = {"300 Hz","800 Hz","4.5 kHz","160 Hz","90 Hz","3.0 kHz","14 kHz"}; return n[b]; }
 const char* GuttaPreciseCutProcessor::bandRangeLabel (int b)
@@ -215,7 +215,7 @@ void GuttaPreciseCutProcessor::applyPreset (int index)
     // Auto gain stage STAYS (never cleared): beat already sits right.
     const juce::ScopedLock sl (teacherLock);
     teacher = juce::String ("GAIN STAGED first: beat sits about -12 under the hood (stage ")
-            + juce::String (stageDb.load(), 1) + ", makeup keeps B level with A) before any EQ move | "
+            + juce::String (stageDb.load(), 1) + ", makeup brings B back under the red) before any EQ move | "
             + presetName (index) + " waiting zero/A/red - hit LEARN, I cut first, then season.";
 }
 
@@ -411,7 +411,7 @@ void GuttaPreciseCutProcessor::finishLearn()
     stageAcquired = true;
     juce::String line = "GAIN STAGED: peak " + juce::String (peakDb, 1)
         + " pulled " + (stage >= 0 ? "+" : "") + juce::String (stage, 1)
-        + " to about -12 before EQ, makeup keeps B level with A | CUT FIRST: ";
+        + " to about -12 before EQ, makeup brings B back under the red | CUT FIRST: ";
     for (int b = 0; b < NumBands; ++b)
     {
         set[b] = std::round (set[b] * 10.0f) / 10.0f;
@@ -424,7 +424,7 @@ void GuttaPreciseCutProcessor::finishLearn()
             "3 small moves win 4 fix mud/boxy/harsh first "
             "5 season last, taste it 6 A/B it, trust your ear.";
     for (int b = 0; b < NumBands; ++b) learnedRelDb[b] = rel[b];
-    line += " | " + whyLessons().joinIntoString (" | "); // deeper WHY, tied to these numbers
+    line += " | STEP-BY-STEP: tap the producer box - each step says what I did, why right then, and the next step. No why saved for the end.";
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false;
@@ -455,7 +455,7 @@ juce::StringArray GuttaPreciseCutProcessor::whyLessons()
     bool sc1 = paramOr (sc1Param, 0.0f) > 0.5f, sc2 = paramOr (sc2Param, 0.0f) > 0.5f;
     juce::StringArray L;
     L.add ("GAIN-STAGE WHY: peak " + juce::String (learnPeakDb.load(), 1) + " staged "
-        + sgn (stageDb.load()) + " to about -12 before EQ - headroom so cuts/boosts work clean and never clip; makeup keeps B level with A so louder never fools your ear.");
+        + sgn (stageDb.load()) + " to about -12 before EQ - headroom so cuts/boosts work clean and never clip; makeup brings B back under the red so louder never fools your ear.");
     L.add ("MUD WHY " + sgn (val (Mud)) + " at 300 Hz (200-450): " + heard (Mud)
         + ". Mud piles over the kick and the words, so I cut it narrow FIRST - the song clears up without thinning the bass base under it (PUNCH 90 stays).");
     L.add ("BOXY WHY " + sgn (val (Boxy)) + " at 800 Hz (550-1.2 kHz): " + heard (Boxy)
@@ -475,8 +475,15 @@ juce::StringArray GuttaPreciseCutProcessor::whyLessons()
         + ": when the vocal hits (sidechain, or the internal PRESENCE ear if nothing is hooked up) it carves PRESENCE and BOXY for that moment so words sit in the beat, then the beat comes back between lines. Works during LEARN and after, no toggling.");
     L.add (juce::String ("SC2 KICK WHY ") + (sc2 ? "ON" : "OFF")
         + ": when the kick hits (sidechain, or the internal PUNCH ear) it ducks MUD and PUNCH for that moment so kick and bass take turns instead of piling up and pumping the whole song.");
-    L.add ("6 RULES: 1 cut before boost 2 cut narrow, boost wide 3 small moves win 4 fix mud/boxy/harsh first 5 season last, taste it 6 A/B it, trust your ear. SOLO any band to hear it alone - solo never changes the learned numbers.");
-    return L;
+    L.add ("RULES WHY: 1 cut before boost 2 cut narrow, boost wide 3 small moves win 4 fix mud/boxy/harsh first 5 season last, taste it 6 A/B it, trust your ear. SOLO any band to hear it alone - solo never changes the learned numbers.");
+    // Step-by-step format (Gutta 2026-12-16): what + why right then,
+    // then the next step - never why saved for the end.
+    juce::StringArray steps;
+    for (int i = 0; i < L.size(); ++i)
+        steps.add ("STEP " + juce::String (i + 1) + "/" + juce::String (L.size()) + " " + L[i]
+            + (i + 1 < L.size() ? " NEXT: tap box for step " + juce::String (i + 2) + "."
+                                : " NEXT: A/B it, trust your ear, then Pressure Cooker."));
+    return steps;
 }
 
 juce::String GuttaPreciseCutProcessor::teacherLine()
@@ -684,10 +691,10 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     float vocal = sc1On ? juce::jlimit (0.0f, 1.0f, (vocalDb + 36.0f) / 24.0f) : 0.0f;
     float kick  = sc2On ? juce::jlimit (0.0f, 1.0f, (kickDb + 36.0f) / 24.0f) : 0.0f;
     float scDepth = 0.75f + 0.25f * std::abs (breathe); // never dead at BREATHE 0
-    dynS1[Presence] = -4.0f * scDepth * vocal;  // sidechains kept wider/full
-    dynS1[Boxy]     = -2.4f * scDepth * vocal;
-    dynS2[Mud]      = -3.2f * scDepth * kick;
-    dynS2[Punch]    = -2.2f * scDepth * kick;
+    dynS1[Presence] = -6.5f * scDepth * vocal;  // clearly audible carve (Gutta 2026-12-16: cant tell working)
+    dynS1[Boxy]     = -3.8f * scDepth * vocal;
+    dynS2[Mud]      = -5.0f * scDepth * kick;
+    dynS2[Punch]    = -3.5f * scDepth * kick;
     static const float dynFloor[NumBands] = { -8.0f, -7.0f, -8.0f, -4.0f, -5.0f, -6.0f, -4.0f };
     for (int b = 0; b < NumBands; ++b)
     {
@@ -816,13 +823,18 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             for (int b = 0; b < NumBands; ++b)
             { eq[c][b].smoothTowardTarget (coeffK); soloEq[c][b].smoothTowardTarget (coeffK); }
 
-        // Stage down to about -12 before EQ; makeup after EQ brings B
-        // back level with A (net -0.3 dB + character comp + OUTPUT).
+        // Stage down to about -12 before EQ. Makeup after EQ brings B
+        // back up UNDER THE RED, never all the way back to a hot MP3's
+        // 0 dB: total makeup (before his OUTPUT hand) is capped 3 dB
+        // below full restore, so a 0 dB MP3 peaks about -3 out, not red.
+        // (Gutta live 2026-12-16: MP3 at 0, EQ jumping red on out -
+        // full makeup + servo was undoing the gain stage.)
         float stageGain = juce::Decibels::decibelsToGain (stageSmoothDb);
-        float servoMakeupGain = juce::Decibels::decibelsToGain (
-            -stageSmoothDb - 0.3f + compSmoothDb);
-        float makeupGain = servoMakeupGain * juce::Decibels::decibelsToGain (
-            makeupCorrSmoothDb + outputSmoothDb);
+        float makeupCapDb = 9.0f; // staged peak -12 + 9 makeup = about -3 out, under red
+        float servoMakeupDb = juce::jmin (-stageSmoothDb - 0.3f + compSmoothDb, makeupCapDb);
+        float servoMakeupGain = juce::Decibels::decibelsToGain (servoMakeupDb);
+        float makeupGain = juce::Decibels::decibelsToGain (
+            juce::jmin (servoMakeupDb + makeupCorrSmoothDb, makeupCapDb) + outputSmoothDb);
 
         for (int c = 0; c < chs; ++c)
         {

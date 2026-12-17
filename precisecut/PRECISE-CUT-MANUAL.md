@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.7 — plain English
+# GUTTA PRECISE CUT v1.0.8 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -20,7 +20,7 @@ No sidechain needed: its inside ears read the MP3/WAV words and beat.
 Sidechains are optional extra ears only, and they work during LEARN too.
 First it gain-stages under the hood - pulls the peak to about -12
 before the EQ works - then LEARN green and holding on B.
-A stays the untouched original. B comes back level with A - staging is under
+A stays the untouched original. B comes back under the red, not back to a hot 0 - staging is under
 the hood, not a volume cut, so A/B is a fair taste. OPEN tells you the staging number too.
 It cuts first — MUD (300 Hz), BOXY (800 Hz), HARSH (4.5 kHz), each with
 its own sound now — then seasons WARMTH (160 Hz body + glow), PUNCH,
@@ -57,10 +57,10 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.7 copy is yours only - no try copy in this delivery.
+This v1.0.8 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
-## v1.0.7 new
+## v1.0.8 new
 
 - EQ numbers + ranges on the face: every band shows its real frequency
   and working range right above its name in the EQ box (PUNCH 90 Hz
@@ -80,3 +80,6 @@ Nobody else was sent anything; you are the only one who shares your plugins.
 - Quiz: the answer stays faded/hidden while the question is pending -
   no answer on the front page. Answer A or B and it pops back right
   (green) or wrong (red) with the explanation right there.
+
+## Sizing (v1.0.8)
+Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.

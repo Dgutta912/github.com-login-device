@@ -21,7 +21,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.7";
+    static constexpr const char* version = "1.0.8";
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -54,12 +54,12 @@ public:
     static const char* bandName (int b);
     static const char* bandId (int b);
     static float bandFreq (int b);
-    // v1.0.7 face numbers: freq + working range per band, matching DSP homes.
+    // v1.0.8 face numbers: freq + working range per band, matching DSP homes.
     static const char* bandFreqLabel (int b);
     static const char* bandRangeLabel (int b);
     static float bandRangeLow (int b);
     static float bandRangeHigh (int b);
-    // v1.0.7 SOLO (like Final Boss): hear one band/function alone.
+    // v1.0.8 SOLO (like Final Boss): hear one band/function alone.
     // -1 none, 0..6 band, 7 BREATHE, 8 SC1, 9 SC2. Pop-free crossfade,
     // NEVER saved in state and never baked into learned numbers.
     enum Solo { SoloNone = -1, SoloBreathe = 7, SoloSc1 = 8, SoloSc2 = 9 };

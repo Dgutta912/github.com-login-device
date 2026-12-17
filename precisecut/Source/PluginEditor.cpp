@@ -191,8 +191,8 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     };
     setResizable (true, true);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (840.0 / 525.0);
-    setResizeLimits (960, 600, 1152, 720); // reopen never little/cut off
-    setSize (1024, 640); // right-sized bigger on his 1280x800, no dragging owed
+    setResizeLimits (672, 420, 1050, 656); // shrink to see DAW, grow but still fit 1280x800 + host chrome
+    setSize (840, 525); // default leaves DAW visible on 1280x800, no dragging owed
     startTimerHz (20);
 }
 
@@ -243,8 +243,8 @@ void GuttaPreciseCutEditor::resized()
     breathe.setBounds (R (128, 424, 244, 34));
     output.setBounds (R (492, 424, 262, 34));
     openBtn.setBounds (R (712, 478, 110, 34));
-    quizBtnA.setBounds (R (658, 236, 150, 25));
-    quizBtnB.setBounds (R (658, 266, 150, 25));
+    quizBtnA.setBounds (R (658, 226, 150, 27)); // centered in quiz panel
+    quizBtnB.setBounds (R (658, 258, 150, 27));
 }
 
 
@@ -470,6 +470,19 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
           proc.apvts.getRawParameterValue ("sc1on")->load() > 0.5f);
     pill ({ eq.getRight() - 116, eq.getY() + 10, 104, 22 }, "SC2 KICK",
           proc.apvts.getRawParameterValue ("sc2on")->load() > 0.5f);
+    // SC carve meters: bar under each pill moves with the actual cut
+    // (dB), so working is visible, not just audible.
+    auto scMeter = [&] (juce::Rectangle<float> r, float cutDb, bool on)
+    {
+        auto bar = juce::Rectangle<float> (r.getX() + 10, r.getBottom() + 3, r.getWidth() - 20, 4);
+        g.setColour (juce::Colour (0xff1d2025)); g.fillRoundedRectangle (bar, 2.0f);
+        float frac = on ? juce::jlimit (0.0f, 1.0f, -cutDb / 6.0f) : 0.0f;
+        if (frac > 0.01f) { g.setColour (green); g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * frac), 2.0f); }
+    };
+    scMeter ({ eq.getX() + 12, eq.getY() + 10, 104, 22 }, proc.dynCutDb[5].load(),
+             proc.apvts.getRawParameterValue ("sc1on")->load() > 0.5f);
+    scMeter ({ eq.getRight() - 116, eq.getY() + 10, 104, 22 }, proc.dynCutDb[0].load(),
+             proc.apvts.getRawParameterValue ("sc2on")->load() > 0.5f);
     auto bass = juce::Rectangle<float> (eq.getX() + 12, eq.getBottom() - 72, 104, 26);
     g.setColour (juce::Colour (0xff1d2025)); g.fillRoundedRectangle (bass, 6.0f);
     g.setColour (panelEdge); g.drawRoundedRectangle (bass, 6.0f, 1.0f);
@@ -679,7 +692,7 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     }
     else
     {
-        g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (11.5f)));
+        g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (13.0f)));
         if (ls == 2)
         {
             auto lessons = proc.whyLessons();

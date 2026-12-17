@@ -28,7 +28,7 @@ int main(int argc,char**argv){
    bool z2=true; for(int b=0;b<7;++b) z2 &= std::abs(f.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
    CHECK(z2 && f.apvts.getRawParameterValue("ab")->load()<0.5f && f.learnState.load()==0,"AUTO preset waits zero/A/red");
    std::unique_ptr<juce::AudioProcessorEditor> fe(f.createEditor());
-   CHECK(fe&&fe->getWidth()==1024&&fe->getHeight()==640,"FRESH editor 1024x640 right-sized 1280x800");
+   CHECK(fe&&fe->getWidth()==840&&fe->getHeight()==525,"FRESH editor 840x525 leaves DAW visible 1280x800");
  }
  // A untouched
  setP(p,"ab",0); { juce::AudioBuffer<float> w(2,8192); fill(w,300,0.5,44100); p.processBlock(w,midi); }
@@ -65,9 +65,9 @@ int main(int argc,char**argv){
          for(int i=0;i<512;++i){ double v=x.getSample(c,i); s+=v*v; ++cnt; } } } }
      setP(p,"ab",1); return std::pair<float,float>{(float)std::sqrt(s/cnt),pk}; };
    auto aR=runAB(0), bR=runAB(1);
-   char m2[128]; snprintf(m2,128,"B level-matched A rms %.3f B rms %.3f (%.1f dB) B peak %.3f",
+   char m2[128]; snprintf(m2,128,"B under-red A rms %.3f B rms %.3f (%.1f dB) B peak %.3f",
      aR.first,bR.first,20*std::log10(bR.first/aR.first),bR.second); printf("  makeup correction %.2f dB stage %.1f\n",p.makeupDb.load(),p.stageDb.load());
-   CHECK(bR.first>aR.first*0.55f&&bR.first<aR.first*1.25f&&bR.second<=0.892f,m2); }
+   CHECK(bR.first>aR.first*0.30f&&bR.first<aR.first*1.05f&&bR.second<=0.75f,m2); } // peak-safe: B under red, not RMS-matched to hot A
  // state restore holds
  juce::MemoryBlock mb; p.getStateInformation(mb); float mud=p.apvts.getRawParameterValue("mud")->load();
  GuttaPreciseCutProcessor p2; p2.setStateInformation(mb.getData(),(int)mb.getSize());
@@ -203,7 +203,7 @@ int main(int argc,char**argv){
    GuttaPreciseCutProcessor g2; g2.setStateInformation(mb2.getData(),(int)mb2.getSize());
    CHECK(g2.editorCovered.load()==0,"reopen cover state holds");
    std::unique_ptr<juce::AudioProcessorEditor> e3(g2.createEditor());
-   CHECK(e3&&e3->getWidth()>=960&&e3->getHeight()>=600,"reopen editor big, OPEN not cut off"); }
+   CHECK(e3&&e3->getWidth()==840&&e3->getHeight()==525,"reopen editor 840x525, OPEN not cut off"); }
  { // bipolar seats + LEARN turtle pace
    GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
    setP(g,"breathe",-10); CHECK(g.apvts.getRawParameterValue("breathe")->load()<-9.9f,"BREATHE bipolar -10 left");
@@ -300,13 +300,26 @@ int main(int argc,char**argv){
      g.autoPeakDb.load(),g.stageDb.load(),outPeak);
    CHECK(std::abs((g.autoPeakDb.load()+g.stageDb.load())-(-12.0f))<0.6f,
      "AUTO gain-stage hot beat sits about -12 before EQ, no LEARN/manual");
-   CHECK(outPeak>0.45f&&outPeak<=0.892f,"AUTO staged hot B level-matched, ceiling holds");
+   CHECK(outPeak>0.45f&&outPeak<=0.75f,"AUTO staged hot B under red (peak <= -2.5dB), ceiling holds");
    float stageBefore=g.stageDb.load();
    g.applyPreset(2);
    CHECK(std::abs(g.stageDb.load()-stageBefore)<0.001f
      &&g.teacherLine().contains("GAIN STAGED first"),
      "preset mash keeps auto stage, teacher clear before EQ moves");
  }
+ // HOT MP3 AT 0 (Gutta live 2026-12-16): staged -12 before EQ and
+ // B out NOT red - makeup must not undo the gain stage.
+ { GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   setP(g,"ab",1); float outPeak=0;
+   for(int blk=0;blk<400;++blk){ juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){int nn=blk*512+i;
+       float v=0.85f*std::sin(2*3.14159*90*nn/44100)+0.45f*std::sin(2*3.14159*300*nn/44100)+0.3f*std::sin(2*3.14159*3000*nn/44100);
+       x.setSample(c,i,juce::jlimit(-1.0f,1.0f,v));}
+     g.processBlock(x,midi);
+     if(blk>200) for(int c=0;c<2;++c) outPeak=juce::jmax(outPeak,x.getMagnitude(c,0,512)); }
+   printf("  HOT MP3 0dB: raw peak %.1f stage %.1f out peak %.3f (%.1f dB)\n",g.autoPeakDb.load(),g.stageDb.load(),outPeak,20*std::log10(outPeak));
+   CHECK(std::abs((g.autoPeakDb.load()+g.stageDb.load())-(-12.0f))<0.6f,"HOT MP3 staged to about -12 before EQ");
+   CHECK(outPeak<=0.75f,"HOT MP3 B out not red (peak <= -2.5dB)"); }
  // PRESET MASH: choosing any preset (same one too) lines knobs ZERO
  // A/red waiting; only LEARN sets them. Never preset-set on choice.
  { GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
@@ -409,7 +422,7 @@ int main(int argc,char**argv){
  }
 
  // ---- v1.0.6: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
- CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.7","VERSION 1.0.7");
+ CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.8","VERSION 1.0.8");
  {
    struct GP{const char*name;int preset;float f[5];float a[5];};
    GP gps[4]={{"RAP",1,{90,300,600,3000,12000},{0.65f,0.55f,0.25f,0.35f,0.15f}},
@@ -563,7 +576,7 @@ int main(int argc,char**argv){
      "DURING LEARN: still learning, B live");
    float scDuring=g.dynCutDb[5].load();
    snprintf(m,160,"SIDECHAIN DURING LEARN SC1 presence carve %.2f dB (was inaudible on A)",scDuring);
-   CHECK(scDuring<-0.8f,m);
+   CHECK(scDuring<-1.8f,m); // clearly audible, not faint
    // audible in a mix: 3kHz component (Goertzel) drops SC on vs off
    // while learning; broadband servo keeps level, carve is spectral.
    auto learn3k=[&](float sc){ GuttaPreciseCutProcessor h; h.setPlayConfigDetails(2,2,44100,512);
@@ -578,7 +591,7 @@ int main(int argc,char**argv){
      return (float)(2*std::sqrt(re*re+im*im)/cnt); };
    float rOff=learn3k(0), rOn=learn3k(1);
    snprintf(m,192,"SIDECHAIN DURING LEARN audible 3k in mix off %.3f on %.3f (%.1f dB carve, level held)",rOff,rOn,20*std::log10(rOn/rOff));
-   CHECK(rOn<rOff*0.90f,m);
+   CHECK(rOn<rOff*0.85f,m); // clearly audible carve in mix
    // AFTER LEARN: finish, SC still carves without off/on toggle
    g.finishLearnNowForTest(); pump();
    for(int blk=0;blk<60;++blk){ juce::AudioBuffer<float> x(2,512);
@@ -586,7 +599,7 @@ int main(int argc,char**argv){
      g.processBlock(x,midi); }
    float scAfter=g.dynCutDb[5].load();
    snprintf(m,160,"SIDECHAIN AFTER LEARN SC1 presence carve %.2f dB, no toggle needed",scAfter);
-   CHECK(g.learnState.load()==2&&scAfter<-0.8f,m);
+   CHECK(g.learnState.load()==2&&scAfter<-3.0f,m); // clearly audible after LEARN
    // BOUNCE (offline contiguous render): A=original, B=carved, no flip
    auto bounce=[&](float ab){ setP(g,"ab",ab); double s=0; long cnt=0; float pk=0;
      for(int blk=0;blk<100;++blk){ juce::AudioBuffer<float> x(2,512);
@@ -597,7 +610,7 @@ int main(int argc,char**argv){
      return std::pair<float,float>{(float)std::sqrt(s/cnt),pk}; };
    auto bA=bounce(0), bB=bounce(1);
    snprintf(m,160,"BOUNCE A rms %.3f pk %.3f | B rms %.3f pk %.3f, state held",bA.first,bA.second,bB.first,bB.second);
-   CHECK(bA.first>0.2f&&bB.first>0.15f&&bB.second<=0.892f&&g.learnState.load()==2,m);
+   CHECK(bA.first>0.2f&&bB.first>0.10f&&bB.second<=0.75f&&g.learnState.load()==2,m);
    setP(g,"ab",1);
  }
  { // CHAIN PROXY: Precise -> comp proxy (Pressure stand-in) -> -1 ceiling
@@ -693,7 +706,7 @@ int main(int argc,char**argv){
 #else
  CHECK(!GuttaPreciseCutProcessor::isTryCopy(),"OWNER no try block/watermark");
 #endif
- // ---- v1.0.7: ranges / WHY / SOLO ----
+ // ---- v1.0.8: ranges / WHY / SOLO ----
  { bool rangesOk=true; float prevFreq=0;
    int order[7]={4,3,0,1,5,2,6}; // freq order PUNCH WARMTH MUD BOXY PRESENCE HARSH AIR
    for(int li=0;li<7;++li){ int b=order[li]; float f=GuttaPreciseCutProcessor::bandFreq(b);
@@ -701,22 +714,22 @@ int main(int argc,char**argv){
      rangesOk&=f>prevFreq; prevFreq=f;
      rangesOk&=juce::String(GuttaPreciseCutProcessor::bandFreqLabel(b)).isNotEmpty()
              &&juce::String(GuttaPreciseCutProcessor::bandRangeLabel(b)).isNotEmpty(); }
-   CHECK(rangesOk,"V107 EQ ranges contain DSP freq, ordered, labels on face");
+   CHECK(rangesOk,"V108 EQ ranges contain DSP freq, ordered, labels on face");
    CHECK(juce::String(GuttaPreciseCutProcessor::bandFreqLabel(0))=="300 Hz"
        &&juce::String(GuttaPreciseCutProcessor::bandRangeLabel(0))=="200-450 Hz"
        &&juce::String(GuttaPreciseCutProcessor::bandFreqLabel(6))=="14 kHz",
-     "V107 EQ numbers match DSP homes (MUD 300 200-450, AIR 14k)"); }
+     "V108 EQ numbers match DSP homes (MUD 300 200-450, AIR 14k)"); }
  { // WHY deeper, tied to learned values (p is learned above)
    auto lessons=p.whyLessons();
-   CHECK(lessons.size()==12,"V107 WHY 12 lessons");
+   CHECK(lessons.size()==12,"V108 WHY 12 lessons");
    juce::String all=lessons.joinIntoString(" | ");
    bool why=all.contains("GAIN-STAGE WHY")&&all.contains("BREATHE WHY")
      &&all.contains("SC1 VOCAL WHY")&&all.contains("SC2 KICK WHY");
    for(int b=0;b<7;++b) why&=all.contains(juce::String(GuttaPreciseCutProcessor::bandName(b))+" WHY");
    float mud=p.apvts.getRawParameterValue("mud")->load();
    why&=all.contains(juce::String("MUD WHY ")+(mud>=0?"+":"")+juce::String(mud,1));
-   why&=p.teacherLine().contains("MUD WHY")&&p.teacherLine().contains("BREATHE WHY");
-   CHECK(why,"V107 WHY each move tied to learned values, in teacher line"); }
+   why&=all.contains("STEP 1/12")&&all.contains("NEXT: tap box for step 2")&&p.teacherLine().contains("STEP-BY-STEP"); // what+why+next per step, why not saved to end
+   CHECK(why,"V108 STEP-BY-STEP why tied to learned values, what+why+next"); }
  { // SOLO band isolation + clear + no pop on switch + not saved/learned
    GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
    setP(g,"ab",1);
@@ -725,10 +738,10 @@ int main(int argc,char**argv){
    float base3k=tone(3000);
    g.setSolo(0); // MUD solo
    float solo300=tone(300), solo3k=tone(3000);
-   char m[160]; snprintf(m,160,"V107 SOLO MUD alone 300Hz %.3f, 3kHz %.3f vs base %.3f",solo300,solo3k,base3k);
+   char m[160]; snprintf(m,160,"V108 SOLO MUD alone 300Hz %.3f, 3kHz %.3f vs base %.3f",solo300,solo3k,base3k);
    CHECK(solo300>0.15f&&solo3k<base3k*0.35f,m);
    g.setSolo(-1); float clear3k=tone(3000);
-   snprintf(m,160,"V107 SOLO clear returns full 3kHz %.3f",clear3k);
+   snprintf(m,160,"V108 SOLO clear returns full 3kHz %.3f",clear3k);
    CHECK(clear3k>base3k*0.7f,m);
    // switch solo band-to-band on contiguous tone: no pop
    float prev=0,maxD=0,baseD=0; long n0=0;
@@ -738,7 +751,7 @@ int main(int argc,char**argv){
      n0+=512; g.processBlock(x,midi);
      for(int i=0;i<512;++i){ float d=std::abs(x.getSample(0,i)-prev); prev=x.getSample(0,i);
        if(blk>=10&&blk<30)baseD=std::max(baseD,d); if(blk>=30)maxD=std::max(maxD,d); } }
-   snprintf(m,160,"V107 SOLO switch/clear no pop maxDelta %.4f vs baseline %.4f",maxD,baseD);
+   snprintf(m,160,"V108 SOLO switch/clear no pop maxDelta %.4f vs baseline %.4f",maxD,baseD);
    CHECK(maxD<baseD*1.6f+0.02f,m);
    // not saved as learned: state round-trip clears solo, numbers intact
    float knobsBefore[7]; for(int b=0;b<7;++b)knobsBefore[b]=p.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load();
@@ -748,17 +761,17 @@ int main(int argc,char**argv){
    for(int b=0;b<7;++b) intact&=std::abs(pS.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()-knobsBefore[b])<0.001f
      &&std::abs(p.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()-knobsBefore[b])<0.001f;
    p.setSolo(-1);
-   CHECK(intact,"V107 SOLO not saved, restore clear, learned numbers untouched");
+   CHECK(intact,"V108 SOLO not saved, restore clear, learned numbers untouched");
    // editor SOLO buttons: 7 present, press sets, press again clears
    std::unique_ptr<juce::AudioProcessorEditor> se2(g.createEditor()); se2->setBounds(0,0,1024,640);
    int soloBtns=0; juce::TextButton* firstSolo=nullptr;
    for(int i=0;i<se2->getNumChildComponents();++i)
      if(auto*b=dynamic_cast<juce::TextButton*>(se2->getChildComponent(i)))
        if(b->getButtonText()=="SOLO"){ ++soloBtns; if(!firstSolo)firstSolo=b; }
-   CHECK(soloBtns==7,"V107 face has 7 SOLO buttons centered under knobs");
+   CHECK(soloBtns==7,"V108 face has 7 SOLO buttons centered under knobs");
    firstSolo->onClick(); bool setOk=g.solo.load()==0&&g.apvts.getRawParameterValue("ab")->load()>0.5f;
    firstSolo->onClick();
-   CHECK(setOk&&g.solo.load()==-1,"V107 SOLO button sets B live, again clears"); }
+   CHECK(setOk&&g.solo.load()==-1,"V108 SOLO button sets B live, again clears"); }
  { // SOLO function: BREATHE alone (static knob must not leak), SC1 alone
    GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
    setP(g,"ab",1); setP(g,"mud",-9); setP(g,"breathe",0); g.setSolo(7);
@@ -766,15 +779,18 @@ int main(int argc,char**argv){
        fill(x,f,0.5,44100); g.processBlock(x,midi); if(blk>=80)r=std::max(r,rms(x)); } return r; };
    float brOff=tone(300);
    setP(g,"breathe",10); float brOn=tone(300);
-   char m[160]; snprintf(m,160,"V107 SOLO BREATHE alone (mud -9 ignored) %.3f -> breathe10 %.3f",brOff,brOn);
+   char m[160]; snprintf(m,160,"V108 SOLO BREATHE alone (mud -9 ignored) %.3f -> breathe10 %.3f",brOff,brOn);
    CHECK(brOff>0.2f&&brOn<brOff*0.8f,m);
    setP(g,"breathe",0); setP(g,"mud",0); g.setSolo(8); // SC1 solo, pill off
    float scOn=tone(3000); float dynPres=g.dynCutDb[5].load(); g.setSolo(-1); float scOff=tone(3000);
-   snprintf(m,160,"V107 SOLO SC1 alone carves presence %.3f vs clear %.3f dynPres %.2f stage %.1f",scOn,scOff,dynPres,g.stageDb.load());
+   snprintf(m,160,"V108 SOLO SC1 alone carves presence %.3f vs clear %.3f dynPres %.2f stage %.1f",scOn,scOff,dynPres,g.stageDb.load());
    CHECK(scOn<scOff*0.85f,m); }
  // editor render size
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
- CHECK(ed&&ed->getWidth()==1024&&ed->getHeight()==640,"editor 1024x640 v14 face bigger right-sized");
+ CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 default leaves DAW visible");
+ { auto* c=ed->getConstrainer(); CHECK(c&&c->getMinimumWidth()==672&&c->getMinimumHeight()==420&&c->getMaximumWidth()==1050&&c->getMaximumHeight()==656,"SIZE limits 672x420..1050x656");
+   bool inside=true; for(auto wh:{std::pair<int,int>{672,420},{840,525},{1050,656}}){ ed->setSize(wh.first,wh.second); for(auto* ch:ed->getChildren()) inside &= ed->getLocalBounds().contains(ch->getBounds()); }
+   CHECK(inside,"SIZE all controls inside at min/default/max"); ed->setSize(840,525); }
  CHECK(p.detectedGenre.load()>=1&&p.detectedGenre.load()<=3,"smart ears genre detected");
  printf("genre: %s preset: %.0f\n",GuttaPreciseCutProcessor::presetName(p.detectedGenre.load()),p.apvts.getRawParameterValue("preset")->load());
  if(argc>1){ std::unique_ptr<juce::AudioProcessorEditor> e2(p.createEditor());
