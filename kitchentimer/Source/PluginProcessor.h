@@ -79,7 +79,8 @@ private:
     void startNumberGlide (const float target[NumKnobs]);
     std::atomic<bool> gliding { false };
     float glideFrom[NumKnobs] {}, glideTo[NumKnobs] {}; int glideStep = 0;
-    static constexpr int glideSteps = 40; // 40 x 40ms = 1.6s gradual numbers
+    double glideStartMs = 0;
+    static constexpr int glideSteps = 40; // 1.6s gradual numbers, time-based
     void finishLearn();
     void resetLearnCounters();
     void snapSmoothToParams();

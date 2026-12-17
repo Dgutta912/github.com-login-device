@@ -316,11 +316,18 @@ void GuttaKitchenTimerProcessor::startNumberGlide (const float target[NumKnobs])
         glideFrom[k] = apvts.getRawParameterValue (knobId (k))->load();
         glideTo[k] = target[k];
     }
-    glideStep = 0; gliding = true; startTimer (40);
+    glideStep = 0; gliding = true;
+    glideStartMs = juce::Time::getMillisecondCounterHiRes();
+    startTimer (40);
 }
 void GuttaKitchenTimerProcessor::timerCallback()
 {
-    float t = (float) ++glideStep / (float) glideSteps;
+    // Time-based, not callback-count: if the GUI thread is busy (other
+    // plugins in the chain), delayed/coalesced callbacks still land the
+    // numbers on schedule instead of leaving them half-glided.
+    double elapsedMs = juce::Time::getMillisecondCounterHiRes() - glideStartMs;
+    glideStep = juce::jlimit (0, glideSteps, (int) (elapsedMs / 40.0) + 1);
+    float t = (float) glideStep / (float) glideSteps;
     float e = t >= 1.0f ? 1.0f : t * t * (3.0f - 2.0f * t);
     for (int k = 0; k < NumKnobs; ++k)
         if (auto* par = apvts.getParameter (knobId (k)))
