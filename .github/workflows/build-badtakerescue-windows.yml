@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S badtakerescue -B build -A x64 -DCMAKE_CXX_FLAGS=/D_USE_MATH_DEFINES
+        run: cmake -S badtakerescue -B build -A x64 "-DCMAKE_CXX_FLAGS=/D_USE_MATH_DEFINES /DNOMINMAX"
       - name: Build VST3
         run: cmake --build build --config Release --target GuttaBadTakeRescue_VST3
       - name: Stage artifact
