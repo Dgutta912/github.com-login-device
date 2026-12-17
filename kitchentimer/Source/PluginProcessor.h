@@ -1,0 +1,127 @@
+#pragma once
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_dsp/juce_dsp.h>
+#include <atomic>
+#include <vector>
+
+// GUTTA KITCHEN TIMER v1.0.0 - Gutta's idea, Muse design (2026-12-16).
+// Reverb + delay in ONE learning/teaching plugin, fifth in the set:
+// Rescue -> Precise Cut -> Pressure Cooker -> KITCHEN TIMER -> Final Boss
+// (space goes on after the squeeze, before the Boss seals it loud).
+// Five sliding knobs only (face v6): SPACE (room size/decay), TIME
+// (echo division, tempo-synced), ECHO (repeats/feedback), WET (how
+// much space), OUTPUT (trim, his hand). Under the hood LEARN's
+// sweet-spot finder sets duck, pre-delay, damping,
+// wet high/low filters and the delay/reverb balance from the song's
+// tempo and density. Fresh insert: zero/A/red, dry exact, no pop.
+// Preset mash waits zero/A/red, only LEARN sets. LEARN turtle 25s minimum (start or middle hard part),
+// repeat LEARN same song+preset = exact same numbers. A/B loudness-
+// aware, gain-stage -12 lesson first, ceiling -1, owner no lock.
+class GuttaKitchenTimerProcessor : public juce::AudioProcessor,
+                                   private juce::AsyncUpdater, private juce::Timer
+{
+public:
+    GuttaKitchenTimerProcessor();
+    ~GuttaKitchenTimerProcessor() override;
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "GUTTA KITCHEN TIMER"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 4.0; } // reverb+echo tail rings out
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    juce::AudioProcessorValueTreeState apvts;
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    enum Knob { Space=0, Time, Echo, Wet, Output, NumKnobs };
+    static const char* knobId (int k);
+    static const char* knobName (int k);
+    static const char* timeName (int idx);          // 1/8, 1/8., 1/4, 1/4., 1/2
+    static float timeBeats (int idx);               // in quarter notes
+    void applyPreset (int index);
+    static const char* presetName (int i);
+    static constexpr int numPresets = 5; // AUTO VOCAL HOOK BEAT HALL
+    static constexpr double learnSeconds = 25.0; // TIMER LAW: at least 25s signal, not half song
+
+    enum class LearnState { Idle, Learning, Learned, NoSignal };
+    std::atomic<int> learnState { (int) LearnState::Idle };
+    std::atomic<float> learnProgress { 0.0f };
+    std::atomic<float> inLevelDb { -60.0f }, outLevelDb { -60.0f };
+    std::atomic<float> wetLevelDb { -60.0f };       // space level, truthful meter
+    std::atomic<int> detectedSource { 1 };          // 1 VOCAL 2 HOOK 3 BEAT 4 HALL
+    std::atomic<float> duckDb { 5.0f };            // sweet-spot duck under hood
+    std::atomic<float> stageDb { 0.0f };            // GAIN STAGE first: peak to about -12
+    std::atomic<float> learnPeakDb { -60.0f };
+    std::atomic<float> bpm { 90.0f };               // host tempo or LEARN estimate
+    std::atomic<float> predelayMs { 30.0f };        // under hood, shown in teacher box
+    std::atomic<float> decaySec { 1.2f };           // under hood from SPACE
+    juce::String teacherLine();
+    void startLearn();
+    void finishLearnNowForTest() { finishLearn(); }
+    bool numbersGliding() const { return gliding.load(); }
+    void resetAllForTest();
+
+private:
+    void handleAsyncUpdate() override;
+    void timerCallback() override;
+    void startNumberGlide (const float target[NumKnobs]);
+    std::atomic<bool> gliding { false };
+    float glideFrom[NumKnobs] {}, glideTo[NumKnobs] {}; int glideStep = 0;
+    static constexpr int glideSteps = 40; // 40 x 40ms = 1.6s gradual numbers
+    void finishLearn();
+    void resetLearnCounters();
+    void snapSmoothToParams();
+    double sr = 44100.0;
+    bool preparedOnce = false;
+
+    // --- DSP state (allocated in prepareToPlay only, never audio thread) ---
+    struct Comb { std::vector<float> buf; int idx = 0; float lp = 0; };
+    struct Allpass { std::vector<float> buf; int idx = 0; };
+    Comb combs[2][8]; Allpass allpasses[2][4];
+    std::vector<float> preBuf[2]; int preIdx = 0;       // pre-delay line
+    std::vector<float> dlyBuf[2]; int dlyIdx = 0;       // stereo echo line
+    float dlyLp[2] {0,0}, dlyHp[2] {0,0}, dlyHpIn[2] {0,0};
+    float wetHp[2] {0,0}, wetHpIn[2] {0,0}, wetLp[2] {0,0};
+    float duckEnv = 0, duckGain = 1.0f;
+    float smSpace=0, smTime=0, smEcho=0, smWet=0, smOutput=0;
+    float smDelaySamples = 11025.0f;
+    float stageSmoothDb = 0.0f, autoPeakHoldDb = -60.0f;
+    float abFade = 0.0f;
+    float inEnv = 0, outEnv = 0, wetEnv = 0;
+    float rmsIn = 0, rmsOut = 0, matchCompDb = 0, matchGainLin = 1.0f;
+    float lowState = 0, hostBpm = 0.0f;
+
+    int learnPresetAtStart = 0;
+    bool learnWasOn = false;
+    std::atomic<bool> learnResetRequest { false };
+    std::atomic<bool> pendingFinish { false };
+    std::atomic<bool> pendingNoSignal { false };
+    std::atomic<bool> pendingTeacherStart { false };
+    struct LearnSig { bool valid=false; float peakDb=-60, stage=0, crest=0, lowRatio=0,
+                      transPerSec=0, bpmEst=90, predelay=30;
+                      int src=1; float set[NumKnobs] {}; juce::String teacher; };
+    LearnSig sigs[numPresets];
+    double learnSignal = 0, learnTotal = 0, learnSumSq = 0, learnLowSq = 0;
+    float learnPeak = 0, prevEnv = 0;
+    long learnTransients = 0; bool learnArmed = true;
+    long long onsetAt[96] {}; int onsetCount = 0; long long learnSamplePos = 0;
+    juce::CriticalSection teacherLock;
+    juce::String teacher { "GAIN STAGE first: peak sits about -12 before any space. Hit LEARN from the start or the middle hard part, I clock a full 25 seconds." };
+    std::atomic<float>* pSpace=nullptr; std::atomic<float>* pTime=nullptr;
+    std::atomic<float>* pEcho=nullptr; std::atomic<float>* pWet=nullptr;
+    std::atomic<float>* pOutput=nullptr; std::atomic<float>* pPreset=nullptr;
+    std::atomic<float>* pAb=nullptr; std::atomic<float>* pLearn=nullptr;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaKitchenTimerProcessor)
+};
