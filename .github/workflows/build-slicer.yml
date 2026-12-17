@@ -1,0 +1,62 @@
+name: Build GUTTA SLICER (Mac)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["slicer/**", ".github/workflows/build-slicer.yml"]
+jobs:
+  build-mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (universal)
+        run: cmake -S slicer -B build-slicer -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+      - name: Build AU+VST3
+        run: cmake --build build-slicer --config Release --target GuttaSlicer_AU GuttaSlicer_VST3
+      - name: Ad-hoc sign
+        run: |
+          codesign --force --deep -s - "build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component"
+          codesign --force --deep -s - "build-slicer/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3"
+      - name: Verify AU+VST3 version 1.0.0 universal
+        run: |
+          AU="build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component"
+          VST3="build-slicer/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "1.0.0"
+          grep -q '"version": "1.0.0"' "$VST3/Contents/Resources/moduleinfo.json" || grep -q '1.0.0' "$VST3/Contents/Resources/moduleinfo.json"
+          lipo -archs "$AU/Contents/MacOS/GUTTA SLICER" | grep -q arm64
+          lipo -archs "$AU/Contents/MacOS/GUTTA SLICER" | grep -q x86_64
+          lipo -archs "$VST3/Contents/MacOS/GUTTA SLICER" | grep -q arm64
+          lipo -archs "$VST3/Contents/MacOS/GUTTA SLICER" | grep -q x86_64
+          echo "AU+VST3 1.0.0 universal OK"
+      - name: auval Gsl1 Dgt9
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -v aufx Gsl1 Dgt9 2>&1 | tee auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log
+          grep -q "1.0.0" auval.log
+          echo "auval Gsl1 Dgt9 PASS"
+      - name: Build installer pkg (TOC Bom/Payload/PackageInfo/Scripts)
+        run: cmake --build build-slicer --config Release --target GuttaSlicerPkg
+      - name: Verify pkg TOC
+        run: |
+          PKG="build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER Installer.pkg"
+          TOC="$(xar -tf "$PKG")"; echo "$TOC"
+          for f in Bom Payload PackageInfo Scripts; do echo "$TOC" | grep -qx "$f" || { echo "FAILED missing $f"; exit 1; }; done
+          echo "PKG TOC OK"
+      - name: Stage artifact
+        run: |
+          mkdir -p dist
+          cp "build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER Installer.pkg" dist/
+          cp slicer/GUTTA-SLICER-MANUAL.md dist/
+          cp auval.log dist/
+          find dist -maxdepth 2 -print
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-SLICER-Mac
+          path: dist/
+          if-no-files-found: error
