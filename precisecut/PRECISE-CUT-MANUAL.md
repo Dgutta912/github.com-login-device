@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.6 — plain English
+# GUTTA PRECISE CUT v1.0.7 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -57,5 +57,26 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.6 copy is yours only - no try copy in this delivery.
+This v1.0.7 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
+
+## v1.0.7 new
+
+- EQ numbers + ranges on the face: every band shows its real frequency
+  and working range right above its name in the EQ box (PUNCH 90 Hz
+  55-150, WARMTH 160 Hz 90-280, MUD 300 Hz 200-450, BOXY 800 Hz
+  550-1.2 kHz, PRESENCE 3.0 kHz 1.8-5.0 kHz, HARSH 4.5 kHz 3.5-5.8 kHz,
+  AIR 14 kHz, 10 kHz up). Idea credit: Jay Cooper.
+- SOLO every band and function, like Final Boss: SOLO under each knob,
+  S by BREATHE / SC1 / SC2. Hear that one thing alone, clear and
+  pop-free. Press again to clear. Solo is just for listening - it never
+  changes or saves into the learned numbers, and it clears on preset,
+  LEARN, restore, and closing the face.
+- Deeper WHY teaching: OPEN the producer box after LEARN and it walks
+  12 lessons - gain-stage why, why each band was cut/lifted (tied to
+  your learned numbers and what the ears heard), BREATHE why, SC1/SC2
+  why, the 6 rules. Tap the box for the next lesson; soloing a band
+  opens its WHY.
+- Quiz: the answer stays faded/hidden while the question is pending -
+  no answer on the front page. Answer A or B and it pops back right
+  (green) or wrong (red) with the explanation right there.

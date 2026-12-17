@@ -14,6 +14,10 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
+    // test hooks: quiz answer fades pending (alpha 0, no text), pops back answered
+    float quizRevealAlpha() const { return quizAnswered >= 0 ? quizReveal : 0.0f; }
+    juce::String quizExplanationText() const { return quizAnswered >= 0 ? quizA : juce::String(); }
+    int whyLessonIndex() const { return whyIdx; }
 private:
     void timerCallback() override;
     GuttaPreciseCutProcessor& proc;
@@ -24,6 +28,9 @@ private:
     juce::ComboBox presetBox;
     juce::TextButton aBtn { "A" }, bBtn { "B" }, learnBtn { "LEARN" }, openBtn { "OPEN" };
     juce::TextButton quizBtnA { "A" }, quizBtnB { "B" };
+    juce::TextButton soloBtns[GuttaPreciseCutProcessor::NumBands];
+    juce::TextButton breatheSoloBtn { "S" }, sc1SoloBtn { "S" }, sc2SoloBtn { "S" };
+    int whyIdx = 0; int whyTick = 0; float quizReveal = 0.0f;
     bool covered = true;      // producer box covered by default
     int quizIdx = -1;
     bool quizFace = false; // LEVELS flipped to questions         // teacher quiz, click LEVELS after LEARN

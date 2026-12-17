@@ -26,6 +26,15 @@ const char* GuttaPreciseCutProcessor::bandId (int b)
 { static const char* n[] = {"mud","boxy","harsh","warmth","punch","presence","air"}; return n[b]; }
 float GuttaPreciseCutProcessor::bandFreq (int b)
 { static const float f[] = {300.0f,800.0f,4500.0f,160.0f,90.0f,3000.0f,14000.0f}; return f[b]; } // v1.0.5 distinct homes: mud 300 / boxy 800 / harsh 4.5k / warmth 160 shelf
+// v1.0.7: face numbers match the DSP homes above (Q widths in processBlock).
+const char* GuttaPreciseCutProcessor::bandFreqLabel (int b)
+{ static const char* n[] = {"300 Hz","800 Hz","4.5 kHz","160 Hz","90 Hz","3.0 kHz","14 kHz"}; return n[b]; }
+const char* GuttaPreciseCutProcessor::bandRangeLabel (int b)
+{ static const char* n[] = {"200-450 Hz","550-1.2 kHz","3.5-5.8 kHz","90-280 Hz","55-150 Hz","1.8-5.0 kHz","10 kHz up"}; return n[b]; }
+float GuttaPreciseCutProcessor::bandRangeLow (int b)
+{ static const float f[] = {200.0f,550.0f,3500.0f,90.0f,55.0f,1800.0f,10000.0f}; return f[b]; }
+float GuttaPreciseCutProcessor::bandRangeHigh (int b)
+{ static const float f[] = {450.0f,1200.0f,5800.0f,280.0f,150.0f,5000.0f,20000.0f}; return f[b]; }
 const char* GuttaPreciseCutProcessor::presetName (int i)
 { static const char* n[] = {"AUTO","GUTTA RAP","GUTTA R&B","GUTTA ALL GENRES"}; return n[juce::jlimit(0,3,i)]; }
 
@@ -64,7 +73,7 @@ GuttaPreciseCutProcessor::GuttaPreciseCutProcessor()
 {
     for (int b = 0; b < NumBands; ++b)
     {
-        bandLevelDb[b] = -60.0f; dynCutDb[b] = 0.0f; snapEnergy[b] = 0.0;
+        bandLevelDb[b] = -60.0f; dynCutDb[b] = 0.0f; snapEnergy[b] = 0.0; learnedRelDb[b] = 0.0f;
         bandParam[b] = apvts.getRawParameterValue (bandId (b));
     }
     breatheParam = apvts.getRawParameterValue ("breathe");
@@ -110,6 +119,9 @@ void GuttaPreciseCutProcessor::syncAudioState()
     { dynSmooth[b] = 0.0f; dynTarget[b] = 0.0f; dynCutDb[b] = 0.0f; lastTargetGain[b] = 999.0f; }
     coeffSync = true;
     coeffCounter = 0;
+    activeSolo = solo.load(); soloBlend = activeSolo >= 0 ? 1.0f : 0.0f;
+    for (int b = 0; b < NumBands; ++b)
+        dynBreatheSmooth[b] = dynSc1Smooth[b] = dynSc2Smooth[b] = 0.0f;
     presFast[0] = presFast[1] = presSlow[0] = presSlow[1] = 0.0f;
     sc1External = sc2External = false;
     drySqEnv = wetSqEnv = 0.0;
@@ -122,6 +134,7 @@ void GuttaPreciseCutProcessor::prepareToPlay (double sampleRate, int)
 {
     sr = sampleRate > 0.0 ? sampleRate : 44100.0;
     for (auto& ch : eq) for (auto& f : ch) f.reset();
+    for (auto& ch : soloEq) for (auto& f : ch) f.reset();
     for (int b = 0; b < NumBands; ++b)
     {
         ears[b].reset(); setBandpass (ears[b], bandFreq (b), 0.9f);
@@ -195,6 +208,7 @@ void GuttaPreciseCutProcessor::applyPreset (int index)
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false;
     learnArm = false;
+    solo = SoloNone; // solo is a listen tool, never part of a preset/learn
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
@@ -216,6 +230,7 @@ void GuttaPreciseCutProcessor::startLearn()
     // Message thread: arm only. The audio thread resets its own ears
     // on the next block - no lock, no alloc, no host notify there.
     learnPresetAtStart = juce::jlimit (0, 3, (int) paramOr (presetParam, 0.0f));
+    solo = SoloNone; // LEARN hears the whole song, solo cleared, numbers clean
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
@@ -355,6 +370,7 @@ void GuttaPreciseCutProcessor::finishLearn()
             if (auto* par = apvts.getParameter ("breathe"))
                 par->setValueNotifyingHost (par->convertTo0to1 (sigs[key].breathe));
             stageDb = sigs[key].stage; learnPeakDb = sigs[key].peakDb;
+            for (int b = 0; b < NumBands; ++b) learnedRelDb[b] = sigs[key].rel[b];
             stageAcquired = true;
             detectedGenre = sigs[key].genre;
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
@@ -407,6 +423,8 @@ void GuttaPreciseCutProcessor::finishLearn()
     line += " | 6 RULES: 1 cut before boost 2 cut narrow, boost wide "
             "3 small moves win 4 fix mud/boxy/harsh first "
             "5 season last, taste it 6 A/B it, trust your ear.";
+    for (int b = 0; b < NumBands; ++b) learnedRelDb[b] = rel[b];
+    line += " | " + whyLessons().joinIntoString (" | "); // deeper WHY, tied to these numbers
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false;
@@ -421,6 +439,44 @@ void GuttaPreciseCutProcessor::finishLearn()
     }
     const juce::ScopedLock sl (teacherLock);
     teacher = line;
+}
+
+juce::StringArray GuttaPreciseCutProcessor::whyLessons()
+{
+    // Deeper WHY for every move, tied to the learned numbers on the
+    // knobs right now + what the ears heard. Message thread only.
+    auto val = [this] (int b) { return paramOr (bandParam[b], 0.0f); };
+    auto sgn = [] (float v) { return (v >= 0 ? "+" : "") + juce::String (v, 1); };
+    auto heard = [this] (int b)
+    { float r = learnedRelDb[b].load();
+      return juce::String ("ears heard it ") + (r >= 0 ? "+" : "") + juce::String (r, 1)
+           + " dB vs the middle"; };
+    float br = paramOr (breatheParam, 0.0f);
+    bool sc1 = paramOr (sc1Param, 0.0f) > 0.5f, sc2 = paramOr (sc2Param, 0.0f) > 0.5f;
+    juce::StringArray L;
+    L.add ("GAIN-STAGE WHY: peak " + juce::String (learnPeakDb.load(), 1) + " staged "
+        + sgn (stageDb.load()) + " to about -12 before EQ - headroom so cuts/boosts work clean and never clip; makeup keeps B level with A so louder never fools your ear.");
+    L.add ("MUD WHY " + sgn (val (Mud)) + " at 300 Hz (200-450): " + heard (Mud)
+        + ". Mud piles over the kick and the words, so I cut it narrow FIRST - the song clears up without thinning the bass base under it (PUNCH 90 stays).");
+    L.add ("BOXY WHY " + sgn (val (Boxy)) + " at 800 Hz (550-1.2 kHz): " + heard (Boxy)
+        + ". Boxy is cardboard/room honk sitting where the voice lives - cutting it opens the vocal pocket instead of turning the vocal up into the honk.");
+    L.add ("HARSH WHY " + sgn (val (Harsh)) + " at 4.5 kHz (3.5-5.8 kHz): " + heard (Harsh)
+        + ". Harsh is the stab that tires ears fast - tame it before seasoning so PRESENCE and AIR can shine without pain.");
+    L.add ("WARMTH WHY " + sgn (val (Warmth)) + " at 160 Hz (90-280): " + heard (Warmth)
+        + ". Warmth is body and glow, seasoned AFTER the cuts - a small lift fattens the low-mids; too much turns back into mud, so it stays small.");
+    L.add ("PUNCH WHY " + sgn (val (Punch)) + " at 90 Hz (55-150): " + heard (Punch)
+        + ". Punch is kick weight and hit - lifted last, wide and small, because the mud above it is already out of its way.");
+    L.add ("PRESENCE WHY " + sgn (val (Presence)) + " at 3.0 kHz (1.8-5.0 kHz): " + heard (Presence)
+        + ". Presence puts words up front so they read clear - it only works because BOXY and HARSH stopped crowding it first.");
+    L.add ("AIR WHY " + sgn (val (Air)) + " at 14 kHz shelf (10 kHz up): " + heard (Air)
+        + ". Air is shine and breath on top, seasoned dead last - with HARSH tamed it sparkles clean instead of hissing.");
+    L.add ("BREATHE WHY " + sgn (br) + ": dynamics, not a fixed scoop - when MUD/BOXY/HARSH get hot in the moment BREATHE cuts deeper, then lets go, so the song breathes instead of sitting carved flat. 0 = off, + = more movement, - = calms/fills back.");
+    L.add (juce::String ("SC1 VOCAL WHY ") + (sc1 ? "ON" : "OFF")
+        + ": when the vocal hits (sidechain, or the internal PRESENCE ear if nothing is hooked up) it carves PRESENCE and BOXY for that moment so words sit in the beat, then the beat comes back between lines. Works during LEARN and after, no toggling.");
+    L.add (juce::String ("SC2 KICK WHY ") + (sc2 ? "ON" : "OFF")
+        + ": when the kick hits (sidechain, or the internal PUNCH ear) it ducks MUD and PUNCH for that moment so kick and bass take turns instead of piling up and pumping the whole song.");
+    L.add ("6 RULES: 1 cut before boost 2 cut narrow, boost wide 3 small moves win 4 fix mud/boxy/harsh first 5 season last, taste it 6 A/B it, trust your ear. SOLO any band to hear it alone - solo never changes the learned numbers.");
+    return L;
 }
 
 juce::String GuttaPreciseCutProcessor::teacherLine()
@@ -607,9 +663,11 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         return juce::jlimit (0.0f, 1.0f, (staged + 40.0f) / 16.0f);
     };
     float dyn[NumBands] {};
-    dyn[Mud]   = -7.0f * breathe * hot (Mud);
-    dyn[Boxy]  = -6.0f * breathe * hot (Boxy);
-    dyn[Harsh] = -7.5f * breathe * hot (Harsh);
+    float dynBr[NumBands] {}, dynS1[NumBands] {}, dynS2[NumBands] {};
+    dynBr[Mud]   = -7.0f * breathe * hot (Mud);
+    dynBr[Boxy]  = -6.0f * breathe * hot (Boxy);
+    dynBr[Harsh] = -7.5f * breathe * hot (Harsh);
+    for (int b = 0; b < NumBands; ++b) dyn[b] = dynBr[b];
     // SC buttons: mash SC1/SC2, they light up and WORK even at BREATHE 0.
     // Hysteresis: external bus takes over above -42 dB and hands back
     // to the internal ears below -52 dB - no flip-flopping at the edge.
@@ -617,8 +675,8 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     else if (sc1LevelDb.load() < -52.0f) sc1External = false;
     if (sc2LevelDb.load() > -42.0f) sc2External = true;
     else if (sc2LevelDb.load() < -52.0f) sc2External = false;
-    bool sc1On = paramOr (sc1Param, 0.0f) > 0.5f;
-    bool sc2On = paramOr (sc2Param, 0.0f) > 0.5f;
+    bool sc1On = paramOr (sc1Param, 0.0f) > 0.5f || solo.load() == SoloSc1; // soloing SC hears it
+    bool sc2On = paramOr (sc2Param, 0.0f) > 0.5f || solo.load() == SoloSc2;
     float vocalDb = sc1External ? sc1LevelDb.load()
                                 : finiteOr (bandLevelDb[Presence].load(), -60.0f) + stageNow;
     float kickDb  = sc2External ? sc2LevelDb.load()
@@ -626,13 +684,19 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     float vocal = sc1On ? juce::jlimit (0.0f, 1.0f, (vocalDb + 36.0f) / 24.0f) : 0.0f;
     float kick  = sc2On ? juce::jlimit (0.0f, 1.0f, (kickDb + 36.0f) / 24.0f) : 0.0f;
     float scDepth = 0.75f + 0.25f * std::abs (breathe); // never dead at BREATHE 0
-    dyn[Presence] += -4.0f * scDepth * vocal;  // sidechains kept wider/full
-    dyn[Boxy]     += -2.4f * scDepth * vocal;
-    dyn[Mud]      += -3.2f * scDepth * kick;
-    dyn[Punch]    += -2.2f * scDepth * kick;
+    dynS1[Presence] = -4.0f * scDepth * vocal;  // sidechains kept wider/full
+    dynS1[Boxy]     = -2.4f * scDepth * vocal;
+    dynS2[Mud]      = -3.2f * scDepth * kick;
+    dynS2[Punch]    = -2.2f * scDepth * kick;
     static const float dynFloor[NumBands] = { -8.0f, -7.0f, -8.0f, -4.0f, -5.0f, -6.0f, -4.0f };
     for (int b = 0; b < NumBands; ++b)
+    {
+        dyn[b] += dynS1[b] + dynS2[b];
         dynTarget[b] = juce::jlimit (dynFloor[b], 4.5f, finiteOr (dyn[b], 0.0f));
+        dynBreatheTarget[b] = juce::jlimit (dynFloor[b], 4.5f, finiteOr (dynBr[b], 0.0f));
+        dynSc1Target[b] = finiteOr (dynS1[b], 0.0f);
+        dynSc2Target[b] = finiteOr (dynS2[b], 0.0f);
+    }
 
     const bool carved = paramOr (abParam, 0.0f) > 0.5f;
     const float mixTarget = carved ? 1.0f : 0.0f;
@@ -673,6 +737,27 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             float k = dynTarget[b] < dynSmooth[b] ? dynAtkK : dynRelK;
             dynSmooth[b] += k * (dynTarget[b] - dynSmooth[b]);
             if (! std::isfinite (dynSmooth[b])) dynSmooth[b] = 0.0f;
+            dynBreatheSmooth[b] += k * (dynBreatheTarget[b] - dynBreatheSmooth[b]);
+            dynSc1Smooth[b]     += k * (dynSc1Target[b] - dynSc1Smooth[b]);
+            dynSc2Smooth[b]     += k * (dynSc2Target[b] - dynSc2Smooth[b]);
+            if (! std::isfinite (dynBreatheSmooth[b])) dynBreatheSmooth[b] = 0.0f;
+            if (! std::isfinite (dynSc1Smooth[b])) dynSc1Smooth[b] = 0.0f;
+            if (! std::isfinite (dynSc2Smooth[b])) dynSc2Smooth[b] = 0.0f;
+        }
+        // SOLO crossfade: dip to clear, switch, rise - never a pop.
+        {
+            int req = juce::jlimit (-1, 9, solo.load());
+            if (req != activeSolo)
+            {
+                soloBlend += mixK * (0.0f - soloBlend);
+                if (soloBlend < 0.01f) { soloBlend = 0.0f; activeSolo = req; }
+            }
+            else
+            {
+                float tgt = req >= 0 ? 1.0f : 0.0f;
+                soloBlend += mixK * (tgt - soloBlend);
+                if (std::abs (soloBlend - tgt) < 0.0001f) soloBlend = tgt;
+            }
         }
         // Coefficient targets refreshed every 32 samples; live
         // coefficients lerp toward them every sample.
@@ -704,11 +789,32 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
                     }
                 }
             }
+            // Solo bank: band solo = bandpass at the band's DSP home;
+            // function solo = only that function's dynamic cuts.
+            for (int b = 0; b < NumBands; ++b)
+                for (int c = 0; c < 2; ++c)
+                {
+                    if (activeSolo >= 0 && activeSolo < NumBands)
+                        setBandpass (soloEq[c][b], bandFreq (b),
+                                     b == Punch ? 0.8f : b == Warmth ? 0.9f : b == Mud ? 2.0f
+                                     : b == Boxy ? 1.8f : b == Harsh ? 2.8f : b == Air ? 0.7f : 1.1f);
+                    else
+                    {
+                        float g = activeSolo == SoloBreathe ? dynBreatheSmooth[b]
+                                : activeSolo == SoloSc1 ? dynSc1Smooth[b]
+                                : activeSolo == SoloSc2 ? dynSc2Smooth[b] : 0.0f;
+                        if (b == Air) setShelf (soloEq[c][b], bandFreq (b), g, true);
+                        else setPeak (soloEq[c][b], bandFreq (b),
+                                      b == Punch ? 0.8f : b == Warmth ? 0.9f : b == Mud ? 2.0f
+                                      : b == Boxy ? 1.8f : b == Harsh ? 2.8f : 1.1f, g);
+                    }
+                    if (coeffSync) soloEq[c][b].snapToTarget();
+                }
             coeffSync = false;
         }
         for (int c = 0; c < 2; ++c)
             for (int b = 0; b < NumBands; ++b)
-                eq[c][b].smoothTowardTarget (coeffK);
+            { eq[c][b].smoothTowardTarget (coeffK); soloEq[c][b].smoothTowardTarget (coeffK); }
 
         // Stage down to about -12 before EQ; makeup after EQ brings B
         // back level with A (net -0.3 dB + character comp + OUTPUT).
@@ -745,7 +851,29 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             float wetNominal = finiteOr (x * servoMakeupGain, 0.0f);
             drySqSum += (double) dry * dry;
             wetSqSum += (double) wetNominal * wetNominal;
-            x = softCeil (finiteOr (x * makeupGain, 0.0f)); // ceiling -1, never busts
+            // Solo path always runs warm; blended in pop-free. Band
+            // solo hears that band's home alone (+6 dB so it reads);
+            // function solo hears only that function's moves. Solo
+            // never touches knobs/learned numbers/servo.
+            float staged = dry * stageGain;
+            float soloOut = 0.0f;
+            if (activeSolo >= 0 && activeSolo < NumBands)
+            {
+                for (int b = 0; b < NumBands; ++b)
+                { float y = soloEq[c][b].process (staged); if (b == activeSolo) soloOut = y * 2.0f; }
+            }
+            else
+            {
+                float sx = staged;
+                for (int b = 0; b < NumBands; ++b) sx = soloEq[c][b].process (sx);
+                soloOut = sx;
+            }
+            float wetPre = finiteOr (x * makeupGain, 0.0f);
+            // Solo makeup excludes the servo correction (which would
+            // undo the very carve being soloed); OUTPUT trim still rides.
+            float soloPre = finiteOr (soloOut * servoMakeupGain
+                * juce::Decibels::decibelsToGain (outputSmoothDb), 0.0f);
+            x = softCeil (wetPre * (1.0f - soloBlend) + soloPre * soloBlend); // ceiling -1, never busts
             float y = (dry * (1.0f - mixSmooth) + x * mixSmooth) * fadeGain;
             if (! std::isfinite (y)) y = 0.0f;
             mainBus.setSample (c, i, y);
@@ -803,6 +931,9 @@ void GuttaPreciseCutProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("stageDb", stageDb.load(), nullptr);
     state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
     state.setProperty ("editorCovered", editorCovered.load(), nullptr);
+    for (int b = 0; b < NumBands; ++b)
+        state.setProperty ("rel" + juce::String (b), learnedRelDb[b].load(), nullptr);
+    // SOLO deliberately NOT saved: it is a listen tool, not learned state.
     for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
     {
         juce::String s = juce::String (sigs[k].peakDb, 3) + "," + juce::String (sigs[k].stage, 3)
@@ -833,6 +964,9 @@ void GuttaPreciseCutProcessor::setStateInformation (const void* data, int sizeIn
             autoPeakHoldDb = -60.0f;
             learnPeakDb = finiteOr ((float) state.getProperty ("learnPeakDb", -60.0), -60.0f);
             editorCovered = (int) state.getProperty ("editorCovered", 1);
+            solo = SoloNone; // restore always comes back unsoloed, clear
+            for (int b = 0; b < NumBands; ++b)
+                learnedRelDb[b] = finiteOr ((float) state.getProperty ("rel" + juce::String (b), 0.0), 0.0f);
             for (int k = 0; k < numPresets; ++k)
             {
                 auto raw = state.getProperty ("sig" + juce::String (k), "").toString();

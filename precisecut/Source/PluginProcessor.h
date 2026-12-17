@@ -21,7 +21,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.6";
+    static constexpr const char* version = "1.0.7";
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -54,6 +54,19 @@ public:
     static const char* bandName (int b);
     static const char* bandId (int b);
     static float bandFreq (int b);
+    // v1.0.7 face numbers: freq + working range per band, matching DSP homes.
+    static const char* bandFreqLabel (int b);
+    static const char* bandRangeLabel (int b);
+    static float bandRangeLow (int b);
+    static float bandRangeHigh (int b);
+    // v1.0.7 SOLO (like Final Boss): hear one band/function alone.
+    // -1 none, 0..6 band, 7 BREATHE, 8 SC1, 9 SC2. Pop-free crossfade,
+    // NEVER saved in state and never baked into learned numbers.
+    enum Solo { SoloNone = -1, SoloBreathe = 7, SoloSc1 = 8, SoloSc2 = 9 };
+    std::atomic<int> solo { SoloNone };
+    void setSolo (int s) { solo = juce::jlimit (-1, 9, s); }
+    std::atomic<float> learnedRelDb[NumBands]; // ears' heard excess vs middle, for WHY
+    juce::StringArray whyLessons(); // message thread: deeper WHY, tied to learned values
     void applyPreset (int index);
     static const char* presetName (int i);
     static constexpr int numPresets = 4; // AUTO, GUTTA RAP, GUTTA R&B, GUTTA ALL GENRES
@@ -122,6 +135,10 @@ private:
 
     double sr = 44100.0;
     Biquad eq[2][NumBands];
+    Biquad soloEq[2][NumBands]; // solo bank, always warm (no pop on solo)
+    float soloBlend = 0.0f; int activeSolo = -1;
+    float dynBreatheSmooth[NumBands] {}, dynSc1Smooth[NumBands] {}, dynSc2Smooth[NumBands] {};
+    float dynBreatheTarget[NumBands] {}, dynSc1Target[NumBands] {}, dynSc2Target[NumBands] {};
     Biquad ears[NumBands];           // internal analysis (the bus inside)
     float earEnv[NumBands] {};
     float sc1Env = 0, sc2Env = 0, inEnv = 0, outEnv = 0;

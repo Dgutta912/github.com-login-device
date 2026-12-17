@@ -395,7 +395,11 @@ int main(int argc,char**argv){
    clickDot(); clickDot();
    auto*a=findBtn("A:"); auto*b=findBtn("B:");
    bool isA=correctIsA(a->getButtonText(),b->getButtonText());
-   (isA?b:a)->onClick();
+   CHECK(ed->quizExplanationText().isEmpty()&&ed->quizRevealAlpha()==0.0f,
+     "QUIZ answer faded/hidden pending, no answer front page");
+   (isA?b:a)->onClick(); pump();
+   CHECK(ed->quizExplanationText().contains("ANSWER:")&&ed->quizRevealAlpha()>0.5f,
+     "QUIZ answer pops back wrong + explanation");
    auto c3=boxPixel(); CHECK(c3.getRed()>c3.getGreen()+20,"QUIZ wrong turns box red");
    bool pressOpen=false; for(int i=0;i<qe->getNumChildComponents();++i)
      if(auto*btn=dynamic_cast<juce::TextButton*>(qe->getChildComponent(i))) pressOpen|=btn->getButtonText()=="PRESS OPEN"&&btn->isEnabled();
@@ -405,7 +409,7 @@ int main(int argc,char**argv){
  }
 
  // ---- v1.0.6: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
- CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.6","VERSION 1.0.6");
+ CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.7","VERSION 1.0.7");
  {
    struct GP{const char*name;int preset;float f[5];float a[5];};
    GP gps[4]={{"RAP",1,{90,300,600,3000,12000},{0.65f,0.55f,0.25f,0.35f,0.15f}},
@@ -689,6 +693,85 @@ int main(int argc,char**argv){
 #else
  CHECK(!GuttaPreciseCutProcessor::isTryCopy(),"OWNER no try block/watermark");
 #endif
+ // ---- v1.0.7: ranges / WHY / SOLO ----
+ { bool rangesOk=true; float prevFreq=0;
+   int order[7]={4,3,0,1,5,2,6}; // freq order PUNCH WARMTH MUD BOXY PRESENCE HARSH AIR
+   for(int li=0;li<7;++li){ int b=order[li]; float f=GuttaPreciseCutProcessor::bandFreq(b);
+     rangesOk&=GuttaPreciseCutProcessor::bandRangeLow(b)<f&&f<GuttaPreciseCutProcessor::bandRangeHigh(b);
+     rangesOk&=f>prevFreq; prevFreq=f;
+     rangesOk&=juce::String(GuttaPreciseCutProcessor::bandFreqLabel(b)).isNotEmpty()
+             &&juce::String(GuttaPreciseCutProcessor::bandRangeLabel(b)).isNotEmpty(); }
+   CHECK(rangesOk,"V107 EQ ranges contain DSP freq, ordered, labels on face");
+   CHECK(juce::String(GuttaPreciseCutProcessor::bandFreqLabel(0))=="300 Hz"
+       &&juce::String(GuttaPreciseCutProcessor::bandRangeLabel(0))=="200-450 Hz"
+       &&juce::String(GuttaPreciseCutProcessor::bandFreqLabel(6))=="14 kHz",
+     "V107 EQ numbers match DSP homes (MUD 300 200-450, AIR 14k)"); }
+ { // WHY deeper, tied to learned values (p is learned above)
+   auto lessons=p.whyLessons();
+   CHECK(lessons.size()==12,"V107 WHY 12 lessons");
+   juce::String all=lessons.joinIntoString(" | ");
+   bool why=all.contains("GAIN-STAGE WHY")&&all.contains("BREATHE WHY")
+     &&all.contains("SC1 VOCAL WHY")&&all.contains("SC2 KICK WHY");
+   for(int b=0;b<7;++b) why&=all.contains(juce::String(GuttaPreciseCutProcessor::bandName(b))+" WHY");
+   float mud=p.apvts.getRawParameterValue("mud")->load();
+   why&=all.contains(juce::String("MUD WHY ")+(mud>=0?"+":"")+juce::String(mud,1));
+   why&=p.teacherLine().contains("MUD WHY")&&p.teacherLine().contains("BREATHE WHY");
+   CHECK(why,"V107 WHY each move tied to learned values, in teacher line"); }
+ { // SOLO band isolation + clear + no pop on switch + not saved/learned
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   setP(g,"ab",1);
+   auto tone=[&](float f){ float r=0; for(int blk=0;blk<64;++blk){ juce::AudioBuffer<float> x(2,512);
+       fill(x,f,0.5,44100); g.processBlock(x,midi); if(blk>=32)r=std::max(r,rms(x)); } return r; };
+   float base3k=tone(3000);
+   g.setSolo(0); // MUD solo
+   float solo300=tone(300), solo3k=tone(3000);
+   char m[160]; snprintf(m,160,"V107 SOLO MUD alone 300Hz %.3f, 3kHz %.3f vs base %.3f",solo300,solo3k,base3k);
+   CHECK(solo300>0.15f&&solo3k<base3k*0.35f,m);
+   g.setSolo(-1); float clear3k=tone(3000);
+   snprintf(m,160,"V107 SOLO clear returns full 3kHz %.3f",clear3k);
+   CHECK(clear3k>base3k*0.7f,m);
+   // switch solo band-to-band on contiguous tone: no pop
+   float prev=0,maxD=0,baseD=0; long n0=0;
+   for(int blk=0;blk<150;++blk){ if(blk==30)g.setSolo(0); if(blk==90)g.setSolo(6); if(blk==120)g.setSolo(-1);
+     juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i)x.setSample(c,i,0.45f*std::sin(2*3.14159*300*(n0+i)/44100)+0.25f*std::sin(2*3.14159*3000*(n0+i)/44100));
+     n0+=512; g.processBlock(x,midi);
+     for(int i=0;i<512;++i){ float d=std::abs(x.getSample(0,i)-prev); prev=x.getSample(0,i);
+       if(blk>=10&&blk<30)baseD=std::max(baseD,d); if(blk>=30)maxD=std::max(maxD,d); } }
+   snprintf(m,160,"V107 SOLO switch/clear no pop maxDelta %.4f vs baseline %.4f",maxD,baseD);
+   CHECK(maxD<baseD*1.6f+0.02f,m);
+   // not saved as learned: state round-trip clears solo, numbers intact
+   float knobsBefore[7]; for(int b=0;b<7;++b)knobsBefore[b]=p.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load();
+   p.setSolo(2); juce::MemoryBlock mbS; p.getStateInformation(mbS);
+   GuttaPreciseCutProcessor pS; pS.setStateInformation(mbS.getData(),(int)mbS.getSize());
+   bool intact=pS.solo.load()==-1;
+   for(int b=0;b<7;++b) intact&=std::abs(pS.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()-knobsBefore[b])<0.001f
+     &&std::abs(p.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()-knobsBefore[b])<0.001f;
+   p.setSolo(-1);
+   CHECK(intact,"V107 SOLO not saved, restore clear, learned numbers untouched");
+   // editor SOLO buttons: 7 present, press sets, press again clears
+   std::unique_ptr<juce::AudioProcessorEditor> se2(g.createEditor()); se2->setBounds(0,0,1024,640);
+   int soloBtns=0; juce::TextButton* firstSolo=nullptr;
+   for(int i=0;i<se2->getNumChildComponents();++i)
+     if(auto*b=dynamic_cast<juce::TextButton*>(se2->getChildComponent(i)))
+       if(b->getButtonText()=="SOLO"){ ++soloBtns; if(!firstSolo)firstSolo=b; }
+   CHECK(soloBtns==7,"V107 face has 7 SOLO buttons centered under knobs");
+   firstSolo->onClick(); bool setOk=g.solo.load()==0&&g.apvts.getRawParameterValue("ab")->load()>0.5f;
+   firstSolo->onClick();
+   CHECK(setOk&&g.solo.load()==-1,"V107 SOLO button sets B live, again clears"); }
+ { // SOLO function: BREATHE alone (static knob must not leak), SC1 alone
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   setP(g,"ab",1); setP(g,"mud",-9); setP(g,"breathe",0); g.setSolo(7);
+   auto tone=[&](float f){ float r=0; for(int blk=0;blk<96;++blk){ juce::AudioBuffer<float> x(2,512);
+       fill(x,f,0.5,44100); g.processBlock(x,midi); if(blk>=80)r=std::max(r,rms(x)); } return r; };
+   float brOff=tone(300);
+   setP(g,"breathe",10); float brOn=tone(300);
+   char m[160]; snprintf(m,160,"V107 SOLO BREATHE alone (mud -9 ignored) %.3f -> breathe10 %.3f",brOff,brOn);
+   CHECK(brOff>0.2f&&brOn<brOff*0.8f,m);
+   setP(g,"breathe",0); setP(g,"mud",0); g.setSolo(8); // SC1 solo, pill off
+   float scOn=tone(3000); float dynPres=g.dynCutDb[5].load(); g.setSolo(-1); float scOff=tone(3000);
+   snprintf(m,160,"V107 SOLO SC1 alone carves presence %.3f vs clear %.3f dynPres %.2f stage %.1f",scOn,scOff,dynPres,g.stageDb.load());
+   CHECK(scOn<scOff*0.85f,m); }
  // editor render size
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==1024&&ed->getHeight()==640,"editor 1024x640 v14 face bigger right-sized");

@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.6 — TRY COPY for Javonta Cooper
+# GUTTA PRECISE CUT v1.0.7 — TRY COPY for Javonta Cooper
 
 Gutta is letting you try this one. No password.
 The face says TRY COPY - Javonta Cooper - no share, and this copy
