@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.15)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.16)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -90,7 +90,7 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.15.
+Version check: this manual and the plugin face are v3.3.16.
 
 ## Knob MUTE buttons (v3.3.15, your idea)
 Small screw-size MUTE button outside every knob (right side): TONE / PUNCH / WIDTH / CLIP / PUSH /
@@ -115,3 +115,11 @@ meter moves and tells the truth, and the STREAM ceiling is -1.0.
 Pulling your beat fader down stays down — the plugin no longer winds
 itself back up fighting you. Screw-size knob mutes unchanged; while
 any mute is lit, loudness trim pauses so you hear that knob alone.
+
+## Smart Ear genre fix (v3.3.16)
+Slow R&B with a bright top and light low end now reads GUTTA R&B,
+not GUTTA RADIO. RADIO needs full low end under that bright top.
+Numbers, LEARN timer, and sound are unchanged — recognition only.
+Game On Me should read: 2-TRACK+VOX - GUTTA R&B, TONE -0.4,
+PUNCH -1.2, WIDTH 0%, CLIP 0.0, PUSH +2.5, TESTER 0.0.
+Smoke That still reads GUTTA RAP.

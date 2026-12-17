@@ -927,7 +927,13 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 { double sideR=learnSide/(learnMidS+learnSide+1e-12); learnTarget[7].store(sideR>0.18?112.0f:118.0f); } learnTarget[8].store(2.8f); // v3.2.8 WIDTH never narrows beat around vocal (was -12% display = vocal on top)
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
-                int autoPreset = lowR>0.55?0 : highR>0.28?4 : lowR<0.30?3 : 1; // HEAVY808/RADIO/R&B/RAP
+                // v3.3.16 SMART EAR (Gutta: slow R&B "Game On Me" read
+                // GUTTA RADIO): light-low-end R&B must be recognised
+                // BEFORE the bright-top RADIO rule steals it. A bright
+                // top on a light-low song is R&B sheen, not radio;
+                // RADIO now needs a full low end under the bright top.
+                // Recognition only: LEARN targets/timer/DSP unchanged.
+                int autoPreset = lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1; // HEAVY808/R&B/RADIO/RAP
                 learnAutoPreset.store(autoPreset);
                 // Two-track workflow focus (goal): LEARN auto-detects the
                 // GUTTA preset/numbers, but never moves him off his chosen
