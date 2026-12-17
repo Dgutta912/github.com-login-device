@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.8 — plain English
+# GUTTA PRECISE CUT v1.0.9 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -40,8 +40,11 @@ No microphone needed. Talk-to-it is saved for a later update.
 Presets are genres: AUTO (smart ears read the vibe and pick), GUTTA RAP,
 GUTTA R&B, GUTTA ALL GENRES for everybody else. Third genre still your pick.
 Mashing a preset lines every knob back to zero, A/red waiting - only
-LEARN sets the knobs. LEARN again on the same song + preset comes back
-to the exact same numbers, no volume cut.
+LEARN sets the knobs, no crazy jump. LEARN again on the same song +
+preset comes back to the exact same numbers, no volume cut.
+ZERO button: one click back to everything zero / A / LEARN red waiting
+- every knob, BREATHE and OUTPUT zero, SC1/SC2 off. Preset and gain
+stage stay, no crazy jump. Only LEARN sets the numbers again.
 A = original. B = carved. It holds after it learns.
 Slide the bottom lines side to side to taste. BREATHE = bipolar dynamics: - left calms, 0 middle off, + right
 breathes/carves with the beat - you can hear it working now, even halfway. OUTPUT = bipolar trim, 0 in the middle.
@@ -57,8 +60,33 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.8 copy is yours only - no try copy in this delivery.
+This v1.0.9 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
+
+## v1.0.9 new — HOT-MASTER LAW
+
+- Hot master (peak at -1 or hotter, like a finished MP3 at 0):
+  NO seasoning boost. PRESENCE, AIR, WARMTH and PUNCH stay at zero
+  or under — cuts only, BREATHE 6 or more. Teacher says it plain:
+  hot master, no presence/air boost, cut first. Seasoning a burn
+  makes it worse; cuts make room.
+- Numbers supposed to sit on a hot dark rap master: MUD about -3,
+  BOXY and HARSH about -1.5, WARMTH/PUNCH slightly down,
+  PRESENCE/AIR ZERO, BREATHE 6, genre RAP. Zero there is the right
+  number, not a miss.
+- Ears lead more (genre target seasons less), BOXY/HARSH cuts are
+  real engineering now, not token cuts — even when BOXY sits right
+  in the middle of the spectrum.
+- BREATHE and SC1/SC2 detectors wake up on the staged signal and
+  carve for real. AIR shelf is honest: knob number = shelf number.
+- Quiet song? Presence/air boost still allowed — the law is
+  hot-master only, not a blanket ban.
+- Makeup cap +9, stage -12, OUTPUT untouched by LEARN, repeat
+  LEARN exact same numbers, opens zero/A/red — all kept.
+- ZERO law: ZERO button clicks everything back zero/A/LEARN red
+  waiting; preset mash waits zero/A/red, only LEARN sets, no
+  crazy jump either way.
+- Not passed until your LUNA ear calls it.
 
 ## v1.0.8 new
 
@@ -81,5 +109,5 @@ Nobody else was sent anything; you are the only one who shares your plugins.
   no answer on the front page. Answer A or B and it pops back right
   (green) or wrong (red) with the explanation right there.
 
-## Sizing (v1.0.8)
+## Sizing (v1.0.9)
 Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.

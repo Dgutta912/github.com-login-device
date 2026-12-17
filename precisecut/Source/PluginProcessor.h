@@ -21,7 +21,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.8";
+    static constexpr const char* version = "1.0.9";
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -68,6 +68,7 @@ public:
     std::atomic<float> learnedRelDb[NumBands]; // ears' heard excess vs middle, for WHY
     juce::StringArray whyLessons(); // message thread: deeper WHY, tied to learned values
     void applyPreset (int index);
+    void zeroAll(); // ZERO law: everything zero/A/LEARN red waiting
     static const char* presetName (int i);
     static constexpr int numPresets = 4; // AUTO, GUTTA RAP, GUTTA R&B, GUTTA ALL GENRES
 
@@ -128,7 +129,7 @@ private:
     void provisionalLearn();            // message thread only, gradual numbers
     void handleAsyncUpdate() override;  // message thread only
     void snapshotLearn();               // audio thread: atomics only
-    void computeSet (const float db[NumBands], int effGenre,
+    void computeSet (const float db[NumBands], int effGenre, float peakDb,
                      float set[NumBands], float& breatheOut) const;
     void syncAudioState();              // prepare/restore: no jumps, fade in
     void checkTryBinding();             // try variant only, message thread

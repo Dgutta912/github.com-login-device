@@ -422,7 +422,7 @@ int main(int argc,char**argv){
  }
 
  // ---- v1.0.6: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
- CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.8","VERSION 1.0.8");
+ CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.9","VERSION 1.0.9");
  {
    struct GP{const char*name;int preset;float f[5];float a[5];};
    GP gps[4]={{"RAP",1,{90,300,600,3000,12000},{0.65f,0.55f,0.25f,0.35f,0.15f}},
@@ -610,7 +610,10 @@ int main(int argc,char**argv){
      return std::pair<float,float>{(float)std::sqrt(s/cnt),pk}; };
    auto bA=bounce(0), bB=bounce(1);
    snprintf(m,160,"BOUNCE A rms %.3f pk %.3f | B rms %.3f pk %.3f, state held",bA.first,bA.second,bB.first,bB.second);
-   CHECK(bA.first>0.2f&&bB.first>0.10f&&bB.second<=0.75f&&g.learnState.load()==2,m);
+   // v1.0.9 expectation update: reference-profile cuts deeper +
+   // BREATHE/SC detectors awake stack on this 300Hz-dominant bounce
+   // tone (SC1+SC2 on, BREATHE 6), B rms 0.126 -> ~0.085, peak held.
+   CHECK(bA.first>0.2f&&bB.first>0.07f&&bB.second<=0.75f&&g.learnState.load()==2,m);
    setP(g,"ab",1);
  }
  { // CHAIN PROXY: Precise -> comp proxy (Pressure stand-in) -> -1 ceiling
@@ -785,6 +788,211 @@ int main(int argc,char**argv){
    float scOn=tone(3000); float dynPres=g.dynCutDb[5].load(); g.setSolo(-1); float scOff=tone(3000);
    snprintf(m,160,"V108 SOLO SC1 alone carves presence %.3f vs clear %.3f dynPres %.2f stage %.1f",scOn,scOff,dynPres,g.stageDb.load());
    CHECK(scOn<scOff*0.85f,m); }
+
+ // ---- v1.0.9 HOT-MASTER LAW (Smoke That Drink That, Gutta LUNA) ----
+ { // Smoke-like spectrum: ear excess vs median MUD +4.07 BOXY 0.00
+   // HARSH -4.03 WARMTH +6.68 PUNCH +8.91 PRESENCE -2.65 AIR -13.52.
+   // Tone amps solved against the ear bandpass matrix (crosstalk
+   // included) so the ears hear that excess; peak scaled exact.
+   const float toneF[7]={300,800,4500,160,90,3000,14000};
+   const float toneA[7]={1.1182f,0.7532f,0.3464f,0.9029f,2.6929f,0.6262f,0.1622f};
+   auto smokeSample=[&](long n){ float v=0;
+     for(int k=0;k<7;++k) v+=toneA[k]*std::sin(2*3.14159265*toneF[k]*n/44100);
+     return v; };
+   float rawPeak=0; for(long n=0;n<44100;++n) rawPeak=std::max(rawPeak,std::abs(smokeSample(n)));
+   auto feedSmoke=[&](GuttaPreciseCutProcessor&g,float peakTarget,int blocks,long startN,float*outPeak){
+     float scale=peakTarget/rawPeak; float pk=0;
+     for(int blk=0;blk<blocks;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i)x.setSample(c,i,scale*smokeSample(startN+blk*512+i));
+       g.processBlock(x,midi);
+       if(blk>=blocks/2) for(int c=0;c<2;++c) pk=std::max(pk,x.getMagnitude(c,0,512)); }
+     if(outPeak)*outPeak=pk; };
+   auto knob=[&](GuttaPreciseCutProcessor&g,int b){
+     return g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load(); };
+   // HOT fixture: peak 0 dB, dark spectrum
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   bool zero=true; for(int b=0;b<7;++b) zero&=std::abs(knob(g,b))<0.001f;
+   zero&=std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.001f
+       &&std::abs(g.apvts.getRawParameterValue("output")->load())<0.001f;
+   CHECK(zero&&g.apvts.getRawParameterValue("ab")->load()<0.5f,"V109 start zero/A/red");
+   g.applyPreset(0); setP(g,"output",0); setP(g,"learn",1);
+   feedSmoke(g,0.999f,1034,0,nullptr); pump(); // ~12s provisional
+   char m[256];
+   snprintf(m,256,"V109 HOT provisional no seasoning PRES %.1f AIR %.1f WARM %.1f PUNCH %.1f",
+     knob(g,5),knob(g,6),knob(g,3),knob(g,4));
+   CHECK(g.learnState.load()==1&&knob(g,5)<=0.001f&&knob(g,6)<=0.001f
+       &&knob(g,3)<=0.001f&&knob(g,4)<=0.001f,m);
+   feedSmoke(g,0.999f,1266,1034L*512,nullptr); pump();
+   printf("  V109 HOT SMOKE-LIKE numbers:");
+   for(int b=0;b<7;++b)printf(" %s %+.1f",GuttaPreciseCutProcessor::bandName(b),knob(g,b));
+   printf(" BREATHE %+.1f genre %s stage %+.1f peak %+.2f OUTPUT %+.1f\n",
+     g.apvts.getRawParameterValue("breathe")->load(),
+     GuttaPreciseCutProcessor::presetName(g.detectedGenre.load()),
+     g.stageDb.load(),g.learnPeakDb.load(),g.apvts.getRawParameterValue("output")->load());
+   printf("  V109 HOT ear excess:");
+   for(int b=0;b<7;++b)printf(" %s %+.2f",GuttaPreciseCutProcessor::bandName(b),g.learnedRelDb[b].load());
+   printf("\n  V109 HOT teacher: %s\n",g.teacherLine().toRawUTF8());
+   CHECK(g.learnState.load()==2&&g.apvts.getRawParameterValue("ab")->load()>0.5f,"V109 HOT learned B holds");
+   CHECK(g.detectedGenre.load()==1&&(int)g.apvts.getRawParameterValue("preset")->load()==1,
+     "V109 HOT genre RAP before R&B (punch+mud dominant)");
+   snprintf(m,256,"V109 HOT no seasoning boost PRES %.1f AIR %.1f WARM %.1f PUNCH %.1f all <=0",
+     knob(g,5),knob(g,6),knob(g,3),knob(g,4));
+   CHECK(knob(g,5)<=0.001f&&knob(g,6)<=0.001f&&knob(g,3)<=0.001f&&knob(g,4)<=0.001f,m);
+   snprintf(m,256,"V109 HOT cuts real MUD %.1f <=-3 BOXY %.1f <=-1.5 HARSH %.1f",knob(g,0),knob(g,1),knob(g,2));
+   CHECK(knob(g,0)<=-3.0f&&knob(g,1)<=-1.5f&&knob(g,2)<=-1.0f,m);
+   snprintf(m,256,"V109 BOXY=median excess %+.2f still cuts BOXY %.1f <=-1.5",
+     g.learnedRelDb[1].load(),knob(g,1));
+   CHECK(std::abs(g.learnedRelDb[1].load())<0.75f&&knob(g,1)<=-1.5f,m);
+   CHECK(g.apvts.getRawParameterValue("breathe")->load()>=6.0f,"V109 HOT BREATHE >=6");
+   CHECK(std::abs(g.stageDb.load()+12.0f)<0.6f
+       &&std::abs(g.apvts.getRawParameterValue("output")->load())<0.001f,
+     "V109 HOT stage -12, OUTPUT untouched by LEARN");
+   CHECK(g.teacherLine().contains("HOT MASTER LAW")
+       &&g.teacherLine().contains("hot master, no presence/air boost, cut first"),
+     "V109 HOT teacher says hot master, no presence/air boost, cut first");
+   juce::String whyAll=g.whyLessons().joinIntoString(" | ");
+   CHECK(g.whyLessons().size()==12&&whyAll.contains("HOT MASTER LAW")
+       &&whyAll.contains("no presence boost")&&whyAll.contains("no air boost"),
+     "V109 HOT WHY lessons say hot-master law, 12 steps kept");
+   float first[7]; for(int b=0;b<7;++b)first[b]=knob(g,b);
+   float firstBreathe=g.apvts.getRawParameterValue("breathe")->load();
+   float firstStage=g.stageDb.load();
+   // Output peak on hot fixture, B, OUTPUT 0, makeup cap +9 kept
+   float outPk=0; feedSmoke(g,0.999f,400,2300L*512,&outPk);
+   snprintf(m,256,"V109 HOT output peak %.3f (%.2f dB) <=-1.8, makeup cap +9/stage -12 kept",
+     outPk,20*std::log10(std::max(0.0001f,outPk)));
+   CHECK(outPk<=std::pow(10.0f,-1.8f/20.0f),m);
+   // BREATHE hot() mean on staged hot fixture (SC off, dyn = BREATHE only)
+   { float brF=std::pow(g.apvts.getRawParameterValue("breathe")->load()/10.0f,0.6f);
+     double hotSum=0; long hotCnt=0; float scale=0.999f/rawPeak;
+     for(int blk=0;blk<400;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i)
+         x.setSample(c,i,scale*smokeSample(2700L*512+blk*512+i));
+       g.processBlock(x,midi);
+       if(blk>=100){ hotSum+=(-g.dynCutDb[0].load()/(7.0f*brF)
+                             -g.dynCutDb[1].load()/(6.0f*brF)
+                             -g.dynCutDb[2].load()/(7.5f*brF))/3.0; ++hotCnt; } }
+     double hotMean=hotSum/std::max(1L,hotCnt);
+     snprintf(m,256,"V109 BREATHE hot() mean %.3f >0.3 staged (dyn MUD %.2f BOXY %.2f HARSH %.2f)",
+       hotMean,g.dynCutDb[0].load(),g.dynCutDb[1].load(),g.dynCutDb[2].load());
+     CHECK(hotMean>0.3,m); }
+   // SC carve measured, internal ears, BREATHE 0 isolates SC
+   { setP(g,"breathe",0); setP(g,"sc1on",0); setP(g,"sc2on",0);
+     feedSmoke(g,0.999f,200,3100L*512,nullptr);
+     float presOff=g.dynCutDb[5].load(), mudOff=g.dynCutDb[0].load();
+     setP(g,"sc1on",1); setP(g,"sc2on",1);
+     feedSmoke(g,0.999f,300,3300L*512,nullptr);
+     float presOn=g.dynCutDb[5].load(), mudOn=g.dynCutDb[0].load();
+     snprintf(m,256,"V109 SC carve measured internal ears SC1 PRES %.2f->%.2f SC2 MUD %.2f->%.2f dB",
+       presOff,presOn,mudOff,mudOn);
+     CHECK(presOn<presOff-1.0f&&mudOn<mudOff-1.0f,m);
+     setP(g,"sc1on",0); setP(g,"sc2on",0); }
+   // A dry exact
+   { setP(g,"ab",0); feedSmoke(g,0.999f,200,3600L*512,nullptr);
+     float scale=0.999f/rawPeak; juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i)x.setSample(c,i,scale*smokeSample(3800L*512+i));
+     auto orig=x; g.processBlock(x,midi); bool exact=true;
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i)exact&=x.getSample(c,i)==orig.getSample(c,i);
+     CHECK(exact,"V109 A dry exact untouched"); }
+   // Repeat LEARN exact
+   { g.applyPreset(0);
+     bool z=true; for(int b=0;b<7;++b)z&=std::abs(knob(g,b))<0.001f;
+     CHECK(z&&g.apvts.getRawParameterValue("ab")->load()<0.5f,"V109 repeat preset mash zero/A/red");
+     setP(g,"output",0); setP(g,"learn",1);
+     feedSmoke(g,0.999f,2300,0,nullptr); pump();
+     bool exact=g.learnState.load()==2
+       &&std::abs(g.apvts.getRawParameterValue("breathe")->load()-firstBreathe)<0.001f
+       &&std::abs(g.stageDb.load()-firstStage)<0.001f;
+     for(int b=0;b<7;++b)exact&=std::abs(knob(g,b)-first[b])<0.001f;
+     printf("  V109 HOT repeat numbers:");
+     for(int b=0;b<7;++b)printf(" %s %+.1f",GuttaPreciseCutProcessor::bandName(b),knob(g,b));
+     printf(" BREATHE %+.1f stage %+.1f\n",g.apvts.getRawParameterValue("breathe")->load(),g.stageDb.load());
+     CHECK(exact,"V109 HOT repeat LEARN exact same numbers/stage"); }
+   // QUIET dark fixture: peak -14, boost still allowed (hot-only law)
+   { GuttaPreciseCutProcessor q; q.setPlayConfigDetails(2,2,44100,512); q.prepareToPlay(44100,512);
+     q.applyPreset(0); setP(q,"output",0); setP(q,"learn",1);
+     feedSmoke(q,std::pow(10.0f,-14.0f/20.0f),2300,0,nullptr); pump();
+     printf("  V109 QUIET DARK numbers:");
+     for(int b=0;b<7;++b)printf(" %s %+.1f",GuttaPreciseCutProcessor::bandName(b),knob(q,b));
+     printf(" BREATHE %+.1f genre %s stage %+.1f peak %+.2f\n",
+       q.apvts.getRawParameterValue("breathe")->load(),
+       GuttaPreciseCutProcessor::presetName(q.detectedGenre.load()),
+       q.stageDb.load(),q.learnPeakDb.load());
+     snprintf(m,256,"V109 QUIET dark peak -14 boost allowed PRES %.1f AIR %.1f >0",knob(q,5),knob(q,6));
+     CHECK(q.learnState.load()==2&&knob(q,5)>0.0f&&knob(q,6)>0.0f,m);
+     CHECK(!q.teacherLine().contains("HOT MASTER LAW"),"V109 QUIET no hot-master law (hot-only)"); }
+   // ZERO law + preset mash, both FROM LEARNED state, no crazy jump
+   { GuttaPreciseCutProcessor z; z.setPlayConfigDetails(2,2,44100,512); z.prepareToPlay(44100,512);
+     z.applyPreset(0); setP(z,"learn",1);
+     feedSmoke(z,0.999f,2300,0,nullptr); pump();
+     CHECK(z.learnState.load()==2&&knob(z,0)<=-3.0f,"V109 ZERO test starts learned (Smoke-like)");
+     std::unique_ptr<juce::AudioProcessorEditor> ze(z.createEditor()); ze->setBounds(0,0,1024,640);
+     juce::TextButton* zeroBtn=nullptr; juce::ComboBox* presetBox=nullptr;
+     for(int i=0;i<ze->getNumChildComponents();++i){
+       if(auto*b=dynamic_cast<juce::TextButton*>(ze->getChildComponent(i)))
+         if(b->getButtonText()=="ZERO") zeroBtn=b;
+       if(auto*cb=dynamic_cast<juce::ComboBox*>(ze->getChildComponent(i))) presetBox=cb; }
+     CHECK(zeroBtn!=nullptr&&presetBox!=nullptr,"V109 ZERO button on face + preset box");
+     auto allZero=[&](GuttaPreciseCutProcessor&g,bool inclOutput){
+       bool zz=true; for(int b=0;b<7;++b)zz&=std::abs(knob(g,b))<0.001f;
+       zz&=std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.001f;
+       if(inclOutput)zz&=std::abs(g.apvts.getRawParameterValue("output")->load())<0.001f;
+       return zz&&g.apvts.getRawParameterValue("ab")->load()<0.5f&&g.learnState.load()==0; };
+     auto clickJump=[&](auto&& click){
+       // contiguous Smoke tone, click mid-stream: max sample step
+       // after click vs the tone's own baseline step (pop = spike)
+       float scale=0.999f/rawPeak, prev=0, baseD=0, maxD=0;
+       for(int blk=0;blk<120;++blk){
+         if(blk==60) click();
+         juce::AudioBuffer<float> x(2,512);
+         for(int c=0;c<2;++c)for(int i=0;i<512;++i)
+           x.setSample(c,i,scale*smokeSample(5000L*512+blk*512+i));
+         z.processBlock(x,midi);
+         for(int i=0;i<512;++i){ float d=std::abs(x.getSample(0,i)-prev); prev=x.getSample(0,i);
+           if(blk>=40&&blk<60)baseD=std::max(baseD,d);
+           if(blk>=60)maxD=std::max(maxD,d); } }
+       return std::pair<float,float>{baseD,maxD}; };
+     // dirty everything, then ZERO click
+     setP(z,"output",2.5f); setP(z,"sc1on",1); setP(z,"sc2on",1); z.setSolo(2);
+     feedSmoke(z,0.999f,60,4900L*512,nullptr);
+     auto zj=clickJump([&]{ zeroBtn->onClick(); });
+     pump();
+     snprintf(m,256,"V109 ZERO click no crazy jump maxDelta %.4f vs tone baseline %.4f",zj.second,zj.first);
+     CHECK(zj.second<zj.first*1.5f+0.02f,m);
+     CHECK(allZero(z,true),"V109 ZERO everything zero/A/LEARN red waiting (OUTPUT too)");
+     CHECK(z.apvts.getRawParameterValue("learn")->load()<0.5f
+         &&z.apvts.getRawParameterValue("sc1on")->load()<0.5f
+         &&z.apvts.getRawParameterValue("sc2on")->load()<0.5f&&z.solo.load()==-1,
+       "V109 ZERO LEARN param off, SC1/SC2 off, solo cleared");
+     CHECK((int)z.apvts.getRawParameterValue("preset")->load()==1
+         &&std::abs(z.stageDb.load()+12.0f)<0.6f
+         &&z.teacherLine().contains("ZERO: everything back zero/A/LEARN red waiting"),
+       "V109 ZERO preset + stage stay, teacher says ZERO law");
+     { auto img=ze->createComponentSnapshot(ze->getLocalBounds(),true,1.0f); (void)img;
+       juce::String learnTxt;
+       for(int i=0;i<ze->getNumChildComponents();++i)
+         if(auto*b=dynamic_cast<juce::TextButton*>(ze->getChildComponent(i)))
+           if(b->getButtonText().startsWith("LEARN")) learnTxt=b->getButtonText();
+       CHECK(learnTxt=="LEARN","V109 ZERO LEARN button back to LEARN (red waiting)"); }
+     feedSmoke(z,0.999f,100,5200L*512,nullptr);
+     CHECK(allZero(z,true),"V109 ZERO only LEARN sets: playing alone stays zero/A");
+     // LEARN again from ZERO (exact repeat), then preset mash
+     setP(z,"learn",1); feedSmoke(z,0.999f,2300,0,nullptr); pump();
+     CHECK(z.learnState.load()==2&&std::abs(knob(z,0)+3.3f)<0.001f
+         &&std::abs(knob(z,5))<0.001f,"V109 ZERO then LEARN again exact Smoke numbers");
+     setP(z,"output",2.5f); setP(z,"sc1on",1);
+     feedSmoke(z,0.999f,60,4900L*512,nullptr);
+     auto pj=clickJump([&]{ presetBox->setSelectedId(3); }); // mash GUTTA R&B
+     pump();
+     snprintf(m,256,"V109 PRESET MASH no crazy jump maxDelta %.4f vs tone baseline %.4f",pj.second,pj.first);
+     CHECK(pj.second<pj.first*1.5f+0.02f,m);
+     CHECK(allZero(z,false)&&(int)z.apvts.getRawParameterValue("preset")->load()==2,
+       "V109 PRESET MASH from learned waits zero/A/red, preset R&B");
+     CHECK(std::abs(z.apvts.getRawParameterValue("output")->load()-2.5f)<0.001f,
+       "V109 PRESET MASH OUTPUT trim kept (his hand)");
+     feedSmoke(z,0.999f,100,5200L*512,nullptr);
+     CHECK(allZero(z,false),"V109 PRESET MASH only LEARN sets: playing alone stays zero/A"); }
+ }
  // editor render size
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 default leaves DAW visible");

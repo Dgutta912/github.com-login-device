@@ -130,7 +130,7 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
         btn.setColour (juce::TextButton::textColourOnId, white);
         addAndMakeVisible (btn);
     };
-    styleBtn (aBtn); styleBtn (bBtn); styleBtn (learnBtn); styleBtn (openBtn);
+    styleBtn (aBtn); styleBtn (bBtn); styleBtn (zeroBtn); styleBtn (learnBtn); styleBtn (openBtn);
     styleBtn (quizBtnA); styleBtn (quizBtnB);
     quizBtnA.setVisible (false); quizBtnB.setVisible (false);
     // SOLO each band/function like Final Boss: hear it alone, clear,
@@ -170,6 +170,16 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     };
     quizBtnA.onClick = [answerQuiz] { answerQuiz (0); };
     quizBtnB.onClick = [answerQuiz] { answerQuiz (1); };
+    zeroBtn.onClick = [this]
+    {
+        // ZERO law: everything zero/A/LEARN red waiting, cover back
+        // on, quiz cleared. Only LEARN sets the numbers again.
+        covered = true; proc.editorCovered = 1;
+        quizFace = false; quizIdx = -1; quizAnswered = -1; quizPicked = -1; quizReveal = 0.0f; whyIdx = 0;
+        quizBtnA.setVisible (false); quizBtnB.setVisible (false);
+        proc.zeroAll();
+        repaint();
+    };
     aBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); repaint(); };
     bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); repaint(); };
     learnBtn.onClick = [this]
@@ -230,6 +240,7 @@ void GuttaPreciseCutEditor::resized()
     presetBox.setBounds (R (18, 58, 272, 34));
     aBtn.setBounds (R (306, 58, 34, 34));
     bBtn.setBounds (R (342, 58, 34, 34));
+    zeroBtn.setBounds (R (546, 58, 88, 34)); // ZERO law, clear of A/B text and LEARN
     learnBtn.setBounds (R (650, 54, 172, 40));
     // 7 sliding knobs in LEARN order, one row, lines on paper
     for (int b = 0; b < GuttaPreciseCutProcessor::NumBands; ++b)
@@ -400,6 +411,8 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     bool carved = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
     aBtn.setColour (juce::TextButton::buttonColourId, carved ? juce::Colour (0xff2a2e34) : red.darker (0.2f));
     bBtn.setColour (juce::TextButton::buttonColourId, carved ? green.darker (0.25f) : juce::Colour (0xff2a2e34));
+    zeroBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
+    zeroBtn.setColour (juce::TextButton::textColourOffId, white);
     int ls = proc.learnState.load();
     learnBtn.setButtonText (ls == 1 ? "LEARNING " + juce::String ((int) (proc.learnProgress.load() * 100)) + "%"
                           : ls == 2 ? "LEARNED" : ls == 3 ? "NO SIGNAL" : "LEARN");
@@ -640,8 +653,8 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
             g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
             juce::String who = curSolo < 7 ? GuttaPreciseCutProcessor::bandName (curSolo)
                              : curSolo == 7 ? "BREATHE" : curSolo == 8 ? "SC1 VOCAL" : "SC2 KICK";
-            g.drawText ("SOLO: " + who + " alone - press SOLO again to clear",
-                        juce::Rectangle<float> (384, 66, 250, 18), juce::Justification::centredLeft);
+            g.drawText ("SOLO: " + who + " alone",
+                        juce::Rectangle<float> (384, 66, 156, 18), juce::Justification::centredLeft);
         }
     }
 

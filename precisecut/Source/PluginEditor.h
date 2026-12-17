@@ -26,7 +26,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att[GuttaPreciseCutProcessor::NumBands];
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attBreathe, attOutput;
     juce::ComboBox presetBox;
-    juce::TextButton aBtn { "A" }, bBtn { "B" }, learnBtn { "LEARN" }, openBtn { "OPEN" };
+    juce::TextButton aBtn { "A" }, bBtn { "B" }, zeroBtn { "ZERO" }, learnBtn { "LEARN" }, openBtn { "OPEN" };
     juce::TextButton quizBtnA { "A" }, quizBtnB { "B" };
     juce::TextButton soloBtns[GuttaPreciseCutProcessor::NumBands];
     juce::TextButton breatheSoloBtn { "S" }, sc1SoloBtn { "S" }, sc2SoloBtn { "S" };

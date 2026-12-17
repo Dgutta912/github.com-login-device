@@ -219,6 +219,35 @@ void GuttaPreciseCutProcessor::applyPreset (int index)
             + presetName (index) + " waiting zero/A/red - hit LEARN, I cut first, then season.";
 }
 
+void GuttaPreciseCutProcessor::zeroAll()
+{
+    // ZERO law (Gutta 2026-12-16): one click back to everything
+    // zero / A original / LEARN red waiting. Every knob, BREATHE and
+    // OUTPUT to zero, SC1/SC2 off, solo cleared. Preset choice and
+    // the auto gain stage STAY (no crazy jump, beat already sits
+    // right) and repeat-LEARN memory stays, so LEARN again on the
+    // same song + preset returns the exact same numbers. Only LEARN
+    // sets the numbers again. DSP smoothing (A/B crossfade, coeff
+    // lerp, gain smoothing) makes the click pop-free.
+    for (int b = 0; b < NumBands; ++b)
+        if (auto* par = apvts.getParameter (bandId (b))) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+    if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+    if (auto* par = apvts.getParameter ("output")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+    if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
+    if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
+    if (auto* par = apvts.getParameter ("sc1on")) par->setValueNotifyingHost (0.0f);
+    if (auto* par = apvts.getParameter ("sc2on")) par->setValueNotifyingHost (0.0f);
+    learnWasOn = false;
+    learnArm = false;
+    solo = SoloNone;
+    pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
+    learnState = (int) LearnState::Idle;
+    learnProgress = 0.0f;
+    const juce::ScopedLock sl (teacherLock);
+    teacher = juce::String ("ZERO: everything back zero/A/LEARN red waiting - hit LEARN, only LEARN sets the numbers. Gain stage stays (stage ")
+            + juce::String (stageDb.load(), 1) + ", beat sits about -12), preset stays - no crazy jump.";
+}
+
 void GuttaPreciseCutProcessor::startLearn()
 {
     if (tryBlocked.load())
@@ -258,28 +287,48 @@ void GuttaPreciseCutProcessor::finishLearnNowForTest()
 }
 
 void GuttaPreciseCutProcessor::computeSet (const float db[NumBands], int effGenre,
-                                           float set[NumBands], float& breatheOut) const
+                                           float peakDb, float set[NumBands],
+                                           float& breatheOut) const
 {
+    // v1.0.9 reference-profile deviations, not median-only: BOXY can
+    // BE the median band (excess 0) and still need a real cut, and a
+    // dark song's deficient PRESENCE/AIR must not earn a big boost.
+    // Desired excess vs median per band; dev = excess - desired.
     float sorted[NumBands];
     for (int b = 0; b < NumBands; ++b) sorted[b] = db[b];
     std::sort (sorted, sorted + NumBands);
     float mid = sorted[NumBands / 2];
     auto excess = [&] (int b) { return db[b] - mid; };
-    set[Mud]   = juce::jlimit (-4.5f, 0.5f, -0.55f * juce::jmax (0.0f, excess (Mud))   - 0.8f);
-    set[Boxy]  = juce::jlimit (-4.0f, 0.5f, -0.55f * juce::jmax (0.0f, excess (Boxy))  - 0.5f);
-    set[Harsh] = juce::jlimit (-4.0f, 0.5f, -0.55f * juce::jmax (0.0f, excess (Harsh)) - 0.4f);
-    set[Warmth]   = juce::jlimit (-1.5f, 2.5f, -0.30f * excess (Warmth)   + 0.6f);
-    set[Punch]    = juce::jlimit (-1.5f, 2.5f, -0.30f * excess (Punch)    + 0.8f);
-    set[Presence] = juce::jlimit (-1.5f, 2.5f, -0.30f * excess (Presence) + 0.6f);
-    set[Air]      = juce::jlimit (-1.5f, 2.5f, -0.30f * excess (Air)      + 0.5f);
+    static const float desired[NumBands] = { 1.0f, -1.0f, -5.0f, 3.0f, 6.0f, -1.0f, -12.0f };
+    auto dev = [&] (int b) { return excess (b) - desired[b]; };
+    set[Mud]   = juce::jlimit (-6.0f, 0.3f, -0.9f * juce::jmax (0.0f, dev (Mud))   - 0.8f);
+    set[Boxy]  = juce::jlimit (-5.0f, 0.3f, -0.8f * juce::jmax (0.0f, dev (Boxy))  - 0.9f);
+    set[Harsh] = juce::jlimit (-5.0f, 0.3f, -0.8f * juce::jmax (0.0f, dev (Harsh)) - 0.9f);
+    set[Warmth]   = juce::jlimit (-2.0f, 0.8f, -0.35f * dev (Warmth)   - 0.2f);
+    set[Punch]    = juce::jlimit (-2.0f, 0.8f, -0.35f * dev (Punch)    - 0.2f);
+    set[Presence] = juce::jlimit (-1.0f, 1.5f, -0.30f * dev (Presence));
+    set[Air]      = juce::jlimit (-1.0f, 1.5f, -0.30f * dev (Air));
     static const float tgt[4][8] = {
         {0,0,0,0,0,0,0,0},
         {-2.0f,-1.2f,-1.0f,0.6f,1.4f,1.0f,0.8f,6.0f},
         {-1.2f,-0.8f,-1.6f,1.6f,0.7f,0.5f,0.6f,4.0f},
         {-1.5f,-1.0f,-0.8f,0.8f,1.0f,0.8f,0.7f,5.0f}};
     int eff = juce::jlimit (1, 3, effGenre);
-    for (int b = 0; b < NumBands; ++b) set[b] = 0.65f * set[b] + 0.35f * tgt[eff][b];
+    // Ears lead (0.80), genre target seasons (0.20) - targets must
+    // not wash out what the ears heard.
+    for (int b = 0; b < NumBands; ++b) set[b] = 0.80f * set[b] + 0.20f * tgt[eff][b];
     breatheOut = tgt[eff][7];
+    // HOT-MASTER LAW: a song already mastered hot (peak >= -1) gets
+    // CUTS ONLY - no PRESENCE/AIR/WARMTH/PUNCH seasoning boost on a
+    // burn, and BREATHE at least 6 so the dynamics carve for real.
+    if (peakDb >= -1.0f)
+    {
+        set[Presence] = juce::jmin (set[Presence], 0.0f);
+        set[Air]      = juce::jmin (set[Air], 0.0f);
+        set[Warmth]   = juce::jmin (set[Warmth], 0.0f);
+        set[Punch]    = juce::jmin (set[Punch], 0.0f);
+        breatheOut    = juce::jmax (breatheOut, 6.0f);
+    }
 }
 
 void GuttaPreciseCutProcessor::provisionalLearn()
@@ -299,7 +348,8 @@ void GuttaPreciseCutProcessor::provisionalLearn()
     }
     int key = learnPresetAtStart.load();
     float set[NumBands], breatheTgt = 0.0f;
-    computeSet (db, key == 0 ? detectedGenre.load() : key, set, breatheTgt);
+    float peakDb = juce::Decibels::gainToDecibels (finiteOr (snapPeak.load(), 0.0f), -60.0f);
+    computeSet (db, key == 0 ? detectedGenre.load() : key, peakDb, set, breatheTgt);
     const float glide = 0.35f; // turtle steps, B live: no audible step/pop
     for (int b = 0; b < NumBands; ++b)
     {
@@ -387,9 +437,11 @@ void GuttaPreciseCutProcessor::finishLearn()
     {
         auto excess = [&] (int b) { return db[b] - mid; };
         float lowHit = excess (Punch) + excess (Mud), smooth = excess (Warmth) - excess (Harsh);
-        // Warmth-dominant + smooth = R&B even when the low end hits;
-        // punch/mud-dominant without that warmth bed = RAP.
-        genre = (excess (Warmth) > 5.5f && smooth > 2.0f && excess (Harsh) < 1.0f) ? 2
+        // RAP before R&B when punch+mud dominate, regardless of the
+        // warmth bed (a hot rap master read R&B on warmth alone).
+        // R&B only when not rap-dominant: warmth-dominant + smooth.
+        genre = (excess (Punch) > 5.0f && excess (Mud) > 1.5f && excess (Presence) > -4.0f) ? 1
+              : (excess (Warmth) > 5.5f && smooth > 2.0f && excess (Harsh) < 1.0f) ? 2
               : (lowHit > 3.0f && excess (Presence) > -2.0f) ? 1
               : (smooth > 2.0f && excess (Harsh) < 1.0f) ? 2 : 3;
         detectedGenre = genre;
@@ -397,7 +449,7 @@ void GuttaPreciseCutProcessor::finishLearn()
             if (auto* par = apvts.getParameter ("preset")) par->setValueNotifyingHost (par->convertTo0to1 ((float) genre));
     }
     float set[NumBands], breatheSet = 0.0f;
-    computeSet (db, key == 0 ? genre : key, set, breatheSet);
+    computeSet (db, key == 0 ? genre : key, peakDbNow, set, breatheSet);
     if (auto* par = apvts.getParameter ("breathe"))
         par->setValueNotifyingHost (par->convertTo0to1 (breatheSet));
     // Under-hood gain staging first: pull the raw peak to about -12
@@ -415,11 +467,16 @@ void GuttaPreciseCutProcessor::finishLearn()
     for (int b = 0; b < NumBands; ++b)
     {
         set[b] = std::round (set[b] * 10.0f) / 10.0f;
+        if (set[b] == 0.0f) set[b] = 0.0f; // never teach -0.0
         if (auto* par = apvts.getParameter (bandId (b)))
             par->setValueNotifyingHost (par->convertTo0to1 (set[b]));
         line += juce::String (bandName (b)) + " " + (set[b] >= 0 ? "+" : "") + juce::String (set[b], 1)
               + (b < NumBands - 1 ? "  " : " - delicious.");
     }
+    if (peakDb >= -1.0f)
+        line += " | HOT MASTER LAW: hot master, no presence/air boost, cut first - "
+                "PRESENCE/AIR/WARMTH/PUNCH held at zero or under, BREATHE 6+ carves. "
+                "Seasoning a burn makes it worse; cuts make room.";
     line += " | 6 RULES: 1 cut before boost 2 cut narrow, boost wide "
             "3 small moves win 4 fix mud/boxy/harsh first "
             "5 season last, taste it 6 A/B it, trust your ear.";
@@ -454,8 +511,10 @@ juce::StringArray GuttaPreciseCutProcessor::whyLessons()
     float br = paramOr (breatheParam, 0.0f);
     bool sc1 = paramOr (sc1Param, 0.0f) > 0.5f, sc2 = paramOr (sc2Param, 0.0f) > 0.5f;
     juce::StringArray L;
+    bool hotMaster = learnPeakDb.load() >= -1.0f;
     L.add ("GAIN-STAGE WHY: peak " + juce::String (learnPeakDb.load(), 1) + " staged "
-        + sgn (stageDb.load()) + " to about -12 before EQ - headroom so cuts/boosts work clean and never clip; makeup brings B back under the red so louder never fools your ear.");
+        + sgn (stageDb.load()) + " to about -12 before EQ - headroom so cuts/boosts work clean and never clip; makeup brings B back under the red so louder never fools your ear."
+        + (hotMaster ? " HOT MASTER LAW: hot master, no presence/air boost, cut first - this song came in already mastered hot, so PRESENCE/AIR/WARMTH/PUNCH stay at zero or under and BREATHE sits 6+; seasoning a burn makes it worse." : ""));
     L.add ("MUD WHY " + sgn (val (Mud)) + " at 300 Hz (200-450): " + heard (Mud)
         + ". Mud piles over the kick and the words, so I cut it narrow FIRST - the song clears up without thinning the bass base under it (PUNCH 90 stays).");
     L.add ("BOXY WHY " + sgn (val (Boxy)) + " at 800 Hz (550-1.2 kHz): " + heard (Boxy)
@@ -463,13 +522,17 @@ juce::StringArray GuttaPreciseCutProcessor::whyLessons()
     L.add ("HARSH WHY " + sgn (val (Harsh)) + " at 4.5 kHz (3.5-5.8 kHz): " + heard (Harsh)
         + ". Harsh is the stab that tires ears fast - tame it before seasoning so PRESENCE and AIR can shine without pain.");
     L.add ("WARMTH WHY " + sgn (val (Warmth)) + " at 160 Hz (90-280): " + heard (Warmth)
-        + ". Warmth is body and glow, seasoned AFTER the cuts - a small lift fattens the low-mids; too much turns back into mud, so it stays small.");
+        + ". Warmth is body and glow, seasoned AFTER the cuts - a small lift fattens the low-mids; too much turns back into mud, so it stays small."
+        + (hotMaster ? " Hot master: no warmth boost, cut first." : ""));
     L.add ("PUNCH WHY " + sgn (val (Punch)) + " at 90 Hz (55-150): " + heard (Punch)
-        + ". Punch is kick weight and hit - lifted last, wide and small, because the mud above it is already out of its way.");
+        + ". Punch is kick weight and hit - lifted last, wide and small, because the mud above it is already out of its way."
+        + (hotMaster ? " Hot master: no punch boost, cut first." : ""));
     L.add ("PRESENCE WHY " + sgn (val (Presence)) + " at 3.0 kHz (1.8-5.0 kHz): " + heard (Presence)
-        + ". Presence puts words up front so they read clear - it only works because BOXY and HARSH stopped crowding it first.");
+        + ". Presence puts words up front so they read clear - it only works because BOXY and HARSH stopped crowding it first."
+        + (hotMaster ? " Hot master, no presence boost, cut first - zero here is the right number, not a miss." : ""));
     L.add ("AIR WHY " + sgn (val (Air)) + " at 14 kHz shelf (10 kHz up): " + heard (Air)
-        + ". Air is shine and breath on top, seasoned dead last - with HARSH tamed it sparkles clean instead of hissing.");
+        + ". Air is shine and breath on top, seasoned dead last - with HARSH tamed it sparkles clean instead of hissing."
+        + (hotMaster ? " Hot master, no air boost, cut first - zero here is the right number, not a miss." : ""));
     L.add ("BREATHE WHY " + sgn (br) + ": dynamics, not a fixed scoop - when MUD/BOXY/HARSH get hot in the moment BREATHE cuts deeper, then lets go, so the song breathes instead of sitting carved flat. 0 = off, + = more movement, - = calms/fills back.");
     L.add (juce::String ("SC1 VOCAL WHY ") + (sc1 ? "ON" : "OFF")
         + ": when the vocal hits (sidechain, or the internal PRESENCE ear if nothing is hooked up) it carves PRESENCE and BOXY for that moment so words sit in the beat, then the beat comes back between lines. Works during LEARN and after, no toggling.");
@@ -662,12 +725,13 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     float breathe = (breatheRaw >= 0 ? 1.0f : -1.0f)
                     * std::pow (std::abs (breatheRaw), 0.6f);
     // Detector reads the STAGED band level, rescaled for real mixes:
-    // staged band at -40 dB = asleep, -32 = half awake, -24 = full.
-    // (the old detector needed about -12 staged to wake up - far too faint.)
+    // staged band at -48 dB = asleep, -40 = half awake, -32 = full.
+    // (v1.0.9: +48/16 - the +40 scale slept on staged hot masters,
+    // BREATHE barely carved. Now it wakes on the staged signal.)
     auto hot = [&] (int b)
     {
         float staged = finiteOr (bandLevelDb[b].load(), -60.0f) + stageNow;
-        return juce::jlimit (0.0f, 1.0f, (staged + 40.0f) / 16.0f);
+        return juce::jlimit (0.0f, 1.0f, (staged + 48.0f) / 16.0f);
     };
     float dyn[NumBands] {};
     float dynBr[NumBands] {}, dynS1[NumBands] {}, dynS2[NumBands] {};
@@ -688,8 +752,10 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
                                 : finiteOr (bandLevelDb[Presence].load(), -60.0f) + stageNow;
     float kickDb  = sc2External ? sc2LevelDb.load()
                                 : finiteOr (bandLevelDb[Punch].load(), -60.0f) + stageNow;
-    float vocal = sc1On ? juce::jlimit (0.0f, 1.0f, (vocalDb + 36.0f) / 24.0f) : 0.0f;
-    float kick  = sc2On ? juce::jlimit (0.0f, 1.0f, (kickDb + 36.0f) / 24.0f) : 0.0f;
+    // v1.0.9 SC detectors +44/24 (was +36): wake on staged signal,
+    // internal ears carve for real, not a token dip.
+    float vocal = sc1On ? juce::jlimit (0.0f, 1.0f, (vocalDb + 44.0f) / 24.0f) : 0.0f;
+    float kick  = sc2On ? juce::jlimit (0.0f, 1.0f, (kickDb + 44.0f) / 24.0f) : 0.0f;
     float scDepth = 0.75f + 0.25f * std::abs (breathe); // never dead at BREATHE 0
     dynS1[Presence] = -6.5f * scDepth * vocal;  // clearly audible carve (Gutta 2026-12-16: cant tell working)
     dynS1[Boxy]     = -3.8f * scDepth * vocal;
@@ -783,7 +849,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
                 else if (b == Warmth) k *= 1.35f; // body peak + harmonic glow
                 float gain = k + dynSmooth[b];
                 if (b == Harsh) gain -= 0.85f * airSmooth;
-                if (b == Air && gain > 0.0f) gain *= 1.5f; // clean shine you can hear
+                // v1.0.9 AIR shelf is honest 1.0x (was 1.5x hidden boost): knob number = shelf number.
                 if (coeffSync || std::abs (gain - lastTargetGain[b]) > 0.005f)
                 {
                     lastTargetGain[b] = gain;
