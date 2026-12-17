@@ -18,6 +18,9 @@ private:
     juce::Rectangle<float> lifesaverBounds() const;
     juce::Rectangle<float> presetBounds() const;
     juce::Rectangle<float> abBounds(bool b) const;
+    juce::Rectangle<float> zeroBounds() const; // v1.0.37 ZERO pill
+    juce::Rectangle<float> stemBounds(int i) const; // v1.0.37 six-stem pills
+    int lastStemSolo = -99;
     juce::Rectangle<float> waveBounds(bool after) const;
     juce::Rectangle<float> muteBounds(bool words) const; // v1.0.12 side buttons
     float knobValue(int i) const;

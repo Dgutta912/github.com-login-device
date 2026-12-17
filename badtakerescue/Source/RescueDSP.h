@@ -137,7 +137,8 @@ struct Engine {
     void updateCoeffs(float dynBox,float dynHarsh){
         double c[5];
         float cleanPos=std::clamp(pSm.clean,0.0f,5.0f), deboxPos=std::clamp(pSm.debox,0.0f,5.0f);
-        coeffsHP(sr,2+cleanPos*(stemMode?10.0f:8.0f),0.707,c); // v1.0.36 HP2 at zero: acapella null for(int ch=0;ch<2;++ch) hp[ch].set(c); // v1.0.35 HP24 phase-led 37deg@55Hz at zero knobs (null -16dB clean vocal); HP5 at zero, CLEAN raises it
+        coeffsHP(sr,2+cleanPos*(stemMode?10.0f:8.0f),0.707,c); // v1.0.37 CLEAN HP live (was dead inside trailing comment)
+        for(int ch=0;ch<2;++ch) hp[ch].set(c);
         float boxGain = stemMode ? std::clamp(-pSm.debox*1.1f,-5.5f,5.5f) // v1.0.35 gentler stem box (learned seed hollowed solo vocal) /* v1.0.24 gentler: 2.6x hollowed solo stems boxy/empty */ // v1.0.17 stem DE-BOX noticeable, down=body back, NO makeup gain (hands off volume)
                                  : (pSm.debox<0.0f ? -pSm.debox*1.0f : -std::min(3.0f,deboxPos*1.1f+dynBox*0.3f)); // v1.0.35 gentler static+dynamic box cut
         coeffsPeak(sr,300,stemMode?0.55:0.6,boxGain,c); // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
@@ -153,6 +154,12 @@ struct Engine {
         learnProgress=0; learnJustFinished=false; producerAdvice=0;
     }
     void cancelLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; }
+    // v1.0.37 ZERO law: A/red/all zero, learned memory cleared,
+    // stays zero; LEARN after ZERO relearns fresh (no instant B).
+    void zeroAll(){ cancelLearn(); learnState=0; learnProgress=0;
+        p=Params{}; pSm=Params{}; learned=Params{}; producerAdvice=0;
+        dynBoxSm=dynHarshSm=0; gateGain=rideGain=matchGain=levelGainSm=1.0f;
+        learnJustFinished=false; }
     void freezeLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; } // bounce: freeze current knobs, never finish/flip mid-file
 
     void finishLearn(){
@@ -162,7 +169,12 @@ struct Engine {
         double boxRatio=std::sqrt(sumBox/n)/std::max(1e-9,rms);
         double harshRatio=std::sqrt(sumHarsh/n)/std::max(1e-9,rms);
         double brightRatio=std::sqrt(sumBright/n)/std::max(1e-9,rms);
-        double noiseDb=noiseFloor>0?20*std::log10(std::max(1e-6,(double)noiseFloor)):-60.0; // no gap heard: don't invent hiss
+        double rmsDb0=20*std::log10(std::max(1e-9,rms));
+        // v1.0.37 gain-invariant: hiss judged against the programme
+        // itself (noise-to-signal), never absolute level, so staging
+        // -12/-6/unity/hot reads the same song the same way.
+        double noiseRelDb=noiseFloor>0?20*std::log10(std::max(1e-9,(double)noiseFloor/std::max(1e-9,rms))):-80.0;
+        double noiseDb=noiseRelDb-20.0; // v1.0.37 ref programme -20dB: prior CLEAN scale, gain-invariant
         // CLEAN from noise floor: quiet room -> gentle, hissy phone -> strong
         // v1.0.4 (his LUNA video: LEARN -0.1/-0.4/+0.4 = B sounded like A):
         // LEARN must audibly rescue on ANY source incl. whole MP3/WAV.
@@ -173,7 +185,7 @@ struct Engine {
         learned.clear=(float)std::clamp(1.1-brightRatio*1.2-harshRatio*0.6,0.9,1.8);
         // LEVEL: lift quiet takes toward -20 dBFS; NEVER turn down (v1.0.2:
         // LEARN level -1 made finished-song B -1.1dB quieter than A).
-        double rmsDb=20*std::log10(std::max(1e-9,rms));
+        double rmsDb=rmsDb0;
         learned.level=(float)std::clamp((-20.0-rmsDb)/2.2,0.0,0.5); // lift, but B stays loudness-matched
         // PRO-LIKE: loud finished programme + quiet gaps (no hiss floor) =
         // already rescued by somebody. Stay near-untouched, gentle knobs only.
@@ -190,14 +202,18 @@ struct Engine {
         // vocal's fundamental sits in the 340Hz box band
         // (boxRatio 0.75 measured) and was misread as boxy room
         // -> debox 2.6 + dynamic swirl. Gentle polish only.
-        bool alreadyClean = rmsDb<=-9.0 && noiseFloor<0.002f && harshRatio<0.25 && brightRatio<0.25; // v1.0.36 hot take never gentle-capped: rough+hot still full rescue, advice says pull to -12 // floor <-54dB = no hiss heard
+        // v1.0.37 relative only: hiss >40dB under programme +
+        // low harsh/bright = already-clean at ANY staging.
+        // Smoke measured noiseRel -71dB, harsh .19, bright .13;
+        // PULL UP noiseRel -31dB, Game -20dB, Stay -21dB: rough
+        // takes never gentle-capped, hot clean stays gentle.
+        bool alreadyClean = noiseRelDb<-40.0 && harshRatio<0.25 && brightRatio<0.25;
         if(alreadyClean){
-            learned.clean=std::min(learned.clean,0.2f); // v1.0.36 clean stays clean: near-null polish
-            learned.debox=std::min(learned.debox,0.4f);
-            learned.clear=std::min(learned.clear,0.2f);
+            learned.clean=0.2f; learned.debox=0.4f; learned.clear=0.2f;
+            learned.level=0.0f; // clean stays clean, LEVEL forced 0 any staging
         }
-        if(rmsDb>-9.0) producerAdvice=7;              // hot / gain-stage
-        else if(alreadyClean) producerAdvice=6;       // clean stays clean
+        if(alreadyClean) producerAdvice=6;            // clean stays clean
+        else if(rmsDb>-9.0) producerAdvice=7;         // hot / gain-stage
         else if(boxRatio>0.55) producerAdvice=1;      // boxy room
         else if(noiseDb>-45.0) producerAdvice=2;      // hiss / room noise
         else if(harshRatio>0.50) producerAdvice=3;    // harsh top
@@ -245,10 +261,10 @@ struct Engine {
         if(learning && !freezeDynamics){
             learnTime+=n/sr;
             peakBlk=std::max(peakBlk,(float)blkRms);
-            if(blkRms>std::max(0.008,peakBlk*0.10)){ // audible programme (words or beat)
+            if(blkRms>std::max(0.0005,peakBlk*0.10)){ // v1.0.37 relative gate: staged -12 still heard, silence floor -66dB
                 voicedTime+=n/sr; sumPow+=blkPow; sumBox+=blkBox;
                 sumHarsh+=blkHarsh; sumBright+=blkBright; frames+=n;
-            } else if(blkRms>1e-6 && blkRms<peakBlk*0.15 && blkRms<0.04 && (std::sqrt(blkBright/std::max(1,n))/blkRms>0.22 || blkRms<peakBlk*0.05)){
+            } else if(blkRms>1e-6 && blkRms<peakBlk*0.15 && (std::sqrt(blkBright/std::max(1,n))/blkRms>0.22 || blkRms<peakBlk*0.05)){ // v1.0.37 no absolute ceiling
                 // true gap only: continuous pro programme between kicks is NOT hiss
                 if(noiseFloor<=0) noiseFloor=(float)blkRms; else noiseFloor=std::min(noiseFloor,(float)blkRms*1.5f);
             }
@@ -275,6 +291,16 @@ struct Engine {
         // knobs on PULL UP = the drop/pause he kept hearing).
         inRms=aRms*inRms+(1-aRms)*(float)(blkPowCh/std::max(1,numCh))/std::max(1,n);
 
+        // v1.0.37 ZERO truth: all knobs zero = bit-identical dry
+        // (no ride/match/gate/ceiling), analysis above still ran so
+        // LEARN from zero hears the song. Glide snap: once smoothed
+        // knobs are within .005 of zero, snap exact and go transparent.
+        bool zeroKnobs = p.clean==0.0f && p.debox==0.0f && p.clear==0.0f && p.level==0.0f;
+        if(zeroKnobs && std::abs(pSm.clean)<0.005f && std::abs(pSm.debox)<0.005f
+           && std::abs(pSm.clear)<0.005f && std::abs(pSm.level)<0.005f){
+            pSm=p; dynBoxSm=dynHarshSm=0; gateGain=rideGain=matchGain=levelGainSm=1.0f;
+            outRms=inRms; peakOut=peakIn; return; // samples untouched
+        }
         if(bypass){ // A: original untouched; still track out level for meters
             outRms=inRms; peakOut=peakIn; return;
         }
@@ -328,7 +354,9 @@ struct Engine {
             { float aL=(float)std::exp(-1.0/(sr*0.030)); levelGainSm=aL*levelGainSm+(1-aL)*levelGain; } // v1.0.23 balance glide per-sample, no zipper static
             for(int ch=0;ch<numCh;++ch){
                 float x=chans[ch][i];
-                x=hp[ch].process(x);
+                { float hpOut=hp[ch].process(x); // state always warm
+                  float blend=std::clamp(pSm.clean*2.0f,0.0f,1.0f); // v1.0.37 bypassed at CLEAN 0, live as CLEAN rises
+                  x=x+(hpOut-x)*blend; }
                 x=box[ch].process(x);
                 x=harsh[ch].process(x);
                 x=pres[ch].process(x);

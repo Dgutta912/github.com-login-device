@@ -109,6 +109,14 @@ juce::Rectangle<float> BadTakeRescueEditor::abBounds(bool b) const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
     return scaled({b ? 585.0f : 512.0f, 92, 64, 42}, sx, sy);
 }
+juce::Rectangle<float> BadTakeRescueEditor::zeroBounds() const {
+    float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
+    return scaled({662, 92, 70, 42}, sx, sy); // v1.0.37 beside A/B, face otherwise frozen
+}
+juce::Rectangle<float> BadTakeRescueEditor::stemBounds(int i) const {
+    float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
+    return scaled({742.0f + (i % 3) * 76.0f, 88.0f + (i / 3) * 24.0f, 72, 21}, sx, sy);
+}
 juce::Rectangle<float> BadTakeRescueEditor::waveBounds(bool after) const {
     float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
     return scaled({after ? 508.0f : 82.0f, 434, 408, 104}, sx, sy);
@@ -197,7 +205,7 @@ void BadTakeRescueEditor::timerCallback() {
         repaint(abBounds(false).expanded(10).toNearestInt());
         repaint(abBounds(true).expanded(10).toNearestInt());
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
-                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.36 covers WHY bottom line
+                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.37 covers WHY bottom line
     }
     // Poll every displayed value: host automation, LEARN, preset, A/B clicks
     // all redraw their own cell. Nothing on the face can freeze stale.
@@ -222,7 +230,7 @@ void BadTakeRescueEditor::timerCallback() {
         repaint(muteBounds(true).expanded(8).toNearestInt());
         for (int i = 0; i < 4; ++i) repaint(knobCellBounds(i).toNearestInt()); // MUD/DE-BOX label
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
-                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.36 covers WHY bottom line
+                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.37 covers WHY bottom line
     }
     // v1.0.31 stems truth on the face: rendering / ready / failed
     int stemState = proc.stemStateUi.load();
@@ -231,8 +239,14 @@ void BadTakeRescueEditor::timerCallback() {
     if (stemState != lastStemState || soloClean != lastSoloClean || std::abs(stemProg - lastStemProg) > 0.05f) {
         lastStemState = stemState; lastStemProg = stemProg; lastSoloClean = soloClean;
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
-                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.36 covers WHY bottom line
+                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.37 covers WHY bottom line
     }
+    int stemSolo = (int)proc.apvts.getRawParameterValue("stemSolo")->load();
+    if (stemSolo != lastStemSolo) { lastStemSolo = stemSolo;
+        repaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
+                                     (int)(84 * getHeight() / 620.0f),
+                                     (int)(232 * getWidth() / 1000.0f),
+                                     (int)(56 * getHeight() / 620.0f))); }
     int preset = (int)proc.apvts.getRawParameterValue("preset")->load()
                + (proc.apvts.getRawParameterValue("presetLocked")->load() > 0.5f ? 100 : 0);
     if (preset != lastPreset) {
@@ -278,6 +292,8 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         // v1.0.27 mute/unmute NEVER writes regular knobs: display
         // reads the solo box while muted, regular when unmuted.
         (void)now;
+        if (auto* par = proc.apvts.getParameter("stemSolo"))
+            par->setValueNotifyingHost(par->convertTo0to1(-1.0f));
         if (auto* par = proc.apvts.getParameter("stemEngaged"))
             par->setValueNotifyingHost(1.0f);
         if (auto* par = proc.apvts.getParameter(id))
@@ -294,6 +310,20 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         repaint(abBounds(false).expanded(10).toNearestInt());
         repaint(abBounds(true).expanded(10).toNearestInt());
         return;
+    }
+    for (int i = 0; i < 6; ++i) if (stemBounds(i).contains(pos)) {
+        // v1.0.37 six-stem super solo toggle
+        auto setP = [&](const char* pid, float v){
+            if (auto* par = proc.apvts.getParameter(pid))
+                par->setValueNotifyingHost(par->convertTo0to1(v)); };
+        int cur = (int)proc.apvts.getRawParameterValue("stemSolo")->load();
+        setP("stemSolo", cur == i ? -1.0f : (float)i);
+        setP("muteBeat", 0.0f); setP("muteWords", 0.0f);
+        if (cur != i) { setP("stemEngaged", 1.0f); setP("sideB", 1.0f); }
+        repaint(); return;
+    }
+    if (zeroBounds().contains(pos)) { // v1.0.37 ZERO law
+        proc.zeroRequest.store(true); repaint(); return;
     }
     for (int i = 0; i < 4; ++i) if (knobBounds(i).contains(pos)) {
         dragKnob = i; dragStartY = pos.y; dragStartVal = displayValue(i); return;
@@ -396,10 +426,26 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSerifFontName(),
                                            42.0f * sy, juce::Font::bold | juce::Font::italic)));
     g.drawText("Bad Take Rescue", S({262, 18, 430, 48}), juce::Justification::centredLeft);
-    g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(15.0f * sy)));
+    g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(13.0f * sy)));
     double sr = proc.getSampleRate();
-    g.drawText(sr > 0 ? juce::String(sr / 1000.0, 1) + " kHz  READY" : "READY",
-               S({740, 92, 220, 42}), juce::Justification::centredRight);
+    g.drawText(sr > 0 ? juce::String(sr / 1000.0, 1) + " kHz" : "",
+               S({742, 136, 220, 16}), juce::Justification::centredRight);
+    // v1.0.37 six-stem super pills: VOC BEAT DRM / BAS OTH GTR
+    { static const char* stemNames[6] = {"VOC","BEAT","DRM","BAS","OTH","GTR"};
+      int curSolo = (int)proc.apvts.getRawParameterValue("stemSolo")->load();
+      for (int i = 0; i < 6; ++i) {
+          auto r = stemBounds(i); bool lit = curSolo == i;
+          if (lit) { juce::ColourGradient sg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
+                                             juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
+                     g.setGradientFill(sg); }
+          else g.setColour(juce::Colour(0xff17171a));
+          g.fillRoundedRectangle(r, 6);
+          g.setColour(lit ? gold : juce::Colour(0xff4a4a4a));
+          g.drawRoundedRectangle(r, 6, lit ? 1.8f : 1.1f);
+          g.setColour(lit ? juce::Colours::white : grey);
+          g.setFont(juce::Font(juce::FontOptions(13.0f * sy, juce::Font::bold)));
+          g.drawText(stemNames[i], r, juce::Justification::centred);
+      } }
 
     // preset box (custom painted, one path)
     auto pb = presetBounds();
@@ -446,6 +492,25 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setFont(juce::Font(juce::FontOptions(24.0f * sy, juce::Font::bold)));
         g.drawText(i == 0 ? "A" : "B", r, juce::Justification::centred);
     }
+
+    // v1.0.37 ZERO pill: lit red at A/all-zero, dead otherwise
+    { auto r = zeroBounds();
+      bool allZero = true;
+      for (auto* id : {"clean","debox","clear","level","vocalClean","vocalDebox",
+                       "vocalClear","vocalLevel","beatClean","beatDebox","beatClear","beatLevel"})
+          allZero = allZero && proc.apvts.getRawParameterValue(id)->load() == 0.0f;
+      bool lit = allZero && !sideB && proc.learnState.load() == 0;
+      g.setColour(juce::Colours::black.withAlpha(0.6f)); g.fillRoundedRectangle(r.translated(0,3*sy),9);
+      if (lit) { juce::ColourGradient zg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
+                                         juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
+                 g.setGradientFill(zg); }
+      else g.setColour(juce::Colour(0xff17171a));
+      g.fillRoundedRectangle(r, 9);
+      g.setColour(lit ? gold : juce::Colour(0xff4a4a4a));
+      g.drawRoundedRectangle(r, 9, lit ? 2.0f : 1.2f);
+      g.setColour(lit ? juce::Colours::white : juce::Colour(0xff777777));
+      g.setFont(juce::Font(juce::FontOptions(17.0f * sy, juce::Font::bold)));
+      g.drawText("ZERO", r, juce::Justification::centred); }
 
     // knobs: zero at top, -5 left, +5 right, truthful readout
     for (int i = 0; i < 4; ++i) {
@@ -585,8 +650,11 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setColour(lvl > 0.89f ? red : juce::Colour(0xff7ac74f));
         g.fillRect(meter.withTop(meter.getBottom() - h));
         g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(14.5f * sy, juce::Font::bold)));
+        // v1.0.37 label rect widened/centered over meter (OUT clipped at 16px)
         g.drawText(side == 0 ? "IN" : "OUT",
-                   meter.translated(0, -20 * sy).withHeight(16 * sy), juce::Justification::centred);
+                   juce::Rectangle<float>(meter.getCentreX() - 20 * sx, meter.getY() - 20 * sy,
+                                          40 * sx, 16 * sy),
+                   juce::Justification::centred);
     }
 
     // truthful bottom line — no fake claims
@@ -599,19 +667,20 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     juce::String status = "RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
     juce::Colour statusColour = grey;
     bool soloing = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f
-                || proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f;
+                || proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f
+                || proc.apvts.getRawParameterValue("stemSolo")->load() >= 0.0f;
     if (soloing && !proc.stemSoloCleanUi.load() && stemState != 3) {
         // v1.0.34 truth: solo before cache covers playhead HOLDS
         // the clean combined mix. Never rough realtime stems.
         status = stemState == 0
-            ? "v1.0.36 MASH LEARN FIRST - CLEAN MIX HELD"
-            : "v1.0.36 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+            ? "v1.0.37 MASH LEARN FIRST - CLEAN MIX HELD"
+            : "v1.0.37 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1) {
-        status = "v1.0.36 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
+        status = "v1.0.37 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.36 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.37 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 3) {
         status = "STEMS FAILED - MODEL DID NOT LOAD";
@@ -620,10 +689,10 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     // v1.0.35 Producer advice, bottom line only (no quiz/box):
     // shows once LEARN landed and separation is not mid-climb;
     // separating % / solo-waiting truth outranks it while live.
-    // v1.0.36 WHY deeper: second line in the blank bottom strip
+    // v1.0.37 WHY deeper: second line in the blank bottom strip
     // only (y580, under the status line). Nothing on the frozen
     // v1.0.11+BEAT/VOCAL face moves; blank when no advice shows.
-    // v1.0.36 WHY shows as soon as LEARN lands, even while stems
+    // v1.0.37 WHY shows as soon as LEARN lands, even while stems
     // separate on their own time (status line keeps SEPARATING %);
     // Producer line takes the status slot only when not separating.
     bool showProducerWhy = !soloing && proc.learnState.load() == 2

@@ -5,6 +5,9 @@
 #include "ScNetCache.h"
 #include <atomic>
 #include <array>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 class BadTakeRescueProcessor : public juce::AudioProcessor,
                                private juce::AsyncUpdater, private juce::Timer {
@@ -42,6 +45,8 @@ public:
     std::atomic<int> learnState{0};
     std::atomic<float> learnProgress{0};
     std::atomic<bool> learnRequest{false};
+    std::atomic<bool> zeroRequest{false}; // v1.0.37 ZERO button (message thread)
+    void zeroAll(); // v1.0.37 ZERO law, message thread, never blocks
     // v1.0.31 truthful stems state for the face:
     // 0 idle, 1 rendering, 2 ready at playhead, 3 failed (model load)
     std::atomic<int> stemStateUi{0};
@@ -67,8 +72,22 @@ public:
     static constexpr int numPresets = 4;
 private:
     void handleAsyncUpdate() override; // LEARN result -> params, message thread only
-    void timerCallback() override; // v1.0.28 LEARN start (alloc/thread) message thread
-    juce::String modelPath() const;
+    void timerCallback() override; // v1.0.37 posts only; starter thread does the heavy start
+    juce::String modelPath() const; // starter thread only (filesystem + copy)
+    // v1.0.37 pinwheel fix: ONE background starter owns model
+    // resolve/copy, worker stop/join and ~334MB cache allocation.
+    // Message thread only posts a request and returns instantly.
+    std::thread starterThread;
+    std::mutex starterMutex; std::condition_variable starterCv;
+    bool starterStop = false; bool starterHasJob = false;
+    bool starterStopOnly = false; int64_t starterPos = 0;
+    double starterSr = 44100.0; int starterGen = 0;
+    void starterLoop(); void postStarter(bool stopOnly, int gen);
+    std::atomic<int> learnGen{0};       // bumped by LEARN + ZERO
+    std::atomic<int> activeLearnGen{0}; // gen of the running LEARN
+    std::atomic<int> pendingGen{0};     // gen of finished LEARN awaiting params
+    std::atomic<bool> zeroApply{false}; // audio thread resets engines
+    std::atomic<bool> stemUiSuppressed{false}; // ZERO: face stems idle
     std::atomic<float> pendingClean{0}, pendingDebox{0}, pendingClear{0}, pendingLevel{0};
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     double waveAccumIn = 0, waveAccumOut = 0; long waveSamples = 0; int waveCount = 0;
@@ -87,6 +106,7 @@ private:
     float fadeIn = 0.0f; // insert/restore/restart fade 0->1
     std::atomic<bool> fadeRequest{true};
     float soloGainC = 1.0f, soloGainV = 0.0f, soloGainB = 0.0f; // solo crossfade
+    float superGain = 0.0f; int superStemCurrent = -1; // v1.0.37 six-stem solo fade
     float dryRing[2][2048] = {}; int dryRingPos = 0; // always primed
     int reportedLatency = -1; std::atomic<bool> stemLatencyOn{false};
     int preparedBlock = 0;

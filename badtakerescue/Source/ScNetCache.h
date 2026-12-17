@@ -40,6 +40,7 @@
 #include <complex>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -80,8 +81,23 @@ inline void fft4096(std::complex<float>* x, bool inverse) {
 // Position-keyed stem cache. Audio thread: capture() + read() only,
 // no allocation, no locks (atomics + preallocated buffers).
 struct StemCache {
+    // v1.0.37 SIX-STEM SUPER MODE (automatic at LEARN, same model
+    // pass, no extra inference = no drag): 0 VOCAL, 1 BEAT (residual
+    // sum), 2 DRUMS, 3 BASS, 4 OTHER, 5 GUITAR/PIANO CLASS.
+    // Model gives drums/bass/other/vocals (SCNet MIT weights,
+    // attribution in manual; MUSDB training gate stays pre-sale).
+    // HTDemucs-6s rejected: weights research-only, cannot ship.
+    // Guitar/piano class = own-DSP harmonic-sustained split of
+    // OTHER (labelled CLASS, never claimed a true model stem);
+    // class + other-rest sum back to OTHER exactly in spec domain.
+    static constexpr int kStemVocal=0,kStemBeat=1,kStemDrums=2,
+                         kStemBass=3,kStemOther=4,kStemGtrPiano=5;
     std::vector<float> capL, capR;       // captured mix @44.1k
     std::vector<float> vocL, vocR, wsum; // rendered vocal accumulators
+    // extra stems int16 x16384 (+-2.0 headroom), uninitialized alloc
+    // (pages touched only where rendered): drums,bass,other,gtr
+    std::unique_ptr<int16_t[]> stem16[4][2]; size_t stem16Size = 0;
+    std::atomic<float> stemRms[6]{}; // last segment RMS per stem (proof/face)
     std::vector<uint8_t> filled;         // capture filled map (seek/gap truth)
     static constexpr int kStep = kSeg * 3 / 4; // v1.0.35 quality over speed (slow = working, LUNA offline ~4min): 8.25s step, 2.75s raised-cosine overlap joins (was 9.9s/1.1s speed hack); background thread only, audio path untouched
     std::atomic<int64_t> firstCapIdx{-1};    // first captured sample idx
@@ -91,6 +107,7 @@ struct StemCache {
     std::atomic<bool> capturing{false}, rendering{false}, failed{false};
     std::atomic<bool> readyLatched{false}; // v1.0.31 READY holds
     std::atomic<bool> transportPlaying{true};
+    mutable std::atomic<int> audioUsers{0}; // v1.0.37 capture/read in-flight gate
     std::atomic<float> progress{0};
     // v1.0.35 separation OWN progress: rendered vs captured with
     // a 45s denominator floor, so the first segment can never
@@ -129,7 +146,8 @@ struct StemCache {
     bool freshZeroed = false; // v1.0.33 allocate() already zeroed
     bool allocated() const { return !capL.empty(); }
     size_t allocatedBytes() const {
-        return (capL.size()+capR.size()+vocL.size()+vocR.size()+wsum.size())*sizeof(float)+filled.size();
+        return (capL.size()+capR.size()+vocL.size()+vocR.size()+wsum.size())*sizeof(float)
+             + filled.size() + stem16Size*4*2*sizeof(int16_t);
     }
     // v1.0.33 INSERT STALL FIX: allocate() is called at LEARN click
     // (message thread) only, never from prepareToPlay. First prepare
@@ -140,6 +158,9 @@ struct StemCache {
         if (capL.size() != n) { capL.assign(n,0); capR.assign(n,0);
             vocL.assign(n,0); vocR.assign(n,0); wsum.assign(n,0);
             filled.assign(n,0); freshZeroed = true; }
+        if (stem16Size != n) { stem16Size = n;
+            for (auto& s : stem16) for (auto& c : s)
+                c.reset(new int16_t[n]()); } // zeroed, background thread only
     }
     // Clear accumulators from `from` to the used region only (the
     // old full 6-minute clear ran on every dirty/tail re-render).
@@ -148,6 +169,7 @@ struct StemCache {
         int64_t end = std::min<int64_t>((int64_t)vocL.size(), std::max(from, used));
         for (int64_t k = from; k < end; ++k) {
             vocL[(size_t)k] = 0; vocR[(size_t)k] = 0; wsum[(size_t)k] = 0;
+            for (auto& s : stem16) for (auto& c : s) if (c) c[(size_t)k] = 0;
         }
     }
     // message thread (LEARN click): reset + start capture/render
@@ -163,6 +185,8 @@ struct StemCache {
             std::fill(filled.begin(), filled.begin()+used, (uint8_t)0);
             std::fill(capL.begin(), capL.begin()+used, 0.0f);
             std::fill(capR.begin(), capR.begin()+used, 0.0f);
+            for (auto& s : stem16) for (auto& c : s)
+                if (c) std::fill(c.get(), c.get()+used, (int16_t)0);
         }
         freshZeroed = false;
         capWrite.store(0); rendered.store(0); progress.store(0); readyLatched.store(false); transportPlaying.store(true);
@@ -180,7 +204,12 @@ struct StemCache {
         worker = std::thread([this]{ renderLoop(); });
     }
     void stop() {
+        // v1.0.37 background-thread only (starter owns join/alloc):
+        // close the audio gate first, wait out in-flight capture/read,
+        // then join + clear. Message thread never waits here.
         stopWorker.store(true); capturing.store(false);
+        rendered.store(0); readyLatched.store(false); progress.store(0);
+        while (audioUsers.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (worker.joinable()) worker.join();
         rendering.store(false);
     }
@@ -206,6 +235,8 @@ struct StemCache {
     // of appending and shifting every stem out of line (v1.0.28 bug).
     void capture(int64_t hostPos, const float* L, const float* R, int n, bool playing = true) {
         transportPlaying.store(playing);
+        audioUsers.fetch_add(1);
+        struct Guard{ StemCache* s; ~Guard(){ s->audioUsers.fetch_sub(1); } } guard{this};
         if (!capturing.load() || !playing) return; // stopped/silence never overwrites cache
         double ratio = (double)kSr / hostSr;
         bool contiguous = capPrimed && (hostPos == lastCapHostEnd);
@@ -287,6 +318,8 @@ struct StemCache {
     }
     bool read(int64_t hostPos, int i, float& vL, float& vR,
               float& bL, float& bR, float& dryL, float& dryR) const {
+        audioUsers.fetch_add(1);
+        struct Guard{ const StemCache* s; ~Guard(){ s->audioUsers.fetch_sub(1); } } guard{this};
         double idx = (double)(hostPos + i - startPosHost) * (double)kSr / hostSr;
         int64_t k = (int64_t)std::floor(idx);
         if (k < kTaps/2 || k + kTaps/2 >= rendered.load() || k + kTaps/2 >= (int64_t)capL.size())
@@ -322,6 +355,35 @@ struct StemCache {
         auto fl = [](float x){ return std::abs(x)<1e-18f?0.0f:x; };
         vL=fl(vL); vR=fl(vR); bL=fl(bL); bR=fl(bR); dryL=fl(dryL); dryR=fl(dryR);
         return true;
+    }
+    // v1.0.37 super-stem read (audio thread, no alloc/lock).
+    // Vocal/beat reuse read(); extra stems sinc-read int16 cache.
+    bool readStem(int stem, int64_t hostPos, int i, float& L, float& R) const {
+        if (stem == kStemVocal || stem == kStemBeat) {
+            float vL,vR,bL,bR,dL,dR;
+            if (!read(hostPos, i, vL, vR, bL, bR, dL, dR)) return false;
+            L = stem == kStemVocal ? vL : bL; R = stem == kStemVocal ? vR : bR;
+            return true;
+        }
+        int s = stem - kStemDrums; if (s < 0 || s > 3 || !stem16[s][0]) return false;
+        audioUsers.fetch_add(1);
+        struct Guard{ const StemCache* sc; ~Guard(){ sc->audioUsers.fetch_sub(1); } } guard{this};
+        double idx = (double)(hostPos + i - startPosHost) * (double)kSr / hostSr;
+        int64_t k = (int64_t)std::floor(idx);
+        if (k < kTaps/2 || k + kTaps/2 >= rendered.load()
+            || k + kTaps/2 >= (int64_t)stem16Size) return false;
+        auto at = [&](int ch, int64_t kk){
+            return (float)stem16[s][ch][(size_t)kk] / 16384.0f
+                 / std::max(wsum[(size_t)kk], 1e-6f); };
+        double frac = idx - (double)k;
+        if (hostSr == (double)kSr || frac < 1e-9) { L = at(0,k); R = at(1,k); return true; }
+        int ph = std::min(kPhases - 1, (int)(frac * kPhases));
+        const float* coef = readTable[ph]; double aL=0,aR=0;
+        for (int j = 0; j < kTaps; ++j) {
+            int64_t kk = k - kTaps/2 + 1 + j;
+            aL += coef[j] * at(0,kk); aR += coef[j] * at(1,kk);
+        }
+        L = (float)aL; R = (float)aR; return true;
     }
     bool readyAt(int64_t hostPos) const {
         double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
@@ -522,67 +584,117 @@ private:
         if (!ok) { failed.store(true);
             if (inV) ort->ReleaseValue(inV); if (outV) ort->ReleaseValue(outV);
             ort->ReleaseMemoryInfo(mem); return false; }
-        // vocals = source 3 of 4: channels 12..15 (Lre,Lim,Rre,Rim)
-        // v1.0.32 MASK REMOVED (segment-domain bench, real model):
-        // old Wiener mask on model vocal ate verse -2.71dB PULL UP /
-        // -2.54dB Made and pushed vocal leak into beat proj 0.37 --
-        // that was the gloomy/quiet solo. Raw model vocal: verse
-        // retain 0.00/+0.01dB, beat-only bleed -51.6/-44.4dB, leak
-        // proj 0.099/0.105 (best). Sigmoid/mix-phase mask was worse
-        // in segment domain (-3.74dB) despite Hann-bench promise --
-        // rejected honestly. Only a low-frequency bleed cut remains
-        // (kick/bass under voice), no HF cut (centroid stays up).
-        std::vector<float> segV((size_t)2 * kSeg, 0), segW(kSeg, 0);
-        for (int ch = 0; ch < 2; ++ch) {
-            for (int t = 0; t < kFrames; ++t) {
-                for (int b = 0; b < kBins; ++b) {
-                    size_t base = ((size_t)(12 + ch*2) * kBins + b) * kFrames + t;
-                    std::complex<float> v(out[base],
-                        out[((size_t)(13 + ch*2) * kBins + b) * kFrames + t]);
-                    float freq = (float)b * kSr / kNfft;
-                    float lf = std::clamp((freq - 70.0f) / 80.0f, 0.05f, 1.0f);
-                    frame[(size_t)b] = v * lf * std::sqrt((float)kNfft);
-                }
-                for (int b = 1; b < kNfft/2; ++b)
-                    frame[(size_t)(kNfft - b)] = std::conj(frame[(size_t)b]);
-                fft4096(frame.data(), true);
-                for (int i = 0; i < kNfft; ++i) {
-                    int64_t pos = (int64_t)t * kHop - kNfft/2 + i;
-                    if (pos >= 0 && pos < kSeg) {
-                        segV[(size_t)ch * kSeg + pos] += frame[(size_t)i].real();
-                        if (ch == 0) segW[(size_t)pos] += 1.0f;
-                    }
+        // v1.0.37 SIX-STEM SUPER: sources drums0/bass1/other2/
+        // vocals3, channels source*4 + (Lre,Lim,Rre,Rim). Same one
+        // inference pass; extra ISTFTs run on the background thread
+        // only (separation own time, playback never drags).
+        // Guitar/piano CLASS: own-DSP harmonic-sustained mask on
+        // OTHER spec (stable bins = strings/keys class, transient/
+        // unstable = other-rest); masks sum to 1 per bin.
+        auto specAt = [&](int src,int ch,int tt,int b)->std::complex<float>{
+            size_t base = ((size_t)(src*4 + ch*2) * kBins + b) * kFrames + tt;
+            return { out[base],
+                     out[((size_t)(src*4 + ch*2 + 1) * kBins + b) * kFrames + tt] };
+        };
+        // sustained mask from OTHER (mean magnitude per bin/ch)
+        std::vector<float> gtrMask((size_t)2*kFrames*kBins, 0.0f);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int b = 0; b < kBins; ++b) {
+                double mean = 0;
+                for (int tt = 0; tt < kFrames; ++tt) mean += std::abs(specAt(2,ch,tt,b));
+                mean /= kFrames;
+                float freq = (float)b * kSr / kNfft;
+                float band = std::clamp((freq-70.0f)/60.0f,0.0f,1.0f)
+                           * std::clamp((6500.0f-freq)/2500.0f,0.0f,1.0f);
+                for (int tt = 0; tt < kFrames; ++tt) {
+                    float mag = std::abs(specAt(2,ch,tt,b));
+                    float sustain = (float)std::clamp(mean/(mag+1e-9), 0.0, 1.0);
+                    gtrMask[((size_t)ch*kFrames+tt)*kBins+b] =
+                        band * sustain * sustain;
                 }
             }
-        }
-        // kill-pop: isolated derivative spike repair (click/plosive pop)
+        std::vector<float> segW(kSeg, 0);
+        // ISTFT one stem into seg[2*kSeg]; kind: 0 drums 1 bass
+        // 2 other-rest 3 gtr-class 4 vocal (LF bleed cut)
+        auto istftStem = [&](int kind, std::vector<float>& seg){
+            seg.assign((size_t)2*kSeg, 0.0f);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int tt = 0; tt < kFrames; ++tt) {
+                    for (int b = 0; b < kBins; ++b) {
+                        std::complex<float> v;
+                        if (kind <= 1) v = specAt(kind, ch, tt, b);
+                        else if (kind == 4) {
+                            v = specAt(3, ch, tt, b);
+                            float freq = (float)b * kSr / kNfft;
+                            v *= std::clamp((freq - 70.0f) / 80.0f, 0.05f, 1.0f);
+                        } else {
+                            float m = gtrMask[((size_t)ch*kFrames+tt)*kBins+b];
+                            v = specAt(2, ch, tt, b) * (kind == 3 ? m : 1.0f - m);
+                        }
+                        frame[(size_t)b] = v * std::sqrt((float)kNfft);
+                    }
+                    for (int b = 1; b < kNfft/2; ++b)
+                        frame[(size_t)(kNfft - b)] = std::conj(frame[(size_t)b]);
+                    fft4096(frame.data(), true);
+                    for (int i = 0; i < kNfft; ++i) {
+                        int64_t pos = (int64_t)tt * kHop - kNfft/2 + i;
+                        if (pos >= 0 && pos < kSeg) {
+                            seg[(size_t)ch*kSeg + pos] += frame[(size_t)i].real();
+                            if (kind == 4 && ch == 0) segW[(size_t)pos] += 1.0f;
+                        }
+                    }
+                }
+        };
+        std::vector<float> segV, segExtra[4];
+        istftStem(4, segV);
+        for (int s = 0; s < 4; ++s) istftStem(s, segExtra[s]);
+        // kill-pop vocal only (as v1.0.32, measured)
         for (int ch=0; ch<2; ++ch) {
             float* v = &segV[(size_t)ch*kSeg];
-            float invW0 = 1.0f/std::max(segW[0],1e-6f);
             for (int i=2;i<kSeg-2;++i){
                 float iw=1.0f/std::max(segW[(size_t)i],1e-6f);
-                float d0=std::abs((v[i]-v[i-1])*iw), d1=std::abs((v[i+1]-v[i])*iw);
+                float d1=std::abs((v[i+1]-v[i])*iw);
                 float dp=std::abs((v[i-1]-v[i-2])*iw), dn=std::abs((v[i+2]-v[i+1])*iw);
                 if (d1>0.06f && dp<0.036f && dn<0.036f) v[i+1]=0.5f*(v[i]+v[i+2]);
             }
         }
-        // DC-block segment (mean subtracted, not restored: no join step)
         double mL=0,mR=0;
         for (int i=0;i<kSeg;++i){ float iw=1.0f/std::max(segW[(size_t)i],1e-6f);
             mL+=segV[(size_t)i]*iw; mR+=segV[(size_t)kSeg+i]*iw; }
         mL/=kSeg; mR/=kSeg;
         const int step = kStep; const int overlap = kSeg - step;
-        // raised-cosine overlap (2.75s), sequential weights sum to 1
+        double stemPow[6] = {};
         for (int i = 0; i < kSeg; ++i) { int64_t k = start + i;
             if (k >= (int64_t)capL.size()) break;
             float w = 1.0f;
             if (start > 0 && i < overlap) { float x=(float)M_PI*0.5f*(float)i/overlap; w=std::sin(x)*std::sin(x); }
             if (i >= step) { float x=(float)M_PI*0.5f*(float)(i-step)/overlap; w=std::min(w, std::cos(x)*std::cos(x)); }
             float invW = 1.0f / std::max(segW[(size_t)i], 1e-6f);
-            vocL[(size_t)k] += (segV[(size_t)i] * invW - (float)mL) * (float)stdv * w;
-            vocR[(size_t)k] += (segV[(size_t)kSeg + i] * invW - (float)mR) * (float)stdv * w;
+            float vL = (segV[(size_t)i] * invW - (float)mL) * (float)stdv;
+            float vR = (segV[(size_t)kSeg + i] * invW - (float)mR) * (float)stdv;
+            vocL[(size_t)k] += vL * w;
+            vocR[(size_t)k] += vR * w;
             wsum[(size_t)k] += w;
+            stemPow[kStemVocal] += (double)vL*vL + (double)vR*vR;
+            float mixL = k < have ? capL[(size_t)k] : 0.0f;
+            float beatL = mixL - vL;
+            stemPow[kStemBeat] += (double)beatL*beatL;
+            for (int s = 0; s < 4; ++s) {
+                float eL = segExtra[s][(size_t)i] * invW * (float)stdv;
+                float eR = segExtra[s][(size_t)kSeg + i] * invW * (float)stdv;
+                stemPow[kStemDrums + s] += (double)eL*eL + (double)eR*eR;
+                if (stem16[s][0] && k < (int64_t)stem16Size) {
+                    auto add16 = [&](int ch, float v){
+                        int32_t cur = stem16[s][ch][(size_t)k];
+                        int32_t nv = cur + (int32_t)std::lround(v * w * 16384.0f);
+                        stem16[s][ch][(size_t)k] = (int16_t)std::clamp(nv, -32768, 32767);
+                    };
+                    add16(0, eL); add16(1, eR);
+                }
+            }
         }
+        for (int s = 0; s < 6; ++s)
+            stemRms[s].store((float)std::sqrt(stemPow[s] / (2.0 * kSeg)));
         ort->ReleaseValue(inV); ort->ReleaseValue(outV); ort->ReleaseMemoryInfo(mem);
         return true;
     }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuttaBadTakeRescue VERSION 1.0.36)
+project(GuttaBadTakeRescue VERSION 1.0.37)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(APPLE)
@@ -24,7 +24,7 @@ else()
   set(RESCUE_FORMATS VST3)
 endif()
 juce_add_plugin(GuttaBadTakeRescue
-    VERSION 1.0.36 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
+    VERSION 1.0.37 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gbr1
     FORMATS ${RESCUE_FORMATS}
     PRODUCT_NAME "GUTTA BAD TAKE RESCUE"
@@ -108,12 +108,12 @@ endif()
 # online-quality inside the plugin, works fully offline, no audio
 # upload, no network code (JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0).
 
-# v1.0.36 2026-12-16: Producer advice WHY deeper, bottom line
+# v1.0.37 2026-12-16: Producer advice WHY deeper, bottom line
 # only (what was wrong + why CLEAN/DE-BOX-MUD/CLEAR/LEVEL +
 # mic next take). No quiz, face frozen v1.0.11+BEAT/VOCAL,
 # no DSP/stem/LEARN change (25s decouple + nulls hold).
 
-# v1.0.36 Windows fix: was Mac-only (OSX arch forced, ORT osx tgz,
+# v1.0.37 Windows fix: was Mac-only (OSX arch forced, ORT osx tgz,
 # .dylib link, AU format) so the Windows workflow could never build.
 # Now WIN32 = VST3 only + ORT win-x64 zip + dll beside binary +
 # model in Contents/Resources; APPLE path unchanged.
