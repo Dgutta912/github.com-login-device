@@ -287,6 +287,11 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
     juce::StringArray yours;
     for(int i=0;i<5;i++) if(knobUnlocked[faceIdx[i]].load()) yours.add(faceNames[i]);
     if (!yours.isEmpty()) ready += " Your spot kept: "+yours.joinIntoString(", ")+".";
+    // v3.3.17 TASTE recommendation: report only, face stays 0 till he turns it.
+    if (sideR>0.18f) ready += " TASTE try -0.5, yours to turn.";
+    else if (sideR<0.08f) ready += " TASTE try +0.5, yours to turn.";
+    // v3.3.17 PUSH staging truth: capped PUSH = input sitting quiet/staged down.
+    if (learnTarget[4].load()>=7.69f) ready += " PUSH capped: input quiet.";
     return {"Heard: "+heard.joinIntoString(", ")+".",
             "I did: "+did.joinIntoString(", ")+".",
             ready};
@@ -482,7 +487,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     // v3.3.2 DROPOUT FIX (Gutta LUNA VST3: music cut, vocals cut, back):
     // per-sample exp/log + APVTS string lookup (get("taste") EVERY sample)
     // + editor full-face repaint starved his 2017 Air. Hoist all of it.
-    const float tasteBlk=muteTaste?0.0f:juce::jmax(0.0f,get("taste"))/5.0f;
+    const float tasteBlk=muteTaste?0.0f:get("taste")/5.0f; // v3.3.17 signed: left spills
     const float learnGainCoef=1.0f-std::exp(-1.0f/(0.4f*(float)sr)); // v338 slow makeup glide, no pumping
     const float limAtkCoef=std::exp(-1.0f/(0.002f*(float)sr));
     const float limRelCoef=std::exp(-1.0f/(0.18f*(float)sr));
@@ -587,8 +592,13 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
             // entirely (dry, bit-exact chain). Gentle plate-ish verb +
             // soft dotted delay, ducked under vocal, before limiter
             // so ceiling still holds. LEARN never sets this value.
-            { float tasteT=tasteBlk; // left of 0 = spill/less, dry (cached per block v332)
+            { float tasteT=tasteBlk; // v3.3.17 left of 0 = spill: side pulls in, dry
               tasteSm+=0.0008f*(tasteT-tasteSm);
+              if (tasteSm<-0.0005f){
+                float spill=1.0f+tasteSm*0.30f; // -0.5 face = -3% side, -5 = -30%
+                float mid=0.5f*(x[0]+x[1]), side=0.5f*(x[0]-x[1])*spill;
+                x[0]=mid+side; x[1]=mid-side;
+              }
               if (tasteSm>0.0005f){
                 float wetG=tasteSm*0.42f*(1.0f-juce::jlimit(0.0f,0.45f,voxEnv*1.6f));
                 float inS[2]={x[0],x[1]};

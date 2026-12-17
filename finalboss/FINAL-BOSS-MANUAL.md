@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.16)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.17)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -90,7 +90,7 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.16.
+Version check: this manual and the plugin face are v3.3.17.
 
 ## Knob MUTE buttons (v3.3.15, your idea)
 Small screw-size MUTE button outside every knob (right side): TONE / PUNCH / WIDTH / CLIP / PUSH /
@@ -115,6 +115,18 @@ meter moves and tells the truth, and the STREAM ceiling is -1.0.
 Pulling your beat fader down stays down — the plugin no longer winds
 itself back up fighting you. Screw-size knob mutes unchanged; while
 any mute is lit, loudness trim pauses so you hear that knob alone.
+
+## TASTE recommendation + PUSH staging truth (v3.3.17)
+TASTE/TESTER still opens at 0 and LEARN never turns it. After LEARN
+the producer report may recommend a TASTE spot (wide song: try -0.5,
+spill a little space; narrow song: try +0.5). Face stays 0 until YOU
+turn it. Left of 0 now really spills: side/space pulls in gently.
+PUSH numbers depend on how loud the song hits the plugin: same song
+staged down reads higher PUSH (cap +2.5) because it needs more push
+to reach the aim. Compare numbers at unity gain, STREAM, from the top.
+Cooked Game On Me at unity: R&B, TONE -0.5, PUNCH -1.2, WIDTH 0,
+CLIP 0, PUSH about +1.7. Staged down 1.3 dB or more: PUSH +2.5,
+everything else the same. When PUSH caps, the report says so.
 
 ## Smart Ear genre fix (v3.3.16)
 Slow R&B with a bright top and light low end now reads GUTTA R&B,
