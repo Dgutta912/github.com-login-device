@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuttaMixtape VERSION 1.0.2)
+project(GuttaMixtape VERSION 1.0.3)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(GuttaMixtape
-    VERSION 1.0.2
+    VERSION 1.0.3
     COMPANY_NAME "DGUTTA912"
     BUNDLE_ID "com.dgutta912.heatclip"
     PLUGIN_MANUFACTURER_CODE Dgt9

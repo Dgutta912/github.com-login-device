@@ -864,7 +864,7 @@ void GuttaHeatClipEditor::drawBackgroundFX (juce::Graphics& g)
 
         // Black/red notes dancing: bob + tilt + blink on the
         // beat, each note offset so the row ripples.
-        static const float noteX[7] = { 400.0f, 505.0f, 610.0f, 715.0f, 820.0f, 925.0f, 1030.0f };
+        static const float noteX[7] = { 317.0f, 422.0f, 527.0f, 632.0f, 737.0f, 842.0f, 947.0f }; // v1.0.3 row centred on face centre 632
         for (int i = 0; i < 7; ++i)
         {
             const double ph = beatPhase + (double) i * 0.14;
@@ -874,7 +874,7 @@ void GuttaHeatClipEditor::drawBackgroundFX (juce::Graphics& g)
                 : juce::jlimit (0.30f, 1.0f, 0.55f + 0.45f * pulse
                                               + 0.18f * (float) std::sin (ph * juce::MathConstants<double>::twoPi));
             const float size = (40.0f + (i % 3) * 4.0f) * sx * (1.0f + 0.10f * pulse);
-            const float cy = ((i % 2 == 0) ? 112.0f : 104.0f) * sy + bob;
+            const float cy = ((i % 2 == 0) ? 126.0f : 118.0f) * sy + bob; // v1.0.3 notes slid down, centred in handle cage
             const float tilt = idle ? 0.0f
                 : (float) std::sin (ph * juce::MathConstants<double>::twoPi) * 0.10f;
             bgfx::drawNote (g, { noteX[i] * sx, cy }, size,
@@ -883,12 +883,13 @@ void GuttaHeatClipEditor::drawBackgroundFX (juce::Graphics& g)
         }
     }
 
-    // Red screws on the shell corners (static, full paint).
+    // Red screws EXACTLY where the plate's gray screws are
+    // (measured 71/1193 x 192/616), covering them (v1.0.3).
     const float sr = 12.0f * sx;
-    bgfx::drawScrew (g, { 52.0f * sx, 172.0f * sy }, sr, 0.6f);
-    bgfx::drawScrew (g, { 1212.0f * sx, 172.0f * sy }, sr, -0.4f);
-    bgfx::drawScrew (g, { 52.0f * sx, 606.0f * sy }, sr, 1.1f);
-    bgfx::drawScrew (g, { 1212.0f * sx, 606.0f * sy }, sr, 0.2f);
+    bgfx::drawScrew (g, { 71.0f * sx, 192.0f * sy }, sr, 0.6f);
+    bgfx::drawScrew (g, { 1193.0f * sx, 192.0f * sy }, sr, -0.4f);
+    bgfx::drawScrew (g, { 71.0f * sx, 616.0f * sy }, sr, 1.1f);
+    bgfx::drawScrew (g, { 1193.0f * sx, 616.0f * sy }, sr, 0.2f);
 }
 
 void GuttaHeatClipEditor::paint (juce::Graphics& g)
@@ -911,10 +912,10 @@ void GuttaHeatClipEditor::paint (juce::Graphics& g)
                    .getSmallestIntegerContainer();
     };
     if (clip.intersects (backgroundDirtyRect())
-        || clip.intersects (screwRect (52.0f, 172.0f))
-        || clip.intersects (screwRect (1212.0f, 172.0f))
-        || clip.intersects (screwRect (52.0f, 606.0f))
-        || clip.intersects (screwRect (1212.0f, 606.0f)))
+        || clip.intersects (screwRect (71.0f, 192.0f))
+        || clip.intersects (screwRect (1193.0f, 192.0f))
+        || clip.intersects (screwRect (71.0f, 616.0f))
+        || clip.intersects (screwRect (1193.0f, 616.0f)))
         drawBackgroundFX (g);
     if (clip.intersects (windowDirtyRect()))
     {
