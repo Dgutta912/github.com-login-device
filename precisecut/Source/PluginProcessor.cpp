@@ -495,8 +495,18 @@ void GuttaPreciseCutProcessor::finishLearn()
         // sheen weaker) and still reads ALL GENRES.
         bool slowRnB = excess (Punch) < 2.5f && excess (Air) > -8.4f
                     && excess (Harsh) < 0.25f && excess (Presence) > -2.5f;
+        // Rescue-brightened R&B (Stay after Bad Take Rescue v1.0.37
+        // CLEAN+1.5/DE-BOX+2/CLEAR+0.9): Rescue lifts harsh/presence/
+        // air and cuts mud/punch, so slowRnB's harsh guard fails and
+        // it fell to ALL GENRES (BREATHE 5, WARMTH +0.8). Light low
+        // end + words up front + sheen present is still R&B even when
+        // harsh rides over the middle from the rescue. Balanced ALL
+        // material has punch/mud near the middle, not under it.
+        bool brightRnB = excess (Punch) < -0.5f && excess (Mud) < 1.0f
+                    && excess (Presence) > 0.5f && excess (Air) > -5.0f
+                    && excess (Harsh) < 2.5f;
         genre = rapDominant ? 1
-              : slowRnB ? 2
+              : (slowRnB || brightRnB) ? 2
               : (excess (Warmth) > 5.5f && smooth > 2.0f && excess (Harsh) < 1.0f) ? 2
               : (lowHit > 3.0f && excess (Presence) > -2.0f) ? 1
               : (smooth > 2.0f && excess (Harsh) < 1.0f) ? 2 : 3;
