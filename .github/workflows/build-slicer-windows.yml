@@ -1,0 +1,55 @@
+name: Build GUTTA SLICER (Windows)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["slicer/**", ".github/workflows/build-slicer-windows.yml"]
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S slicer -B build-slicer-win -DCMAKE_BUILD_TYPE=Release
+      - name: Build VST3
+        run: cmake --build build-slicer-win --config Release
+      - name: Windows installer (Inno Setup) + manual + zip
+        shell: pwsh
+        run: |
+          $vst3 = Get-ChildItem -Recurse "build-slicer-win" -Filter "*.vst3" -Directory | Where-Object { $_.FullName -notmatch "Try" } | Select-Object -First 1
+          if (-not $vst3) { throw "No VST3 bundle built" }
+          New-Item -ItemType Directory -Force dist-win | Out-Null
+          Copy-Item -Recurse $vst3.FullName "dist-win/"
+          Copy-Item "slicer/GUTTA-SLICER-MANUAL.md" "dist-win/"
+          @"
+          [Setup]
+          AppName=GUTTA SLICER
+          AppVersion=1.0.0
+          DefaultDirName={commonpf64}\Common Files\VST3
+          DisableDirPage=yes
+          OutputDir=dist-win
+          OutputBaseFilename=GUTTA-SLICER-Windows-Setup
+          Compression=lzma
+          SolidCompression=yes
+          [InstallDelete]
+          Type: filesandordirs; Name: "{app}\GUTTA SLICER.vst3"
+          [Files]
+          Source: "dist-win\*.vst3\*"; DestDir: "{app}\{code:GetBundleName}"; Flags: recursesubdirs createallsubdirs
+          Source: "dist-win\GUTTA-SLICER-MANUAL.md"; DestDir: "{commonpf64}\DGUTTA912\GUTTA SLICER"; Flags: ignoreversion
+          [Code]
+          function GetBundleName(Param: string): string;
+          begin Result := 'GUTTA SLICER.vst3'; end;
+          "@ | Set-Content installer.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup missing - installer required" }
+          & $iscc installer.iss
+          if (-not (Test-Path "dist-win\GUTTA-SLICER-Windows-Setup.exe")) { throw "Windows installer not built" }
+          $mi = Get-Content -Raw (Join-Path $vst3.FullName "Contents\Resources\moduleinfo.json")
+          if ($mi -notmatch '1\.0\.0') { throw "moduleinfo version not 1.0.0" }
+          Write-Host "Windows VST3 moduleinfo 1.0.0 + installer OK"
+          $zipItems = @("dist-win\GUTTA-SLICER-Windows-Setup.exe","dist-win\GUTTA-SLICER-MANUAL.md")
+          Compress-Archive -Path $zipItems -DestinationPath "dist-win\GUTTA-SLICER-Windows.zip" -Force
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-SLICER-Windows
+          path: dist-win/**
