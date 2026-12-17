@@ -942,16 +942,27 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // offset rides internal makeup below, so output still
                 // lands on aim and PUSH matches at any staging.
                 double peakDbRaw=20*std::log10(juce::jmax(1e-4,learnPeak));
-                // Dynamic/intro capture (crest >16: original Game intro
-                // peak -5.1/inInt -22, Smoke crest 16.3) keeps the old
-                // solve + peak guard — its peak is not the song yet,
-                // and its supposed numbers (Game PUSH +2.5) stand.
-                // Steady mastered capture (cooked crest 15.6) peak-
-                // normalises, so staged PUSH matches unity +1.7.
-                double stageDb=(peakDbRaw-inInt>16.0)?0.0
-                    :juce::jlimit(-12.0,12.0,-1.0-peakDbRaw); // v3.3.19 hot staging normalises down too
+                // v3.3.20 CREST-FLIP FIX (Gutta LUNA: cooked Game PUSH
+                // still +2.5, supposed +1.7): cooked MP3 crest 15.7 sat
+                // 0.3dB under the old 16.0 steady threshold; Precise EQ
+                // in front cut RMS more than peak, crest 16.17 flipped
+                // into the dynamic solve and PUSH capped +2.5. Steady
+                // R&B mastered capture now crest <=17.5, peak-normalised
+                // to -1, so PUSH derives from crest (normalised inInt =
+                // -1-crest) and EQ/staging loudness loss rides internal
+                // makeup, never PUSH. Preserved dynamic: quiet-intro
+                // R&B (original Game peak -5.1/inInt -22.2/crest 17.1,
+                // peak is not the song yet, PUSH +2.5 stands), non-R&B
+                // (Smoke RAP crest 16.3, unity +1.15/staged +2.5), and
+                // high-crest (Stay 21.5, PUSH +2.5).
+                double crestRaw=peakDbRaw-inInt;
+                int gpEarly = lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1;
+                bool quietIntro = peakDbRaw<-4.0 && inInt<-20.0 && crestRaw>16.5;
+                bool steadyCapture = gpEarly==3 && crestRaw<=17.5 && !quietIntro;
+                double stageDb=!steadyCapture?0.0
+                    :juce::jlimit(-12.0,12.0,-1.0-peakDbRaw);
                 inLufs+=stageDb; inInt+=stageDb; bLufs+=stageDb; bInt+=stageDb;
-                if(peakDbRaw+stageDb-inInt<=16.0){
+                if(steadyCapture){
                     // v3.3.19 steady capture: measured B is nonlinear
                     // at extreme staging (limiter GR changes), so
                     // normalising it lied (cooked -12dB PUSH +0.99,
@@ -1049,7 +1060,7 @@ void FinalBossProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::Mi
 juce::AudioProcessorEditor* FinalBossProcessor::createEditor(){ return new FinalBossEditor(*this); }
 void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     auto state=apvts.copyState();
-    state.setProperty("stateVersion",330,nullptr); // v3.3.0 stamp (328/329 state still restores)
+    state.setProperty("stateVersion",332,nullptr); // v3.3.20 stamp: pre-332 learned PUSH must not ghost (crest-flip +2.5)
     state.setProperty("learnState",learnState.load(),nullptr);
     state.setProperty("confidence",confidence.load(),nullptr);
     // LEARN-LOCK spot persists: a restored LEARNED session must roll
@@ -1079,7 +1090,7 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
             // build on insert: he saw old numbers on the new face.
             // Legacy = fresh zero/A/idle, re-LEARN anywhere in seconds.
             // Same-version saved LEARNED session still restores on B.
-            if((int)state.getProperty("stateVersion",0)<328){
+            if((int)state.getProperty("stateVersion",0)<332){
                 const struct{const char* id;float v;} defs[]={
                   {"pocket",6.2f},{"punch",6.4f},{"weight",7.1f},{"color",4.5f},
                   {"push",5.2f},{"ceiling",-0.8f},{"preset",0},{"ab",0},
