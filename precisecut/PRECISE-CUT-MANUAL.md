@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.9 — plain English
+# GUTTA PRECISE CUT v1.0.10 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -60,10 +60,10 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.9 copy is yours only - no try copy in this delivery.
+This v1.0.10 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
-## v1.0.9 new — HOT-MASTER LAW
+## v1.0.10 new — HOT-MASTER LAW
 
 - Hot master (peak at -1 or hotter, like a finished MP3 at 0):
   NO seasoning boost. PRESENCE, AIR, WARMTH and PUNCH stay at zero
@@ -117,5 +117,5 @@ Nobody else was sent anything; you are the only one who shares your plugins.
   no answer on the front page. Answer A or B and it pops back right
   (green) or wrong (red) with the explanation right there.
 
-## Sizing (v1.0.9)
+## Sizing (v1.0.10)
 Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.

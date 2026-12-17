@@ -21,7 +21,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.9";
+    static constexpr const char* version = "1.0.10";
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 

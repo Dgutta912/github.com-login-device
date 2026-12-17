@@ -306,7 +306,7 @@ void GuttaPreciseCutProcessor::computeSet (const float db[NumBands], int effGenr
     // base cuts sit a hair deeper so the real song lands the exact
     // target numbers MUD -3.3 WARMTH -1.1 PUNCH -0.7, same as the
     // Smoke-like fixture. Slopes/desired profile unchanged.
-    set[Mud]   = juce::jlimit (-6.0f, 0.3f, -0.9f * juce::jmax (0.0f, dev (Mud))   - 0.91f);
+    set[Mud]   = juce::jlimit (-6.0f, 0.3f, -0.9f * juce::jmax (0.0f, dev (Mud))   - 0.91f - (effGenre == 2 ? 0.06f : 0.0f)); // R&B MUD margin: Game raw sat on -1.875 rounding edge, LUNA flipped -1.8
     set[Boxy]  = juce::jlimit (-5.0f, 0.3f, -0.8f * juce::jmax (0.0f, dev (Boxy))  - 0.9f);
     set[Harsh] = juce::jlimit (-5.0f, 0.3f, -0.8f * juce::jmax (0.0f, dev (Harsh)) - 0.9f);
     set[Warmth]   = juce::jlimit (-2.0f, 0.8f, -0.35f * dev (Warmth)   - 0.26f);
