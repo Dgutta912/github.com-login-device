@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.4 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.5 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -55,3 +55,25 @@ to itself. Ceiling locked at -1, it never busts.
 Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
+
+## v1.0.5 - WHY, SOLO, quiz fade
+WHY: after LEARN, tap OPEN and the Producer page tells you why every
+move was made, tied to your numbers - gain stage why, INPUT why it
+stays zero, THRESHOLD where it grabs and why that line, RATIO how hard
+and why, ATTACK/RELEASE/KNEE/MAKEUP/MIX why, each with its range.
+Every knob shows value + unit (dB, ms, :1, %, /10) and its range at
+both ends of the slider. No EQ in this plugin, so numbers + ranges
+live on the compression moves instead.
+SOLO: click SOLO under any knob to hear that move alone, click it
+again for the full cook. INPUT/MAKEUP/TASTE solo is that stage only.
+THRESHOLD/RATIO/ATTACK/RELEASE/KNEE solo uses a fixed reference
+squeeze and only that knob moves, so you hear exactly what it does
+(threshold = where it grabs, ratio = how hard). MIX solo is the
+dry + cooked blend. Switching solo crossfades, no pop. Gain-match
+rides out while soloing so level moves stay honest to your ear.
+QUIZ: no answers on the front page. Whatever the question asks about
+fades off the face while you answer - you can't read it off the knob.
+Right or wrong it pops back up, then OPEN shows the answer + why.
+
+## Sizing
+Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.

@@ -23,9 +23,10 @@ cat > "$STAGE/components.plist" <<'PLIST'
 <key>RootRelativeBundlePath</key><string>Library/Audio/Plug-Ins/VST3/GUTTA DA PRESSURE COOKER.vst3</string></dict>
 </array></plist>
 PLIST
+chmod +x "$PACKAGING/scripts/preinstall" "$PACKAGING/scripts/postinstall"
 pkgbuild --ownership recommended --root "$STAGE/root" \
   --identifier "com.dgutta912.guttadapressurecooker.pkg" --version "$VERSION" \
   --install-location "/" --component-plist "$STAGE/components.plist" \
-  "$OUT"
+  --scripts "$PACKAGING/scripts" "$OUT"
 echo "PKG BUILT: $OUT"
 pkgutil --payload-files "$OUT" | head -20

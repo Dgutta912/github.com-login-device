@@ -1,0 +1,11 @@
+#!/bin/bash
+chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA DA PRESSURE COOKER.component" "/Library/Audio/Plug-Ins/VST3/GUTTA DA PRESSURE COOKER.vst3" 2>/dev/null
+xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/Components/GUTTA DA PRESSURE COOKER.component" "/Library/Audio/Plug-Ins/VST3/GUTTA DA PRESSURE COOKER.vst3" 2>/dev/null
+CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+  [ -n "$USER_HOME" ] && rm -rf "$USER_HOME/Library/Caches/AudioUnitCache" "$USER_HOME/Library/Caches/com.apple.audiounits.cache"
+fi
+touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
+killall -9 AudioComponentRegistrar 2>/dev/null
+exit 0

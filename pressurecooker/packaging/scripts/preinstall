@@ -1,0 +1,13 @@
+#!/bin/bash
+# Remove old PRESSURE COOKER copies before payload lands. Never fail install.
+CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+USER_HOME=""
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+fi
+for DIR in "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" \
+           "$USER_HOME/Library/Audio/Plug-Ins/Components" "$USER_HOME/Library/Audio/Plug-Ins/VST3"; do
+  [ -n "$DIR" ] && [ -d "$DIR" ] || continue
+  rm -rf "$DIR"/*PRESSURE*COOKER* "$DIR"/*Pressure*Cooker* "$DIR"/*pressure*cooker* 2>/dev/null
+done
+exit 0

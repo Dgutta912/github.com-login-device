@@ -32,7 +32,7 @@ static float run(GuttaPressureCookerProcessor&p,int blocks,float f=220){
  return (float)std::sqrt(s/juce::jmax(1L,cnt));}
 static void base(GuttaPressureCookerProcessor&p){
  p.setPlayConfigDetails(2,2,44100,512);p.prepareToPlay(44100,512);
- setP(p,"ab",1);setP(p,"gainmatch",0);setP(p,"delta",0);
+ setP(p,"ab",1);setP(p,"gainmatch",0);setP(p,"delta",0);setP(p,"solo",0);
  setP(p,"input",0);setP(p,"threshold",-18);setP(p,"ratio",3);setP(p,"attack",10);
  setP(p,"release",120);setP(p,"knee",12);setP(p,"makeup",0);setP(p,"mix",100);setP(p,"taste",0);
  p.resetAllForTest();} // fresh insert each time, restart-state preserved only in restart test
@@ -42,6 +42,7 @@ int main(int argc,char**argv){
  { GuttaPressureCookerProcessor p; p.setPlayConfigDetails(2,2,44100,512);p.prepareToPlay(44100,512);
    CHECK(p.learnState.load()==0,"fresh LEARN idle (red)");
    CHECK(std::abs(getP(p,"taste"))<0.001f,"TASTE starts at zero");
+   CHECK(getP(p,"solo")==0,"fresh SOLO off (full cook)");
    CHECK(getP(p,"ab")<0.5f&&getP(p,"input")==0&&getP(p,"threshold")==0&&getP(p,"ratio")==1
      &&getP(p,"makeup")==0&&getP(p,"mix")==0&&getP(p,"knee")==0,"fresh zero/A/red neutral");
    // auto gain stage hot B
@@ -103,7 +104,7 @@ int main(int argc,char**argv){
    getP(p,"knee"),getP(p,"makeup"),getP(p,"mix"),
    GuttaPressureCookerProcessor::presetName(p.detectedSource.load()));
  printf("teacher: %s\n",p.teacherLine().toRawUTF8());
- CHECK(p.teacherLine().startsWith("GAIN STAGED:"),"GAIN STAGE top of teacher");
+ CHECK(p.teacherLine().contains("STEP 1 GAIN STAGED:")&&p.teacherLine().contains("NEXT STEP 2 INPUT"),"STEP-BY-STEP what+why+next, gain first");
  CHECK(p.teacherLine().contains("RULES:"),"teacher teaches rules");
  CHECK(p.teacherLine().contains("threshold = where it grabs"),"teaching exact threshold = where it grabs");
  CHECK(p.teacherLine().contains("ratio = how hard it squeezes"),"teaching exact ratio = how hard it squeezes");
@@ -118,6 +119,14 @@ int main(int argc,char**argv){
    printf("repeat teacher: %s\n",p.teacherLine().toRawUTF8());
    CHECK(same&&p.teacherLine().contains("same numbers held"),"repeat LEARN exact same, no restage");
    CHECK(std::abs(getP(p,"taste")-5.0f)<0.01f,"repeat LEARN TASTE untouched"); }
+ { // red line animation EVERY LEARN: glide resets to zero, lands exact
+   float tgt[8]; const char* ids[8]={"input","threshold","ratio","attack","release","knee","makeup","mix"};
+   for(int k=0;k<8;++k)tgt[k]=getP(p,ids[k]);
+   p.startNumberGlide(tgt);
+   bool reset=getP(p,"threshold")==0&&getP(p,"mix")==0&&p.numbersGliding();
+   pump();
+   bool landed=true; for(int k=0;k<8;++k)landed&=std::abs(getP(p,ids[k])-tgt[k])<0.001f;
+   CHECK(reset&&landed,"REPEAT LEARN red line glides from zero every time, lands exact"); }
  CHECK(p.teacherLine().contains("gain-match"),"rule: gain-match A/B");
  CHECK(p.teacherLine().contains("overcooked"),"rule: overcooked warning");
  CHECK(p.teacherLine().contains("Double-click"),"double-click takeover taught");
@@ -153,7 +162,7 @@ int main(int argc,char**argv){
    learnGenre(g,genre);
    char m[96];snprintf(m,96,"LEARN genre %d src %s stage %.1f rel<=220 mix100",genre,
      GuttaPressureCookerProcessor::presetName(g.detectedSource.load()),g.stageDb.load());
-   CHECK(g.learnState.load()==2&&getP(g,"ab")>0.5f&&g.teacherLine().startsWith("GAIN STAGED:")
+   CHECK(g.learnState.load()==2&&getP(g,"ab")>0.5f&&g.teacherLine().contains("STEP 1 GAIN STAGED:")
      &&getP(g,"release")<=220&&getP(g,"mix")==100
      &&std::abs(getP(g,"taste")-3)<0.01f,m);}
  for(int pi=1;pi<=4;++pi){GuttaPressureCookerProcessor g;
@@ -398,9 +407,141 @@ int main(int argc,char**argv){
    float ratio=maxOut/juce::jmax(1e-6f,maxIn);
    char m[128];snprintf(m,128,"INSERT A exact %d B-flip pop ratio %.2f no pop",(int)aExact,ratio);
    CHECK(aExact&&ratio<1.35f,m); }
+ // ===== v1.0.5 WHY teaching: deeper, per move, tied to learned values =====
+ { juce::String teach=p.teacherLine();
+   CHECK(teach.contains("STEP 1 GAIN STAGED:")&&teach.contains("NEXT STEP 10"),"WHY section present");
+   CHECK(teach.contains("GAIN STAGE why:"),"WHY gain-stage");
+   CHECK(teach.contains("INPUT +0.0 dB (range -12 to +12 dB) why:"),"WHY input zero + range");
+   CHECK(teach.contains("THRESHOLD "+juce::String(getP(p,"threshold"),1)+" dB (range -40 to 0 dB) why: threshold = where it grabs"),"WHY threshold where it grabs, value+range");
+   CHECK(teach.contains("RATIO "+juce::String(getP(p,"ratio"),1)+":1 (range 1:1 to 20:1) why: ratio = how hard it squeezes"),"WHY ratio how hard, value+range");
+   CHECK(teach.contains("ATTACK "+juce::String(getP(p,"attack"),0)+"ms (range 0.1 to 100ms) why:"),"WHY attack value+range");
+   CHECK(teach.contains("RELEASE "+juce::String(getP(p,"release"),0)+"ms (range 10 to 1000ms, LEARN cap 220ms) why:"),"WHY release value+range+cap220");
+   CHECK(teach.contains("KNEE ")&&teach.contains("dB (range 0 to 24 dB) why:"),"WHY knee value+range");
+   CHECK(teach.contains("MAKEUP ")&&teach.contains("dB (range -6 to +18 dB) why:"),"WHY makeup value+range");
+   CHECK(teach.contains("MIX 100% (range 0 to 100%) why:"),"WHY mix100 value+range");
+   CHECK(teach.contains("SOLO under any knob"),"WHY teaches SOLO");
+   CHECK(!teach.contains("ANSWER:"),"no quiz answer in teacher/front page"); }
+ // numbers labeled with units on the face (EQ n/a: compression numbers)
+ { auto* ed=dynamic_cast<GuttaPressureCookerEditor*>(p.createEditor());
+   const char* units[9]={"dB","dB",":1","ms","ms","dB","dB","%","/10"};
+   bool ok=true; for(int k=0;k<9;++k){ ok&=ed->knobTextForTest(k).contains(units[k]);
+     printf("knob %s text %s\n",GuttaPressureCookerProcessor::knobName(k),ed->knobTextForTest(k).toRawUTF8()); }
+   CHECK(ok,"all knob numbers labeled with units");
+   CHECK(ed->knobTextForTest(5).contains("SOFT")||ed->knobTextForTest(5).contains("MED")||ed->knobTextForTest(5).contains("HARD"),"KNEE word + dB number");
+   delete ed; }
+ // ===== v1.0.5 SOLO each function: audible, isolated, no pop =====
+ { GuttaPressureCookerProcessor g; base(g); float rFull=run(g,140); char m[160];
+   // INPUT solo: trim only, no squeeze
+   base(g); setP(g,"solo",1); setP(g,"input",6); float r=run(g,140);
+   snprintf(m,160,"SOLO INPUT +6 trim only rms %.3f > full %.3f",r,rFull); CHECK(r>rFull*1.3f,m);
+   // THRESHOLD solo: lower line grabs more (reference squeeze)
+   base(g); setP(g,"solo",2); setP(g,"threshold",-6); float rHi=run(g,140);
+   base(g); setP(g,"solo",2); setP(g,"threshold",-36); float rLo=run(g,140);
+   snprintf(m,160,"SOLO THRESHOLD where it grabs: -36 rms %.3f < -6 rms %.3f",rLo,rHi); CHECK(rLo<rHi*0.9f,m);
+   // isolation: ratio knob must not move threshold solo
+   base(g); setP(g,"solo",2); setP(g,"threshold",-24); setP(g,"ratio",1); float rIso1=run(g,140);
+   base(g); setP(g,"solo",2); setP(g,"threshold",-24); setP(g,"ratio",20); float rIso2=run(g,140);
+   snprintf(m,160,"SOLO THRESHOLD isolated from RATIO knob %.4f vs %.4f",rIso1,rIso2);
+   CHECK(std::abs(rIso1-rIso2)<0.002f,m);
+   // RATIO solo: harder squeezes more; threshold knob isolated out
+   base(g); setP(g,"solo",3); setP(g,"ratio",1.5f); float rSoft=run(g,140);
+   base(g); setP(g,"solo",3); setP(g,"ratio",12); setP(g,"threshold",0); float rHard=run(g,140);
+   snprintf(m,160,"SOLO RATIO how hard: 12:1 rms %.3f < 1.5:1 rms %.3f",rHard,rSoft); CHECK(rHard<rSoft*0.95f,m);
+   // ATTACK solo: fast catches burst peak
+   auto atkPeak=[&](float atk){ base(g); setP(g,"solo",4); setP(g,"attack",atk);
+     juce::AudioBuffer<float> x(2,4096); fillDyn(x,0,44100); g.processBlock(x,midi); return peak(x); };
+   float aFast=atkPeak(0.1f), aSlow=atkPeak(100.0f);
+   snprintf(m,160,"SOLO ATTACK fast peak %.3f < slow %.3f",aFast,aSlow); CHECK(aFast<aSlow,m);
+   // RELEASE solo: fast lets GR go
+   auto relGr=[&](float rel){ base(g); setP(g,"solo",5); setP(g,"release",rel);
+     for(int blk=0;blk<40;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,0,44100);g.processBlock(x,midi);}
+     for(int blk=0;blk<20;++blk){juce::AudioBuffer<float> x(2,512);x.clear();g.processBlock(x,midi);}
+     return g.grDb.load(); };
+   float grF=relGr(10.0f), grS=relGr(1000.0f);
+   snprintf(m,160,"SOLO RELEASE fast GR %.2f > slow %.2f",grF,grS); CHECK(grF>grS+0.5f,m);
+   // KNEE solo differs hard vs soft
+   base(g); setP(g,"solo",6); setP(g,"knee",0); float rK0=run(g,140);
+   base(g); setP(g,"solo",6); setP(g,"knee",24); float rK24=run(g,140);
+   snprintf(m,160,"SOLO KNEE hard %.3f vs soft %.3f differ",rK0,rK24); CHECK(std::abs(rK0-rK24)>0.003f,m);
+   // MAKEUP solo: level only, gain-match must not cancel it
+   base(g); setP(g,"solo",7); setP(g,"makeup",0); setP(g,"gainmatch",1); float rM0=run(g,300);
+   base(g); setP(g,"solo",7); setP(g,"makeup",8); setP(g,"gainmatch",1); float rM8=run(g,300);
+   snprintf(m,160,"SOLO MAKEUP +8 rms %.3f > 0 rms %.3f (gain-match rides out)",rM8,rM0); CHECK(rM8>rM0*1.5f,m);
+   // MIX solo: 0 dry, 100 wet, 50 between
+   base(g); setP(g,"solo",8); setP(g,"mix",0); float rMix0=run(g,140);
+   base(g); setP(g,"solo",8); setP(g,"mix",50); float rMix50=run(g,140);
+   base(g); setP(g,"solo",8); setP(g,"mix",100); float rMix100=run(g,140);
+   snprintf(m,160,"SOLO MIX dry %.3f blend %.3f wet %.3f",rMix0,rMix50,rMix100);
+   CHECK(rMix0>rMix50&&rMix50>rMix100,m);
+   // TASTE solo: seasoning only
+   base(g); setP(g,"solo",9); setP(g,"taste",0); float rT0=run(g,140);
+   base(g); setP(g,"solo",9); setP(g,"taste",10); float rT10=run(g,140);
+   snprintf(m,160,"SOLO TASTE seasoned %.3f vs clean %.3f",rT10,rT0); CHECK(std::abs(rT10-rT0)>0.01f,m);
+   // every solo finite + audible at learned-style settings
+   bool allOk=true;
+   for(int mode=1;mode<=9;++mode){ base(g); setP(g,"threshold",-24); setP(g,"ratio",3);
+     setP(g,"makeup",3); setP(g,"taste",4); setP(g,"input",2); setP(g,"solo",(float)mode);
+     float rr=run(g,100); allOk&=std::isfinite(rr)&&rr>0.005f;
+     printf("solo mode %d rms %.3f why %s\n",mode,rr,GuttaPressureCookerProcessor::soloWhy(mode)); }
+   CHECK(allOk,"SOLO every function audible + finite");
+   // solo mash switching: no pop (max delta vs input delta)
+   { base(g); setP(g,"threshold",-24); setP(g,"ratio",3); setP(g,"makeup",3); setP(g,"taste",4);
+     float maxIn=0,maxOut=0,prevIn=0,prevOut=0; bool first=true;
+     for(int blk=0;blk<360;++blk){ if(blk%20==0) setP(g,"solo",(float)((blk/20)%10));
+       juce::AudioBuffer<float> x(2,512); fillDyn(x,blk*512,44100);
+       juce::AudioBuffer<float> orig=x; g.processBlock(x,midi);
+       for(int i=0;i<512;++i){ if(!first){
+           maxIn=juce::jmax(maxIn,std::abs(orig.getSample(0,i)-prevIn));
+           maxOut=juce::jmax(maxOut,std::abs(x.getSample(0,i)-prevOut)); }
+         first=false; prevIn=orig.getSample(0,i); prevOut=x.getSample(0,i); } }
+     float ratio=maxOut/juce::jmax(1e-6f,maxIn);
+     snprintf(m,160,"SOLO mash switch pop ratio %.2f no pop",ratio); CHECK(ratio<1.60f,m); }
+   // preset clears solo back to full zero/A/red
+   base(g); setP(g,"solo",3); g.applyPreset(0);
+   CHECK(getP(g,"solo")==0&&getP(g,"ab")<0.5f&&g.learnState.load()==0,"preset clears SOLO, zero/A/red");
+   // editor SOLO pill toggle on/off
+   { auto* ed=dynamic_cast<GuttaPressureCookerEditor*>(g.createEditor());
+     ed->toggleSolo(1); bool on=ed->soloKnobForTest()==1;
+     ed->toggleSolo(1); bool off=ed->soloKnobForTest()==-1;
+     ed->toggleSolo(8); bool taste=ed->soloKnobForTest()==8;
+     CHECK(on&&off&&taste,"editor SOLO toggle on/off/other");
+     delete ed; }
+ }
+ // ===== v1.0.5 QUIZ fade: answer fades pending, pops back + why =====
+ { auto* ed=dynamic_cast<GuttaPressureCookerEditor*>(p.createEditor());
+   bool sawWrong=false,sawRight=false,fadeOk=true,popOk=true,whyOk=true,lockOk=true;
+   bool seenKnob[11]={};
+   for(int i=0;i<40&&!(i>=8&&sawWrong&&sawRight);++i){
+     if(ed->quizActive()) ed->toggleQuiz();
+     ed->toggleQuiz();
+     int fk=ed->quizFadeKnobForTest(); seenKnob[fk+2]=true;
+     lockOk&=ed->openLocked();
+     juce::MessageManager::getInstance()->runDispatchLoopUntil(700); // fade out
+     fadeOk&=ed->quizFadeAlphaForTest()<0.25f;
+     if(fk>=0) fadeOk&=ed->knobAlphaForTest(fk)<0.25f&&!ed->knobEnabledForTest(fk);
+     ed->answerQuiz(i%2);
+     if(ed->quizAnswerState()==0)sawWrong=true; if(ed->quizAnswerState()==1)sawRight=true;
+     popOk&=ed->quizFadeAlphaForTest()>0.99f; // pops back right or wrong
+     whyOk&=ed->quizAnswerForTest().startsWith("ANSWER:")&&ed->quizAnswerForTest().length()>40;
+     juce::MessageManager::getInstance()->runDispatchLoopUntil(120);
+     if(fk>=0) popOk&=ed->knobAlphaForTest(fk)>0.99f&&ed->knobEnabledForTest(fk);
+     lockOk&=!ed->openLocked();
+     ed->toggleQuiz();
+   }
+   int distinct=0; for(bool b:seenKnob)distinct+=b?1:0;
+   char m[160]; snprintf(m,160,"QUIZ fade distinct answer-targets %d wrong %d right %d",(int)distinct,(int)sawWrong,(int)sawRight);
+   CHECK(fadeOk,"QUIZ answer knob fades out + disabled while pending");
+   CHECK(popOk&&sawWrong&&sawRight,"QUIZ answer pops back right AND wrong");
+   CHECK(whyOk,"QUIZ answer + explanation after answering");
+   CHECK(lockOk,"QUIZ OPEN locked while pending (no front-page answer)");
+   CHECK(distinct>=3,m);
+   delete ed; }
  // editor
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 v7 right-sized");
+ { auto* c=ed->getConstrainer(); CHECK(c&&c->getMinimumWidth()==672&&c->getMinimumHeight()==420&&c->getMaximumWidth()==1050&&c->getMaximumHeight()==656,"SIZE limits 672x420..1050x656");
+   bool inside=true; for(auto wh:{std::pair<int,int>{672,420},{840,525},{1050,656}}){ ed->setSize(wh.first,wh.second); for(auto* ch:ed->getChildren()) inside &= ed->getLocalBounds().contains(ch->getBounds()); }
+   CHECK(inside,"SIZE all controls inside at min/default/max"); ed->setSize(840,525); }
  if(argc>1){ std::unique_ptr<juce::AudioProcessorEditor> e2(p.createEditor());
    e2->setBounds(0,0,840,525);
    // feed a little so meters/gauge live in the render
@@ -408,7 +549,13 @@ int main(int argc,char**argv){
    auto img=e2->createComponentSnapshot(e2->getLocalBounds(),true,2.0f);
    juce::File f(argv[1]); f.deleteFile();
    juce::FileOutputStream os(f); juce::PNGImageFormat png; png.writeImageToStream(img,os);
-   printf("rendered %s\n",argv[1]); }
+   printf("rendered %s\n",argv[1]);
+   if(argc>2){ auto* e3=dynamic_cast<GuttaPressureCookerEditor*>(p.createEditor());
+     e3->setBounds(0,0,840,525); e3->toggleProducerForTest();
+     auto img2=e3->createComponentSnapshot(e3->getLocalBounds(),true,2.0f);
+     juce::File f2(argv[2]); f2.deleteFile();
+     juce::FileOutputStream os2(f2); juce::PNGImageFormat png2; png2.writeImageToStream(img2,os2);
+     printf("rendered WHY %s\n",argv[2]); delete e3; } }
  printf(fails?"HARNESS FAIL %d\n":"HARNESS ALL PASS\n",fails);
  return fails?1:0;
 }

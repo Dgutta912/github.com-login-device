@@ -3,8 +3,11 @@
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
 
-// GUTTA DA PRESSURE COOKER v1.0.4 - compression teacher, Class Is In Session.
-// TIMER (v1.0.4): LEARN listens at least 25 seconds of signal, start or
+// GUTTA DA PRESSURE COOKER v1.0.5 - compression teacher, Class Is In Session.
+// v1.0.5: deeper WHY per move (tied to the learned numbers), SOLO each
+// function alone (crossfaded, no pop), quiz answer fades out while
+// pending and pops back right/wrong with the why. No answers front page.
+// TIMER (v1.0.4 law kept): LEARN listens at least 25 seconds of signal, start or
 // middle on the hard part, never half a song. Learned RELEASE capped 220ms and
 // learned MIX always 100. SLOW COOK (v1.0.2): learned
 // attack/release/ratio/makeup are gentler, detector + gain reduction are
@@ -58,16 +61,19 @@ public:
     std::atomic<int> detectedSource { 1 };          // 1 VOCAL 2 BEAT 3 BASS 4 MIX BUS
     std::atomic<float> stageDb { 0.0f };            // GAIN STAGE first: peak to about -12
     std::atomic<float> learnPeakDb { -60.0f };
+    // SOLO (v1.0.5): 0 = full cook, 1..9 = knob+1 heard alone.
+    int soloMode() const { return pSolo ? juce::jlimit (0, 9, (int) pSolo->load()) : 0; }
+    static const char* soloWhy (int mode); // plain-English what solo hears
     juce::String teacherLine();
     void startLearn();
     void finishLearnNowForTest() { finishLearn(); }
     bool numbersGliding() const { return gliding.load(); } // knob numbers counting to the lesson
+    void startNumberGlide (const float target[8]); // every LEARN glides from zero
     void resetAllForTest(); // fresh-insert state for harness isolation
 
 private:
     void handleAsyncUpdate() override;
     void timerCallback() override;
-    void startNumberGlide (const float target[8]);
     std::atomic<bool> gliding { false };
     float glideFrom[8] {}, glideTo[8] {}; int glideStep = 0;
     static constexpr int glideSteps = 40; // 40 x 40ms = 1.6s gradual numbers
@@ -79,6 +85,13 @@ private:
     float grSmoothDb = 0.0f;                        // smoothed gain reduction (positive amount)
     float grStage1Db = 0.0f;                       // 2nd-order GR: slope ramps, never pops
     float inGainLin = 1.0f, makeupGainLin = 1.0f, matchGainLin = 1.0f; // per-sample gain glide
+    float stageGainLin = 1.0f; // gain-stage alone (solo baseline, no INPUT trim)
+    // Solo GR envelopes per mode (0 full uses grSmoothDb/grStage1Db above);
+    // incoming solo inherits the outgoing GR so switching never pops.
+    float soloGrDb[10] {}, soloGrStage1Db[10] {};
+    float detEnvSqSolo = 0.0f; // detector on staged signal (solo baseline)
+    int soloCur = 0, soloPrev = 0; float soloCross = 1.0f; // crossfade prev->cur
+    float soloAmt = 0.0f; // 0 full .. 1 solo (gain-match rides out)
     float detEnvSq = 0.0f;                          // smoothed detector (no waveform grabbing)
     float inEnv = 0, outEnv = 0, grEnv = 0;
     float rmsIn = 0, rmsOut = 0, matchCompDb = 0;   // gain-match servo (slow, rate-limited)
@@ -111,5 +124,6 @@ private:
     std::atomic<float>* pTaste=nullptr; std::atomic<float>* pPreset=nullptr;
     std::atomic<float>* pAb=nullptr; std::atomic<float>* pLearn=nullptr;
     std::atomic<float>* pGainMatch=nullptr; std::atomic<float>* pDelta=nullptr;
+    std::atomic<float>* pSolo=nullptr;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaPressureCookerProcessor)
 };

@@ -10,6 +10,25 @@ const char* GuttaPressureCookerProcessor::knobName (int k)
 { static const char* n[] = {"INPUT","THRESHOLD","RATIO","ATTACK","RELEASE","KNEE","MAKEUP","MIX","TASTE"}; return n[k]; }
 const char* GuttaPressureCookerProcessor::presetName (int i)
 { static const char* n[] = {"AUTO","VOCAL","BEAT","BASS","MIX BUS"}; return n[juce::jlimit(0,4,i)]; }
+const char* GuttaPressureCookerProcessor::soloWhy (int mode)
+{
+    // What SOLO hears for each move. Threshold/ratio/attack/release/knee
+    // cannot sound alone with everything else neutral (ratio 1:1 = no
+    // squeeze at all), so those solos use a fixed reference squeeze and
+    // only the soloed knob moves - that is the honest way to hear it.
+    static const char* n[] = {
+        "full cook - every move together",
+        "INPUT alone: trim + gain stage, no squeeze",
+        "THRESHOLD alone: where it grabs (reference squeeze, only the line moves)",
+        "RATIO alone: how hard it squeezes (reference line, only the hardness moves)",
+        "ATTACK alone: catch speed (reference squeeze, only the catch moves)",
+        "RELEASE alone: let-go speed (reference squeeze, only the let-go moves)",
+        "KNEE alone: soft/hard grab (reference squeeze, only the knee moves)",
+        "MAKEUP alone: level brought back, no squeeze",
+        "MIX alone: dry + cooked blend, turn MIX to hear the blend move",
+        "TASTE alone: seasoning only, no squeeze" };
+    return n[juce::jlimit (0, 9, mode)];
+}
 
 juce::AudioProcessorValueTreeState::ParameterLayout GuttaPressureCookerProcessor::createLayout()
 {
@@ -38,6 +57,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuttaPressureCookerProcessor
     l.add (std::make_unique<AudioParameterBool> (ParameterID{"learn",1}, "LEARN", false));
     l.add (std::make_unique<AudioParameterBool> (ParameterID{"gainmatch",1}, "GAIN MATCH", true));
     l.add (std::make_unique<AudioParameterBool> (ParameterID{"delta",1}, "HEAR SQUEEZE", false));
+    // SOLO each function alone (v1.0.5): OFF = full cook (fresh state).
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID{"solo",1}, "SOLO",
+        StringArray {"OFF","INPUT","THRESHOLD","RATIO","ATTACK","RELEASE","KNEE","MAKEUP","MIX","TASTE"}, 0));
     return l;
 }
 
@@ -62,13 +84,17 @@ GuttaPressureCookerProcessor::GuttaPressureCookerProcessor()
     pLearn = apvts.getRawParameterValue ("learn");
     pGainMatch = apvts.getRawParameterValue ("gainmatch");
     pDelta = apvts.getRawParameterValue ("delta");
+    pSolo = apvts.getRawParameterValue ("solo");
     snapSmoothToParams();
 }
 GuttaPressureCookerProcessor::~GuttaPressureCookerProcessor() { cancelPendingUpdate(); stopTimer(); }
 
 void GuttaPressureCookerProcessor::resetAllForTest()
 {
-    grSmoothDb = grStage1Db = detEnvSq = 0;
+    grSmoothDb = grStage1Db = detEnvSq = detEnvSqSolo = 0;
+    for (int m = 0; m < 10; ++m) soloGrDb[m] = soloGrStage1Db[m] = 0;
+    soloCur = soloPrev = soloMode(); soloCross = 1.0f;
+    soloAmt = soloCur != 0 ? 1.0f : 0.0f;
     rmsIn = rmsOut = matchCompDb = 0; lowState = 0;
     autoPeakHoldDb = -60.0f; stageDb = 0.0f; stageSmoothDb = 0.0f;
     inEnv = outEnv = grEnv = 0;
@@ -82,6 +108,7 @@ void GuttaPressureCookerProcessor::snapSmoothToParams()
     smAttack = pAttack->load(); smRelease = pRelease->load(); smKnee = pKnee->load();
     smMakeup = pMakeup->load(); smMix = pMix->load();
     inGainLin = juce::Decibels::decibelsToGain (smInput + stageSmoothDb);
+    stageGainLin = juce::Decibels::decibelsToGain (stageSmoothDb);
     makeupGainLin = juce::Decibels::decibelsToGain (smMakeup);
     matchGainLin = juce::Decibels::decibelsToGain (matchCompDb);
 }
@@ -113,6 +140,8 @@ void GuttaPressureCookerProcessor::prepareToPlay (double sampleRate, int)
         snapSmoothToParams();
         abFade = pAb->load() > 0.5f ? 1.0f : 0.0f;
         deltaFade = pDelta->load() > 0.5f ? 1.0f : 0.0f;
+        soloCur = soloPrev = soloMode(); soloCross = 1.0f;
+        soloAmt = soloCur != 0 ? 1.0f : 0.0f;
         preparedOnce = true;
     }
     stageSmoothDb = stageDb.load(); // snap in the silence gap, no swell after restart
@@ -141,6 +170,7 @@ void GuttaPressureCookerProcessor::applyPreset (int index)
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     if (auto* par = apvts.getParameter ("delta")) par->setValueNotifyingHost (0.0f);
+    if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f); // preset waits full, zero/A/red
     learnWasOn = false;
     pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
     stopTimer(); gliding = false;
@@ -199,6 +229,54 @@ void GuttaPressureCookerProcessor::handleAsyncUpdate()
     }
 }
 
+
+// WHY EACH MOVE (v1.0.5): not just what changed - why, tied to the
+// learned numbers and the range each knob lives in. No EQ here, so
+// every number carries its unit + range instead.
+static juce::String buildTeacherLine (const float set[8], float peakDb, float stage,
+                                      int src, float crest, float estGr)
+{
+    auto fmt = [] (float v, int dec = 1)
+    { return (v >= 0 ? "+" : "") + juce::String (v, dec); };
+    auto kneeWord = set[5] >= 10 ? "SOFT" : set[5] >= 3 ? "MED" : "HARD";
+    juce::String line =
+        "SLOW COOKED 25 seconds, I HEARD "
+        + juce::String (GuttaPressureCookerProcessor::presetName (src))
+        + " - gentle squeeze about " + juce::String (estGr, 1) + " dB. Step by step, what + why right then: "
+        "STEP 1 GAIN STAGED: peak " + juce::String (peakDb, 1) + " dB pulled "
+        + fmt (stage) + " dB to about -12 first. GAIN STAGE why: peak " + juce::String (peakDb, 1) + " dB was "
+        + (peakDb > -9.0f ? "too hot, it would slam the squeeze and lie about loudness"
+           : peakDb < -18.0f ? "too quiet, the squeeze would barely reach it" : "close, it just needed lining up")
+        + ", so stage " + fmt (stage) + " dB puts the peak about -12 before anything squeezes - same starting line every song. "
+        "NEXT STEP 2 INPUT " + fmt (set[0]) + " dB (range -12 to +12 dB) why: left at zero because gain stage already set the level; extra trim here would push it back into the squeeze or starve it. Your trim, your hand. "
+        "NEXT STEP 3 THRESHOLD " + juce::String (set[1], 1) + " dB (range -40 to 0 dB) why: threshold = where it grabs. The line sits at the staged body (about "
+        + juce::String (set[1] - 1.0f, 1) + " dB), so the loud body over the line gets caught and the quiet tails under it pass clean. Buried lower it would squash everything; higher it would miss the body. "
+        "NEXT STEP 4 RATIO " + juce::String (set[2], 1) + ":1 (range 1:1 to 20:1) why: ratio = how hard it squeezes. Peaks ran "
+        + juce::String (crest, 1) + " dB over the body ("
+        + (crest > 14.0f ? "wild" : crest > 9.0f ? "lively" : "steady")
+        + "), so for every " + juce::String (set[2], 1) + " dB over the line only 1 dB gets past - "
+        + (set[2] >= 3.0f ? "firm enough to tame those peaks" : "gentle, it only levels, never flattens") + ". "
+        "NEXT STEP 5 ATTACK " + juce::String (set[3], 0) + "ms (range 0.1 to 100ms) why: attack is catch speed. It waits "
+        + juce::String (set[3], 0) + "ms so the punch/front of the sound gets through before the squeeze closes; faster would flatten the hit, slower would let peaks overshoot. "
+        "NEXT STEP 6 RELEASE " + juce::String (set[4], 0) + "ms (range 10 to 1000ms, LEARN cap 220ms) why: release is let-go speed. "
+        + juce::String (set[4], 0) + "ms lets go in time between words and hits"
+        + (set[4] >= 220.0f ? " - it hit the 220 cap, any slower holds the squeeze too long and pumps" : ", no pumping, no holding on too long") + ". "
+        "NEXT STEP 7 KNEE " + kneeWord + " " + juce::String (set[5], 0) + " dB (range 0 to 24 dB) why: the grab eases in over "
+        + juce::String (set[5], 0) + " dB around the threshold (about "
+        + juce::String (set[1] - set[5] * 0.5f, 0) + " to " + juce::String (set[1] + set[5] * 0.5f, 0)
+        + " dB) instead of switching on hard, so you hear smooth, not obvious. "
+        "NEXT STEP 8 MAKEUP " + fmt (set[6]) + " dB (range -6 to +18 dB) why: it brings back about the "
+        + juce::String (estGr, 1) + " dB the squeeze took, no more - makeup is not a loudness cheat, gain-match keeps A/B the same loudness so your ear judges the squeeze. "
+        "NEXT STEP 9 MIX " + juce::String (set[7], 0) + "% (range 0 to 100%) why: full cooked, so you hear the whole lesson; blending dry back in (parallel) is your hand after, double-tap MIX to taste it. "
+        "NEXT STEP 10 RULES: gain stage -12 first, threshold grabs, ratio squeezes, attack punch, "
+        "release no pumping, knee smooth, makeup back, mix parallel, gain-match honest A/B, "
+        "2-4dB cooking, way more overcooked. "
+        "SOLO under any knob hears that move alone. "
+        "TASTE starts at zero and stays yours - LEARN never touches it. "
+        "Double-click any knob to take control.";
+    return line;
+}
+
 void GuttaPressureCookerProcessor::finishLearn()
 {
     double n = juce::jmax (1.0, learnSignal);
@@ -229,8 +307,12 @@ void GuttaPressureCookerProcessor::finishLearn()
             if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
             learnWasOn = false; learnProgress = 1.0f;
             learnState = (int) LearnState::Learned;
+            if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f);
             const juce::ScopedLock sl (teacherLock);
-            teacher = s.teacher + " | LEARN AGAIN: same song, same numbers held.";
+            // Regenerate so a restored v1.0.4 signature still teaches WHY.
+            teacher = buildTeacherLine (s.set, s.peakDb, s.stage, s.src, s.crest,
+                                        juce::jmax (0.0f, s.set[6]))
+                    + " | LEARN AGAIN: same song, same numbers held.";
             return;
         }
     }
@@ -267,26 +349,10 @@ void GuttaPressureCookerProcessor::finishLearn()
     set[3] = std::round (set[3]); set[4] = std::round (set[4]);
     set[7] = std::round (set[7]); // integer knobs: teacher numbers = knob numbers exact
     startNumberGlide (set); // gradual numbers, turtle landing
-    auto fmt = [] (float v, int dec = 1)
-    { return (v >= 0 ? "+" : "") + juce::String (v, dec); };
-    juce::String line =
-        "GAIN STAGED: peak " + juce::String (peakDb, 1) + " pulled "
-        + fmt (stage) + " to about -12 first | SLOW COOKED 25 seconds, I HEARD "
-        + juce::String (presetName (src)) + ": INPUT " + fmt (set[0])
-        + " THRESHOLD " + juce::String (set[1], 0) + " RATIO " + juce::String (set[2], 1) + ":1"
-        + " ATTACK " + juce::String (set[3], 0) + "ms RELEASE " + juce::String (set[4], 0) + "ms"
-        + " KNEE " + juce::String (set[5] >= 10 ? "SOFT" : set[5] >= 3 ? "MED" : "HARD")
-        + " MAKEUP " + fmt (set[6]) + " MIX " + juce::String (set[7], 0) + "%"
-        + " - gentle squeeze about " + juce::String (estGr, 1) + "dB, slow attack so it never grabs. "
-        "RULES: 1 GAIN STAGE first, peak about -12 2 threshold = where it grabs 3 ratio = how hard it squeezes "
-        "4 attack lets the punch through 5 release in time with the song, no pumping "
-        "6 knee soft = smooth, hard = obvious 7 makeup brings it back "
-        "8 mix = parallel squeeze 9 gain-match A/B same loudness, louder ain't better "
-        "10 2-4dB of squeeze is cooking, way more is overcooked. "
-        "TASTE starts at zero and stays yours - LEARN never touches it. "
-        "Double-click any knob to take control.";
+    juce::String line = buildTeacherLine (set, peakDb, stage, src, crest, estGr);
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
+    if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f); // lesson heard full
     learnWasOn = false;
     learnProgress = 1.0f;
     learnState = (int) LearnState::Learned;
@@ -302,14 +368,21 @@ void GuttaPressureCookerProcessor::finishLearn()
     teacher = line;
 }
 
+
 void GuttaPressureCookerProcessor::startNumberGlide (const float target[8])
 {
     // Message thread only. Knob numbers count gradual to the lesson
     // over 1.6s ease-in-out, landing exact. TASTE never in the glide.
+    // EVERY LEARN animates the red line/knobs from the zero waiting
+    // positions, repeat LEARN included - gliding from current (=target
+    // on a repeat) meant the line lit once then never moved again.
+    static const float zero[8] = {0,0,1,0.1f,10,0,0,0};
     for (int k = 0; k < NumKnobs - 1; ++k)
     {
-        glideFrom[k] = apvts.getRawParameterValue (knobId (k))->load();
+        glideFrom[k] = zero[k];
         glideTo[k] = target[k];
+        if (auto* par = apvts.getParameter (knobId (k)))
+            par->setValueNotifyingHost (par->convertTo0to1 (zero[k]));
     }
     glideStep = 0;
     gliding = true;
@@ -377,6 +450,18 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
     const bool cooked = pAb->load() > 0.5f;
     const bool gainMatch = pGainMatch->load() > 0.5f;
     const bool delta = pDelta->load() > 0.5f;
+    // SOLO switch (v1.0.5): crossfade prev->cur over ~80ms, incoming
+    // GR inherits outgoing GR - switching solo can never pop/cut.
+    const int soloTarget = soloMode();
+    if (soloTarget != soloCur)
+    {
+        soloPrev = soloCur; soloCur = soloTarget; soloCross = 0.0f;
+        if (soloCur != 0)
+        {
+            soloGrDb[soloCur] = soloPrev == 0 ? grSmoothDb : soloGrDb[soloPrev];
+            soloGrStage1Db[soloCur] = soloPrev == 0 ? grStage1Db : soloGrStage1Db[soloPrev];
+        }
+    }
     // AUTO GAIN-STAGE when put in: peak hold -> about -12, B only.
     // After LEARN the learned stage holds exact. A untouched.
     // SLOW (v1.0.2): peak hold barely decays, stage target only moves
@@ -404,6 +489,8 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
     const float inGainTgt = juce::Decibels::decibelsToGain (tgtInput + stageSmoothDb);
     const float makeupGainTgt = juce::Decibels::decibelsToGain (tgtMakeup);
     const float matchGainTgt = juce::Decibels::decibelsToGain (matchCompDb);
+    const float stageGainTgt = juce::Decibels::decibelsToGain (stageSmoothDb);
+    const float soloCoef = 1.0f - std::exp (-1.0f / (0.08f * (float) sr)); // solo crossfade
     const float ceil = juce::Decibels::decibelsToGain (-1.0f);
     const float detAtk = 1.0f - std::exp (-1.0f / (0.008f * (float) sr));  // detector ear
     const float detRel = 1.0f - std::exp (-1.0f / (0.040f * (float) sr));
@@ -425,19 +512,28 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         inGainLin += gainCoef * (inGainTgt - inGainLin);
         makeupGainLin += gainCoef * (makeupGainTgt - makeupGainLin);
         matchGainLin += gainCoef * (matchGainTgt - matchGainLin);
+        stageGainLin += gainCoef * (stageGainTgt - stageGainLin);
+        soloCross += soloCoef * (1.0f - soloCross);
+        if (soloCross > 0.9995f) soloCross = 1.0f;
+        soloAmt += soloCoef * ((soloCur != 0 ? 1.0f : 0.0f) - soloAmt);
+        if (soloAmt < 0.0005f && soloCur == 0) soloAmt = 0.0f;
+        if (soloAmt > 0.9995f && soloCur != 0) soloAmt = 1.0f;
         const float thr = smThr;
         const float ratio = juce::jmax (1.0f, smRatio);
         const float attackMs = juce::jmax (0.1f, smAttack);
         const float releaseMs = juce::jmax (10.0f, smRelease);
         const float knee = smKnee;
         const float mixAmt = juce::jlimit (0.0f, 1.0f, smMix / 100.0f);
-        float dry[2] = {0, 0}, orig[2] = {0, 0}, det = 0;
+        float dry[2] = {0, 0}, orig[2] = {0, 0}, det = 0, detSolo = 0;
         for (int c = 0; c < chs; ++c)
         {
             orig[c] = sane (mainBus.getSample (c, i)); // NaN from upstream can never kill the Cooker
             dry[c] = orig[c] * inGainLin;
             float d = scChs > 0 ? sane (scData[juce::jmin (c, scChs - 1)][i]) * inGainLin : dry[c];
             det = juce::jmax (det, std::abs (d)); // stereo-linked
+            float ds = scChs > 0 ? sane (scData[juce::jmin (c, scChs - 1)][i]) * stageGainLin
+                                 : orig[c] * stageGainLin; // solo baseline: staged, no INPUT trim
+            detSolo = juce::jmax (detSolo, std::abs (ds));
         }
         float mono = orig[0]; // gain-match vs A original
         blockPeakIn = juce::jmax (blockPeakIn, std::abs (orig[0]));
@@ -469,6 +565,10 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         detEnvSq += (detSq > detEnvSq ? detAtk : detRel) * (detSq - detEnvSq);
         if (! std::isfinite (detEnvSq) || detEnvSq < 1e-12f) detEnvSq = 0;
         float detDb = juce::Decibels::gainToDecibels (std::sqrt (detEnvSq), -80.0f);
+        float detSoloSq = detSolo * detSolo;
+        detEnvSqSolo += (detSoloSq > detEnvSqSolo ? detAtk : detRel) * (detSoloSq - detEnvSqSolo);
+        if (! std::isfinite (detEnvSqSolo) || detEnvSqSolo < 1e-12f) detEnvSqSolo = 0;
+        float detDbSolo = juce::Decibels::gainToDecibels (std::sqrt (detEnvSqSolo), -80.0f);
         // Static curve with soft knee -> target gain reduction (dB, positive).
         float over = detDb - thr;
         float targetGr;
@@ -500,16 +600,75 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         if (deltaFade < 0.0005f && ! delta) deltaFade = 0.0f;
         if (deltaFade > 0.9995f && delta) deltaFade = 1.0f;
 
-        float compGain = juce::Decibels::decibelsToGain (-grSmoothDb) * makeupGainLin;
-        float matchGain = matchGainLin;
+        // ---- SOLO render (v1.0.5) ----
+        // One config per mode. Full (0) is the exact v1.0.4 path.
+        // Comp solos that cannot sound alone use a fixed reference
+        // squeeze (thr -18 / ratio 4 / atk 10 / rel 120 / knee 6) and
+        // only the soloed knob moves - see soloWhy().
+        struct SoloCfg { float thr, ratio, attack, release, knee, mixAmt, tasteAmt;
+                         bool stageOnly, noComp, useMakeup; };
+        auto cfgFor = [&] (int mode) -> SoloCfg
+        {
+            SoloCfg c { -18.0f, 4.0f, 10.0f, 120.0f, 6.0f, 1.0f, 0.0f, true, false, false };
+            switch (mode)
+            {
+                case 0: c = { thr, ratio, attackMs, releaseMs, knee, mixAmt, taste, false, false, true }; break;
+                case 1: c.stageOnly = false; c.noComp = true; break;              // INPUT
+                case 2: c.thr = thr; break;                                       // THRESHOLD
+                case 3: c.ratio = ratio; break;                                   // RATIO
+                case 4: c.attack = attackMs; break;                               // ATTACK
+                case 5: c.release = releaseMs; break;                             // RELEASE
+                case 6: c.knee = knee; break;                                     // KNEE
+                case 7: c.noComp = true; c.useMakeup = true; break;               // MAKEUP
+                case 8: c = { thr, ratio, attackMs, releaseMs, knee, mixAmt, 0.0f, true, false, true }; break; // MIX
+                case 9: c.noComp = true; c.tasteAmt = taste; break;               // TASTE
+                default: break;
+            }
+            return c;
+        };
+        auto updateSoloGr = [&] (int mode, const SoloCfg& c)
+        {
+            if (mode == 0 || c.noComp) return;
+            float overS = detDbSolo - c.thr;
+            float target;
+            if (c.knee > 0.1f && overS > -c.knee * 0.5f && overS < c.knee * 0.5f)
+            { float tt = overS + c.knee * 0.5f; target = (1.0f - 1.0f / c.ratio) * tt * tt / (2.0f * c.knee); }
+            else target = overS > 0.0f ? overS * (1.0f - 1.0f / c.ratio) : 0.0f;
+            target = juce::jlimit (0.0f, 30.0f, target);
+            float relMsS = c.release * (0.9f + 0.3f * std::exp (-soloGrDb[mode] / 8.0f));
+            float aC = 1.0f - std::exp (-1.0f / (0.0006f * juce::jmax (0.1f, c.attack) * (float) sr));
+            float rC = 1.0f - std::exp (-1.0f / (0.0006f * juce::jmax (10.0f, relMsS) * (float) sr));
+            soloGrStage1Db[mode] += (target > soloGrStage1Db[mode] ? aC : rC) * (target - soloGrStage1Db[mode]);
+            soloGrDb[mode] += (soloGrStage1Db[mode] > soloGrDb[mode] ? aC : rC) * (soloGrStage1Db[mode] - soloGrDb[mode]);
+            if (! std::isfinite (soloGrStage1Db[mode]) || soloGrStage1Db[mode] < 1e-7f) soloGrStage1Db[mode] = 0;
+            if (! std::isfinite (soloGrDb[mode]) || soloGrDb[mode] < 1e-7f) soloGrDb[mode] = 0;
+        };
+        SoloCfg cfgCur = cfgFor (soloCur), cfgPrev = cfgFor (soloPrev);
+        updateSoloGr (soloCur, cfgCur);
+        if (soloCross < 1.0f && soloPrev != soloCur) updateSoloGr (soloPrev, cfgPrev);
+        auto renderMode = [&] (int mode, const SoloCfg& c, int ch) -> float
+        {
+            float dryS = c.stageOnly ? orig[ch] * stageGainLin : dry[ch];
+            float gr = mode == 0 ? grSmoothDb : soloGrDb[mode];
+            float compGain = c.noComp ? 1.0f : juce::Decibels::decibelsToGain (-gr);
+            if (c.useMakeup) compGain *= makeupGainLin;
+            float wet = dryS * compGain;
+            if (c.tasteAmt > 0.001f) // warm seasoning, gentle saturation
+                wet = std::tanh (wet * (1.0f + c.tasteAmt * 1.6f)) / (1.0f + c.tasteAmt * 0.55f);
+            float outS = dryS * (1.0f - c.mixAmt) + wet * c.mixAmt;
+            if (deltaFade > 0.0f) // hear only what's squeezed, faded in/out
+                outS = outS * (1.0f - deltaFade) + (dryS - wet) * deltaFade;
+            return outS;
+        };
+        // Gain-match rides out under solo so the soloed move's own
+        // level change stays audible (makeup/input solos teach level).
+        float matchGain = 1.0f + (matchGainLin - 1.0f) * (1.0f - soloAmt);
         for (int c = 0; c < chs; ++c)
         {
-            float wet = dry[c] * compGain;
-            if (taste > 0.001f) // warm seasoning, gentle saturation
-                wet = std::tanh (wet * (1.0f + taste * 1.6f)) / (1.0f + taste * 0.55f);
-            float cookedOut = dry[c] * (1.0f - mixAmt) + wet * mixAmt;
-            if (deltaFade > 0.0f) // hear only what's squeezed, faded in/out
-                cookedOut = cookedOut * (1.0f - deltaFade) + (dry[c] - wet) * deltaFade;
+            float cookedOut = renderMode (soloCur, cfgCur, c);
+            if (soloCross < 1.0f && soloPrev != soloCur)
+                cookedOut = renderMode (soloPrev, cfgPrev, c) * (1.0f - soloCross)
+                          + cookedOut * soloCross;
             cookedOut *= matchGain;
             // Ceiling -1, soft shoulder, never busts.
             float a = std::abs (cookedOut);
@@ -555,7 +714,7 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         rmsIn = sane (rmsIn + c * (blockRmsIn - rmsIn));
         rmsOut = sane (rmsOut + c * (blockRmsOut - rmsOut));
         float target = 0.0f;
-        if (gainMatch && abFade > 0.5f && deltaFade < 0.5f && rmsIn > 0.003f && rmsOut > 0.003f)
+        if (gainMatch && abFade > 0.5f && deltaFade < 0.5f && soloAmt < 0.5f && rmsIn > 0.003f && rmsOut > 0.003f)
             target = juce::jlimit (-9.0f, 9.0f,
                 juce::Decibels::gainToDecibels (rmsIn, -60.0f)
               - juce::Decibels::gainToDecibels (rmsOut, -60.0f) + matchCompDb);
@@ -572,7 +731,8 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
     float rel = 1.0f - std::exp (-(float) n / (0.180f * (float) sr));
     inEnv += (blockPeakIn > inEnv ? atk : rel) * (blockPeakIn - inEnv);
     outEnv += (blockPeakOut > outEnv ? atk : rel) * (blockPeakOut - outEnv);
-    grEnv += (grSmoothDb > grEnv ? atk : rel) * (grSmoothDb - grEnv);
+    float grShown = soloCur != 0 ? soloGrDb[soloCur] : grSmoothDb; // gauge shows solo squeeze too
+    grEnv += (grShown > grEnv ? atk : rel) * (grShown - grEnv);
     inLevelDb = juce::Decibels::gainToDecibels (inEnv, -60.0f);
     outLevelDb = juce::Decibels::gainToDecibels (outEnv, -60.0f);
     grDb = -grEnv;
@@ -590,7 +750,7 @@ void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destD
     state.setProperty ("detectedSource", detectedSource.load(), nullptr);
     state.setProperty ("stageDb", stageDb.load(), nullptr);
     state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
-    state.setProperty ("sigVer", 4, nullptr); // v1.0.4 signatures only (25s/220cap/MIX100)
+    state.setProperty ("sigVer", 5, nullptr); // v1.0.5 (WHY teacher); v1.0.4 sig numbers still valid
     for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
     {
         juce::String s = juce::String (sigs[k].peakDb,3)+","+juce::String (sigs[k].stage,3)
@@ -618,7 +778,8 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
             learnPeakDb = juce::jlimit (-60.0f, 0.0f, sane ((float) state.getProperty ("learnPeakDb", -60.0)));
             // Old signatures carry old numbers/timer (v1.0.3: 12s; v1.0.2: 8s, RELEASE 340, MIX 90):
             // drop them so the next LEARN turtle-cooks fresh, never holds stale.
-            bool sigOk = (int) state.getProperty ("sigVer", 0) == 4;
+            int sigVer = (int) state.getProperty ("sigVer", 0);
+            bool sigOk = sigVer == 4 || sigVer == 5; // same 25s/220cap/MIX100 numbers law
             for (int k = 0; k < numPresets; ++k)
             {
                 sigs[k] = LearnSig {};
@@ -639,6 +800,8 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
             snapSmoothToParams();
             abFade = pAb->load() > 0.5f ? 1.0f : 0.0f;
             deltaFade = pDelta->load() > 0.5f ? 1.0f : 0.0f;
+            soloCur = soloPrev = soloMode(); soloCross = 1.0f;
+            soloAmt = soloCur != 0 ? 1.0f : 0.0f;
             pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
             stopTimer(); gliding = false;
             const juce::ScopedLock sl (teacherLock);
