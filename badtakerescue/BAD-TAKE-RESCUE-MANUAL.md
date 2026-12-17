@@ -64,9 +64,10 @@ return to the regular numbers, not the solo numbers. Each box
 remembers its own set. Drag combined and regular + both boxes move
 together, keeping what you did on each side. No switching/turning
 on mute/unmute, no reset to zero.
-Beat clean: combined playback is your original song plus only the
-vocal fix (residual), beat untouched unless you move beat knobs.
-No saturation on the beat.
+Combined playback is always the clean rescued mix that works.
+Mash a stem button ON, then OFF: you land back on that exact
+clean mix, no dreamy residue, no tail. Stem-box knobs shape the
+solo stem; regular knobs shape the combined mix.
 
 ## Install (Mac / LUNA)
 Quit LUNA, unzip, RIGHT-CLICK Installer.pkg, choose Open, Install,

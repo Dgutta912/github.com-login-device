@@ -346,10 +346,10 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // the clean combined rescued mix (v1.0.11 engine, regular
         // knobs) and the face says SOLO WAITING. When cache stems
         // cover the playhead they crossfade in peacefully
-        // (300ms combined morph, then 120ms solo crossfade).
-        // Combined = clean combined morphing to dry + stem-box
-        // deltas, so recombine is peaceful and the beat itself is
-        // never re-synthesised. Zero latency throughout.
+        // (300ms stem ramp, then 120ms solo crossfade).
+        // Combined is ALWAYS the clean combined engine, so
+        // stem ON->OFF returns exact clean combined with no
+        // dreamy residue. Zero latency throughout.
         if (wordsBuf.getNumChannels() < 2 || wordsBuf.getNumSamples() < n) {
             wordsBuf.setSize(2, n, false, false, true); beatBuf.setSize(2, n, false, false, true);
         }
@@ -438,13 +438,16 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         auto moveGain = [&](float g, float t) {
             return juce::jlimit(0.0f, 1.0f, g + (t > g ? soloInc : -soloInc));
         };
-        // Combined morph weight follows cacheMix (block-smoothed
-        // by the 300ms ramp above): 0 = clean combined engine,
-        // 1 = dry + stem deltas. Sum-normalised, no overshoot.
-        float aMix = std::sin(cacheMix * juce::MathConstants<float>::halfPi);
-        float bMix = std::cos(cacheMix * juce::MathConstants<float>::halfPi);
-        float gCache = aMix / std::max(1e-6f, aMix + bMix);
-        float gComb = bMix / std::max(1e-6f, aMix + bMix);
+        // v1.0.34b EXACT REPRO FIX (Gutta home 2026-12-16): mash
+        // stem ON then OFF made the whole song dreamy. Cause
+        // class: combined morphing to dry+stem-deltas while solo
+        // was on, revealed on OFF. LAW NOW: combined is ALWAYS
+        // the clean combined engine (the mix sound that works),
+        // before/during/after solo, cache or no cache. Stem
+        // boxes shape the solo stem only; regular knobs shape
+        // combined. ON->OFF returns exact clean combined, no
+        // mask tail, no residue. All engines run every block so
+        // filter state is identical to a never-soloed instance.
         for (int i = 0; i < n; ++i) {
             soloGainC = moveGain(soloGainC, tC);
             soloGainV = moveGain(soloGainV, tV);
@@ -452,11 +455,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
             float norm = soloGainC + soloGainV + soloGainB;
             if (norm < 1e-6f) norm = 1.0f;
             for (int c = 0; c < 2; ++c) {
-                float combinedCache = dryBuf.getSample(c, i)
-                    + (wordsBuf.getSample(c, i) - rawBuf.getSample(c, i))
-                    + (beatBuf.getSample(c, i) - rawBuf.getSample(c + 2, i));
-                float combined = gComb * altBuf.getSample(c, i)
-                               + gCache * combinedCache;
+                float combined = altBuf.getSample(c, i); // exact clean combined, always
                 float v = (soloGainC * combined
                     + soloGainV * altBuf.getSample(4 + c, i) * rescue::kSoloVocalGain
                     + soloGainB * beatBuf.getSample(c, i) * rescue::kSoloBeatGain) / norm;
