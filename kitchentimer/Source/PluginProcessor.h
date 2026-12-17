@@ -4,7 +4,13 @@
 #include <atomic>
 #include <vector>
 
-// GUTTA KITCHEN TIMER v1.0.0 - Gutta's idea, Muse design (2026-12-16).
+// GUTTA KITCHEN TIMER v1.0.1 - Gutta's idea, Muse design (2026-12-16).
+// v1.0.1: WHY teaching tied to the learned numbers (tap OPEN, tap the
+// box to walk SPACE/TIME/ECHO/WET/OUTPUT + reverb-vs-delay), SOLO each
+// job (tap a knob name: SPACE=reverb only, TIME=one timed echo,
+// ECHO=repeats only, WET=space only no dry, OUTPUT=dry trim only),
+// quiz answer fades pending then pops back right/wrong + why, and
+// numbers/ranges on every control. Face v6 geometry unchanged.
 // Reverb + delay in ONE learning/teaching plugin, fifth in the set:
 // Rescue -> Precise Cut -> Pressure Cooker -> KITCHEN TIMER -> Final Boss
 // (space goes on after the squeeze, before the Boss seals it loud).
@@ -49,6 +55,16 @@ public:
     static const char* knobId (int k);
     static const char* knobName (int k);
     static const char* timeName (int idx);          // 1/8, 1/8., 1/4, 1/4., 1/2
+    static const char* knobRangeText (int k);       // range shown under every knob
+    // SOLO each function (tap knob name on the face, tap again = off).
+    enum Solo { SoloNone=0, SoloSpace, SoloTime, SoloEcho, SoloWet, SoloOutput };
+    static const char* soloName (int mode);
+    void setSolo (int mode);
+    int soloMode() const;
+    // Deeper WHY, tied to the exact learned numbers (not generic text).
+    juce::String whyLine (int knob) const;
+    juce::String reverbVsDelayLine() const;
+    bool whyReady() const { return whyValid; }
     static float timeBeats (int idx);               // in quarter notes
     void applyPreset (int index);
     static const char* presetName (int i);
@@ -97,6 +113,19 @@ private:
     float wetHp[2] {0,0}, wetHpIn[2] {0,0}, wetLp[2] {0,0};
     float duckEnv = 0, duckGain = 1.0f;
     float smSpace=0, smTime=0, smEcho=0, smWet=0, smOutput=0;
+    // Solo gains glide (~30ms) so solo in/out never pops; DSP keeps
+    // running underneath, tails stay natural when you unsolo.
+    float smDryGain=1.0f, smRoomGain=1.0f, smEchoGain=1.0f, smFbScale=1.0f;
+    void soloTargets (int mode, float& dry, float& room, float& echo, float& fb) const;
+    void snapSoloGains();
+    // Learned snapshot the WHY pages teach from.
+    bool whyValid = false;
+    float whySet[NumKnobs] {}; int whySrc = 1;
+    float whyTrans=0, whyCrest=0, whyBpm=90, whyPredelay=30, whyDecay=0.65f;
+    float whyDuck=5.0f, whyStage=0, whyPeak=-12.0f;
+    void storeWhy (const float set[NumKnobs], int src, float trans, float crest,
+                   float bpmEst, float predelay, float decay, float duck,
+                   float stage, float peakDb);
     float smDelaySamples = 11025.0f;
     float stageSmoothDb = 0.0f, autoPeakHoldDb = -60.0f;
     float abFade = 0.0f;
@@ -118,11 +147,12 @@ private:
     float learnPeak = 0, prevEnv = 0;
     long learnTransients = 0; bool learnArmed = true;
     long long onsetAt[96] {}; int onsetCount = 0; long long learnSamplePos = 0;
-    juce::CriticalSection teacherLock;
+    mutable juce::CriticalSection teacherLock;
     juce::String teacher { "GAIN STAGE first: peak sits about -12 before any space. Hit LEARN from the start or the middle hard part, I clock a full 25 seconds." };
     std::atomic<float>* pSpace=nullptr; std::atomic<float>* pTime=nullptr;
     std::atomic<float>* pEcho=nullptr; std::atomic<float>* pWet=nullptr;
     std::atomic<float>* pOutput=nullptr; std::atomic<float>* pPreset=nullptr;
     std::atomic<float>* pAb=nullptr; std::atomic<float>* pLearn=nullptr;
+    std::atomic<float>* pSolo=nullptr;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaKitchenTimerProcessor)
 };

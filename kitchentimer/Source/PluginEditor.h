@@ -19,7 +19,16 @@ public:
     void toggleQuiz(); void answerQuiz (int picked);
     bool quizActive() const { return quizFace; }
     int quizAnswerState() const { return quizAnswered; }
-    bool openLocked() const { return quizIdx >= 0 && quizAnswered < 0 && covered; }
+    // Answer fades out pending, then pops back RIGHT/WRONG + why.
+    // OPEN stays locked until the reveal lands.
+    bool quizPendingForTest() const { return quizPending; }
+    bool quizRevealedForTest() const { return quizRevealed; }
+    float quizFadeForTest() const { return quizFade; }
+    void quizTickForTest() { quizTick(); }
+    bool openLocked() const { return quizIdx >= 0 && ! quizRevealed && covered; }
+    void toggleSolo (int knob);
+    int whyPageForTest() const { return whyPage; }
+    void cycleWhyPageForTest() { cycleWhyPage(); }
     void snapbackTick();
     bool knobUnlockedForTest (int k) const { return unlocked[k]; }
     bool knobSnapsToMouseForTest (int k) const { return knobs[k].getSliderSnapsToMousePosition(); }
@@ -30,15 +39,21 @@ public:
     void knobDoubleTapForTest (int k) { unlockKnob (k); }
 private:
     void timerCallback() override;
+    void quizTick(); void cycleWhyPage(); void resetQuizFace();
+    void applyQuizButtonBounds();
     GuttaKitchenTimerProcessor& proc;
     juce::Slider knobs[GuttaKitchenTimerProcessor::NumKnobs];
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
         att[GuttaKitchenTimerProcessor::NumKnobs];
     juce::ComboBox presetBox;
-    juce::TextButton aBtn { "A" }, bBtn { "B" }, learnBtn { "LEARN" }, openBtn { "OPEN" };
+    juce::TextButton aBtn { "" }, bBtn { "" }, learnBtn { "" }, openBtn { "" }; // paint owns the letters, no double text
     juce::TextButton quizBtnA { "A" }, quizBtnB { "B" };
     bool quizFace = false; int quizIdx = -1, quizCorrect = 0;
     int quizAnswered = -1, quizPicked = -1;
+    bool quizPending = false, quizRevealed = false;
+    float quizFade = 1.0f; int quizRevealTicks = 0, quizPopTicks = 0;
+    juce::Rectangle<int> quizBaseA, quizBaseB;
+    int whyPage = 0; // 0 lesson, 1-5 WHY knob, 6 reverb vs delay
     juce::String quizQ, quizA;
     bool covered = true;
     int lastPreset = -1;

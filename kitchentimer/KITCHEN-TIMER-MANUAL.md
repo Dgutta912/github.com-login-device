@@ -1,4 +1,4 @@
-# GUTTA KITCHEN TIMER v1.0.0 - plain-English manual
+# GUTTA KITCHEN TIMER v1.0.1 - plain-English manual
 
 Gutta's idea, Muse design. Reverb + delay in one learning plugin.
 Fifth in the set: Rescue -> Precise Cut -> Pressure Cooker ->
@@ -20,17 +20,25 @@ the first time is the way in.
 3. Play the song, hit LEARN. It clocks your song a turtle 25
    seconds from the start or the middle hard part, times the room and echo to your tempo, flips to B.
    A = dry, B = timed, same loudness so you judge space, not volume.
-4. Tap OPEN for the Producer box lesson. Tap LEVELS for the quiz:
-   answer right (green) or wrong (red), then OPEN unlocks.
-5. Double-tap any slider to take control; your spot holds.
+4. Tap OPEN for the Producer box lesson, then tap the box to walk
+   the WHY pages: SPACE, TIME, ECHO, WET, OUTPUT and reverb-vs-delay,
+   taught from YOUR learned numbers. Tap LEVELS for the quiz: your
+   answer fades while it locks in, then pops back right (green) or
+   wrong (red) with the explanation, then OPEN unlocks.
+5. Tap a knob NAME to SOLO that one job (tap again = off): SPACE =
+   reverb only, TIME = one echo (hear placement), ECHO = repeats
+   only, WET = space only no dry, OUTPUT = dry trim only. No pops.
+6. Double-tap any slider to take control; your spot holds.
 
 ## The five sliders
-- SPACE - room size / decay: how long the room rings.
-- TIME - echo time synced to tempo: 1/8, 1/8., 1/4, 1/4., 1/2.
-  Dotted 1/8 is the classic vocal echo.
-- ECHO - repeats/feedback: how many echoes. 2-3 repeats is cooking.
-- WET - how much space. A little goes far.
-- OUTPUT - trim, yours; LEARN never touches it.
+- SPACE 0-100% - room size / decay: how long the room rings.
+- TIME 1/8 to 1/2 - echo time synced to tempo: 1/8, 1/8., 1/4,
+  1/4., 1/2. Dotted 1/8 is the classic vocal echo.
+- ECHO 0-70% - repeats/feedback: how many echoes. 2-3 is cooking.
+- WET 0-60% - how much space. A little goes far.
+- OUTPUT -12 to +6 dB - trim, yours; LEARN never touches it.
+Reverb = the room wash that glues you back. Delay = countable
+repeats on tempo that answer in the gaps. Solo each and hear it.
 
 Under the hood LEARN's sweet-spot finder sets duck (space dips under your voice, blooms in gaps), pre-delay (gap before the room, keeps
 words upfront), damping (tail goes dark, no hiss) and wet filters
@@ -38,3 +46,6 @@ words upfront), damping (tail goes dark, no hiss) and wet filters
 same song gives the exact same numbers.
 
 Owner copy, no lock. Verdict is Gutta's LUNA ear - bench is not passed.
+
+## Sizing
+Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.

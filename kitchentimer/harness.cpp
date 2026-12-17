@@ -1,5 +1,7 @@
-// GUTTA KITCHEN TIMER harness: every knob distinct, LEARN turtle/repeat,
-// quiz, A/B/bypass/restore/restart/bounce/soak/NaN, chain proxy, 10x genres.
+// GUTTA KITCHEN TIMER v1.0.1 harness: every knob distinct, LEARN
+// turtle/repeat, WHY tied to learned numbers, SOLO each job no-pop,
+// quiz fade-pending -> pop-back reveal, ranges, A/B/bypass/restore/
+// restart/bounce/soak/NaN, chain proxy, 10x genres.
 #include "Source/PluginProcessor.h"
 #include "Source/PluginEditor.h"
 #include <cmath>
@@ -80,6 +82,7 @@ int main()
     check(getP(p,"space")==0&&getP(p,"time")==0&&getP(p,"echo")==0&&getP(p,"wet")==0&&getP(p,"output")==0,
           "fresh all zero");
     check(getP(p,"ab")==0 && p.learnState.load()==0, "fresh A/red idle");
+    check(p.soloMode()==0 && !p.whyReady(), "fresh solo off, WHY waits for LEARN");
     { auto r=render(p,shortSong); double inRms=0; for(auto v:shortSong)inRms+=(double)v*v;
       inRms=std::sqrt(inRms/shortSong.size());
       check(std::abs(r.rms-inRms)<0.002 && r.finite, "insert A dry exact rms", r.rms-inRms); }
@@ -88,9 +91,12 @@ int main()
     {
         std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
         check(ed->getWidth()==840 && ed->getHeight()==525, "editor 840x525 fits 1280x800", ed->getWidth());
+        { auto* c=ed->getConstrainer(); check(c&&c->getMinimumWidth()==672&&c->getMinimumHeight()==420&&c->getMaximumWidth()==1050&&c->getMaximumHeight()==656, "SIZE limits 672x420..1050x656", c?c->getMinimumWidth():0);
+          bool inside=true; for(auto wh:{std::pair<int,int>{672,420},{840,525},{1050,656}}){ ed->setSize(wh.first,wh.second); for(auto* ch:ed->getChildren()) inside &= ed->getLocalBounds().contains(ch->getBounds()); }
+          check(inside, "SIZE all controls inside at min/default/max", inside?1:0); ed->setSize(840,525); }
         juce::Image img(juce::Image::ARGB,840,525,true);
         juce::Graphics g(img); ed->paint(g);
-        juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("editor-render-v100.png"));
+        juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("editor-render-v101.png"));
         f.deleteFile(); juce::FileOutputStream os(f);
         juce::PNGImageFormat png; png.writeImageToStream(img,os);
         check(f.existsAsFile() && f.getSize()>5000, "editor render written", (double)f.getSize());
@@ -160,10 +166,97 @@ int main()
     bool same=true; for(int k=0;k<5;++k) same &= std::abs(getP(p,GuttaKitchenTimerProcessor::knobId(k))-learned[k])<0.01f;
     check(same,"repeat LEARN exact same numbers");
 
+    // WHY teaching tied to the exact learned numbers + ranges everywhere
+    {
+        auto has=[&](const juce::String& s,const juce::String& sub){ return s.contains(sub); };
+        check(p.whyReady(), "WHY ready after LEARN");
+        check(has(p.whyLine(0),"WHY SPACE "+juce::String(learned[0],0)+"%")
+              && has(p.whyLine(0),"0-100%") && has(p.whyLine(0),"reverb"),
+              "WHY SPACE tied number+range");
+        check(has(p.whyLine(1),GuttaKitchenTimerProcessor::timeName((int)learned[1]))
+              && has(p.whyLine(1),juce::String(p.bpm.load(),0)+" BPM")
+              && has(p.whyLine(1),"ms"), "WHY TIME tied division+ms+BPM");
+        check(has(p.whyLine(2),"WHY ECHO "+juce::String(learned[2],0)+"%")
+              && has(p.whyLine(2),"0-70%"), "WHY ECHO tied number+range");
+        check(has(p.whyLine(3),"WHY WET "+juce::String(learned[3],0)+"%")
+              && has(p.whyLine(3),"0-60%"), "WHY WET tied number+range");
+        check(has(p.whyLine(4),"WHY OUTPUT") && has(p.whyLine(4),"-12 to +6 dB")
+              && has(p.whyLine(4),"never"), "WHY OUTPUT range+his trim");
+        auto rv=p.reverbVsDelayLine();
+        check(has(rv,"REVERB vs DELAY") && has(rv,"WASH") && has(rv,"COUNT")
+              && has(rv,"SPACE "+juce::String(learned[0],0)+"%"),
+              "WHY reverb-vs-delay tied split");
+        bool ranges=true;
+        for(int k=0;k<5;++k) ranges &= juce::String(
+            GuttaKitchenTimerProcessor::knobRangeText(k)).containsAnyOf("0123456789");
+        check(ranges, "numbers/ranges text for all 5 controls");
+        std::printf("INFO whySpace: %s\n", p.whyLine(0).toRawUTF8());
+        std::printf("INFO whyRvD: %s\n", rv.toRawUTF8());
+    }
+    // SOLO each function: clear split, glide no pop, off restores
+    {
+        restoreLearned();
+        auto tailFor=[&](int mode){
+            p.setSolo(mode); p.resetAllForTest();
+            return render(p,shortSong,44100,512,2.0);
+        };
+        auto rNone=tailFor(0);
+        auto rSpace=tailFor(1);   // reverb only
+        auto rTime=tailFor(2);    // one echo, feedback off
+        auto rEcho=tailFor(3);    // repeats only
+        auto rWet=tailFor(4);     // space only, no dry
+        auto rOut=tailFor(5);     // dry trim only
+        std::printf("INFO solo tails none %.4f space %.4f time %.4f echo %.4f wet %.4f out %.4f\n",
+            rNone.tailRms,rSpace.tailRms,rTime.tailRms,rEcho.tailRms,rWet.tailRms,rOut.tailRms);
+        check(rSpace.tailRms>0.001 && std::abs(rSpace.tailRms-rEcho.tailRms)>0.0004,
+              "SOLO SPACE reverb only distinct from echo", rSpace.tailRms);
+        check(rEcho.tailRms>0.001 && rEcho.lateRms>rTime.lateRms,
+              "SOLO ECHO repeats ring longer than TIME one-echo", rEcho.lateRms-rTime.lateRms);
+        check(rTime.tailRms>0.0005, "SOLO TIME one echo audible", rTime.tailRms);
+        check(rWet.rms<rNone.rms*0.85 && rWet.tailRms>0.001,
+              "SOLO WET space only, dry gone", rWet.rms/rNone.rms);
+        check(rOut.tailRms<0.0005 && rOut.rms>0.01,
+              "SOLO OUTPUT dry only, no tail", rOut.tailRms);
+        check(rNone.finite&&rSpace.finite&&rTime.finite&&rEcho.finite&&rWet.finite&&rOut.finite,
+              "SOLO all finite");
+        // No pop switching solos mid-song on a steady tone
+        {
+            p.setSolo(0); restoreLearned(); p.resetAllForTest();
+            double maxStep=0; float prev=0; bool fin=true;
+            for(int blk=0;blk<200;++blk){
+                if(blk%25==0) p.setSolo((blk/25)%6);
+                juce::AudioBuffer<float> buf(2,512); juce::MidiBuffer midi;
+                for(int i=0;i<512;++i){
+                    float v=0.3f*(float)std::sin(2*3.14159265*220.0*(blk*512+i)/44100.0);
+                    buf.setSample(0,i,v); buf.setSample(1,i,v);
+                }
+                p.processBlock(buf,midi);
+                for(int i=0;i<512;++i){ float v=buf.getSample(0,i);
+                    if(!std::isfinite(v)) fin=false;
+                    if(blk>2) maxStep=std::max(maxStep,(double)std::abs(v-prev));
+                    prev=v; }
+            }
+            check(fin && maxStep<0.08, "SOLO switching no pop (steady tone)", maxStep);
+        }
+        p.setSolo(0); restoreLearned(); p.resetAllForTest();
+        auto rBack=render(p,shortSong,44100,512,2.0);
+        check(std::abs(rBack.tailRms-rNone.tailRms)<0.002, "SOLO off restores full mix",
+              std::abs(rBack.tailRms-rNone.tailRms));
+        // Editor tap path: toggleSolo + WHY page cycle
+        std::unique_ptr<GuttaKitchenTimerEditor> ed(new GuttaKitchenTimerEditor(p));
+        ed->toggleSolo(0); check(p.soloMode()==1 && getP(p,"ab")==1, "tap SPACE name solos reverb, B audible");
+        ed->toggleSolo(0); check(p.soloMode()==0, "tap SPACE again solo off");
+        ed->toggleSolo(3); check(p.soloMode()==4, "tap WET name solos space only");
+        ed->toggleSolo(3);
+        for(int i=0;i<7;++i) ed->cycleWhyPageForTest();
+        check(ed->whyPageForTest()==0, "WHY pages cycle lesson..RvD..lesson");
+    }
+
     // Preset mash waits zero/A/red (incl same preset)
-    p.applyPreset(2);
+    p.setSolo(4); p.applyPreset(2);
     check(getP(p,"space")==0&&getP(p,"wet")==0&&getP(p,"ab")==0&&p.learnState.load()==0,
           "preset mash zero/A/red");
+    check(p.soloMode()==0 && !p.whyReady(), "preset mash solo off, WHY cleared");
     p.applyPreset(2);
     check(getP(p,"wet")==0&&p.learnState.load()==0,"same preset mash waits too");
     learnSong(p,programme(1,44100,28));
@@ -175,7 +268,16 @@ int main()
         ed->toggleQuiz();
         check(ed->quizActive() && ed->openLocked(), "quiz red start OPEN locked");
         ed->answerQuiz(0);
-        check(ed->quizAnswerState()>=0 && !ed->openLocked(), "quiz answered OPEN unlocks", ed->quizAnswerState());
+        check(ed->quizPendingForTest() && !ed->quizRevealedForTest() && ed->openLocked(),
+              "quiz answer pending, OPEN still locked");
+        float fade0=ed->quizFadeForTest();
+        for(int i=0;i<6;++i) ed->quizTickForTest();
+        check(ed->quizFadeForTest()<fade0 && ed->quizPendingForTest(),
+              "quiz answer fades while pending", ed->quizFadeForTest());
+        for(int i=0;i<20 && ed->quizPendingForTest();++i) ed->quizTickForTest();
+        check(ed->quizRevealedForTest() && ed->quizFadeForTest()==1.0f
+              && ed->quizAnswerState()>=0 && !ed->openLocked(),
+              "quiz pops back right/wrong+why, OPEN unlocks", ed->quizAnswerState());
         check(!ed->knobSnapsToMouseForTest(0), "click never jumps slider");
         ed->knobDoubleTapForTest(0);
         check(ed->knobUnlockedForTest(0), "double-tap takeover unlocks");
@@ -249,6 +351,14 @@ int main()
         p.resetAllForTest(); auto r=render(p,in,44100,512,1.0);
         char nm[64]; std::snprintf(nm,sizeof nm,"chain proxy genre %d no pop/ceiling",genre);
         check(r.finite && r.peak<=0.8913 && r.maxStep<0.9,nm,r.maxStep);
+    }
+    { // GAIN STAGE numeric: hot 0dB programme auto-stages peak to about -12
+        GuttaKitchenTimerProcessor p; fresh(p); setP(p,"ab",1);
+        auto hot=programme(0,44100,3.0,0.62f); // peak about 0 dB, MP3-hot
+        float pk=0; for(auto v:hot) pk=std::max(pk,std::abs(v));
+        render(p,hot);
+        double stagedDb=20*std::log10(pk)+p.stageDb.load();
+        check(std::abs(stagedDb+12.0)<2.5,"GAIN STAGE hot peak staged to about -12",stagedDb);
     }
     std::printf("RESULT %d PASS %d FAIL\n",pass,fail);
     return fail?1:0;

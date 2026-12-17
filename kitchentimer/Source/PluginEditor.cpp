@@ -5,6 +5,9 @@
 // five black sliding knobs SPACE/TIME/ECHO/WET/OUTPUT with red numbers,
 // covered PRODUCER IN THE ROOM, Class Is In Session, OPEN right.
 // LEARN clocks a full 25 seconds; dial hand sweeps the count, DING timed.
+// v1.0.1 (face v6 geometry exact, text/behaviour only): ranges under
+// every knob, tap knob name = SOLO that job, OPEN box tap = WHY pages,
+// quiz answer fades pending then pops back right/wrong + explanation.
 #include "PluginEditor.h"
 #include <cmath>
 
@@ -98,7 +101,7 @@ GuttaKitchenTimerEditor::GuttaKitchenTimerEditor (GuttaKitchenTimerProcessor& p)
     knobs[2].textFromValueFunction = [] (double v) { return juce::String (v, 0) + "%"; };
     knobs[3].textFromValueFunction = [] (double v) { return juce::String (v, 0) + "%"; };
     knobs[4].textFromValueFunction = [] (double v)
-        { return (v >= 0 ? "+" : "") + juce::String (v, 1); };
+        { return (v >= 0 ? "+" : "") + juce::String (v, 1) + "dB"; };
     for (auto& s : knobs) s.updateText();
 
     for (int i = 0; i < GuttaKitchenTimerProcessor::numPresets; ++i)
@@ -107,8 +110,8 @@ GuttaKitchenTimerEditor::GuttaKitchenTimerEditor (GuttaKitchenTimerProcessor& p)
     presetBox.onChange = [this]
     {
         int idx = presetBox.getSelectedId() - 1;
-        if (idx >= 0) { lastPreset = idx; quizFace=false; quizIdx=-1; quizAnswered=-1;
-            quizBtnA.setVisible(false); quizBtnB.setVisible(false); covered=true;
+        if (idx >= 0) { lastPreset = idx; resetQuizFace(); quizIdx=-1;
+            covered=true; whyPage=0;
             proc.applyPreset (idx); }
     };
     lastPreset = (int) proc.apvts.getRawParameterValue ("preset")->load();
@@ -134,9 +137,8 @@ GuttaKitchenTimerEditor::GuttaKitchenTimerEditor (GuttaKitchenTimerProcessor& p)
     bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); repaint(); };
     learnBtn.onClick = [this]
     {
-        covered = true;
-        quizFace = false; quizIdx = -1; quizAnswered = -1; quizPicked = -1;
-        quizBtnA.setVisible (false); quizBtnB.setVisible (false);
+        covered = true; whyPage = 0;
+        resetQuizFace(); quizIdx = -1;
         for (int k = 0; k < GuttaKitchenTimerProcessor::NumKnobs; ++k) unlocked[k] = false;
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
         proc.startLearn(); repaint();
@@ -148,8 +150,8 @@ GuttaKitchenTimerEditor::GuttaKitchenTimerEditor (GuttaKitchenTimerProcessor& p)
     };
     setResizable (true, true);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (840.0 / 525.0);
-    setResizeLimits (840, 525, 1050, 656);
-    setSize (840, 525);
+    setResizeLimits (672, 420, 1050, 656); // shrink to see DAW, grow but still fit 1280x800 + host chrome
+    setSize (840, 525); // default leaves DAW visible, no dragging owed
     startTimerHz (20);
 }
 GuttaKitchenTimerEditor::~GuttaKitchenTimerEditor() { setLookAndFeel (nullptr); }
@@ -180,6 +182,7 @@ void GuttaKitchenTimerEditor::timerCallback()
             if (! unlocked[k]) learnedVal[k] = (float) knobs[k].getValue();
     }
     else if (ls == 2) snapbackTick();
+    quizTick();
     repaint();
 }
 void GuttaKitchenTimerEditor::snapbackTick()
@@ -222,9 +225,10 @@ void GuttaKitchenTimerEditor::resized()
     learnBtn.setBounds (R (650, 54, 172, 40));
     for (int k = 0; k < GuttaKitchenTimerProcessor::NumKnobs; ++k)
         knobs[k].setBounds (R (18 + k * 162, 386, 148, 48));
-    openBtn.setBounds (R (712, 478, 110, 34));
-    quizBtnA.setBounds (R (658, 236, 150, 25));
-    quizBtnB.setBounds (R (658, 266, 150, 25));
+    openBtn.setBounds (R (712, 457, 110, 34)); // centered in producer box, never dipping out
+    quizBaseA = R (658, 212, 150, 27); // centered in quiz panel, not low/dipping
+    quizBaseB = R (658, 244, 150, 27);
+    applyQuizButtonBounds();
 }
 void GuttaKitchenTimerEditor::mouseDown (const juce::MouseEvent& ev)
 {
@@ -232,6 +236,72 @@ void GuttaKitchenTimerEditor::mouseDown (const juce::MouseEvent& ev)
     auto p = ev.position / s;
     if (juce::Rectangle<float> (644, 104, 178, 30).contains (p)
         && proc.learnState.load() == 2) { toggleQuiz(); return; }
+    // Tap a knob NAME = SOLO that one job, tap again = off. Same v6 face.
+    for (int k = 0; k < GuttaKitchenTimerProcessor::NumKnobs; ++k)
+        if (juce::Rectangle<float> (18.0f + k * 162.0f, 348, 148, 40).contains (p))
+        { toggleSolo (k); return; }
+    if (juce::Rectangle<float> (68, 110, 140, 40).contains (p))
+    { toggleSolo (GuttaKitchenTimerProcessor::Space); return; }  // REVERB = room only
+    if (juce::Rectangle<float> (498, 110, 140, 40).contains (p))
+    { toggleSolo (GuttaKitchenTimerProcessor::Echo); return; }   // DELAY = repeats only
+    // OPEN box: tap walks lesson -> WHY each knob -> reverb vs delay.
+    if (! covered && juce::Rectangle<float> (18, 440, 686, 68).contains (p))
+    { cycleWhyPage(); return; }
+}
+void GuttaKitchenTimerEditor::toggleSolo (int knob)
+{
+    int mode = knob + 1;
+    proc.setSolo (proc.soloMode() == mode ? 0 : mode);
+    repaint();
+}
+void GuttaKitchenTimerEditor::cycleWhyPage()
+{
+    whyPage = (whyPage + 1) % 7;
+    repaint();
+}
+void GuttaKitchenTimerEditor::resetQuizFace()
+{
+    quizFace = false; quizAnswered = -1; quizPicked = -1;
+    quizPending = false; quizRevealed = false;
+    quizFade = 1.0f; quizRevealTicks = 0; quizPopTicks = 0;
+    quizBtnA.setVisible (false); quizBtnB.setVisible (false);
+    quizBtnA.setAlpha (1.0f); quizBtnB.setAlpha (1.0f);
+    quizBtnA.setColour (juce::TextButton::textColourOffId, white);
+    quizBtnB.setColour (juce::TextButton::textColourOffId, white);
+    applyQuizButtonBounds();
+}
+void GuttaKitchenTimerEditor::applyQuizButtonBounds()
+{
+    int pop = quizPopTicks > 0 ? quizPopTicks : 0; // pops back a touch bigger, settles
+    quizBtnA.setBounds (quizBaseA.expanded (pop, pop / 2));
+    quizBtnB.setBounds (quizBaseB.expanded (pop, pop / 2));
+}
+void GuttaKitchenTimerEditor::quizTick()
+{
+    if (quizPending)
+    {
+        // Answer fades out while it locks in (~0.9s at 20Hz), no peeking.
+        quizFade = juce::jmax (0.06f, quizFade - 1.0f / 12.0f);
+        quizBtnA.setAlpha (quizFade); quizBtnB.setAlpha (quizFade);
+        if (--quizRevealTicks <= 0)
+        {
+            quizPending = false; quizRevealed = true;
+            quizFade = 1.0f; quizPopTicks = 6;
+            quizBtnA.setAlpha (1.0f); quizBtnB.setAlpha (1.0f);
+            quizBtnA.setColour (juce::TextButton::textColourOffId,
+                                quizCorrect == 0 ? green : (quizPicked == 0 ? red : white));
+            quizBtnB.setColour (juce::TextButton::textColourOffId,
+                                quizCorrect == 1 ? green : (quizPicked == 1 ? red : white));
+            applyQuizButtonBounds();
+        }
+        repaint();
+    }
+    else if (quizPopTicks > 0)
+    {
+        --quizPopTicks;
+        applyQuizButtonBounds();
+        repaint();
+    }
 }
 void GuttaKitchenTimerEditor::mouseDoubleClick (const juce::MouseEvent& ev)
 {
@@ -246,15 +316,20 @@ void GuttaKitchenTimerEditor::answerQuiz (int picked)
     if (! quizFace || quizAnswered >= 0) return;
     quizPicked = picked;
     quizAnswered = (picked == quizCorrect) ? 1 : 0;
+    quizPending = true; quizRevealed = false;
+    quizFade = 1.0f; quizRevealTicks = 18; quizPopTicks = 0;
     repaint();
 }
 void GuttaKitchenTimerEditor::toggleQuiz()
 {
-    if (quizFace) { quizFace=false; quizBtnA.setVisible(false); quizBtnB.setVisible(false); repaint(); return; }
+    if (quizFace) { bool wasRevealed = quizRevealed; int keepIdx = quizIdx;
+        resetQuizFace(); quizIdx = keepIdx; quizRevealed = wasRevealed;
+        repaint(); return; }
+    resetQuizFace();
     quizFace = true; covered = true;
     auto& rng = juce::Random::getSystemRandom();
-    int next = quizIdx; while (next == quizIdx) next = rng.nextInt (8);
-    quizIdx = next; quizAnswered = -1; quizPicked = -1;
+    int next = quizIdx; while (next == quizIdx) next = rng.nextInt (10);
+    quizIdx = next;
     int timeIdx = (int) std::round (proc.apvts.getRawParameterValue ("time")->load());
     juce::String right, wrong, why;
     if (quizIdx == 0) { quizQ="QUIZ: what did I do first, before the space?";
@@ -277,13 +352,22 @@ void GuttaKitchenTimerEditor::toggleQuiz()
            +" at "+juce::String(proc.bpm.load(),0)+" BPM, on the grid."; }
     else if (quizIdx == 5) { quizQ="QUIZ: ECHO / feedback does what?";
         right="How many echoes"; wrong="Size of the room";
-        why="2-3 repeats is cooking, way more is a cave."; }
+        why="ECHO "+juce::String(proc.apvts.getRawParameterValue("echo")->load(),0)
+           +"% = about 2-3 repeats then dies; way more is a cave."; }
     else if (quizIdx == 6) { quizQ="QUIZ: DUCK does what?";
         right="Space dips under your voice"; wrong="Voice dips under the space";
         why="duck "+juce::String(proc.duckDb.load(),1)+"dB keeps you upfront, blooms in gaps."; }
-    else { quizQ="QUIZ: how long does LEARN clock?";
+    else if (quizIdx == 7) { quizQ="QUIZ: how long does LEARN clock?";
         right="Full 25 seconds"; wrong="Half the song, quick";
         why="25 seconds from start or middle hard part, turtle catches it."; }
+    else if (quizIdx == 8) { quizQ="QUIZ: WET does what?";
+        right="Balance: dry voice vs space"; wrong="Size of the room";
+        why="WET "+juce::String(proc.apvts.getRawParameterValue("wet")->load(),0)
+           +"% keeps you upfront; words washing out, pull WET down first."; }
+    else { quizQ="QUIZ: reverb vs delay, which is which?";
+        right="Reverb wash, delay repeats"; wrong="Reverb repeats, delay wash";
+        why="SPACE "+juce::String(proc.apvts.getRawParameterValue("space")->load(),0)
+           +"% room glues, TIME/ECHO repeats answer on tempo. Solo each, hear it."; }
     quizCorrect = rng.nextBool() ? 1 : 0;
     quizBtnA.setButtonText ("A: " + (quizCorrect==0?right:wrong));
     quizBtnB.setButtonText ("B: " + (quizCorrect==1?right:wrong));
@@ -312,11 +396,11 @@ void GuttaKitchenTimerEditor::paint (juce::Graphics& g)
     float echo = proc.apvts.getRawParameterValue ("echo")->load();
     float bpm = proc.bpm.load();
     float delayMs = GuttaKitchenTimerProcessor::timeBeats (timeIdx) * 60000.0f / juce::jmax (40.0f, bpm);
-    auto pill = [&g] (juce::Rectangle<float> r, juce::Colour c, const juce::String& t, float fs)
+    auto pill = [&g] (juce::Rectangle<float> r, juce::Colour c, const juce::String& t, float fs, float trimL = 0.0f)
     {
         g.setColour (c); g.fillRoundedRectangle (r, 8.0f);
         g.setColour (white); g.setFont (boldFont (fs));
-        g.drawText (t, r, juce::Justification::centred);
+        g.drawText (t, r.withTrimmedLeft (trimL), juce::Justification::centred);
     };
 
     // Crown + GUTTA + red script title
@@ -334,7 +418,7 @@ void GuttaKitchenTimerEditor::paint (juce::Graphics& g)
     g.setColour (white); g.setFont (boldFont (15.0f));
     g.drawText ("SPACE  .  ON TIME", 620, 10, 202, 20, juce::Justification::centredRight);
     g.setColour (dim); g.setFont (boldFont (12.0f));
-    g.drawText ("reverb + delay  .  v1.0.0", 620, 30, 202, 18, juce::Justification::centredRight);
+    g.drawText ("reverb + delay  .  v1.0.1", 620, 30, 202, 18, juce::Justification::centredRight);
 
     // A dry / B timed, LEARN red fresh, orange timing 25s, green learned
     pill ({306,58,34,34}, timed ? greyBtn : red, "A", 16.0f);
@@ -345,16 +429,20 @@ void GuttaKitchenTimerEditor::paint (juce::Graphics& g)
     juce::String learnTxt = ls == 2 ? "LEARNED" : ls == 1
         ? "TIMING " + juce::String ((int) std::round (proc.learnProgress.load() * 25.0f)) + "/25s"
         : ls == 3 ? "NO SIGNAL" : "LEARN";
-    pill ({650,54,172,40}, learnCol, learnTxt, 19.0f);
+    pill ({650,54,172,40}, learnCol, learnTxt, 19.0f, 24.0f); // text centered beside the dot, no overlap
     g.setColour (white); g.fillEllipse (672, 68, 12, 12);
 
     // Main panel v6: REVERB arcs | timer dial | DELAY bars
     auto mainPanel = juce::Rectangle<float> (18, 104, 612, 222);
     g.setColour (panel); g.fillRoundedRectangle (mainPanel, 10.0f);
     g.setColour (panelEdge); g.drawRoundedRectangle (mainPanel, 10.0f, 1.2f);
-    g.setColour (red); g.setFont (boldFont (14.0f));
-    g.drawText ("REVERB", 78, 114, 120, 18, juce::Justification::centred);
-    g.drawText ("DELAY", 508, 114, 110, 18, juce::Justification::centred);
+    int solo = proc.soloMode();
+    g.setFont (boldFont (14.0f));
+    g.setColour (solo == 1 ? gold : red);
+    g.drawText (solo == 1 ? "REVERB SOLO" : "REVERB", 68, 114, 140, 18, juce::Justification::centred);
+    g.setColour (solo == 3 || solo == 2 ? gold : red);
+    g.drawText (solo == 3 ? "DELAY SOLO" : solo == 2 ? "TIME SOLO" : "DELAY",
+                498, 114, 140, 18, juce::Justification::centred);
     g.setColour (dim); g.setFont (boldFont (11.0f));
     g.drawText ("the room", 78, 132, 120, 15, juce::Justification::centred);
     g.drawText ("the echo", 508, 132, 110, 15, juce::Justification::centred);
@@ -429,25 +517,32 @@ void GuttaKitchenTimerEditor::paint (juce::Graphics& g)
     // LEVELS v6 (tap header after LEARN = quiz)
     auto lvl = juce::Rectangle<float> (644, 104, 178, 222);
     g.setColour (panel); g.fillRoundedRectangle (lvl, 10.0f);
-    g.setColour (quizFace ? (quizAnswered == 1 ? green : red) : panelEdge);
+    g.setColour (quizFace ? (quizPending ? gold
+                             : quizRevealed ? (quizAnswered == 1 ? green : red) : red)
+                          : panelEdge);
     g.drawRoundedRectangle (lvl, 10.0f, quizFace ? 2.4f : 1.2f);
     g.setColour (gold); g.setFont (boldFont (15.0f));
     g.drawText (quizFace ? "CLASS QUIZ" : "LEVELS", 644, 112, 178, 20, juce::Justification::centred);
     if (quizFace)
     {
-        g.setColour (white); g.setFont (boldFont (12.5f));
-        g.drawFittedText (quizQ, 656, 140, 154, 62, juce::Justification::centred, 4);
-        if (quizAnswered >= 0)
+        g.setColour (white); g.setFont (boldFont (14.0f));
+        g.drawFittedText (quizQ, 656, 138, 154, 68, juce::Justification::centred, 4);
+        if (quizPending)
+        {
+            g.setColour (gold); g.setFont (boldFont (12.5f));
+            g.drawText ("LOCKING IN...", 656, 278, 154, 18, juce::Justification::centred);
+        }
+        else if (quizRevealed)
         {
             g.setColour (quizAnswered == 1 ? green : red);
             g.setFont (boldFont (12.5f));
             g.drawFittedText ((quizAnswered == 1 ? "RIGHT! " : "WRONG. ") + quizA,
-                              656, 298, 154, 24, juce::Justification::centred, 2);
+                              656, 274, 154, 34, juce::Justification::centred, 3);
         }
         else
         {
             g.setColour (dim); g.setFont (boldFont (11.0f));
-            g.drawText ("answer to unlock OPEN", 656, 300, 154, 16, juce::Justification::centred);
+            g.drawText ("answer to unlock OPEN", 656, 280, 154, 16, juce::Justification::centred);
         }
     }
     else
@@ -480,12 +575,13 @@ void GuttaKitchenTimerEditor::paint (juce::Graphics& g)
     }
 
     // Five sliders v6: SPACE TIME ECHO WET OUTPUT
-    static const char* sub[5] = {"room size","echo speed","repeats","how much","trim"};
+    static const char* sub[5] = {"room size 0-100%","echo 1/8 to 1/2","repeats 0-70%",
+                                 "how much 0-60%","trim -12..+6dB"};
     g.setColour (red); g.setFont (boldFont (13.0f));
     g.drawText ("SET THE TIMER", 18, 334, 160, 18, juce::Justification::centredLeft);
     g.setColour (dim); g.setFont (boldFont (11.0f));
-    g.drawText ("double-tap a slider to take control", 560, 334, 262, 16,
-                juce::Justification::centredRight);
+    g.drawText ("tap name = SOLO job  .  double-tap slider = take control",
+                400, 334, 422, 16, juce::Justification::centredRight);
     for (int k = 0; k < GuttaKitchenTimerProcessor::NumKnobs; ++k)
     {
         float x = 18.0f + k * 162.0f;
@@ -495,7 +591,12 @@ void GuttaKitchenTimerEditor::paint (juce::Graphics& g)
                     juce::Justification::centred);
         g.setColour (dim); g.setFont (boldFont (11.0f));
         g.drawText (sub[k], (int) x, 372, 148, 15, juce::Justification::centred);
-        if (unlocked[k])
+        if (solo == k + 1)
+        {
+            g.setColour (gold); g.setFont (boldFont (10.0f));
+            g.drawText ("SOLO", (int) x + 96, 354, 52, 13, juce::Justification::centredRight);
+        }
+        else if (unlocked[k])
         {
             g.setColour (gold); g.setFont (boldFont (10.0f));
             g.drawText ("YOURS", (int) x + 96, 354, 52, 13, juce::Justification::centredRight);
@@ -526,10 +627,20 @@ void GuttaKitchenTimerEditor::paint (juce::Graphics& g)
     }
     else
     {
-        g.setColour (white); g.setFont (boldFont (11.5f));
-        g.drawFittedText (proc.teacherLine(), 36, 446, 660, 58,
-                          juce::Justification::centredLeft, 4);
+        static const char* pageName[7] = {"LESSON","WHY SPACE","WHY TIME","WHY ECHO",
+                                          "WHY WET","WHY OUTPUT","REVERB vs DELAY"};
+        juce::String body = whyPage == 0 ? proc.teacherLine()
+                          : whyPage <= 5 ? proc.whyLine (whyPage - 1)
+                                         : proc.reverbVsDelayLine();
+        g.setColour (gold); g.setFont (boldFont (11.0f));
+        g.drawText (pageName[whyPage], 36, 444, 200, 15, juce::Justification::centredLeft);
+        g.setColour (dim);
+        g.drawText ("tap box = WHY " + juce::String (whyPage + 1) + "/7",
+                    560, 444, 140, 15, juce::Justification::centredRight);
+        g.setColour (white); g.setFont (boldFont (13.0f));
+        g.drawFittedText (body, 36, 460, 664, 44,
+                          juce::Justification::centredLeft, 3);
     }
-    pill ({712,478,110,34}, openLocked() ? greyBtn : red,
+    pill ({712,457,110,34}, openLocked() ? greyBtn : red,
           covered ? "OPEN  ^" : "COVER", 15.0f);
 }

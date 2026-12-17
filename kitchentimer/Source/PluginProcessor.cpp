@@ -15,6 +15,118 @@ const char* GuttaKitchenTimerProcessor::timeName (int idx)
 { static const char* n[] = {"1/8","1/8.","1/4","1/4.","1/2"}; return n[juce::jlimit(0,4,idx)]; }
 float GuttaKitchenTimerProcessor::timeBeats (int idx)
 { static const float b[] = {0.5f,0.75f,1.0f,1.5f,2.0f}; return b[juce::jlimit(0,4,idx)]; }
+const char* GuttaKitchenTimerProcessor::knobRangeText (int k)
+{ static const char* n[] = {"0-100%","1/8 to 1/2","0-70%","0-60%","-12 to +6 dB"};
+  return n[juce::jlimit(0,4,k)]; }
+const char* GuttaKitchenTimerProcessor::soloName (int mode)
+{ static const char* n[] = {"OFF","SPACE reverb only","TIME one echo",
+                            "ECHO repeats only","WET space only","OUTPUT dry only"};
+  return n[juce::jlimit(0,5,mode)]; }
+void GuttaKitchenTimerProcessor::soloTargets (int mode, float& dry, float& room,
+                                              float& echo, float& fb) const
+{
+    // dry / room(reverb) / echo(delay) / feedback scale per solo job.
+    dry = room = echo = fb = 1.0f;
+    if      (mode == SoloSpace)  { echo = 0.0f; room = 2.4f; } // reverb only, lifted clear
+    else if (mode == SoloTime)   { room = 0.0f; fb = 0.0f; }   // ONE echo: hear placement
+    else if (mode == SoloEcho)   { room = 0.0f; }              // repeats only, as set
+    else if (mode == SoloWet)    { dry = 0.0f; room = echo = 1.8f; } // space only, lifted clear
+    else if (mode == SoloOutput) { room = 0.0f; echo = 0.0f; } // dry trim only
+}
+int GuttaKitchenTimerProcessor::soloMode() const
+{ return pSolo ? juce::jlimit (0, 5, (int) std::round (pSolo->load())) : 0; }
+void GuttaKitchenTimerProcessor::setSolo (int mode)
+{
+    mode = juce::jlimit (0, 5, mode);
+    if (auto* par = apvts.getParameter ("solo"))
+        par->setValueNotifyingHost (par->convertTo0to1 ((float) mode));
+    if (mode != SoloNone) // solo lives on B; flip there so it is audible
+        if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
+}
+void GuttaKitchenTimerProcessor::snapSoloGains()
+{ soloTargets (soloMode(), smDryGain, smRoomGain, smEchoGain, smFbScale); }
+void GuttaKitchenTimerProcessor::storeWhy (const float set[NumKnobs], int src,
+    float trans, float crest, float bpmEst, float predelay, float decay,
+    float duck, float stage, float peakDb)
+{
+    const juce::ScopedLock sl (teacherLock);
+    for (int k = 0; k < NumKnobs; ++k) whySet[k] = set[k];
+    whySrc = src; whyTrans = trans; whyCrest = crest; whyBpm = bpmEst;
+    whyPredelay = predelay; whyDecay = decay; whyDuck = duck;
+    whyStage = stage; whyPeak = peakDb; whyValid = true;
+}
+juce::String GuttaKitchenTimerProcessor::whyLine (int knob) const
+{
+    knob = juce::jlimit (0, NumKnobs - 1, knob);
+    const juce::ScopedLock sl (teacherLock);
+    if (! whyValid)
+        return juce::String ("WHY ") + knobName (knob) + " (" + knobRangeText (knob)
+             + "): hit LEARN first (full 25 seconds) and I teach from YOUR "
+               "numbers, not a preset speech.";
+    auto num = [] (float v, int dp = 0) { return juce::String (v, dp); };
+    juce::String heard = juce::String (presetName (whySrc)) + ", "
+        + (whyTrans > 3.5f ? "busy" : whyTrans < 1.2f ? "sparse" : "steady")
+        + " (" + num (whyTrans, 1) + " hits/sec)";
+    if (knob == Space)
+        return "STEP " + juce::String (Space + 2) + "/7 WHY SPACE " + num (whySet[Space]) + "% (" + knobRangeText (Space)
+            + "): I heard " + heard + ", so the room rings " + num (whyDecay, 1)
+            + "s then gets out the way before your next line. Bigger SPACE = "
+              "bigger/longer room, smaller = tighter and closer. Pre-delay "
+            + juce::String ((int) std::round (whyPredelay)) + "ms is the gap first, so the word starts dry "
+              "and upfront and the room blooms after it. Reverb is the room "
+              "WASH around you, not repeats. Tap SPACE name = reverb only. NEXT: tap box, step 3 TIME.";
+    if (knob == Time)
+    {
+        int ti = juce::jlimit (0, 4, (int) std::round (whySet[Time]));
+        float ms = timeBeats (ti) * 60000.0f / juce::jmax (40.0f, whyBpm);
+        return "STEP " + juce::String (Time + 2) + "/7 WHY TIME " + juce::String (timeName (ti)) + " (" + knobRangeText (Time)
+            + ") = " + juce::String ((int) std::round (ms)) + "ms at " + num (whyBpm) + " BPM: the echo lands "
+              "ON your grid, so it answers in the gaps instead of smearing the "
+              "groove. Dotted 1/8 tucks between words (the classic), 1/4 answers "
+              "after the line, 1/2 is wide and sparse. Delay is repeats you can "
+              "COUNT, reverb is wash. Tap TIME name = one echo, hear placement. NEXT: tap box, step 4 ECHO.";
+    }
+    if (knob == Echo)
+        return "STEP " + juce::String (Echo + 2) + "/7 WHY ECHO " + num (whySet[Echo]) + "% (" + knobRangeText (Echo)
+            + "): feedback feeds the echo back into itself, " + num (whySet[Echo])
+            + "% gives about 2-3 repeats then it dies clean. More ECHO = cave, "
+              "words smear into each other; less = one slap and gone. Duck "
+            + num (whyDuck, 1) + "dB dips the repeats under your voice and lets "
+              "them bloom in the gaps. Tap ECHO name = repeats only, no room. NEXT: tap box, step 5 WET.";
+    if (knob == Wet)
+        return "STEP " + juce::String (Wet + 2) + "/7 WHY WET " + num (whySet[Wet]) + "% (" + knobRangeText (Wet)
+            + "): WET is the balance, dry voice vs space. " + num (whySet[Wet])
+            + "% keeps you upfront with the room/echo behind you; past ~35% the "
+              "space starts singing lead. Wet is filtered (high-pass ~350Hz, "
+              "low-pass ~7k) and ducked " + num (whyDuck, 1) + "dB, so no mud, "
+              "no hiss. Words washing out? Pull WET down before SPACE. "
+              "Tap WET name = space only, no dry. NEXT: tap box, step 6 OUTPUT.";
+    return juce::String ("STEP 6/7 WHY OUTPUT ") + (whySet[Output] >= 0 ? "+" : "") + num (whySet[Output], 1)
+        + "dB (" + knobRangeText (Output) + "): OUTPUT is YOUR trim, LEARN never "
+          "touches it. Lesson #1 already happened: peak " + num (whyPeak, 1)
+        + " staged " + (whyStage >= 0 ? "+" : "") + num (whyStage, 1)
+        + " to about -12 before any space. A/B is loudness-matched and the "
+          "ceiling holds -1, so OUTPUT is only the final push into Final Boss, "
+          "never the fix for a hot input. Tap OUTPUT name = dry trim only. NEXT: tap box, step 7 reverb vs delay.";
+}
+juce::String GuttaKitchenTimerProcessor::reverbVsDelayLine() const
+{
+    const juce::ScopedLock sl (teacherLock);
+    if (! whyValid)
+        return "REVERB vs DELAY: reverb = the room wash around you (SPACE/WET), "
+               "delay = countable repeats on tempo (TIME/ECHO). Hit LEARN and "
+               "I show your exact split.";
+    int ti = juce::jlimit (0, 4, (int) std::round (whySet[Time]));
+    float ms = timeBeats (ti) * 60000.0f / juce::jmax (40.0f, whyBpm);
+    return "REVERB vs DELAY: reverb (SPACE " + juce::String (whySet[Space], 0)
+        + "%, decay " + juce::String (whyDecay, 1) + "s) is the room WASH, it "
+          "glues you back into the beat. Delay (TIME " + juce::String (timeName (ti))
+        + " = " + juce::String ((int) std::round (ms)) + "ms, ECHO " + juce::String (whySet[Echo], 0)
+        + "%) is repeats you can COUNT, rhythm answering in the gaps. WET "
+        + juce::String (whySet[Wet], 0) + "% sets how much of both, duck "
+        + juce::String (whyDuck, 1) + "dB keeps you in front. Room glues, "
+          "echo answers. Solo SPACE vs solo ECHO and hear the split.";
+}
 
 juce::AudioProcessorValueTreeState::ParameterLayout GuttaKitchenTimerProcessor::createLayout()
 {
@@ -32,6 +144,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout GuttaKitchenTimerProcessor::
         StringArray {"AUTO","VOCAL","HOOK","BEAT","HALL"}, 0));
     l.add (std::make_unique<AudioParameterBool> (ParameterID{"ab",1}, "A/B (B=timed)", false));
     l.add (std::make_unique<AudioParameterBool> (ParameterID{"learn",1}, "LEARN", false));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID{"solo",1}, "SOLO",
+        StringArray {"OFF","SPACE","TIME","ECHO","WET","OUTPUT"}, 0));
     return l;
 }
 
@@ -49,6 +163,7 @@ GuttaKitchenTimerProcessor::GuttaKitchenTimerProcessor()
     pPreset = apvts.getRawParameterValue ("preset");
     pAb = apvts.getRawParameterValue ("ab");
     pLearn = apvts.getRawParameterValue ("learn");
+    pSolo = apvts.getRawParameterValue ("solo");
     snapSmoothToParams();
 }
 GuttaKitchenTimerProcessor::~GuttaKitchenTimerProcessor() { cancelPendingUpdate(); stopTimer(); }
@@ -73,6 +188,7 @@ void GuttaKitchenTimerProcessor::resetAllForTest()
     duckEnv = 0; duckGain = 1.0f; rmsIn = rmsOut = matchCompDb = 0; matchGainLin = 1.0f;
     autoPeakHoldDb = -60.0f; stageDb = 0.0f; stageSmoothDb = 0.0f;
     inEnv = outEnv = wetEnv = 0; lowState = 0;
+    snapSoloGains();
     snapSmoothToParams();
     abFade = pAb->load() > 0.5f ? 1.0f : 0.0f;
 }
@@ -135,6 +251,8 @@ void GuttaKitchenTimerProcessor::applyPreset (int index)
         par->setValueNotifyingHost (par->convertTo0to1 ((float) index));
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
+    if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f);
+    { const juce::ScopedLock sl (teacherLock); whyValid = false; }
     learnWasOn = false;
     pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
     stopTimer(); gliding = false;
@@ -157,6 +275,7 @@ void GuttaKitchenTimerProcessor::resetLearnCounters()
 }
 void GuttaKitchenTimerProcessor::startLearn()
 {
+    if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f);
     pendingFinish = false; pendingNoSignal = false;
     stopTimer(); gliding = false;
     learnResetRequest = true;
@@ -234,6 +353,9 @@ void GuttaKitchenTimerProcessor::finishLearn()
             && std::abs (peakDb - s.peakDb) <= 6.0f)
         {
             startNumberGlide (s.set);
+            storeWhy (s.set, s.src, s.transPerSec, s.crest, s.bpmEst, s.predelay,
+                      0.35f * std::pow (10.0f, s.set[Space] / 100.0f),
+                      s.src == 3 ? 6.0f : s.src == 4 ? 4.0f : 5.0f, s.stage, s.peakDb);
             stageDb = s.stage; learnPeakDb = s.peakDb; detectedSource = s.src;
             bpm = s.bpmEst; predelayMs = s.predelay; duckDb = s.src == 3 ? 6.0f : s.src == 4 ? 4.0f : 5.0f;
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
@@ -273,6 +395,8 @@ void GuttaKitchenTimerProcessor::finishLearn()
 
     duckDb = duck; // sweet-spot duck under hood, creative control stays his
     float set[NumKnobs] = { space, (float) timeIdx, echo, wet, pOutput->load() }; // OUTPUT his, untouched
+    storeWhy (set, src, transPerSec, crest, bpmEst, predelayMs.load(), decay,
+              duck, stage, peakDb);
     startNumberGlide (set);
     auto fmt = [] (float v) { return (v >= 0 ? "+" : "") + juce::String (v, 1); };
     juce::String line =
@@ -292,7 +416,9 @@ void GuttaKitchenTimerProcessor::finishLearn()
         "7 DUCK dips the space under your voice, blooms in the gaps "
         "8 WET = how much space, a little goes far. OUTPUT trim stays yours. "
         "Chain: Timer after Pressure Cooker, Final Boss last seals it. "
-        "Double-tap any slider to take control.";
+        "Double-tap any slider to take control. WHY: tap OPEN, then tap "
+        "this box to walk SPACE/TIME/ECHO/WET/OUTPUT + reverb-vs-delay. "
+        "Tap a knob NAME to SOLO that one job, tap again off.";
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false; learnProgress = 1.0f;
@@ -367,6 +493,10 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const float tgtOutput = sane (pOutput->load());
     const bool timed = pAb->load() > 0.5f;
     const float smCoef = 1.0f - std::exp (-1.0f / (0.040f * (float) sr));
+    const int solo = soloMode();
+    float tgtDryGain, tgtRoomGain, tgtEchoGain, tgtFbScale;
+    soloTargets (solo, tgtDryGain, tgtRoomGain, tgtEchoGain, tgtFbScale);
+    const float soloCoef = 1.0f - std::exp (-1.0f / (0.030f * (float) sr)); // glide, no pop
     const float abCoef = 1.0f - std::exp (-1.0f / (0.25f * (float) sr)); // A/B fade, no pop
     const float ceil = juce::Decibels::decibelsToGain (-1.0f);
 
@@ -425,6 +555,10 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         smOutput += smCoef * (tgtOutput - smOutput);
         // Echo time glides (tape-style) instead of jumping: no click.
         smDelaySamples += 0.0008f * (delayTgt - smDelaySamples);
+        smDryGain += soloCoef * (tgtDryGain - smDryGain);
+        smRoomGain += soloCoef * (tgtRoomGain - smRoomGain);
+        smEchoGain += soloCoef * (tgtEchoGain - smEchoGain);
+        smFbScale += soloCoef * (tgtFbScale - smFbScale);
         matchGainLin += matchCoef * (matchTgt - matchGainLin);
         abFade += abCoef * ((timed ? 1.0f : 0.0f) - abFade);
         if (abFade < 0.0005f && ! timed) abFade = 0.0f;
@@ -471,7 +605,7 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         if (! std::isfinite (duckGain)) duckGain = 1.0f;
 
         float mix01 = juce::jlimit (0.0f, 0.60f, smWet / 100.0f);
-        float repeat01 = juce::jlimit (0.0f, 0.68f, smEcho / 100.0f);
+        float repeat01 = juce::jlimit (0.0f, 0.68f, smEcho / 100.0f) * smFbScale;
         float wet[2] = {0,0};
 
         for (int c = 0; c < 2; ++c)
@@ -511,7 +645,8 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             int r1 = (r0 + 1) % (int) db.size();
             float frac = readPos - std::floor (readPos);
             float echo = db[(size_t) r0] * (1.0f - frac) + db[(size_t) r1] * frac;
-            wet[c] = room * (0.15f + 1.65f * space01) + echo * 0.75f; // SPACE audibly grows the room // delay carries, reverb glues (70/30 lean)
+            wet[c] = room * (0.15f + 1.65f * space01) * smRoomGain
+                   + echo * 0.75f * smEchoGain; // solo splits room vs echo clean
 
             // Wet filters: space stays clean, never mud, never hiss.
             wetHp[c] += wetHpA * (wet[c] - wetHp[c]);
@@ -538,7 +673,7 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
         for (int c = 0; c < chs; ++c)
         {
-            float spaced = dry[c] + wet[c] * mix01 * 2.2f * duckGain;
+            float spaced = dry[c] * smDryGain + wet[c] * mix01 * 2.2f * duckGain;
             spaced *= matchGainLin * juce::Decibels::decibelsToGain (smOutput); // loudness-aware A/B + his trim
             float a = std::abs (spaced);
             if (a > 0.7f)
@@ -575,7 +710,7 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         rmsIn = sane (rmsIn + c * (blockRmsIn - rmsIn));
         rmsOut = sane (rmsOut + c * (blockRmsOut - rmsOut));
         float target = 0.0f;
-        if (abFade > 0.5f && rmsIn > 0.003f && rmsOut > 0.003f)
+        if (solo == SoloNone && abFade > 0.5f && rmsIn > 0.003f && rmsOut > 0.003f)
             target = juce::jlimit (-9.0f, 9.0f,
                 juce::Decibels::gainToDecibels (rmsIn, -60.0f)
               - juce::Decibels::gainToDecibels (rmsOut, -60.0f) + matchCompDb);
@@ -612,6 +747,19 @@ void GuttaKitchenTimerProcessor::getStateInformation (juce::MemoryBlock& destDat
     state.setProperty ("predelayMs", predelayMs.load(), nullptr);
     state.setProperty ("duckDb", duckDb.load(), nullptr);
     state.setProperty ("sigVer", 1, nullptr);
+    {
+        const juce::ScopedLock sl (teacherLock);
+        if (whyValid)
+        {
+            juce::String w = juce::String (whySrc);
+            for (int k = 0; k < NumKnobs; ++k) w += "," + juce::String (whySet[k], 3);
+            w += "," + juce::String (whyTrans,3) + "," + juce::String (whyCrest,3)
+               + "," + juce::String (whyBpm,1) + "," + juce::String (whyPredelay,1)
+               + "," + juce::String (whyDecay,3) + "," + juce::String (whyDuck,2)
+               + "," + juce::String (whyStage,2) + "," + juce::String (whyPeak,2);
+            state.setProperty ("why", w, nullptr);
+        }
+    }
     for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
     {
         juce::String s = juce::String (sigs[k].peakDb,3)+","+juce::String (sigs[k].stage,3)
@@ -660,7 +808,24 @@ void GuttaKitchenTimerProcessor::setStateInformation (const void* data, int size
                 s.teacher = raw.fromFirstOccurrenceOf ("\n",false,false);
                 sigs[k]=s;
             }
+            {
+                const juce::ScopedLock sl (teacherLock);
+                whyValid = false;
+                auto parts = juce::StringArray::fromTokens (
+                    state.getProperty ("why", "").toString(), ",", "");
+                if (parts.size() >= 14)
+                {
+                    whySrc = juce::jlimit (1, 4, parts[0].getIntValue());
+                    for (int k = 0; k < NumKnobs; ++k) whySet[k] = parts[1+k].getFloatValue();
+                    whyTrans = parts[6].getFloatValue(); whyCrest = parts[7].getFloatValue();
+                    whyBpm = parts[8].getFloatValue(); whyPredelay = parts[9].getFloatValue();
+                    whyDecay = parts[10].getFloatValue(); whyDuck = parts[11].getFloatValue();
+                    whyStage = parts[12].getFloatValue(); whyPeak = parts[13].getFloatValue();
+                    whyValid = true;
+                }
+            }
             snapSmoothToParams();
+            snapSoloGains();
             abFade = pAb->load() > 0.5f ? 1.0f : 0.0f;
             pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
             stopTimer(); gliding = false;
