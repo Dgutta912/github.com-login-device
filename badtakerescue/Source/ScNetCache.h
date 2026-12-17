@@ -1,4 +1,10 @@
-// GUTTA BAD TAKE RESCUE v1.0.33 — offline AI stem cache (SCNet int8).
+// GUTTA BAD TAKE RESCUE v1.0.35 — embedded stem cache (SCNet int8).
+// DECOUPLE LAW (Gutta 2026-12-16): separation has its OWN slow
+// under-hood time/progress, separate from LEARN (>=25s cleanup).
+// LEARN finishing never rushes/latches separation; separation
+// never holds LEARN. Embedded engine both ways: online-quality
+// inside the plugin, runs fully offline (his Wi-Fi-off LUNA
+// benchmark ~4min), no audio upload, no network code at all.
 // v1.0.33 insert-pop fix: cache allocation deferred from prepare
 // to LEARN click (was ~334MB zeroed on insert = 229-784ms freeze);
 // clears touch the used region only. Render/mask/bleed unchanged.
@@ -74,7 +80,7 @@ struct StemCache {
     std::vector<float> capL, capR;       // captured mix @44.1k
     std::vector<float> vocL, vocR, wsum; // rendered vocal accumulators
     std::vector<uint8_t> filled;         // capture filled map (seek/gap truth)
-    static constexpr int kStep = kSeg * 9 / 10; // v1.0.31 speed: 9.9s step, 1.1s fade (bench fade was SEG/10); ~17% fewer segments than 0.75 on his 2017 Intel
+    static constexpr int kStep = kSeg * 3 / 4; // v1.0.35 quality over speed (slow = working, LUNA offline ~4min): 8.25s step, 2.75s raised-cosine overlap joins (was 9.9s/1.1s speed hack); background thread only, audio path untouched
     std::atomic<int64_t> firstCapIdx{-1};    // first captured sample idx
     std::atomic<int64_t> dirtyFrom{INT64_MAX}; // re-render needed from here
     std::atomic<int64_t> capWrite{0};    // samples captured @44.1k
@@ -83,7 +89,16 @@ struct StemCache {
     std::atomic<bool> readyLatched{false}; // v1.0.31 READY holds
     std::atomic<bool> transportPlaying{true};
     std::atomic<float> progress{0};
-    // v1.0.31 monotonic peak-hold progress, capped 99 until READY.
+    // v1.0.35 separation OWN progress: rendered vs captured with
+    // a 45s denominator floor, so the first segment can never
+    // fake ~90% (old rendered/have jumped then stuck). Monotonic
+    // peak-hold, capped 99; 100 only when the tail truly
+    // finishes (latchReady from tail/caught-up, never from LEARN
+    // finishing or streaming catch-up). Slow climb = honest.
+    static float sepProgressCandidate(int64_t rendered_, int64_t have) {
+        double denom = std::max<double>((double)have, (double)kSr * 45.0);
+        return (float)std::clamp((double)rendered_ / denom, 0.0, 0.99);
+    }
     void bumpProgress(float cand) {
         cand = std::min(cand, 0.99f);
         float cur = progress.load();
@@ -96,10 +111,10 @@ struct StemCache {
     // advances kStep, so rendered sits >=1.1s behind capture by
     // construction. Caught up = within one segment of capture.
     bool updateStreamingReady() {
-        int64_t have = capWrite.load();
-        if (have > kSr && rendered.load() >= have - kSeg - kSr) {
-            latchReady(); return true;
-        }
+        // v1.0.35: streaming catch-up is NOT finished separation.
+        // It must not latch READY/100 while the tail is still
+        // separating (decouple law: READY holds only when the
+        // tail finishes). Solo-at-playhead truth is readyAt().
         return readyLatched.load();
     }
     int64_t startPosHost = 0;            // host sample pos at LEARN
@@ -314,7 +329,9 @@ struct StemCache {
     bool caughtUp() const {
         if (readyLatched.load()) return true;
         int64_t have = capWrite.load();
-        return have > kSr && rendered.load() >= have - kSr;
+        // v1.0.35 tail truly finished only (was have-1s: could
+        // call READY with the last second unseparated).
+        return have > kSr && rendered.load() >= have - 1024;
     }
     // samples of rendered cache ahead of host pos (44.1k domain)
     int64_t cacheAhead(int64_t hostPos) const {
@@ -411,10 +428,9 @@ private:
             }
             if (!renderSegment(ort, sess, nextStart, input, spec)) break;
             rendered.store(nextStart + step);
-            // v1.0.31 count only climbs/holds: peak-hold, cap 99,
-            // READY latch (incl. long continuous play) sets 100.
-            bumpProgress((float)((double)(nextStart + step) /
-                         std::max<int64_t>(have, 1)));
+            // v1.0.35 own-time progress: climbs slow, holds,
+            // caps 99; only tail finish latches 100/READY.
+            bumpProgress(sepProgressCandidate(nextStart + step, have));
             updateStreamingReady();
             nextStart += step;
             if (nextStart >= (int64_t)capL.size()) break;

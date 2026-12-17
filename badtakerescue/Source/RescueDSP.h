@@ -88,7 +88,7 @@ struct Engine {
     double sr=48000;
     Params p; Params pSm; // pSm glides to p: LEARN/preset knobs walk in, never zip/duck
     // per channel: hp, debox peak, harsh peak, presence shelf, air shelf
-    Biquad hp[2], box[2], harsh[2], pres[2], air[2], low[2]; float lpState[2]={0,0};
+    Biquad hp[2], box[2], harsh[2], pres[2], air[2], low[2]; float lpState[2]={0,0}; float lpAlphaSm[2]={1,1}; // v1.0.35 hiss-LP alpha smoothed (block-rate alpha jumps = swirl)
     Biquad anaBox[2], anaHarsh[2], anaBright[2]; // analysis bandpasses (input)
     float env=0, envPow=0, peakEnv=0, gateGain=1, rideGain=1, matchGain=1, levelGainSm=1; int holdSamples=0;
     float dynBoxSm=0, dynHarshSm=0; // v1.0.7 turtle-smoothed dynamic cuts (no zip/duck)
@@ -105,6 +105,7 @@ struct Engine {
     float learnProgress=0;
     Params learned;
     bool learnJustFinished=false;
+    int producerAdvice=0; // v1.0.35 bottom-line Producer advice code
 
     // v1.0.33: reset ONLY transient audio state (filters/envelopes/
     // dynamics). Learned numbers, knob values, learnState and any
@@ -114,7 +115,7 @@ struct Engine {
     void resetTransient(){
         for(auto*b:{hp,box,harsh,pres,air,low,anaBox,anaHarsh,anaBright})
             for(int ch=0;ch<2;++ch) b[ch].reset();
-        lpState[0]=lpState[1]=0;
+        lpState[0]=lpState[1]=0; lpAlphaSm[0]=lpAlphaSm[1]=1;
         env=envPow=peakEnv=0; holdSamples=0;
         gateGain=rideGain=matchGain=levelGainSm=1;
         inRms=outRms=0; peakIn=peakOut=0; pSm=p; dynBoxSm=dynHarshSm=0;
@@ -133,9 +134,9 @@ struct Engine {
     void updateCoeffs(float dynBox,float dynHarsh){
         double c[5];
         float cleanPos=std::clamp(pSm.clean,0.0f,5.0f), deboxPos=std::clamp(pSm.debox,0.0f,5.0f);
-        coeffsHP(sr,24+cleanPos*(stemMode?14.0f:8.0f),0.707,c); for(int ch=0;ch<2;++ch) hp[ch].set(c); // v1.0.17 stem CLEAN audible; HP loop was comment-swallowed, restored
-        float boxGain = stemMode ? std::clamp(-pSm.debox*1.5f,-7.5f,7.5f) /* v1.0.24 gentler: 2.6x hollowed solo stems boxy/empty */ // v1.0.17 stem DE-BOX noticeable, down=body back, NO makeup gain (hands off volume)
-                                 : (pSm.debox<0.0f ? -pSm.debox*1.0f : -std::min(4.0f,deboxPos*1.4f+dynBox*0.4f));
+        coeffsHP(sr,5+cleanPos*(stemMode?10.0f:8.0f),0.707,c); for(int ch=0;ch<2;++ch) hp[ch].set(c); // v1.0.35 HP24 phase-led 37deg@55Hz at zero knobs (null -16dB clean vocal); HP5 at zero, CLEAN raises it
+        float boxGain = stemMode ? std::clamp(-pSm.debox*1.1f,-5.5f,5.5f) // v1.0.35 gentler stem box (learned seed hollowed solo vocal) /* v1.0.24 gentler: 2.6x hollowed solo stems boxy/empty */ // v1.0.17 stem DE-BOX noticeable, down=body back, NO makeup gain (hands off volume)
+                                 : (pSm.debox<0.0f ? -pSm.debox*1.0f : -std::min(3.0f,deboxPos*1.1f+dynBox*0.3f)); // v1.0.35 gentler static+dynamic box cut
         coeffsPeak(sr,300,stemMode?0.55:0.6,boxGain,c); // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
         for(int ch=0;ch<2;++ch) box[ch].set(c); // v1.0.7: was -9..-12dB = thin beat; now gentle, cap -7
         coeffsPeak(sr,3400,1.1,stemMode?std::clamp(-pSm.clean*0.95f,-4.75f,4.75f):-(cleanPos*0.35f+dynHarsh),c); for(int ch=0;ch<2;++ch) harsh[ch].set(c); // signed CLEAN, no dead travel // v1.0.17 stem CLEAN de-harsh audible
@@ -146,7 +147,7 @@ struct Engine {
     void startLearn(){
         learning=true; learnState=1; learnTime=0; voicedTime=0;
         sumPow=sumBox=sumHarsh=sumBright=0; frames=0; noiseFloor=0.0f; peakBlk=0;
-        learnProgress=0; learnJustFinished=false;
+        learnProgress=0; learnJustFinished=false; producerAdvice=0;
     }
     void cancelLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; }
     void freezeLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; } // bounce: freeze current knobs, never finish/flip mid-file
@@ -176,6 +177,30 @@ struct Engine {
         // Loud finished programme: rescue stays audible (floors above) but
         // LEVEL stays 0 and A/B match holds loudness — better, not louder.
         if(rmsDb>-18.0) learned.level=0.0f;
+        // v1.0.35 PRODUCER advice (bottom line only, no quiz/box):
+        // what was wrong, what Rescue fixed, mic distance next take.
+        // Measured from this LEARN pass only, never invented.
+        // v1.0.35 CLEAN STAYS CLEAN (Gutta 17:14: LUNA-separated
+        // clean vocal alone still dreamy through Rescue): no
+        // hiss floor heard + low harsh/bright = already-clean
+        // programme (clean stem or finished song). A clean
+        // vocal's fundamental sits in the 340Hz box band
+        // (boxRatio 0.75 measured) and was misread as boxy room
+        // -> debox 2.6 + dynamic swirl. Gentle polish only.
+        bool alreadyClean = noiseFloor<0.002f && harshRatio<0.25 && brightRatio<0.25; // floor <-54dB = no hiss heard
+        if(alreadyClean){
+            learned.clean=std::min(learned.clean,0.7f);
+            learned.debox=std::min(learned.debox,1.3f);
+            learned.clear=std::min(learned.clear,0.8f);
+        }
+        if(rmsDb>-9.0) producerAdvice=7;              // hot / gain-stage
+        else if(alreadyClean) producerAdvice=6;       // clean stays clean
+        else if(boxRatio>0.55) producerAdvice=1;      // boxy room
+        else if(noiseDb>-45.0) producerAdvice=2;      // hiss / room noise
+        else if(harshRatio>0.50) producerAdvice=3;    // harsh top
+        else if(rmsDb<-26.0) producerAdvice=4;        // quiet take
+        else if(brightRatio<0.18) producerAdvice=5;   // dull take
+        else producerAdvice=6;                        // clean take
         p=learned;
         // v1.0.14 delay fix (same lesson as Kitchen): effect lands
         // RIGHT after LEARN, no building up late. Snap smoothed
@@ -203,9 +228,14 @@ struct Engine {
         double blkRms=std::sqrt(blkPow/std::max(1,n));
         double boxR=blkRms>1e-6?std::sqrt(blkBox/n)/blkRms:0;
         double harshR=blkRms>1e-6?std::sqrt(blkHarsh/n)/blkRms:0;
-        float dynBoxT=(float)std::clamp((boxR-0.42)*8.0,0.0,2.5)*std::clamp(pSm.debox,0.0f,5.0f)/2.2f;
-        float dynHarshT=(float)std::clamp((harshR-0.42)*3.0,0.0,1.5)*std::clamp(pSm.clean,0.0f,5.0f)/2.2f;
-        { float aD=(float)std::exp(-(double)n/(sr*2.5)); // v1.0.11 2.5s glide: dynamic cuts must not pump like a heartbeat
+        // v1.0.35 DREAMY ROOT (measured clean vocal alone):
+        // dynBox reached 2.69 and modulated the 300Hz box peak
+        // phrase-to-phrase = swirl/pump on an already-clean
+        // vocal. Caps cut hard, knob scale clamped at 1, glide
+        // slowed to 4s: dynamic cuts polish, never swim.
+        float dynBoxT=(float)std::clamp((boxR-0.42)*8.0,0.0,0.8)*std::clamp(pSm.debox/2.2f,0.0f,1.0f);
+        float dynHarshT=(float)std::clamp((harshR-0.42)*3.0,0.0,0.6)*std::clamp(pSm.clean/2.2f,0.0f,1.0f);
+        { float aD=(float)std::exp(-(double)n/(sr*4.0)); // v1.0.35 4s glide
           dynBoxSm=aD*dynBoxSm+(1-aD)*dynBoxT; dynHarshSm=aD*dynHarshSm+(1-aD)*dynHarshT; }
         updateCoeffs(dynBoxSm,dynHarshSm);
 
@@ -219,15 +249,20 @@ struct Engine {
                 // true gap only: continuous pro programme between kicks is NOT hiss
                 if(noiseFloor<=0) noiseFloor=(float)blkRms; else noiseFloor=std::min(noiseFloor,(float)blkRms*1.5f);
             }
-            // v1.0.34 LEARN slow a little (his order 2026-12-16):
-            // 12s of programme (was 8s, turtle catches, rabbit
-            // misses); sparse take finishes by 20s with >=3s heard;
-            // pure silence 20s -> red. Repeat LEARN same song =
-            // exact same numbers (deterministic analysis).
-            learnProgress=(float)std::clamp(learnTime/12.0,0.0,1.0);
-            if(learnTime>=12.0 && voicedTime>=4.0) finishLearn();
-            else if(learnTime>20.0 && voicedTime>=3.0) finishLearn();
-            else if(learnTime>20.0) cancelLearn();
+            // v1.0.35 DECOUPLE LAW (Gutta 2026-12-16, LUNA offline
+            // benchmark): LEARN turtle-walks AT LEAST 25s of
+            // programme for cleanup numbers (slow just a little
+            // more, catches from song start or the hard middle);
+            // separation runs on its OWN slow under-hood time in
+            // ScNetCache and is never rushed by LEARN finishing,
+            // and LEARN never waits on stems. Sparse take finishes
+            // by 40s with >=3s heard; pure silence 40s -> red.
+            // Progress caps at 99 until finish (honest, no fake
+            // 100). Repeat LEARN same song = exact same numbers.
+            learnProgress=(float)std::clamp(learnTime/25.0,0.0,0.99);
+            if(learnTime>=25.0 && voicedTime>=8.0) finishLearn();
+            else if(learnTime>40.0 && voicedTime>=3.0) finishLearn();
+            else if(learnTime>40.0) cancelLearn();
         }
 
         // slow RMS tracking for A/B loudness match
@@ -274,7 +309,7 @@ struct Engine {
         }
         if(!stemMode && !freezeDynamics && std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
             matchGain=aQ*matchGain+(1-aQ)*1.0f; } // quiet take: match never eats the lift
-        float floorGain=0.45f+0.35f*std::pow(1.0f-clean01,2.0f); // v1.0.11 was 0.08: gate ducked to 0.13 in gaps = pausing; hiss duck stays gentle
+        float floorGain=0.70f+0.20f*std::pow(1.0f-clean01,2.0f); // v1.0.35 gate floor up: deep ducking between words = dreamy swell // v1.0.11 was 0.08: gate ducked to 0.13 in gaps = pausing; hiss duck stays gentle
         if(peakEnv>0.30f && blkRms>0.02) floorGain=std::max(floorGain,0.95f); // loud programme present: no duck; true gaps still duck hiss
         double outPow=0;
         for(int i=0;i<n;++i){
@@ -284,9 +319,9 @@ struct Engine {
             envPow=aP*envPow+(1-aP)*m*m; env=std::sqrt(envPow);
             peakEnv=std::max(am,peakEnv*(float)std::exp(-1.0/(sr*4.0)));
             if(env>=thresh*1.6f) holdSamples=(int)(sr*0.250); else if(holdSamples>0) --holdSamples; // v1.0.11 longer hold, tails survive
-            float gTarget=(pSm.clean<=0.0f||env>=thresh||holdSamples>0||(std::sqrt(inRms)>0.03f&&blkRms>0.008))?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f)); // v1.0.10: CLEAN 0/-5 = gate OFF (knob truth), loud programme never ducked
+            float gTarget=(pSm.clean<=0.6f||env>=thresh||holdSamples>0||(std::sqrt(inRms)>0.03f&&blkRms>0.008))?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f)); // v1.0.10: CLEAN 0/-5 = gate OFF (knob truth), loud programme never ducked
             float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.150:0.350))); // v1.0.11 slow close, no pause // fast open, slow close on tails, quicker in true gaps
-            gateGain=(stemMode||freezeDynamics||pSm.clean<=0.0f)?1.0f:aG*gateGain+(1-aG)*gTarget;
+            gateGain=(stemMode||freezeDynamics||pSm.clean<=0.6f)?1.0f:aG*gateGain+(1-aG)*gTarget; // v1.0.35 gentle CLEAN = gate fully off
             { float aL=(float)std::exp(-1.0/(sr*0.030)); levelGainSm=aL*levelGainSm+(1-aL)*levelGain; } // v1.0.23 balance glide per-sample, no zipper static
             for(int ch=0;ch<numCh;++ch){
                 float x=chans[ch][i];
@@ -296,9 +331,17 @@ struct Engine {
                 x=pres[ch].process(x);
                 x=air[ch].process(x);
                 // hiss duck: when gate closes, top end closes with it
-                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f); float alpha=(stemMode||pSm.clean<=0.0f)?1.0f:0.25f+0.75f*er*er*er*gateGain; if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alpha=std::max(alpha,0.95f); // v1.0.10 hiss-LP never muffles programme // beat top alive while programme plays // hiss top closes in gaps, words open it // hiss duck never muffles words shut
-                lpState[ch]+=alpha*(x-lpState[ch]); x=lpState[ch];
-                x*=gateGain*rideGain*matchGain*levelGainSm*(stemMode?1.0f:std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.50f )/20.0f)); // v1.0.17 stem: DE-BOX adds no makeup volume
+                float er=std::clamp(env/(thresh*2.8f),0.0f,1.0f);
+                // v1.0.35 hiss-LP was a dreamy source: alpha swung
+                // 0.25..1 at block rate = top-end swimming. Now
+                // floor 0.80, gentle CLEAN bypasses it, and alpha
+                // glides per-sample (50ms) so it can never zip/swirl.
+                float alphaT=(stemMode||pSm.clean<=0.6f)?1.0f:0.80f+0.20f*er*er*er*gateGain;
+                if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alphaT=std::max(alphaT,0.97f);
+                { float aA=(float)std::exp(-1.0/(sr*0.050));
+                  lpAlphaSm[ch]=aA*lpAlphaSm[ch]+(1-aA)*alphaT; }
+                lpState[ch]+=lpAlphaSm[ch]*(x-lpState[ch]); x=lpState[ch];
+                x*=gateGain*rideGain*matchGain*levelGainSm*(stemMode?1.0f:std::pow(10.0f,(std::clamp(pSm.debox,0.0f,5.0f)*0.35f )/20.0f)); // v1.0.17 stem: DE-BOX adds no makeup volume
                 // gentle safety ceiling only (v1.0.2: -1dB squash made loud
                 // finished songs come back quieter than A; rescue is not mastering)
                 if(stemMode){ /* v1.0.27 BEAT CLEAN: NO saturation/clamp in stem path (tanh>0.60 was literally distorting beat peaks). Safety only at 0.999 below. */ }
@@ -316,6 +359,21 @@ struct Engine {
     }
 };
 
+
+// v1.0.35 Producer advice bottom-line text (wrong / fixed / mic
+// distance). Bottom line ONLY: no quiz, no box, face frozen.
+inline const char* producerAdviceText(int code){
+    switch(code){
+        case 1: return "PRODUCER: BOXY ROOM - MUD CUT - MIC 6-8 IN BACK";
+        case 2: return "PRODUCER: HISSY TAKE - CLEANED - GET CLOSER TO MIC";
+        case 3: return "PRODUCER: HARSH TOP - TAMED - BACK OFF MIC A LITTLE";
+        case 4: return "PRODUCER: QUIET TAKE - LIFTED - RECORD NEAR -12";
+        case 5: return "PRODUCER: DULL TAKE - BRIGHTENED - MIC 6 IN ON-AXIS";
+        case 6: return "PRODUCER: TAKE WAS CLEAN - JUST POLISHED IT";
+        case 7: return "PRODUCER: TAKE HOT - PULL SONG TO -12, LEARN AGAIN";
+        default: return "";
+    }
+}
 
 // v1.0.14 stronger stem separation toward completely silent (oversubtract+gate). v1.0.13 MUTE BEAT / MUTE WORDS — stem-like extraction (his order:
 // single video/MP3/WAV, pull words and beat apart almost like stems).

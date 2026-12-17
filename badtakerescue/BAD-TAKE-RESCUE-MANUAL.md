@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.34 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.35 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -10,7 +10,12 @@ masters it. Works on a live vocal and whole MP3/WAV files.
 1. Put it before GUTTA FINAL BOSS aka DA KITCHEN.
 2. Gain-stage first (Lesson #1): pull the dragged-in song down to
    about -12, not 0, then mash the lifesaver (LEARN), play the
-   song, let it turtle-walk about 12 seconds, turtle pace. Red
+   song, let it turtle-walk at least 25 seconds, turtle pace.
+   Start it at the top or at the hard middle part, either way.
+   LEARN is cleanup only. Stem separation runs on its OWN slow
+   under-hood time (bottom line: SEPARATING % - OWN TIME) and
+   keeps going after LEARN turns green — slow is working, same
+   lesson as LUNA separating offline with Wi-Fi off. Red
    waiting, orange learning, green RESCUED done. Same song +
    same preset LEARNed again = exact same numbers, no volume cut.
 3. A = original. B = rescued, loudness-matched.
@@ -25,7 +30,7 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   DE-BOX knob reads MUD (mud out of vocals). Mute vocals, knobs work
   beat only, knob reads DE-BOX. Each side remembers its own numbers.
 - Vocal air/static between words cut to silence, beat untouched.
-- OFFLINE STEMS + SOLO WAITING (v1.0.34 fix): mash LEARN and
+- OFFLINE STEMS + SOLO WAITING (v1.0.35 decouple): mash LEARN and
   play the song through. Rescue renders clean vocal + beat stems
   in the background and caches them by song position. BEAT/VOCAL
   solo NEVER plays a rough realtime split anymore. If you solo
@@ -33,8 +38,10 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   HOLDS the clean full mix and the bottom line says SOLO WAITING
   - CLEAN MIX HELD - KEEP PLAYING. Keep playing / replay from
   the top, and when the clean stems arrive they crossfade in
-  smooth, no pop, no dreamy/swirl, no song change. STEMS
-  RENDERING = keep playing. STEMS READY = replay and solo clean.
+  smooth, no pop, no dreamy/swirl, no song change. SEPARATING
+  % climbs slow on its own time, never jumps to 100 early;
+  STEMS READY only when the tail truly finishes, then it holds.
+  Replay and solo clean. Beat/vocal only, like always.
   STEMS FAILED = model did not load, tell Muse; solo then holds
   the clean mix, never garbage. MASH LEARN FIRST = solo pressed
   before LEARN, clean mix held. Seek/loop to a spot the stems
@@ -43,7 +50,7 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   bleed about -52 dB PULL UP / -44 dB Made For This, NOT silent,
   your LUNA ear judges. Vocal solo zoned up +2.5 dB with mud/kick
   bleed cut under the voice. Stem knobs answer quicker now.
-- INSERT / CHAIN LAW (v1.0.34): zero latency always, insert
+- INSERT / CHAIN LAW (v1.0.35): zero latency always, insert
   mid-song fades in clean, no delay shift, no pop/change/cut to
   Precise Cut + Pressure Cooker + Final Boss in the chain.
   Stop/start and reopened sessions fade in clean, numbers hold.
@@ -54,6 +61,18 @@ masters it. Works on a live vocal and whole MP3/WAV files.
 - Stem model credit: SCNet (MIT licence), checkpoint via
   ZFTurbo/MSST, ONNX export via audiojs. Attribution kept here.
 - Bounce/export always full mix with both boxes holding, never a solo.
+- CLEAN STAYS CLEAN (v1.0.35): plain acapella / already-clean
+  vocal stem through Rescue stays solid, no dreamy/swirl. LEARN
+  hears clean and only polishes gentle; zero knobs on B is near
+  untouched. Rough phone/closet takes still get full rescue.
+- PRODUCER WORD (v1.0.35): after LEARN, the bottom line tells
+  you plain what was wrong, what Rescue fixed, and mic distance
+  for the next take (boxy room / hiss / harsh / quiet / dull /
+  hot / clean). Bottom line only, no quiz, no box popping up.
+- ONLINE + OFFLINE, HONEST: the separation engine lives INSIDE
+  the plugin. It works with Wi-Fi on and Wi-Fi off, same sound
+  both ways. Nothing uploads, no audio leaves your Mac, there
+  is no network code in it at all. Try it offline like LUNA.
 
 ## Knobs (0 top, -5 left, +5 right, all start at zero)
 CLEAN noise down / DE-BOX box out (MUD on vocals) / CLEAR words

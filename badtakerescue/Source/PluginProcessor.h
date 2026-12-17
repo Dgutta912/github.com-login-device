@@ -47,6 +47,7 @@ public:
     std::atomic<int> stemStateUi{0};
     std::atomic<float> stemProgressUi{0};
     std::atomic<bool> stemSoloCleanUi{false}; // v1.0.32 solo is on rendered cache right now
+    std::atomic<int> producerAdvice{0}; // v1.0.35 bottom-line Producer advice code
     std::array<std::atomic<float>, 160> waveIn{}, waveOut{};
     std::atomic<int> wavePos{0};
     int presetIndex = 0;
@@ -77,7 +78,7 @@ private:
     float cacheMix = 0.0f; float prevCache[6] = {}; // equal-power cache crossfade + held sample
     int64_t lastBlockPos = INT64_MIN; // v1.0.32 frozen-playhead (stopped) detection
     int64_t lastBlockEnd = INT64_MIN; // v1.0.33 seek/restart detection
-    float soloHpState[2] = {0,0}; // v1.0.32 vocal-solo de-mud HP75 state
+    rescue::Biquad soloHp[2]; // v1.0.35 vocal-solo de-mud HP75 biquad (one-pole subtraction phase-smeared lows = dreamy)
     // v1.0.33 insert-pop fix state. Fresh A/zero is latency-
     // transparent (0 reported, dry bit-identical after a 10ms
     // insert fade); 1023 is reported only once stems engage, and

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuttaBadTakeRescue VERSION 1.0.34)
+project(GuttaBadTakeRescue VERSION 1.0.35)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal" FORCE)
@@ -11,7 +11,7 @@ FetchContent_MakeAvailable(JUCE)
 FetchContent_Declare(ORT URL https://github.com/microsoft/onnxruntime/releases/download/v1.17.3/onnxruntime-osx-universal2-1.17.3.tgz)
 FetchContent_MakeAvailable(ORT)
 juce_add_plugin(GuttaBadTakeRescue
-    VERSION 1.0.34 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
+    VERSION 1.0.35 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gbr1
     FORMATS VST3 AU
     PRODUCT_NAME "GUTTA BAD TAKE RESCUE"
@@ -70,5 +70,9 @@ if(APPLE)
         VERBATIM)
 endif()
 
-# v1.0.27 2026-12-14: MUTE BEAT / MUTE WORDS side buttons only
-# (monitor solo after LEARN; DSP/knobs/LEARN untouched from v1.0.11)
+# v1.0.35 2026-12-16: DECOUPLE LAW (Gutta insight, LUNA offline
+# benchmark Wi-Fi off ~4min): LEARN >=25s turtle for cleanup;
+# separation OWN slow under-hood time/progress, never rushed by
+# LEARN, LEARN never waits on stems. Embedded engine both ways:
+# online-quality inside the plugin, works fully offline, no audio
+# upload, no network code (JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0).

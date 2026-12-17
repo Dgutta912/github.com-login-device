@@ -121,9 +121,11 @@ void BadTakeRescueProcessor::timerCallback() {
              || stemCache.readyLatched.load()) {
         // v1.0.31 READY latches + holds (incl. long continuous
         // play streaming catch-up); never flips back to rendering.
+        // v1.0.35 DECOUPLE: state 2 = tail finished (READY
+        // holds). Cache covering the playhead while separation
+        // still runs = state 1 with its own % (solo still clean
+        // via stemSoloCleanUi); LEARN finishing changes neither.
         bool ready = stemCache.readyLatched.load()
-            || stemCache.updateStreamingReady()
-            || stemCache.readyAt(hostPos.load())
             || stemCache.caughtUp();
         stemStateUi.store(ready ? 2 : 1);
         stemProgressUi.store(ready ? 1.0f : stemCache.progress.load());
@@ -138,6 +140,7 @@ void BadTakeRescueProcessor::timerCallback() {
         stemCache.startLearn(hostPos.load(), preparedSr > 0 ? preparedSr : 44100.0,
                              modelPath().toStdString());
         engineCombined.startLearn(); engine.cancelLearn();
+        producerAdvice.store(0); // fresh LEARN, fresh Producer word
     }
 }
 
@@ -189,7 +192,7 @@ void BadTakeRescueProcessor::resetTransientState() {
     monitor.resetTransient();
     cacheMix = 0.0f;
     for (auto& v : prevCache) v = 0.0f;
-    soloHpState[0] = soloHpState[1] = 0.0f;
+    soloHp[0].reset(); soloHp[1].reset();
     lastBlockPos = INT64_MIN; lastBlockEnd = INT64_MIN;
     wetMixInit = false;
     soloGainC = 1.0f; soloGainV = 0.0f; soloGainB = 0.0f;
@@ -417,13 +420,12 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // Vocal-solo de-mud HP75 on the CACHE vocal only, state
         // runs always so engage has no step. HP copy in altBuf 4/5.
         {
-            float aHp = (float)std::exp(-2.0 * juce::MathConstants<double>::pi * 75.0 / sr);
+            // v1.0.35 NO solo HP filter: measured acapella corr
+            // 0.998 -> 0.840 with HP60 biquad (11-sample phase
+            // smear = dreamy). Model LF bleed cut + stem engine
+            // already de-mud; solo vocal stays clean solid.
             for (int c = 0; c < 2; ++c)
-                for (int i = 0; i < n; ++i) {
-                    float x = wordsBuf.getSample(c, i);
-                    soloHpState[c] = aHp * soloHpState[c] + (1.0f - aHp) * x;
-                    altBuf.setSample(4 + c, i, x - soloHpState[c]);
-                }
+                altBuf.copyFrom(4 + c, 0, wordsBuf, c, 0, n);
         }
         // Solo targets: a stem only sounds once cache has fully
         // arrived; before that combined holds at full level.
@@ -514,6 +516,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         pendingDebox.store(engineCombined.learned.debox);
         pendingClear.store(engineCombined.learned.clear);
         pendingLevel.store(engineCombined.learned.level);
+        producerAdvice.store(engineCombined.producerAdvice);
         triggerAsyncUpdate();
     }
     learnState.store(engineCombined.learnState);
@@ -541,6 +544,7 @@ juce::AudioProcessorEditor* BadTakeRescueProcessor::createEditor() {
 void BadTakeRescueProcessor::getStateInformation(juce::MemoryBlock& dest) {
     auto state = apvts.copyState();
     state.setProperty("learnState", engineCombined.learnState, nullptr);
+    state.setProperty("producerAdvice", producerAdvice.load(), nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, dest);
 }
@@ -551,6 +555,7 @@ void BadTakeRescueProcessor::setStateInformation(const void* data, int size) {
         auto tree = juce::ValueTree::fromXml(*xml);
         engineCombined.learnState = juce::jlimit(0, 2, (int)tree.getProperty("learnState", 0));
         learnState.store(engineCombined.learnState);
+        producerAdvice.store(juce::jlimit(0, 7, (int)tree.getProperty("producerAdvice", 0)));
         apvts.replaceState(tree);
         // v1.0.33 restored session: numbers/boxes exactly as saved,
         // transient state reset + fade-in (restored B used to jump

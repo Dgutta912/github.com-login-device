@@ -338,7 +338,7 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
                 setP("sideB", 0.0f); setP("muteBeat", 0.0f); setP("muteWords", 0.0f);
                 for (int k = 0; k < 4; ++k) setP(knobIds[k], 0.0f);
                 proc.engineCombined.cancelLearn(); proc.engineCombined.learnState = 0; proc.engine.cancelLearn();
-                proc.learnState.store(0); proc.learnProgress.store(0);
+                proc.learnState.store(0); proc.learnProgress.store(0); proc.producerAdvice.store(0);
                 repaint();
             });
     }
@@ -600,18 +600,26 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         // v1.0.34 truth: solo before cache covers playhead HOLDS
         // the clean combined mix. Never rough realtime stems.
         status = stemState == 0
-            ? "v1.0.34 MASH LEARN FIRST - CLEAN MIX HELD"
-            : "v1.0.34 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+            ? "v1.0.35 MASH LEARN FIRST - CLEAN MIX HELD"
+            : "v1.0.35 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1) {
-        status = "v1.0.34 STEMS RENDERING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - KEEP PLAYING";
+        status = "v1.0.35 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.34 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.35 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 3) {
         status = "STEMS FAILED - MODEL DID NOT LOAD";
         statusColour = red;
+    }
+    // v1.0.35 Producer advice, bottom line only (no quiz/box):
+    // shows once LEARN landed and separation is not mid-climb;
+    // separating % / solo-waiting truth outranks it while live.
+    if ((stemState == 2 || stemState == 0) && !soloing
+        && proc.learnState.load() == 2 && proc.producerAdvice.load() > 0) {
+        status = rescue::producerAdviceText(proc.producerAdvice.load());
+        statusColour = gold;
     }
     g.setColour(statusColour);
     g.drawText(status, S({38, 552, 500, 24}), juce::Justification::centredLeft);
