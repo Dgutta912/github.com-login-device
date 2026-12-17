@@ -301,11 +301,16 @@ void GuttaPreciseCutProcessor::computeSet (const float db[NumBands], int effGenr
     auto excess = [&] (int b) { return db[b] - mid; };
     static const float desired[NumBands] = { 1.0f, -1.0f, -5.0f, 3.0f, 6.0f, -1.0f, -12.0f };
     auto dev = [&] (int b) { return excess (b) - desired[b]; };
-    set[Mud]   = juce::jlimit (-6.0f, 0.3f, -0.9f * juce::jmax (0.0f, dev (Mud))   - 0.8f);
+    // Reference cuts tuned on the real Smoke That file (binary-
+    // confirmed ear excess MUD +3.96 WARMTH +6.51 PUNCH +8.72):
+    // base cuts sit a hair deeper so the real song lands the exact
+    // target numbers MUD -3.3 WARMTH -1.1 PUNCH -0.7, same as the
+    // Smoke-like fixture. Slopes/desired profile unchanged.
+    set[Mud]   = juce::jlimit (-6.0f, 0.3f, -0.9f * juce::jmax (0.0f, dev (Mud))   - 0.91f);
     set[Boxy]  = juce::jlimit (-5.0f, 0.3f, -0.8f * juce::jmax (0.0f, dev (Boxy))  - 0.9f);
     set[Harsh] = juce::jlimit (-5.0f, 0.3f, -0.8f * juce::jmax (0.0f, dev (Harsh)) - 0.9f);
-    set[Warmth]   = juce::jlimit (-2.0f, 0.8f, -0.35f * dev (Warmth)   - 0.2f);
-    set[Punch]    = juce::jlimit (-2.0f, 0.8f, -0.35f * dev (Punch)    - 0.2f);
+    set[Warmth]   = juce::jlimit (-2.0f, 0.8f, -0.35f * dev (Warmth)   - 0.26f);
+    set[Punch]    = juce::jlimit (-2.0f, 0.8f, -0.35f * dev (Punch)    - 0.25f);
     set[Presence] = juce::jlimit (-1.0f, 1.5f, -0.30f * dev (Presence));
     set[Air]      = juce::jlimit (-1.0f, 1.5f, -0.30f * dev (Air));
     static const float tgt[4][8] = {
@@ -439,8 +444,24 @@ void GuttaPreciseCutProcessor::finishLearn()
         float lowHit = excess (Punch) + excess (Mud), smooth = excess (Warmth) - excess (Harsh);
         // RAP before R&B when punch+mud dominate, regardless of the
         // warmth bed (a hot rap master read R&B on warmth alone).
-        // R&B only when not rap-dominant: warmth-dominant + smooth.
-        genre = (excess (Punch) > 5.0f && excess (Mud) > 1.5f && excess (Presence) > -4.0f) ? 1
+        // Presence guard is -6, not -4: Smoke That's middle section
+        // (punch +4.88, mud +2.76, presence -4.65) is still rap -
+        // buried words do not turn a punch/mud song into R&B.
+        bool rapDominant = excess (Punch) > 4.5f && excess (Mud) > 1.5f
+                        && excess (Presence) > -6.0f;
+        // Slow R&B, light-low + bright sheen (Game On Me, like the
+        // Final Boss fix): light kick (punch excess low), air sheen
+        // present instead of buried dark, harsh not stabbing over
+        // the middle, words up front. Its warmth sits AT the middle
+        // (excess 0), so the old warmth/smooth rule never fired and
+        // it read ALL GENRES. Checked before the smooth rule, after
+        // rap-dominant: a heavy punch/mud song can never be stolen.
+        // Balanced ALL material fails it (harsh over the middle,
+        // sheen weaker) and still reads ALL GENRES.
+        bool slowRnB = excess (Punch) < 2.5f && excess (Air) > -8.4f
+                    && excess (Harsh) < 0.25f && excess (Presence) > -2.5f;
+        genre = rapDominant ? 1
+              : slowRnB ? 2
               : (excess (Warmth) > 5.5f && smooth > 2.0f && excess (Harsh) < 1.0f) ? 2
               : (lowHit > 3.0f && excess (Presence) > -2.0f) ? 1
               : (smooth > 2.0f && excess (Harsh) < 1.0f) ? 2 : 3;

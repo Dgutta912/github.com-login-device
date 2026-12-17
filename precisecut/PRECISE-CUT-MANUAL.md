@@ -73,7 +73,15 @@ Nobody else was sent anything; you are the only one who shares your plugins.
 - Numbers supposed to sit on a hot dark rap master: MUD about -3,
   BOXY and HARSH about -1.5, WARMTH/PUNCH slightly down,
   PRESENCE/AIR ZERO, BREATHE 6, genre RAP. Zero there is the right
-  number, not a miss.
+  number, not a miss. On Smoke That itself, LEARN from the start:
+  RAP, MUD -3.3 BOXY -1.6 HARSH -1.5 WARMTH -1.1 PUNCH -0.7
+  PRESENCE 0 AIR 0 BREATHE 6.
+- Smart ears read slow R&B right now: light kick with a bright
+  sheen on top reads GUTTA R&B, not ALL GENRES — even when the
+  warmth sits right in the middle of the song. Heavy punch/mud
+  still reads RAP first, every time. On Game On Me, LEARN from
+  the start: R&B, MUD -1.9 BOXY -3.0 HARSH -3.8 WARMTH +1.0
+  PUNCH +0.8 PRESENCE -0.2 AIR -0.7 BREATHE 4.
 - Ears lead more (genre target seasons less), BOXY/HARSH cuts are
   real engineering now, not token cuts — even when BOXY sits right
   in the middle of the spectrum.

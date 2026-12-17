@@ -9,8 +9,69 @@ static float rms(juce::AudioBuffer<float>&b){double s=0;for(int c=0;c<b.getNumCh
 static void fill(juce::AudioBuffer<float>&b,float f,float a,double sr){for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i)b.setSample(c,i,a*std::sin(2*3.14159265*f*i/sr));}
 static void setP(GuttaPreciseCutProcessor&p,const char*id,float v){auto*par=p.apvts.getParameter(id);par->setValueNotifyingHost(par->convertTo0to1(v));}
 static void pump(){ juce::MessageManager::getInstance()->runDispatchLoopUntil(120); }
+// Real-file LEARN check: --real file.wav offsetSec [offsetSec...]
+// Fresh processor per offset, AUTO, LEARN from that offset (25s
+// signal law), prints genre/numbers/ear excess. First offset also
+// repeat-LEARN exact + ZERO law on the real song.
+static int realMain(int argc,char**argv){
+ juce::AudioFormatManager fm; fm.registerBasicFormats();
+ std::unique_ptr<juce::AudioFormatReader> rd(fm.createReaderFor(juce::File(argv[2])));
+ if(!rd){ printf("REAL cannot read %s\n",argv[2]); return 2; }
+ juce::AudioBuffer<float> song(2,(int)rd->lengthInSamples);
+ rd->read(&song,0,(int)rd->lengthInSamples,0,true,true);
+ double sr=rd->sampleRate;
+ printf("REAL %s sr %.0f dur %.1fs\n",argv[2],sr,rd->lengthInSamples/sr);
+ juce::MidiBuffer midi;
+ auto feed=[&](GuttaPreciseCutProcessor&g,long start){
+   setP(g,"learn",1);
+   long fed=0;
+   for(long pos=start;pos+512<=song.getNumSamples()&&fed<(long)(60*sr);pos+=512,fed+=512){
+     juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)x.copyFrom(c,0,song,c,(int)pos,512);
+     g.processBlock(x,midi);
+     if((fed/512)%100==99){ pump(); if(g.learnState.load()==2)break; }
+   }
+   pump();
+ };
+ auto report=[&](const char*tag,GuttaPreciseCutProcessor&g,double off){
+   printf("REAL %s off %.0f genre %s numbers:",tag,off,
+     GuttaPreciseCutProcessor::presetName(g.detectedGenre.load()));
+   for(int b=0;b<7;++b)printf(" %s %+.1f",GuttaPreciseCutProcessor::bandName(b),
+     g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load());
+   printf(" BREATHE %+.1f stage %+.1f peak %+.2f OUTPUT %+.1f learned %d\n",
+     g.apvts.getRawParameterValue("breathe")->load(),g.stageDb.load(),
+     g.learnPeakDb.load(),g.apvts.getRawParameterValue("output")->load(),
+     (int)g.learnState.load());
+   printf("REAL %s off %.0f ear excess:",tag,off);
+   for(int b=0;b<7;++b)printf(" %s %+.2f",GuttaPreciseCutProcessor::bandName(b),g.learnedRelDb[b].load());
+   printf("\n");
+ };
+ for(int ai=3;ai<argc;++ai){
+   double off=atof(argv[ai]); long start=(long)(off*sr);
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,sr,512); g.prepareToPlay(sr,512);
+   g.applyPreset(0); feed(g,start); report("LEARN",g,off);
+   if(ai==3){
+     float first[7]; for(int b=0;b<7;++b)first[b]=g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load();
+     float fb=g.apvts.getRawParameterValue("breathe")->load(), fs=g.stageDb.load();
+     g.applyPreset(0); feed(g,start); report("REPEAT",g,off);
+     bool exact=g.learnState.load()==2&&std::abs(g.apvts.getRawParameterValue("breathe")->load()-fb)<0.001f
+       &&std::abs(g.stageDb.load()-fs)<0.001f;
+     for(int b=0;b<7;++b)exact&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()-first[b])<0.001f;
+     printf("REAL REPEAT exact %s\n",exact?"YES":"NO"); if(!exact)++fails;
+     g.zeroAll(); pump();
+     bool zero=g.learnState.load()==0&&g.apvts.getRawParameterValue("ab")->load()<0.5f;
+     for(int b=0;b<7;++b)zero&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
+     zero&=std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.001f
+         &&std::abs(g.apvts.getRawParameterValue("output")->load())<0.001f;
+     printf("REAL ZERO law %s\n",zero?"YES":"NO"); if(!zero)++fails;
+   }
+ }
+ printf(fails?"REAL FAIL %d\n":"REAL ALL PASS\n",fails);
+ return fails?1:0;
+}
 int main(int argc,char**argv){
  juce::ScopedJuceInitialiser_GUI init;
+ if(argc>3&&juce::String(argv[1])=="--real") return realMain(argc,argv);
  GuttaPreciseCutProcessor p; p.setPlayConfigDetails(2,2,44100,512); p.prepareToPlay(44100,512);
  juce::MidiBuffer midi;
  // FRESH INSERT (v1.0.1 regression: Gutta photo v1.0.0 opened B, knobs turned)
@@ -840,6 +901,9 @@ int main(int argc,char**argv){
    CHECK(knob(g,5)<=0.001f&&knob(g,6)<=0.001f&&knob(g,3)<=0.001f&&knob(g,4)<=0.001f,m);
    snprintf(m,256,"V109 HOT cuts real MUD %.1f <=-3 BOXY %.1f <=-1.5 HARSH %.1f",knob(g,0),knob(g,1),knob(g,2));
    CHECK(knob(g,0)<=-3.0f&&knob(g,1)<=-1.5f&&knob(g,2)<=-1.0f,m);
+   { const float tgt[7]={-3.3f,-1.6f,-1.5f,-1.1f,-0.7f,0.0f,0.0f}; bool exact=true;
+     for(int b=0;b<7;++b)exact&=std::abs(knob(g,b)-tgt[b])<0.001f;
+     CHECK(exact,"V109 HOT Smoke target numbers EXACT -3.3/-1.6/-1.5/-1.1/-0.7/0/0"); }
    snprintf(m,256,"V109 BOXY=median excess %+.2f still cuts BOXY %.1f <=-1.5",
      g.learnedRelDb[1].load(),knob(g,1));
    CHECK(std::abs(g.learnedRelDb[1].load())<0.75f&&knob(g,1)<=-1.5f,m);
@@ -921,6 +985,51 @@ int main(int argc,char**argv){
      snprintf(m,256,"V109 QUIET dark peak -14 boost allowed PRES %.1f AIR %.1f >0",knob(q,5),knob(q,6));
      CHECK(q.learnState.load()==2&&knob(q,5)>0.0f&&knob(q,6)>0.0f,m);
      CHECK(!q.teacherLine().contains("HOT MASTER LAW"),"V109 QUIET no hot-master law (hot-only)"); }
+   // SLOW R&B fixture (Game On Me start, binary-confirmed ear
+   // excess MUD +2.26 BOXY +2.32 HARSH -0.70 WARMTH 0.00 PUNCH
+   // -0.97 PRESENCE +0.21 AIR -7.11, peak -1.40): light-low +
+   // bright sheen, warmth AT the middle so the old smooth rule
+   // failed and it read ALL GENRES. Tone amps solved against the
+   // ear bandpass matrix like the Smoke fixture; peak scaled to
+   // the real -1.40 dB (not hot, no hot-master law).
+   { const float gameA[7]={1.6029f,1.6557f,0.8524f,0.5510f,1.0548f,1.1682f,0.5546f};
+     auto gameSample=[&](long n){ float v=0;
+       for(int k=0;k<7;++k) v+=gameA[k]*std::sin(2*3.14159265*toneF[k]*n/44100);
+       return v; };
+     float gamePeak=0; for(long n=0;n<44100;++n) gamePeak=std::max(gamePeak,std::abs(gameSample(n)));
+     GuttaPreciseCutProcessor q; q.setPlayConfigDetails(2,2,44100,512); q.prepareToPlay(44100,512);
+     q.applyPreset(0); setP(q,"output",0); setP(q,"learn",1);
+     float scale=std::pow(10.0f,-1.40f/20.0f)/gamePeak;
+     for(int blk=0;blk<2300;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i)x.setSample(c,i,scale*gameSample(blk*512+i));
+       q.processBlock(x,midi); }
+     pump();
+     printf("  V109 SLOW R&B GAME-LIKE numbers:");
+     for(int b=0;b<7;++b)printf(" %s %+.1f",GuttaPreciseCutProcessor::bandName(b),knob(q,b));
+     printf(" BREATHE %+.1f genre %s stage %+.1f peak %+.2f\n",
+       q.apvts.getRawParameterValue("breathe")->load(),
+       GuttaPreciseCutProcessor::presetName(q.detectedGenre.load()),
+       q.stageDb.load(),q.learnPeakDb.load());
+     printf("  V109 SLOW R&B ear excess:");
+     for(int b=0;b<7;++b)printf(" %s %+.2f",GuttaPreciseCutProcessor::bandName(b),q.learnedRelDb[b].load());
+     printf("\n");
+     snprintf(m,256,"V109 SLOW R&B light-low/sheen reads R&B not ALL (warmth excess %+.2f, smooth rule dead)",
+       q.learnedRelDb[3].load());
+     CHECK(q.learnState.load()==2&&q.detectedGenre.load()==2
+         &&(int)q.apvts.getRawParameterValue("preset")->load()==2,m);
+     CHECK(std::abs(q.apvts.getRawParameterValue("breathe")->load()-4.0f)<0.001f
+         &&!q.teacherLine().contains("HOT MASTER LAW"),
+       "V109 SLOW R&B BREATHE 4, peak -1.4 not hot, no hot-master law");
+     // Repeat LEARN exact on the slow R&B fixture too
+     float first[7]; for(int b=0;b<7;++b)first[b]=knob(q,b);
+     q.applyPreset(0); setP(q,"learn",1);
+     for(int blk=0;blk<2300;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i)x.setSample(c,i,scale*gameSample(blk*512+i));
+       q.processBlock(x,midi); }
+     pump();
+     bool exact=q.learnState.load()==2&&q.detectedGenre.load()==2;
+     for(int b=0;b<7;++b)exact&=std::abs(knob(q,b)-first[b])<0.001f;
+     CHECK(exact,"V109 SLOW R&B repeat LEARN exact same numbers/genre"); }
    // ZERO law + preset mash, both FROM LEARNED state, no crazy jump
    { GuttaPreciseCutProcessor z; z.setPlayConfigDetails(2,2,44100,512); z.prepareToPlay(44100,512);
      z.applyPreset(0); setP(z,"learn",1);
