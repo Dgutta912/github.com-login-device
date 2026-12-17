@@ -343,13 +343,15 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
     g.drawText (juce::String ("simple learning EQ  -  v") + GuttaPreciseCutProcessor::version, juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
-    if (GuttaPreciseCutProcessor::isTryCopy()) // try variant only; owner face frozen
+#ifdef GUTTA_TRY_COPY // try variant only; owner face frozen, no watermark code
     {
+        (void) 0;
         g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
         g.drawText (proc.tryBlocked.load() ? "TRY COPY BLOCKED - talk to Gutta"
                                            : "TRY COPY - Javonta Cooper - no share",
                     juce::Rectangle<float> (360, 45, 282, 13), juce::Justification::centredRight);
     }
+#endif
     g.drawText ("A original - B carved", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     // A / B / LEARN states (notes from the working plugins: red fresh,
@@ -538,12 +540,10 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
     g.drawText ("dynamics", juce::Rectangle<float> (18, 442, 76, 14), juce::Justification::centredLeft);
     g.drawText ("trim", juce::Rectangle<float> (414, 442, 76, 14), juce::Justification::centredLeft);
-    // Bipolar labels: - left, 0 middle, + right (both rows).
-    // Row width = slider track only: bounds minus the 56px value box on
-    // the right, so each printed 0 sits dead under the white zero tick.
+    // Bipolar labels: - left, 0 middle, + right (both rows)
     g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-    for (auto row : { juce::Rectangle<float> (96, 452, 276 - 56, 14),
-                      juce::Rectangle<float> (492, 452, 262 - 56, 14) })
+    for (auto row : { juce::Rectangle<float> (96, 452, 276, 14),
+                      juce::Rectangle<float> (492, 452, 262, 14) })
     {
         g.drawText ("-", row.withWidth (20), juce::Justification::centredLeft);
         g.drawText ("0", row, juce::Justification::centred);

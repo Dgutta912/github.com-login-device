@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.6 — plain English
+# GUTTA PRECISE CUT v1.0.4 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -11,23 +11,15 @@ RESCAN ALL, search DGUTTA912.
 Use: it opens on A, every knob at zero, LEARN red, AUTO waiting.
 Put it on the beat - it auto gain-stages by itself, beat sits about -12
 before the EQ. You do not have to stage it by hand.
-Hit LEARN, play at least 25 seconds - from the start or the middle hard part,
-not half the song. Turtle pace, long enough to hear words and beat together.
-LEARN flips to B right away, slow and pop-free, so you hear the numbers
-glide and the sidechains carve WHILE it learns - no waiting, no toggling
-SC off and back on. Press A anytime to compare the original.
+Hit LEARN, play the song about 8 seconds - turtle pace,
+long enough to hear the words and the beat together.
 No sidechain needed: its inside ears read the MP3/WAV words and beat.
-Sidechains are optional extra ears only, and they work during LEARN too.
+Sidechains are optional extra ears only.
 First it gain-stages under the hood - pulls the peak to about -12
-before the EQ works - then LEARN green and holding on B.
+before the EQ works - then flips to B, LEARN green and holding.
 A stays the untouched original. B comes back level with A - staging is under
 the hood, not a volume cut, so A/B is a fair taste. OPEN tells you the staging number too.
-It cuts first — MUD (300 Hz), BOXY (800 Hz), HARSH (4.5 kHz), each with
-its own sound now — then seasons WARMTH (160 Hz body + glow), PUNCH,
-PRESENCE, AIR. Turning a knob changes the character, not just the
-volume: loudness compensation holds the level while the tone moves.
-OUTPUT stays where you leave it — LEARN and preset choices never
-reset your trim. BREATHE still moves with LEARN (quiz).
+It cuts first — MUD, BOXY, HARSH — then seasons WARMTH, PUNCH, PRESENCE, AIR.
 The PRODUCER IN THE ROOM box stays covered — Class Is In Session.
 OPEN only works after LEARN - then it pops bright. Tap OPEN and he tells you every move he made, in order.
 Cover him back up anytime.
@@ -56,6 +48,3 @@ Mash again to turn it off.
 Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
-
-This v1.0.6 copy is yours only - no try copy in this delivery.
-Nobody else was sent anything; you are the only one who shares your plugins.
