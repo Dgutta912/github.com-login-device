@@ -290,8 +290,8 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
     // v3.3.17 TASTE recommendation: report only, face stays 0 till he turns it.
     if (sideR>0.18f) ready += " TASTE try -0.5, yours to turn.";
     else if (sideR<0.08f) ready += " TASTE try +0.5, yours to turn.";
-    // v3.3.17 PUSH staging truth: capped PUSH = input sitting quiet/staged down.
-    if (learnTarget[4].load()>=7.69f) ready += " PUSH capped: input quiet.";
+    // v3.3.18 PUSH reads the song at its peak; staging rides makeup.
+    if (learnTarget[4].load()>=7.69f) ready += " PUSH at top: song wants more.";
     return {"Heard: "+heard.joinIntoString(", ")+".",
             "I did: "+did.joinIntoString(", ")+".",
             ready};
@@ -884,12 +884,29 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // down below where it came in (cap -9 STREAM/-7 CLUB).
                 double inInt = learnSamples>0
                     ? 10*std::log10(learnSq/juce::jmax(1,learnTotalSamples))-0.7 : inLufs;
-                double baseAim = (int)get("delivery")==1 ? -10.0 : -12.0;
-                double aimDb = juce::jmax(baseAim, juce::jmin(inInt, baseAim+1.0)); // v3.3.15 clean push: already-loud cap -11 STREAM, was -9 blast
                 double bLufs = learnBSq>0 && learnLoudSamples>0
                     ? 10*std::log10(learnBSq/learnLoudSamples)-0.7 : inLufs+1.2;
                 double bInt = learnSamples>0 && learnBIntSq>0
                     ? 10*std::log10(learnBIntSq/juce::jmax(1,learnTotalSamples))-0.7 : bLufs;
+                // v3.3.18 GAIN-INVARIANT PUSH (Gutta LUNA cooked Game:
+                // PUSH +2.5 staged vs supposed +1.7): PUSH reads the
+                // SONG, not the fader. Solve on the capture peak-
+                // normalised to -1dB (cooked capture peak is -1.0 at
+                // unity, so unity numbers do not move); the staging
+                // offset rides internal makeup below, so output still
+                // lands on aim and PUSH matches at any staging.
+                double peakDbRaw=20*std::log10(juce::jmax(1e-4,learnPeak));
+                // Dynamic/intro capture (crest >16: original Game intro
+                // peak -5.1/inInt -22, Smoke crest 16.3) keeps the old
+                // solve + peak guard — its peak is not the song yet,
+                // and its supposed numbers (Game PUSH +2.5) stand.
+                // Steady mastered capture (cooked crest 15.6) peak-
+                // normalises, so staged PUSH matches unity +1.7.
+                double stageDb=(peakDbRaw-inInt>16.0)?0.0
+                    :juce::jlimit(0.0,12.0,-1.0-peakDbRaw);
+                inLufs+=stageDb; inInt+=stageDb; bLufs+=stageDb; bInt+=stageDb;
+                double baseAim = (int)get("delivery")==1 ? -10.0 : -12.0;
+                double aimDb = juce::jmax(baseAim, juce::jmin(inInt, baseAim+1.0)); // v3.3.15 clean push: already-loud cap -11 STREAM, was -9 blast
                 reportBLufs.store((float)bLufs);
                 reportAimDb.store((float)aimDb); reportInIntDb.store((float)inInt);
                 learnDelivery.store((int)get("delivery"));
@@ -912,7 +929,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // initial need by peak headroom +3dB limiter shave,
                 // minus extra for very high crest, and cap trim-up
                 // so quiet intro cannot wind gain back up pre-hook.
-                { double peakDb=20*std::log10(juce::jmax(1e-4,learnPeak));
+                { double peakDb=peakDbRaw+stageDb; // v3.3.18 normalised peak, crest unchanged
                   double ceilDb=(int)get("delivery")==1?-0.3:-1.0;
                   double crest=peakDb-inInt;
                   needDb=juce::jmin(needDb, ceilDb-peakDb+3.0);
@@ -926,7 +943,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   if(inInt<-28.0 && crest>16.0){ needDb=juce::jmin(needDb,14.2); trimUpCapDb=0.75f; } if(beatOnly) trimUpCapDb=juce::jmin(trimUpCapDb,0.75f); } // v3312 beat-only cap survives crest block // v338 gated reads hotter than trim meas; solve lower, trim drifts up slow
                 float pushT=juce::jlimit(2.2f,7.7f,(float)(v[4]+needDb/1.7));
                 double pushDbDone=(pushT-v[4])*1.7;
-                float gainDb=(float)juce::jlimit(-6.0,12.0,needDb-pushDbDone);
+                float gainDb=(float)juce::jlimit(-6.0,12.0,needDb-pushDbDone+stageDb); // v3.3.18 staging rides makeup, PUSH invariant
                 learnGainDb.store(gainDb); trimInitGainDb=gainDb; trimAdjusts=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimEvalCnt=0;
                 float weightT=juce::jlimit(6.2f,9.0f,(float)(7.5-lowR*6.0)); // v3.2.8 floor: cutting 808 weight thinned beat, vocal floated above
                 float colorT=juce::jlimit(2.0f,6.0f,(float)(6.0-highR*7.0)); // v328 air/color cap, harsh guard
