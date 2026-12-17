@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.35 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.36 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -29,7 +29,10 @@ masters it. Works on a live vocal and whole MP3/WAV files.
 - Separate boxes period: mute beat, knobs work vocals only and the
   DE-BOX knob reads MUD (mud out of vocals). Mute vocals, knobs work
   beat only, knob reads DE-BOX. Each side remembers its own numbers.
-- Vocal air/static between words cut to silence, beat untouched.
+- NOT in v1.0.36: selecting vocal words / cutting spaces out,
+  and beat-side producer-tag removal. No timeline editor in
+  this build; face stays frozen v1.0.11+BEAT/VOCAL. Solo vocal
+  is the rendered stem as-is (no word-space cutting claimed).
 - OFFLINE STEMS + SOLO WAITING (v1.0.35 decouple): mash LEARN and
   play the song through. Rescue renders clean vocal + beat stems
   in the background and caches them by song position. BEAT/VOCAL
@@ -47,7 +50,8 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   before LEARN, clean mix held. Seek/loop to a spot the stems
   have not covered yet = back to SOLO WAITING clean hold until
   they cover it. Honest bench on rendered stems: beat-only intro
-  bleed about -52 dB PULL UP / -44 dB Made For This, NOT silent,
+  bleed about -52 dB PULL UP / -44 dB Made For This (prior
+  bench, not re-measured in v1.0.36 harness), NOT silent,
   your LUNA ear judges. Vocal solo zoned up +2.5 dB with mud/kick
   bleed cut under the voice. Stem knobs answer quicker now.
 - INSERT / CHAIN LAW (v1.0.35): zero latency always, insert
@@ -65,10 +69,22 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   vocal stem through Rescue stays solid, no dreamy/swirl. LEARN
   hears clean and only polishes gentle; zero knobs on B is near
   untouched. Rough phone/closet takes still get full rescue.
-- PRODUCER WORD (v1.0.35): after LEARN, the bottom line tells
-  you plain what was wrong, what Rescue fixed, and mic distance
-  for the next take (boxy room / hiss / harsh / quiet / dull /
-  hot / clean). Bottom line only, no quiz, no box popping up.
+- PRODUCER WORD + WHY (v1.0.36): after LEARN, the bottom line
+  tells you plain what was wrong and the mic move for the next
+  take (boxy room / hiss / harsh / quiet / dull / hot / clean),
+  and the second bottom line says WHY: what was wrong and why
+  each fix is there. CLEAN = noise/hiss down in the gaps so
+  words are not buried (too much can eat soft word tails).
+  DE-BOX (MUD on the vocal solo) = cuts the room pile-up around
+  300Hz that hides words; turn it back DOWN toward 0 if the
+  voice/beat goes thin, that brings body back. CLEAR = lifts
+  around 6kHz + air so words sit front and cut through (too
+  much turns harsh/sharp). LEVEL = lifts a quiet take and holds
+  it steady, loudness-matched so B is better, not just louder.
+  Mic lesson rides with it: boxy/harsh = back off, hissy/dull =
+  closer / 6 inches on-axis, quiet or hot = record near -12 so
+  LEARN has clean headroom. Bottom lines only, no quiz, no box
+  popping up, face unchanged.
 - ONLINE + OFFLINE, HONEST: the separation engine lives INSIDE
   the plugin. It works with Wi-Fi on and Wi-Fi off, same sound
   both ways. Nothing uploads, no audio leaves your Mac, there
@@ -95,3 +111,6 @@ No Terminal, no dragging files.
 
 Bad Take Rescue was Muse's idea at Gutta's ask, built for Gutta.
 De-pop polish: peaceful crossfades, soft ceiling, no hard clipping, no idle buzz.
+
+## Sizing
+Opens 840x521 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x417 or up to 1050x651; the whole face scales together, nothing gets cut off.

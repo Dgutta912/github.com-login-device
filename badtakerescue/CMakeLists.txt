@@ -1,19 +1,32 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuttaBadTakeRescue VERSION 1.0.35)
+project(GuttaBadTakeRescue VERSION 1.0.36)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal" FORCE)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "macOS" FORCE)
+if(APPLE)
+  set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal" FORCE)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "macOS" FORCE)
+endif()
 include(FetchContent)
 FetchContent_Declare(JUCE URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.4.zip)
 FetchContent_MakeAvailable(JUCE)
 # v1.0.31 offline AI (model-load fix): ONNX Runtime (SCNet int8 inference)
-FetchContent_Declare(ORT URL https://github.com/microsoft/onnxruntime/releases/download/v1.17.3/onnxruntime-osx-universal2-1.17.3.tgz)
+if(APPLE)
+  FetchContent_Declare(ORT URL https://github.com/microsoft/onnxruntime/releases/download/v1.17.3/onnxruntime-osx-universal2-1.17.3.tgz)
+elseif(WIN32)
+  FetchContent_Declare(ORT URL https://github.com/microsoft/onnxruntime/releases/download/v1.17.3/onnxruntime-win-x64-1.17.3.zip)
+else()
+  message(FATAL_ERROR "Rescue builds Mac (AU+VST3) and Windows (VST3) only")
+endif()
 FetchContent_MakeAvailable(ORT)
+if(APPLE)
+  set(RESCUE_FORMATS VST3 AU)
+else()
+  set(RESCUE_FORMATS VST3)
+endif()
 juce_add_plugin(GuttaBadTakeRescue
-    VERSION 1.0.35 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
+    VERSION 1.0.36 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gbr1
-    FORMATS VST3 AU
+    FORMATS ${RESCUE_FORMATS}
     PRODUCT_NAME "GUTTA BAD TAKE RESCUE"
     IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE COPY_PLUGIN_AFTER_BUILD TRUE
@@ -33,8 +46,15 @@ else()
 endif()
 message(STATUS "ORT_ROOT=${ORT_ROOT}")
 target_include_directories(GuttaBadTakeRescue PRIVATE ${ORT_ROOT}/include)
+if(APPLE)
+  set(ORT_LIB ${ORT_ROOT}/lib/libonnxruntime.dylib)
+  set(ORT_RUNTIME ${ORT_ROOT}/lib/libonnxruntime.1.17.3.dylib)
+elseif(WIN32)
+  set(ORT_LIB ${ORT_ROOT}/lib/onnxruntime.lib)
+  set(ORT_RUNTIME ${ORT_ROOT}/lib/onnxruntime.dll)
+endif()
 target_link_libraries(GuttaBadTakeRescue PRIVATE juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags ${ORT_ROOT}/lib/libonnxruntime.dylib)
+    juce::juce_recommended_config_flags ${ORT_LIB})
 # Model fetched at configure if not present (binary not in git snapshot), hash-verified
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx")
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Resources")
@@ -48,16 +68,27 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx")
   endif()
 endif()
 # bundle model + ORT dylib inside AU/VST3 (sandbox-safe, self-contained)
-foreach(fmt AU VST3)
-  set_target_properties(GuttaBadTakeRescue_${fmt} PROPERTIES
-    BUILD_RPATH "@loader_path/../Frameworks" INSTALL_RPATH "@loader_path/../Frameworks")
-  add_custom_command(TARGET GuttaBadTakeRescue_${fmt} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources/"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORT_ROOT}/lib/libonnxruntime.1.17.3.dylib" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
+if(APPLE)
+  foreach(fmt AU VST3)
+    set_target_properties(GuttaBadTakeRescue_${fmt} PROPERTIES
+      BUILD_RPATH "@loader_path/../Frameworks" INSTALL_RPATH "@loader_path/../Frameworks")
+    add_custom_command(TARGET GuttaBadTakeRescue_${fmt} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources/"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORT_RUNTIME}" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
+      VERBATIM)
+  endforeach()
+elseif(WIN32)
+  # VST3 bundle: Contents/x86_64-win/<bin>.vst3; model in
+  # Contents/Resources, onnxruntime.dll beside the binary so the
+  # loader finds it with no install step.
+  add_custom_command(TARGET GuttaBadTakeRescue_VST3 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_VST3>/../Resources"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_VST3>/../Resources/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORT_RUNTIME}" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_VST3>/"
     VERBATIM)
-endforeach()
+endif()
 # Real macOS .pkg installer, same law as FINAL BOSS v3.3.4.
 if(APPLE)
     add_custom_target(GuttaBadTakeRescuePkg ALL
@@ -76,3 +107,13 @@ endif()
 # LEARN, LEARN never waits on stems. Embedded engine both ways:
 # online-quality inside the plugin, works fully offline, no audio
 # upload, no network code (JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0).
+
+# v1.0.36 2026-12-16: Producer advice WHY deeper, bottom line
+# only (what was wrong + why CLEAN/DE-BOX-MUD/CLEAR/LEVEL +
+# mic next take). No quiz, face frozen v1.0.11+BEAT/VOCAL,
+# no DSP/stem/LEARN change (25s decouple + nulls hold).
+
+# v1.0.36 Windows fix: was Mac-only (OSX arch forced, ORT osx tgz,
+# .dylib link, AU format) so the Windows workflow could never build.
+# Now WIN32 = VST3 only + ORT win-x64 zip + dll beside binary +
+# model in Contents/Resources; APPLE path unchanged.

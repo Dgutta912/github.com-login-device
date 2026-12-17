@@ -3,6 +3,9 @@
 // harshness, bring the words clear and level — never kill the voice.
 // Latency 0. No allocations in process(). Per-instance state only.
 #pragma once
+#ifndef _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES 1 // MSVC M_PI
+#endif
 #include <cmath>
 #include <algorithm>
 
@@ -134,7 +137,7 @@ struct Engine {
     void updateCoeffs(float dynBox,float dynHarsh){
         double c[5];
         float cleanPos=std::clamp(pSm.clean,0.0f,5.0f), deboxPos=std::clamp(pSm.debox,0.0f,5.0f);
-        coeffsHP(sr,5+cleanPos*(stemMode?10.0f:8.0f),0.707,c); for(int ch=0;ch<2;++ch) hp[ch].set(c); // v1.0.35 HP24 phase-led 37deg@55Hz at zero knobs (null -16dB clean vocal); HP5 at zero, CLEAN raises it
+        coeffsHP(sr,2+cleanPos*(stemMode?10.0f:8.0f),0.707,c); // v1.0.36 HP2 at zero: acapella null for(int ch=0;ch<2;++ch) hp[ch].set(c); // v1.0.35 HP24 phase-led 37deg@55Hz at zero knobs (null -16dB clean vocal); HP5 at zero, CLEAN raises it
         float boxGain = stemMode ? std::clamp(-pSm.debox*1.1f,-5.5f,5.5f) // v1.0.35 gentler stem box (learned seed hollowed solo vocal) /* v1.0.24 gentler: 2.6x hollowed solo stems boxy/empty */ // v1.0.17 stem DE-BOX noticeable, down=body back, NO makeup gain (hands off volume)
                                  : (pSm.debox<0.0f ? -pSm.debox*1.0f : -std::min(3.0f,deboxPos*1.1f+dynBox*0.3f)); // v1.0.35 gentler static+dynamic box cut
         coeffsPeak(sr,300,stemMode?0.55:0.6,boxGain,c); // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
@@ -187,11 +190,11 @@ struct Engine {
         // vocal's fundamental sits in the 340Hz box band
         // (boxRatio 0.75 measured) and was misread as boxy room
         // -> debox 2.6 + dynamic swirl. Gentle polish only.
-        bool alreadyClean = noiseFloor<0.002f && harshRatio<0.25 && brightRatio<0.25; // floor <-54dB = no hiss heard
+        bool alreadyClean = rmsDb<=-9.0 && noiseFloor<0.002f && harshRatio<0.25 && brightRatio<0.25; // v1.0.36 hot take never gentle-capped: rough+hot still full rescue, advice says pull to -12 // floor <-54dB = no hiss heard
         if(alreadyClean){
-            learned.clean=std::min(learned.clean,0.7f);
-            learned.debox=std::min(learned.debox,1.3f);
-            learned.clear=std::min(learned.clear,0.8f);
+            learned.clean=std::min(learned.clean,0.2f); // v1.0.36 clean stays clean: near-null polish
+            learned.debox=std::min(learned.debox,0.4f);
+            learned.clear=std::min(learned.clear,0.2f);
         }
         if(rmsDb>-9.0) producerAdvice=7;              // hot / gain-stage
         else if(alreadyClean) producerAdvice=6;       // clean stays clean
@@ -362,15 +365,33 @@ struct Engine {
 
 // v1.0.35 Producer advice bottom-line text (wrong / fixed / mic
 // distance). Bottom line ONLY: no quiz, no box, face frozen.
+// v1.0.36 WHY deeper: second bottom line only, same codes, no
+// DSP change. Each WHY says what was wrong, why every fix is
+// there (CLEAN noise / DE-BOX-MUD 300Hz box / CLEAR 6K words /
+// LEVEL steady), and the mic move for the next take.
 inline const char* producerAdviceText(int code){
     switch(code){
-        case 1: return "PRODUCER: BOXY ROOM - MUD CUT - MIC 6-8 IN BACK";
+        case 1: return "PRODUCER: BOXY - TOO CLOSE? MIC BACK 6-8 IN";
         case 2: return "PRODUCER: HISSY TAKE - CLEANED - GET CLOSER TO MIC";
-        case 3: return "PRODUCER: HARSH TOP - TAMED - BACK OFF MIC A LITTLE";
+        case 3: return "PRODUCER: HARSH - TOO CLOSE? BACK OFF MIC";
         case 4: return "PRODUCER: QUIET TAKE - LIFTED - RECORD NEAR -12";
         case 5: return "PRODUCER: DULL TAKE - BRIGHTENED - MIC 6 IN ON-AXIS";
         case 6: return "PRODUCER: TAKE WAS CLEAN - JUST POLISHED IT";
         case 7: return "PRODUCER: TAKE HOT - PULL SONG TO -12, LEARN AGAIN";
+        default: return "";
+    }
+}
+
+// v1.0.36 Producer WHY (second bottom line, fits 924px at 12pt).
+inline const char* producerAdviceWhyText(int code){
+    switch(code){
+        case 1: return "WHY: 300HZ MUD HID WORDS (TOO CLOSE = PROXIMITY). CLEAN DOWN, DE-BOX/MUD OUT, CLEAR FRONT, LEVEL STEADY. MIC BACK.";
+        case 2: return "WHY: HISS FILLED GAPS. CLEAN DUCKS IT, DE-BOX/MUD OPENS, CLEAR FRONT, LEVEL STEADY. MIC CLOSER, 6 IN.";
+        case 3: return "WHY: 3.4K BITE SHARP (TOO CLOSE?). CLEAN TAMES, DE-BOX/MUD KEEPS BODY, CLEAR GENTLE, LEVEL STEADY. MIC BACK.";
+        case 4: return "WHY: TAKE TOO QUIET. LEVEL LIFTS, CLEAN DOWN, DE-BOX/MUD OUT, CLEAR FRONT. MIC 6 IN, RECORD -12.";
+        case 5: return "WHY: NO TOP, WORDS BURIED. CLEAR LIFTS 6K+, DE-BOX/MUD OPENS, CLEAN DOWN, LEVEL STEADY. MIC 6 IN ON-AXIS.";
+        case 6: return "WHY: NOTHING BROKEN. CLEAN/DE-BOX/MUD/CLEAR GENTLE, LEVEL STEADY. SAME MIC SPOT NEXT TAKE.";
+        case 7: return "WHY: HOT, NO HEADROOM. PULL TO -12, CLEAN/DE-BOX/MUD/CLEAR/LEVEL THEN WORK. LEARN AGAIN.";
         default: return "";
     }
 }

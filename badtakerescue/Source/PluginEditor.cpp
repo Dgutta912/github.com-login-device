@@ -65,9 +65,9 @@ void drawLifesaver(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour sta
 
 BadTakeRescueEditor::BadTakeRescueEditor(BadTakeRescueProcessor& p)
     : AudioProcessorEditor(&p), proc(p) {
-    setSize(1000, 620); // whole face fits his 1280x800 screen, no dragging owed
     setResizable(true, true);
-    setResizeLimits(750, 465, 1250, 775);
+    setResizeLimits(672, 417, 1050, 651); // shrink to see DAW, grow but still fit 1280x800 + host chrome
+    setSize(840, 521); // default leaves DAW visible, no dragging owed
     getConstrainer()->setFixedAspectRatio(1000.0 / 620.0);
     unlockBox.setTextToShowWhenEmpty("ENTER UNLOCK CODE", juce::Colours::grey);
     unlockBox.setJustification(juce::Justification::centred);
@@ -197,7 +197,7 @@ void BadTakeRescueEditor::timerCallback() {
         repaint(abBounds(false).expanded(10).toNearestInt());
         repaint(abBounds(true).expanded(10).toNearestInt());
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
-                                     getWidth(), (int)(48 * getHeight() / 620.0f)));
+                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.36 covers WHY bottom line
     }
     // Poll every displayed value: host automation, LEARN, preset, A/B clicks
     // all redraw their own cell. Nothing on the face can freeze stale.
@@ -222,7 +222,7 @@ void BadTakeRescueEditor::timerCallback() {
         repaint(muteBounds(true).expanded(8).toNearestInt());
         for (int i = 0; i < 4; ++i) repaint(knobCellBounds(i).toNearestInt()); // MUD/DE-BOX label
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
-                                     getWidth(), (int)(48 * getHeight() / 620.0f)));
+                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.36 covers WHY bottom line
     }
     // v1.0.31 stems truth on the face: rendering / ready / failed
     int stemState = proc.stemStateUi.load();
@@ -231,7 +231,7 @@ void BadTakeRescueEditor::timerCallback() {
     if (stemState != lastStemState || soloClean != lastSoloClean || std::abs(stemProg - lastStemProg) > 0.05f) {
         lastStemState = stemState; lastStemProg = stemProg; lastSoloClean = soloClean;
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
-                                     getWidth(), (int)(48 * getHeight() / 620.0f)));
+                                     getWidth(), (int)(72 * getHeight() / 620.0f))); // v1.0.36 covers WHY bottom line
     }
     int preset = (int)proc.apvts.getRawParameterValue("preset")->load()
                + (proc.apvts.getRawParameterValue("presetLocked")->load() > 0.5f ? 100 : 0);
@@ -387,11 +387,15 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
 
     // title: crown ONLY by GUTTA
     drawCrown(g, S({38, 26, 44, 34}), gold);
+    // LETTERING LAW (Gutta 2026-12-16): same lettering as the
+    // kitchen set - GUTTA white bold sans, plugin name red script.
     g.setFont(juce::Font(juce::FontOptions(40.0f * sy, juce::Font::bold)));
-    g.setColour(gold);
+    g.setColour(juce::Colours::white);
     g.drawText("GUTTA", S({90, 18, 170, 48}), juce::Justification::centredLeft);
     g.setColour(red);
-    g.drawText("BAD TAKE RESCUE", S({262, 18, 430, 48}), juce::Justification::centredLeft);
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSerifFontName(),
+                                           42.0f * sy, juce::Font::bold | juce::Font::italic)));
+    g.drawText("Bad Take Rescue", S({262, 18, 430, 48}), juce::Justification::centredLeft);
     g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(15.0f * sy)));
     double sr = proc.getSampleRate();
     g.drawText(sr > 0 ? juce::String(sr / 1000.0, 1) + " kHz  READY" : "READY",
@@ -520,7 +524,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         g.setColour(lit ? gold : juce::Colour(0xff4a4a4a));
         g.drawRoundedRectangle(r, 7, lit ? 1.8f : 1.2f);
         g.setColour(lit ? juce::Colours::white : grey);
-        g.setFont(juce::Font(juce::FontOptions(12.0f * sy, juce::Font::bold)));
+        g.setFont(juce::Font(juce::FontOptions(14.5f * sy, juce::Font::bold)));
         g.drawText(side == 0 ? "BEAT" : "VOCAL", r, juce::Justification::centred);
     }
 
@@ -580,7 +584,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         float h = juce::jlimit(0.0f, 1.0f, lvl) * meter.getHeight();
         g.setColour(lvl > 0.89f ? red : juce::Colour(0xff7ac74f));
         g.fillRect(meter.withTop(meter.getBottom() - h));
-        g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(12.0f * sy, juce::Font::bold)));
+        g.setColour(grey); g.setFont(juce::Font(juce::FontOptions(14.5f * sy, juce::Font::bold)));
         g.drawText(side == 0 ? "IN" : "OUT",
                    meter.translated(0, -20 * sy).withHeight(16 * sy), juce::Justification::centred);
     }
@@ -600,14 +604,14 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         // v1.0.34 truth: solo before cache covers playhead HOLDS
         // the clean combined mix. Never rough realtime stems.
         status = stemState == 0
-            ? "v1.0.35 MASH LEARN FIRST - CLEAN MIX HELD"
-            : "v1.0.35 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+            ? "v1.0.36 MASH LEARN FIRST - CLEAN MIX HELD"
+            : "v1.0.36 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1) {
-        status = "v1.0.35 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
+        status = "v1.0.36 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.35 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.36 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 3) {
         status = "STEMS FAILED - MODEL DID NOT LOAD";
@@ -616,8 +620,15 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     // v1.0.35 Producer advice, bottom line only (no quiz/box):
     // shows once LEARN landed and separation is not mid-climb;
     // separating % / solo-waiting truth outranks it while live.
-    if ((stemState == 2 || stemState == 0) && !soloing
-        && proc.learnState.load() == 2 && proc.producerAdvice.load() > 0) {
+    // v1.0.36 WHY deeper: second line in the blank bottom strip
+    // only (y580, under the status line). Nothing on the frozen
+    // v1.0.11+BEAT/VOCAL face moves; blank when no advice shows.
+    // v1.0.36 WHY shows as soon as LEARN lands, even while stems
+    // separate on their own time (status line keeps SEPARATING %);
+    // Producer line takes the status slot only when not separating.
+    bool showProducerWhy = !soloing && proc.learnState.load() == 2
+        && proc.producerAdvice.load() > 0;
+    if (showProducerWhy && (stemState == 2 || stemState == 0)) {
         status = rescue::producerAdviceText(proc.producerAdvice.load());
         statusColour = gold;
     }
@@ -626,6 +637,12 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.setColour(grey);
     g.drawText("A ORIGINAL - B RESCUED - NO LATENCY", S({560, 552, 402, 24}),
                juce::Justification::centredRight);
+    if (showProducerWhy) {
+        g.setFont(juce::Font(juce::FontOptions(13.5f * sy, juce::Font::bold))); // >=13 law, fits 924 strip with margin
+        g.setColour(cream);
+        g.drawText(rescue::producerAdviceWhyText(proc.producerAdvice.load()),
+                   S({38, 580, 924, 22}), juce::Justification::centredLeft);
+    }
 
     if (!proc.unlocked.load()) { // LOCKED overlay — truthful, dry pass
         g.setColour(juce::Colours::black.withAlpha(0.78f)); g.fillAll();

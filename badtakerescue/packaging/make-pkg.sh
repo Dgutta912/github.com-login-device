@@ -21,7 +21,7 @@ mkdir -p "$STAGE/root/Library/Audio/Plug-Ins/Components" \
 # Bundle names NEVER renamed (renaming a signed AU breaks LUNA validation).
 ditto "$AU_SRC" "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
 ditto "$VST3_SRC" "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
-# v1.0.30 model backup (system App Support): plugin resolves the
+# v1.0.31 model backup (system App Support): plugin resolves the
 # model from its own bundle first (dladdr), this is belt-and-braces
 # so a bundle-path miss can never silently kill the AI stems again.
 MODEL_SRC="$AU_SRC/Contents/Resources/scnet.int8.onnx"

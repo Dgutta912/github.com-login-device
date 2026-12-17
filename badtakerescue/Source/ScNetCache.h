@@ -31,6 +31,9 @@
 // Bench 2026-12-15: extra model passes do NOT improve (pass2 intro
 // -16.0dB = base); Wiener polish pow0.5 does (-16.8dB, verse -0.39dB).
 #pragma once
+#ifndef _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES 1 // MSVC M_PI
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -351,13 +354,18 @@ private:
         OrtSessionOptions* opts = nullptr;
         if (ort->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "rescue", &env) ||
             ort->CreateSessionOptions(&opts)) { failed.store(true); return; }
-        ort->SetIntraOpNumThreads(opts, 2); // v1.0.32 chain law: 4 threads fought LUNA/other plugins for his 4 cores = buzz/dropouts; 2 leaves headroom
+        ort->SetIntraOpNumThreads(opts, 1); // v1.0.36 drag fix: separation own slow time, ONE background thread so playback/chain never slows (was 2, fought LUNA+3 plugins)
         ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
         ort->SetInterOpNumThreads(opts, 1);
         ort->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
         ort->EnableCpuMemArena(opts);
         ort->EnableMemPattern(opts);
+#if defined(_WIN32)
+        std::wstring widePath(modelPath.begin(), modelPath.end()); // ORT Windows takes wchar_t*
+        if (ort->CreateSession(env, widePath.c_str(), opts, &sess)) {
+#else
         if (ort->CreateSession(env, modelPath.c_str(), opts, &sess)) {
+#endif
             failed.store(true); rendering.store(false); return; }
         const int step = kStep; // v1.0.31 step0.75: ~1/3 less render work
         // Wait for first capture, start at its segment (LEARN mashed

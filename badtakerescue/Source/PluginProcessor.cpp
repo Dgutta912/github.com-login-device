@@ -2,6 +2,9 @@
 #include "PluginEditor.h"
 #if defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #endif
 
 const char* BadTakeRescueProcessor::presetNames(int i) {
@@ -60,6 +63,12 @@ BadTakeRescueProcessor::BadTakeRescueProcessor()
           .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "BadTakeRescue", layout()) {
     loadLicense(); startTimer(50);
+    // v1.0.36 no audio-thread allocation ever: every scratch buffer
+    // exists from construction (8192 cap), prepare only grows it on
+    // the host thread. processChunk never calls setSize.
+    scratch.setSize(2,8192); wordsBuf.setSize(2,8192); beatBuf.setSize(2,8192);
+    dryBuf.setSize(2,8192); rawBuf.setSize(4,8192); altBuf.setSize(6,8192);
+    wetBuf.setSize(2,8192); inBuf.setSize(2,8192);
     for (auto& a : waveIn) a.store(0);
     for (auto& a : waveOut) a.store(0);
 }
@@ -88,6 +97,22 @@ juce::String BadTakeRescueProcessor::modelPath() const {
         candidates.add(dir.getChildFile("Resources/scnet.int8.onnx"));
         candidates.add(dir.getParentDirectory().getParentDirectory()
                            .getChildFile("Resources/scnet.int8.onnx"));
+    }
+#endif
+#if defined(_WIN32)
+    {   // v1.0.36 Windows: resolve from THIS .vst3 module, not host exe
+        HMODULE mod = nullptr;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCSTR>(&rescueModelAnchor), &mod) && mod) {
+            char buf[MAX_PATH] = {};
+            if (GetModuleFileNameA(mod, buf, MAX_PATH) > 0) {
+                auto dir = juce::File(juce::String::fromUTF8(buf)).getParentDirectory();
+                candidates.add(dir.getParentDirectory().getChildFile("Resources/scnet.int8.onnx"));
+                candidates.add(dir.getChildFile("Resources/scnet.int8.onnx"));
+                candidates.add(dir.getChildFile("scnet.int8.onnx"));
+            }
+        }
     }
 #endif
     auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
@@ -259,7 +284,9 @@ void BadTakeRescueProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     // scratch; chunk internally (hosts/bounce can hand bigger
     // blocks than announced).
     int n = buffer.getNumSamples(), ch = buffer.getNumChannels();
-    int cap = wetBuf.getNumSamples() > 0 ? wetBuf.getNumSamples() : 512;
+    int cap = std::min({wetBuf.getNumSamples(), inBuf.getNumSamples(),
+                        wordsBuf.getNumSamples(), altBuf.getNumSamples()});
+    if (cap <= 0) return; // never allocate on audio thread
     if (n <= cap) { processChunk(buffer, 0); return; }
     for (int off = 0; off < n; off += cap) {
         int m = std::min(cap, n - off);
@@ -307,8 +334,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     }
     // Keep the original; capture + dry ring always primed so the
     // delayed-dry path is warm the moment stems engage.
-    if (inBuf.getNumChannels() < 2 || inBuf.getNumSamples() < n)
-        inBuf.setSize(2, n, false, false, true);
+    // v1.0.36 buffers preallocated (ctor/prepare), chunk capped: no setSize here
     for (int c = 0; c < 2; ++c)
         inBuf.copyFrom(c, 0, buffer, std::min(c, ch - 1), 0, n);
     if (!offline) {
@@ -336,8 +362,6 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
 
     // Wet (B) sound into wetBuf; A/B crossfade below decides what
     // is heard. On A the wet still runs so AFTER meter/wave truth.
-    if (wetBuf.getNumChannels() < 2 || wetBuf.getNumSamples() < n)
-        wetBuf.setSize(2, n, false, false, true);
     if (stemEngaged) {
         // ===== v1.0.34 STEMS FIX (his LUNA v1.0.33 verdict) =====
         // Solo/mute NEVER plays the realtime mask split again.
@@ -353,11 +377,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // Combined is ALWAYS the clean combined engine, so
         // stem ON->OFF returns exact clean combined with no
         // dreamy residue. Zero latency throughout.
-        if (wordsBuf.getNumChannels() < 2 || wordsBuf.getNumSamples() < n) {
-            wordsBuf.setSize(2, n, false, false, true); beatBuf.setSize(2, n, false, false, true);
-        }
         monitor.soloSide = 0;
-        if (dryBuf.getNumChannels() < 2 || dryBuf.getNumSamples() < n) dryBuf.setSize(2, n, false, false, true);
         for (int c = 0; c < 2; ++c) dryBuf.copyFrom(c, 0, inBuf, c, 0, n); // undelayed clean dry
         bool cacheTarget = transportLive && !offline && stemCache.readyAt(pos);
         bool cacheReadable = false;
@@ -390,7 +410,6 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
             beatBuf.setSample(1,i,beatBuf.getSample(1,i)*a);
         }
         (void)mixStart;
-        if (rawBuf.getNumChannels() < 4 || rawBuf.getNumSamples() < n) rawBuf.setSize(4, n, false, false, true);
         rawBuf.copyFrom(0,0,wordsBuf,0,0,n); rawBuf.copyFrom(1,0,wordsBuf,1,0,n);
         rawBuf.copyFrom(2,0,beatBuf,0,0,n); rawBuf.copyFrom(3,0,beatBuf,1,0,n);
         auto gp = [&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
@@ -409,7 +428,6 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         engineBeat.process(bChans, 2, n, false);
         // Clean combined rescued mix (regular knobs) into altBuf
         // ch0/1: the SOLO WAITING hold + combined before cache.
-        if (altBuf.getNumChannels() < 6 || altBuf.getNumSamples() < n) altBuf.setSize(6, n, false, false, true);
         for (int c = 0; c < 2; ++c) altBuf.copyFrom(c, 0, inBuf, c, 0, n);
         engineCombined.p = rescue::Params{gp("clean"),gp("debox"),gp("clear"),gp("level")};
         engineCombined.stemMode = false;
