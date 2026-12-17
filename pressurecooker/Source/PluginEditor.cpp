@@ -86,7 +86,11 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
         s.onDragEnd = [this, k]
         {
             dragging[k] = false; snapCountdown[k] = 0;
-            if (unlocked[k]) learnedVal[k] = (float) knobs[k].getValue(); // his spot holds
+            // v1.0.6: a deliberate drag IS the takeover - his spot
+            // holds, no roll-back (rolled-back knobs = can't use it).
+            // Double-tap still unlocks without moving. Click no-jump.
+            if (proc.learnState.load() == 2 && ! proc.numbersGliding())
+            { unlocked[k] = true; learnedVal[k] = (float) knobs[k].getValue(); }
         };
         s.addMouseListener (this, false); // double-tap on the knob itself reaches us
         addAndMakeVisible (s);
@@ -129,7 +133,7 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
         btn.setColour (juce::TextButton::textColourOnId, white);
         addAndMakeVisible (btn);
     };
-    styleBtn (aBtn); styleBtn (bBtn); styleBtn (learnBtn); styleBtn (openBtn);
+    styleBtn (aBtn); styleBtn (bBtn); styleBtn (learnBtn); styleBtn (openBtn); styleBtn (zeroBtn);
     styleBtn (quizBtnA); styleBtn (quizBtnB);
     quizBtnA.setVisible (false); quizBtnB.setVisible (false);
     quizBtnA.onClick = [this] { answerQuiz (0); };
@@ -144,6 +148,15 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
         for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k) unlocked[k] = false;
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
         proc.startLearn(); repaint();
+    };
+    zeroBtn.onClick = [this]
+    {
+        covered = true;
+        quizFace = false; quizIdx = -1; quizAnswered = -1; quizPicked = -1; quizFadeKnob = -1; quizFade = 1.0f;
+        quizBtnA.setVisible (false); quizBtnB.setVisible (false);
+        for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
+        { unlocked[k] = false; dragging[k] = false; snapCountdown[k] = 0; }
+        proc.zeroAll(); repaint();
     };
     openBtn.onClick = [this]
     {
@@ -246,6 +259,7 @@ void GuttaPressureCookerEditor::resized()
     presetBox.setBounds (R (18, 58, 272, 34));
     aBtn.setBounds (R (306, 58, 34, 34));
     bBtn.setBounds (R (342, 58, 34, 34));
+    zeroBtn.setBounds (R (542, 58, 96, 34));
     learnBtn.setBounds (R (650, 54, 172, 40));
     for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
         knobs[k].setBounds (R (18 + k * 91, 356, 84, 52));
@@ -401,7 +415,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.drawText ("TEACHES COMPRESSION", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("stop all the guessing - v1.0.5", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("stop all the guessing - v1.0.6", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B cooked", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     bool cooked = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
@@ -496,8 +510,13 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
         float cx = 550, cy = 216, r = 56;
         g.setColour (juce::Colour (0xff101216)); g.fillEllipse (cx - r, cy - r, r * 2, r * 2);
         g.setColour (panelEdge); g.drawEllipse (cx - r, cy - r, r * 2, r * 2, 2.0f);
-        // red pressure arc, grows with squeeze
-        float frac = juce::jlimit (0.0f, 1.0f, -gr / 12.0f);
+        // RED LEARNING LINE (restored repeat): while LEARN cooks the
+        // red arc ticks around the gauge with progress, every LEARN;
+        // learned, it settles at the right pressure (squeeze amount).
+        bool learningNow = proc.learnState.load() == 1;
+        float frac = learningNow
+            ? juce::jlimit (0.0f, 1.0f, proc.learnProgress.load())
+            : juce::jlimit (0.0f, 1.0f, -gr / 12.0f);
         juce::Path arc;
         arc.addCentredArc (cx, cy, r - 7, r - 7, 0, -2.35f, -2.35f + 4.7f * frac, true);
         g.setColour (red);
@@ -505,7 +524,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
         for (int i = 0; i <= 10; ++i)
         {
             float a = -2.35f + 4.7f * i / 10.0f;
-            g.setColour (dim);
+            g.setColour (learningNow && i / 10.0f <= frac ? red.brighter (0.3f) : dim);
             g.drawLine (cx + std::sin (a) * (r - 14), cy - std::cos (a) * (r - 14),
                         cx + std::sin (a) * (r - 9), cy - std::cos (a) * (r - 9), 1.4f);
         }
@@ -514,7 +533,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
         g.drawLine (cx, cy, cx + std::sin (na) * (r - 18), cy - std::cos (na) * (r - 18), 3.2f);
         g.setColour (cream); g.fillEllipse (cx - 5, cy - 5, 10, 10);
         g.setColour (white); g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-        g.drawText (delta ? "SQUEEZE ONLY" : "PRESSURE",
+        g.drawText (learningNow ? "COOKING" : delta ? "SQUEEZE ONLY" : "PRESSURE",
                     juce::Rectangle<float> (cx - 52, cy + 24, 104, 14), juce::Justification::centred);
         auto word = [&g, cx, cy] (const char* t, float ang, juce::Colour c, float rot)
         {
@@ -589,7 +608,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
     g.drawText ("SET THE PRESSURE", juce::Rectangle<float> (18, 312, 180, 16), juce::Justification::centredLeft);
     g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
-    g.drawText ("double-tap a knob to take control", juce::Rectangle<float> (560, 312, 262, 16), juce::Justification::centredRight);
+    g.drawText ("drag or double-tap a knob - your spot holds", juce::Rectangle<float> (560, 312, 262, 16), juce::Justification::centredRight);
     static const char* sub[] = { "trim in", "where it grabs", "how hard it squeezes", "catch speed",
                                  "let go", "soft / hard", "bring it back", "dry + cooked", "seasoning" };
     static const char* rangeMin[] = { "-12dB", "-40dB", "1:1", "0.1ms", "10ms", "0dB", "-6dB", "0%", "0" };

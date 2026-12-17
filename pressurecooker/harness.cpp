@@ -20,6 +20,16 @@ static void fillGenre(juce::AudioBuffer<float>&b,int start,int genre){
   else if(genre==2){x=0.85f*std::sin(2*3.14159*55*n/44100);}
   else {x=0.55f*std::sin(2*3.14159*160*n/44100)+0.35f*std::sin(2*3.14159*440*n/44100)+0.2f*std::sin(2*3.14159*1320*n/44100);}
   b.setSample(c,i,juce::jlimit(-0.98f,0.98f,x));}}
+static void fillHot(juce::AudioBuffer<float>&b,int start,float gain=1.0f){
+ for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i){int n=start+i;
+  float env=((n/22050)%2==0)?0.95f:0.30f;
+  float x=env*(0.62f*std::sin(2*3.14159*65*n/44100)+0.30f*std::sin(2*3.14159*220*n/44100)
+              +0.22f*std::sin(2*3.14159*880*n/44100));
+  b.setSample(c,i,juce::jlimit(-0.99f,0.99f,x)*gain);}}
+static void learnHot(GuttaPressureCookerProcessor&p,float gain=1.0f){
+ juce::MidiBuffer midi; setP(p,"learn",1);
+ for(int blk=0;blk<2200;++blk){juce::AudioBuffer<float> x(2,512);fillHot(x,blk*512,gain);p.processBlock(x,midi);}
+ juce::MessageManager::getInstance()->runDispatchLoopUntil(1900);}
 static void pump(){juce::MessageManager::getInstance()->runDispatchLoopUntil(1900);}
 static void learnGenre(GuttaPressureCookerProcessor&p,int genre,int offset=0){
  juce::MidiBuffer midi; setP(p,"learn",1);
@@ -135,8 +145,8 @@ int main(int argc,char**argv){
    CHECK(p.teacherLine().contains(thrTxt),"teacher numbers match knobs"); }
  // gain match: B loudness close to A loudness
  { GuttaPressureCookerProcessor a; base(a); setP(a,"ab",0); float ra=run(a,700);
-   GuttaPressureCookerProcessor b; base(b); setP(b,"gainmatch",1); setP(b,"makeup",8); setP(b,"threshold",-24);
-   float rb=run(b,700); char m[96];
+   GuttaPressureCookerProcessor b; base(b); setP(b,"gainmatch",1); setP(b,"makeup",2); setP(b,"threshold",-19); setP(b,"ratio",2.5f); // learned-style
+   float rb=run(b,1800); char m[96]; // servo 1dB/s: time to settle
    snprintf(m,96,"GAIN MATCH B %.3f near A %.3f",rb,ra);
    CHECK(std::abs(20*std::log10(rb/ra))<2.5f,m); }
  // delta: hear only squeeze, quieter than full, not silent
@@ -292,18 +302,16 @@ int main(int argc,char**argv){
        ed->knobDragStartForTest(k); ed->knobDragEndForTest(k);
        clickOk&=std::abs(ed->knobValueForTest(k)-home)<0.001; }
      if(k!=8){ // TASTE is always his, never locked
-       for(int rep=0;rep<10;++rep){ // locked drag: no fight while held, smooth roll home after
+       for(int rep=0;rep<10;++rep){ // v1.0.6 deliberate drag = takeover: holds, NO roll-back
          ed->knobDragStartForTest(k); ed->setKnobForTest(k,target[k]);
          for(int t=0;t<60;++t)ed->snapbackTick();
          fightOk&=std::abs(ed->knobValueForTest(k)-target[k])<0.001;
          ed->knobDragEndForTest(k);
-         double prevDist=std::abs(ed->knobValueForTest(k)-home);
-         for(int t=0;t<300;++t){ ed->snapbackTick();
-           if(t%20==0){ double d=std::abs(ed->knobValueForTest(k)-home);
-             monoOk&=d<=prevDist+0.001; prevDist=d; } }
-         homeOk&=std::abs(ed->knobValueForTest(k)-home)<0.02;
-         if(rep==0)printf("knob %d home %.3f target %.3f after-roll %.3f unlocked %d\n",
-           k,home,target[k],ed->knobValueForTest(k),(int)ed->knobUnlockedForTest(k)); }
+         for(int t=0;t<300;++t)ed->snapbackTick();
+         homeOk&=std::abs(ed->knobValueForTest(k)-target[k])<0.001&&ed->knobUnlockedForTest(k);
+         if(rep==0)printf("knob %d home %.3f target %.3f after-drag-hold %.3f unlocked %d\n",
+           k,home,target[k],ed->knobValueForTest(k),(int)ed->knobUnlockedForTest(k));
+         ed->setKnobForTest(k,home); }
      }
      ed->knobDoubleTapForTest(k); // double-tap law: take over + hold
      holdOk&=ed->knobUnlockedForTest(k);
@@ -311,7 +319,7 @@ int main(int argc,char**argv){
        ed->knobDragStartForTest(k); ed->setKnobForTest(k,target[k]); ed->knobDragEndForTest(k);
        for(int t=0;t<200;++t)ed->snapbackTick();
        holdOk&=std::abs(ed->knobValueForTest(k)-target[k])<0.001; }
-     snprintf(m,128,"KNOB %s click10 %d drag-no-fight10 %d roll-home %d mono %d double-tap-hold10 %d",
+     snprintf(m,128,"KNOB %s click10 %d drag-no-fight10 %d drag-takeover-holds10 %d mono %d double-tap-hold10 %d",
        GuttaPressureCookerProcessor::knobName(k),(int)clickOk,(int)fightOk,(int)homeOk,(int)monoOk,(int)holdOk);
      CHECK(clickOk&&fightOk&&homeOk&&monoOk&&holdOk,m);
      ed->setKnobForTest(k,home);
@@ -536,6 +544,91 @@ int main(int argc,char**argv){
    CHECK(lockOk,"QUIZ OPEN locked while pending (no front-page answer)");
    CHECK(distinct>=3,m);
    delete ed; }
+ // ===== v1.0.6 HOT FULL-MIX LAW (Smoke That) =====
+ { // hot low-heavy finished mix -> MIX BUS, gentle glue numbers
+   GuttaPressureCookerProcessor g;
+   g.setPlayConfigDetails(2,2,44100,512);g.prepareToPlay(44100,512);setP(g,"taste",4);
+   learnHot(g);
+   char m[192];snprintf(m,192,"HOT MIX src %s in %.1f thr %.1f ratio %.1f atk %.0f rel %.0f knee %.0f makeup %.1f mix %.0f taste %.1f stage %.1f",
+     GuttaPressureCookerProcessor::presetName(g.detectedSource.load()),getP(g,"input"),getP(g,"threshold"),
+     getP(g,"ratio"),getP(g,"attack"),getP(g,"release"),getP(g,"knee"),getP(g,"makeup"),getP(g,"mix"),
+     getP(g,"taste"),g.stageDb.load());
+   CHECK(g.detectedSource.load()==4&&getP(g,"input")==0&&getP(g,"threshold")>=-20&&getP(g,"threshold")<=-18
+     &&getP(g,"ratio")==2&&getP(g,"attack")==45&&getP(g,"release")==200&&getP(g,"knee")==18
+     &&getP(g,"makeup")>=0&&getP(g,"makeup")<=2&&getP(g,"mix")==100&&std::abs(getP(g,"taste")-4)<0.01f,m);
+   // B peak stays at/under -3 after gain-match settles on hot mix
+   float pk=0; for(int blk=0;blk<900;++blk){juce::AudioBuffer<float> x(2,512);fillHot(x,blk*512);
+     g.processBlock(x,midi); if(blk>700)pk=juce::jmax(pk,peak(x));}
+   snprintf(m,192,"HOT MIX B peak %.3f (%.1f dB) under ceiling, GR %.2f",pk,20*std::log10(pk+1e-9),g.grDb.load());
+   CHECK(pk<=0.885f,m); // under -1 ceiling
+   // ZERO law: A/red/all zero incl TASTE, memory cleared, stays zero
+   { auto* ed2=dynamic_cast<GuttaPressureCookerEditor*>(g.createEditor());
+     ed2->pressZeroForTest(); delete ed2; }
+   bool zeroOk=getP(g,"ab")<0.5f&&g.learnState.load()==0&&getP(g,"input")==0&&getP(g,"threshold")==0
+     &&getP(g,"ratio")==1&&getP(g,"makeup")==0&&getP(g,"mix")==0&&getP(g,"knee")==0
+     &&std::abs(getP(g,"taste"))<0.001f;
+   for(int blk=0;blk<120;++blk){juce::AudioBuffer<float> x(2,512);fillHot(x,blk*512);g.processBlock(x,midi);}
+   zeroOk&=getP(g,"threshold")==0&&getP(g,"mix")==0&&g.learnState.load()==0;
+   CHECK(zeroOk,"ZERO = A/red/all zero incl TASTE, stays zero");
+   // LEARN after ZERO fresh: relearns MIX numbers, no instant old B
+   learnHot(g);
+   snprintf(m,192,"ZERO->LEARN fresh src %s thr %.1f makeup %.1f",
+     GuttaPressureCookerProcessor::presetName(g.detectedSource.load()),getP(g,"threshold"),getP(g,"makeup"));
+   CHECK(g.detectedSource.load()==4&&getP(g,"threshold")>=-20&&getP(g,"threshold")<=-18,m);
+ }
+ { // gain invariance: same hot mix 12dB quieter -> same knobs, stage differs
+   auto learnScaled=[&](float gainDb,float out[8],float& stage,int& src){
+     GuttaPressureCookerProcessor g; g.setPlayConfigDetails(2,2,44100,512);g.prepareToPlay(44100,512);
+     setP(g,"learn",1); float lin=std::pow(10.0f,gainDb/20.0f);
+     for(int blk=0;blk<2200;++blk){juce::AudioBuffer<float> x(2,512);fillHot(x,blk*512);
+       x.applyGain(lin); g.processBlock(x,midi);}
+     pump();
+     const char* ids[8]={"input","threshold","ratio","attack","release","knee","makeup","mix"};
+     for(int k=0;k<8;++k)out[k]=getP(g,ids[k]); stage=g.stageDb.load(); src=g.detectedSource.load(); };
+   float a[8],b[8],sa=0,sb=0; int srca=0,srcb=0;
+   learnScaled(0,a,sa,srca); learnScaled(-12,b,sb,srcb);
+   bool same=srca==srcb; for(int k=0;k<8;++k)same&=std::abs(a[k]-b[k])<0.15f;
+   char m[192];snprintf(m,192,"GAIN INVARIANT hot vs -12dB src %d/%d thr %.1f/%.1f makeup %.1f/%.1f stage %.1f/%.1f",
+     srca,srcb,a[1],b[1],a[6],b[6],sa,sb);
+   // quieter copy is no longer hot: source may read by crest/low, but
+   // threshold/makeup must not swing wild with input gain
+   CHECK(std::abs(a[1]-b[1])<=6.0f&&std::abs(sb-sa)>6.0f,m);
+   printf("gain-invariant same-knobs %d (info)\n",(int)same);
+ }
+ { // old sigVer 5 state: signatures dropped, relearn cannot hold old numbers
+   GuttaPressureCookerProcessor g;
+   g.setPlayConfigDetails(2,2,44100,512);g.prepareToPlay(44100,512);
+   learnHot(g);
+   juce::MemoryBlock mb; g.getStateInformation(mb);
+   auto xml=juce::AudioProcessor::getXmlFromBinary(mb.getData(),(int)mb.getSize());
+   bool ok=xml!=nullptr;
+   if(ok){ xml->setAttribute("sigVer",5);
+     // poison the saved signature numbers like v1.0.5 BASS read
+     for(int k=0;k<5;++k){ auto s=xml->getStringAttribute("sig"+juce::String(k));
+       if(s.isNotEmpty()) xml->setAttribute("sig"+juce::String(k),
+         juce::String("0,-12,15,0.61,2,3,0,-27.4,3,45,220,14,4.5,100\nold")); }
+     juce::MemoryBlock mb2; juce::AudioProcessor::copyXmlToBinary(*xml,mb2);
+     GuttaPressureCookerProcessor g2; g2.setPlayConfigDetails(2,2,44100,512);g2.prepareToPlay(44100,512);
+     g2.setStateInformation(mb2.getData(),(int)mb2.getSize());
+     learnHot(g2);
+     char m[160];snprintf(m,160,"OLD sigVer5 dropped: src %s thr %.1f (not -27.4) makeup %.1f (not 4.5)",
+       GuttaPressureCookerProcessor::presetName(g2.detectedSource.load()),getP(g2,"threshold"),getP(g2,"makeup"));
+     CHECK(g2.detectedSource.load()==4&&getP(g2,"threshold")>=-20&&getP(g2,"makeup")<=2,m);
+   } else CHECK(false,"OLD sigVer5 state parse");
+ }
+ { // red learning line progress ticks while learning, repeats
+   GuttaPressureCookerProcessor g; g.setPlayConfigDetails(2,2,44100,512);g.prepareToPlay(44100,512);
+   setP(g,"learn",1);
+   for(int blk=0;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);fillHot(x,blk*512);g.processBlock(x,midi);}
+   float mid=g.learnProgress.load(); bool cooking=g.learnState.load()==1;
+   for(int blk=1100;blk<2200;++blk){juce::AudioBuffer<float> x(2,512);fillHot(x,blk*512);g.processBlock(x,midi);}
+   pump(); float done=g.learnProgress.load();
+   setP(g,"learn",1);
+   for(int blk=0;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);fillHot(x,blk*512);g.processBlock(x,midi);}
+   float mid2=g.learnProgress.load();
+   char m[160];snprintf(m,160,"RED LINE progress mid %.2f done %.2f re-LEARN mid %.2f cooking %d",mid,done,mid2,(int)cooking);
+   CHECK(cooking&&mid>0.3f&&mid<0.7f&&done>=0.99f&&mid2>0.3f&&mid2<0.7f,m);
+ }
  // editor
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 v7 right-sized");

@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.5 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.6 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -31,8 +31,10 @@ LEARN always lands MIX 100 and RELEASE no slower than 220ms, so it
 lets go in time between words and hits. Turning either by hand
 (double-tap first) is still yours.
 
-GAIN MATCH (above the pressure gauge) keeps B the same loudness as A, so
-your ear judges the squeeze, not the volume. Louder ain't better.
+GAIN MATCH (above the pressure gauge) brings B close to A's loudness so
+your ear judges the squeeze, not the volume — but it never undoes the
+gain stage: on a hot finished song B's peak stays under the -1 ceiling.
+Louder ain't better.
 Click it to turn it off.
 Click the pressure gauge to hear ONLY what's being squeezed. Click again
 to go back. SIMMER → SQUEEZE → COOK → SERVE. About 2–4 dB of squeeze
@@ -42,10 +44,11 @@ The PRODUCER IN THE ROOM box stays covered. After LEARN, tap OPEN and he
 tells you every move he made plus all the compression rules. Cover him
 back up anytime.
 
-Clicking a knob never jumps it. Double-tap any knob to take control
-after LEARN, then drag — your spot holds smooth. Just dragging without
-the double-tap rolls back home to the lesson after you let go.
+Clicking a knob never jumps it. Drag any knob after LEARN and your
+spot holds — no roll-back. Double-tap takes control without moving it.
 LEARN again resets it.
+ZERO button: A original, LEARN red, every knob zero including TASTE,
+learned memory cleared. It stays zero till you LEARN fresh.
 
 Presets: AUTO (smart ears hear VOCAL / BEAT / BASS / MIX BUS), or pick
 one yourself. Sidechain: route another track to the SIDECHAIN input and
@@ -77,3 +80,13 @@ Right or wrong it pops back up, then OPEN shows the answer + why.
 
 ## Sizing
 Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.
+
+## v1.0.6 - hot full-mix law, ZERO, knob hold, red line repeat
+A hot finished song (like Smoke That) now reads MIX BUS, never BASS:
+gentle glue only — threshold 7 dB under the staged peak, ratio 2,
+attack 45, release 200, knee 18, small makeup, MIX 100. Bass-only
+still reads BASS. Ears hear both channels now.
+ZERO button added (see above). Dragging a knob after LEARN holds your
+spot, no roll-back. The red line ticks around the pressure gauge
+while LEARN cooks, every time, then settles at the right pressure.
+Old saved LEARN numbers from before v1.0.6 are dropped — LEARN fresh.

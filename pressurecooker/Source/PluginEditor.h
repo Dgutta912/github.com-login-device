@@ -1,7 +1,7 @@
 #pragma once
 #include "PluginProcessor.h"
 
-// GUTTA DA PRESSURE COOKER v1.0.5 on the v7 face (approved 2026-12-15):
+// GUTTA DA PRESSURE COOKER v1.0.6 on the v7 face (approved 2026-12-15):
 // + SOLO pill under every knob, value+unit+range labels, quiz answer
 // fades out while pending / pops back with why, WHY producer page.
 // identical coordinated set - Final Boss gray/black/red, crown + GUTTA,
@@ -36,6 +36,7 @@ public:
     juce::String quizAnswerForTest() const { return quizA; }
     // SOLO each function (v1.0.5): click SOLO under a knob, click again = full.
     void toggleSolo (int k);
+    void pressZeroForTest() { if (zeroBtn.onClick) zeroBtn.onClick(); }
     int soloKnobForTest() const { return proc.soloMode() - 1; } // -1 = full
     // Knob takeover (v1.0.2): click never jumps, drag never fights the
     // LEARN-lock, double-tap unlocks and the spot holds.
@@ -55,7 +56,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
         att[GuttaPressureCookerProcessor::NumKnobs];
     juce::ComboBox presetBox;
-    juce::TextButton aBtn { "A" }, bBtn { "B" }, learnBtn { "LEARN" }, openBtn { "OPEN" };
+    juce::TextButton aBtn { "A" }, bBtn { "B" }, learnBtn { "LEARN" }, openBtn { "OPEN" }, zeroBtn { "ZERO" };
     juce::TextButton quizBtnA { "A" }, quizBtnB { "B" };
     bool quizFace = false; int quizIdx = -1, quizCorrect = 0;
     int quizAnswered = -1, quizPicked = -1; // -1 red/unanswered 0 wrong/red 1 right/green

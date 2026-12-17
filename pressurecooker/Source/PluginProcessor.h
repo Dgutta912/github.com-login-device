@@ -3,7 +3,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
 
-// GUTTA DA PRESSURE COOKER v1.0.5 - compression teacher, Class Is In Session.
+// GUTTA DA PRESSURE COOKER v1.0.6 - compression teacher, Class Is In Session.
 // v1.0.5: deeper WHY per move (tied to the learned numbers), SOLO each
 // function alone (crossfaded, no pop), quiz answer fades out while
 // pending and pops back right/wrong with the why. No answers front page.
@@ -49,6 +49,7 @@ public:
     static const char* knobId (int k);
     static const char* knobName (int k);
     void applyPreset (int index);
+    void zeroAll(); // ZERO law: A/red/all zero incl TASTE, learned memory cleared
     static const char* presetName (int i);
     static constexpr int numPresets = 5; // AUTO VOCAL BEAT BASS MIX BUS
     static constexpr double learnSeconds = 25.0; // v1.0.4 law: at least 25s signal, start/middle hard part
@@ -95,7 +96,7 @@ private:
     float detEnvSq = 0.0f;                          // smoothed detector (no waveform grabbing)
     float inEnv = 0, outEnv = 0, grEnv = 0;
     float rmsIn = 0, rmsOut = 0, matchCompDb = 0;   // gain-match servo (slow, rate-limited)
-    float lowState = 0;
+    float lowState = 0, lowStateR = 0; // stereo ears (v1.0.6)
     float autoPeakHoldDb = -60.0f, stageSmoothDb = 0.0f;
     float abFade = 0.0f, deltaFade = 0.0f;          // no hard switching clicks/cuts
     // per-block parameter smoothing (zipper/cut killer)
@@ -112,6 +113,8 @@ private:
     LearnSig sigs[5];
     double learnSignal = 0, learnTotal = 0, learnSumSq = 0, learnLowSq = 0;
     float learnPeak = 0, prevEnv = 0;
+    float learnDetEnvSq = 0;              // raw detector ear for histogram
+    long detHist[161] {};                 // detector dB bins -80..0 step 0.5
     long learnTransients = 0, learnZeroCross = 0; bool learnArmed = true;
     float prevSample = 0;
     juce::CriticalSection teacherLock;

@@ -182,12 +182,34 @@ void GuttaPressureCookerProcessor::applyPreset (int index)
             + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook at least 25 seconds.";
 }
 
+void GuttaPressureCookerProcessor::zeroAll()
+{
+    // ZERO law: A/red/all zero INCLUDING TASTE, learned memory cleared,
+    // stays zero. LEARN after ZERO is fresh - no instant B/old numbers.
+    static const float zero[9] = {0,0,1,0.1f,10,0,0,0,0};
+    for (int k = 0; k < NumKnobs; ++k)
+        if (auto* par = apvts.getParameter (knobId (k)))
+            par->setValueNotifyingHost (par->convertTo0to1 (zero[k]));
+    for (const char* id : {"ab","learn","delta","solo"})
+        if (auto* par = apvts.getParameter (id)) par->setValueNotifyingHost (0.0f);
+    for (auto& s : sigs) s = LearnSig {};
+    learnWasOn = false;
+    pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
+    stopTimer(); gliding = false;
+    learnState = (int) LearnState::Idle;
+    learnProgress = 0.0f;
+    const juce::ScopedLock sl (teacherLock);
+    teacher = "ZERO: A original, LEARN red, every knob zero including TASTE, learned memory cleared. Hit LEARN to slow-cook fresh.";
+}
+
 void GuttaPressureCookerProcessor::resetLearnCounters()
 {
     learnSignal = learnTotal = learnSumSq = learnLowSq = 0;
     learnPeak = 0; prevEnv = 0; prevSample = 0;
     learnTransients = 0; learnZeroCross = 0; learnArmed = true;
-    lowState = 0; // reset ears: leftover state was lying
+    learnDetEnvSq = 0;
+    for (auto& b : detHist) b = 0;
+    lowState = 0; lowStateR = 0; // reset ears: leftover state was lying
     learnPresetAtStart = juce::jlimit (0, 4, (int) pPreset->load());
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
@@ -286,9 +308,12 @@ void GuttaPressureCookerProcessor::finishLearn()
     float lowRatio = (float) (learnLowSq / juce::jmax (1e-12, learnSumSq));
     float transPerSec = (float) (learnTransients / juce::jmax (0.1, n / sr));
 
-    // Smart ears: what is this?
+    // Smart ears: what is this? v1.0.6 HOT FULL-MIX LAW FIRST: a hot,
+    // low-heavy finished song (Smoke That: peak 0, crest 15, low 0.61)
+    // is a MIX BUS, never BASS - bass-only is quieter-crest/low alone.
     int src = 1; // VOCAL
-    if (lowRatio > 0.55f) src = 3;                              // BASS
+    if (peakDb >= -6.0f && crest >= 7.0f && crest <= 17.0f && lowRatio > 0.40f) src = 4; // MIX BUS (bass-only crest ~3 stays BASS)
+    else if (lowRatio > 0.55f) src = 3;                              // BASS
     else if (crest > 12.0f || transPerSec > 4.0f) src = 2;      // BEAT
     else if (rmsDb > -13.0f && crest < 7.0f) src = 4;          // MIX BUS
     if (learnPresetAtStart != 0) src = learnPresetAtStart; // chosen preset learned for real
@@ -296,10 +321,10 @@ void GuttaPressureCookerProcessor::finishLearn()
     // Repeat LEARN same song+preset: exact same numbers, no restage.
     {
         auto& s = sigs[learnPresetAtStart];
-        if (s.valid && std::abs (crest - s.crest) <= 6.0f
-            && std::abs (lowRatio - s.lowRatio) <= 0.30f
-            && std::abs (transPerSec - s.transPerSec) <= 8.0f
-            && std::abs (peakDb - s.peakDb) <= 6.0f)
+        if (s.valid && std::abs (crest - s.crest) <= 3.0f
+            && std::abs (lowRatio - s.lowRatio) <= 0.15f
+            && std::abs (transPerSec - s.transPerSec) <= 4.0f
+            && std::abs (peakDb - s.peakDb) <= 3.0f)
         {
             startNumberGlide (s.set); // numbers count gradual, land exact same
             stageDb = s.stage; learnPeakDb = s.peakDb; detectedSource = s.src;
@@ -324,23 +349,41 @@ void GuttaPressureCookerProcessor::finishLearn()
     // grabbed too fast - threshold sits higher, ratio lower, attack
     // slower so the punch breathes, release longer so no pumping,
     // knee softer, makeup capped so it never overcooks.
-    // 2 threshold where it grabs: at the staged body, not buried under it.
-    float thr = juce::jlimit (-32.0f, -8.0f, rmsDb + stage + 1.0f);
+    // Detector histogram -> staged percentiles (v1.0.6 truthful ears).
+    auto detPctl = [this, stage] (float q) -> float
+    {
+        long total = 0; for (auto b : detHist) total += b;
+        if (total == 0) return -40.0f;
+        long want = (long) (q * (double) total), acc = 0;
+        for (int i = 0; i < 161; ++i) { acc += detHist[i];
+            if (acc >= want) return -80.0f + 0.5f * i + stage; }
+        return stage;
+    };
+    float detP95 = detPctl (0.95f);
+    // 2 threshold where it grabs: MIX BUS line sits 7 dB under the
+    // staged peak (only the loudest glue gets caught, Smoke -19);
+    // others at the staged body, not buried under it.
+    float thr = src == 4 ? juce::jlimit (-32.0f, -8.0f, peakDb + stage - 7.0f)
+                         : juce::jlimit (-32.0f, -8.0f, rmsDb + stage + 1.0f);
     // 3 ratio how hard, by how wild the peaks are.
     float ratio = src == 4 ? 2.0f : src == 3 ? 3.0f : crest > 14.0f ? 3.5f : 2.5f;
     // 4/5 attack lets punch through, release in time with the song.
-    float attack  = src == 2 ? 50.0f : src == 3 ? 45.0f : src == 4 ? 50.0f : 35.0f;
+    float attack  = src == 2 ? 50.0f : src == 3 ? 45.0f : src == 4 ? 45.0f : 35.0f; // MIX 45: punch breathes
     // v1.0.3 TIMER FIX: learned RELEASE capped at 220ms for every source.
     // 340ms (his LUNA bass read) held the squeeze too long / too slow to
     // let go between words and hits; 220 lets go in time, no pumping.
     // The RELEASE knob itself still goes to 1000ms by hand - cap is LEARN only.
-    float release = juce::jmin (220.0f, src == 3 ? 340.0f : src == 4 ? 300.0f
+    float release = src == 4 ? 200.0f // MIX BUS deliberate 200, lets go between hits
+                  : juce::jmin (220.0f, src == 3 ? 340.0f
                   : juce::jlimit (180.0f, 420.0f, 320.0f - transPerSec * 14.0f));
-    float knee = src == 2 ? 10.0f : src == 3 ? 14.0f : src == 4 ? 20.0f : 16.0f;
-    // 7 makeup brings back about what the squeeze took (2-4 dB cooking).
-    float estGr = juce::jlimit (0.0f, 5.0f,
-        (peakDb + stage - thr) * (1.0f - 1.0f / ratio) * 0.45f);
-    float makeup = std::round (juce::jmin (estGr, 4.5f) * 10.0f) / 10.0f;
+    float knee = src == 2 ? 10.0f : src == 3 ? 14.0f : src == 4 ? 18.0f : 16.0f;
+    // 7 makeup brings back about what the squeeze took. MIX BUS from
+    // the measured detector: half the p95 overshoot (Smoke +1.2),
+    // capped +2 so a finished master never gets cooked twice.
+    float estGr = src == 4 ? juce::jlimit (0.0f, 2.0f, 0.40f * juce::jmax (0.0f, detP95 - thr))
+                  : juce::jlimit (0.0f, 5.0f,
+                        (peakDb + stage - thr) * (1.0f - 1.0f / ratio) * 0.45f);
+    float makeup = std::round (juce::jmin (estGr, src == 4 ? 2.0f : 4.5f) * 10.0f) / 10.0f;
     float mix = 100.0f; // v1.0.3: learned MIX always 100, never 90/80/65 - full cook, parallel is his hand
 
     float set[NumKnobs - 1] = { input, thr, ratio, attack, release, knee, makeup, mix }; // TASTE untouched by LEARN
@@ -540,22 +583,35 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
 
         if (learning)
         {
-            float raw = orig[0];
-            if (std::abs (raw) > 0.003f || learnSignal > 0)
+            // v1.0.6 stereo ears: both channels, gain-invariant
+            // transients, raw detector histogram for truthful numbers.
+            float rawL = orig[0], rawR = chs > 1 ? orig[1] : orig[0];
+            float rawMax = juce::jmax (std::abs (rawL), std::abs (rawR));
+            if (rawMax > 0.003f || learnSignal > 0)
             {
                 learnSignal += 1;
-                learnSumSq += (double) raw * raw;
+                learnSumSq += 0.5 * ((double) rawL * rawL + (double) rawR * rawR);
                 float a = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi * 200.0f / (float) sr);
-                lowState += a * (raw - lowState);
-                learnLowSq += (double) lowState * lowState;
-                learnPeak = juce::jmax (learnPeak, std::abs (raw));
-                float env = std::abs (raw);
-                // Hysteresis transient count (v1.0.0 read ~700/sec, lying).
-                prevEnv += 0.02f * (env - prevEnv);
-                if (learnArmed && prevEnv > 0.25f) { ++learnTransients; learnArmed = false; }
-                else if (! learnArmed && prevEnv < 0.12f) learnArmed = true;
-                if ((raw >= 0) != (prevSample >= 0)) ++learnZeroCross;
-                prevSample = raw;
+                lowState += a * (rawL - lowState);
+                lowStateR += a * (rawR - lowStateR);
+                learnLowSq += 0.5 * ((double) lowState * lowState
+                                   + (double) lowStateR * lowStateR);
+                learnPeak = juce::jmax (learnPeak, rawMax);
+                float detSqL = rawMax * rawMax;
+                learnDetEnvSq += (detSqL > learnDetEnvSq ? detAtk : detRel)
+                               * (detSqL - learnDetEnvSq);
+                if (! std::isfinite (learnDetEnvSq) || learnDetEnvSq < 1e-12f) learnDetEnvSq = 0;
+                float detDbL = juce::Decibels::gainToDecibels (std::sqrt (learnDetEnvSq), -80.0f);
+                int bin = juce::jlimit (0, 160, (int) std::round ((detDbL + 80.0f) * 2.0f));
+                ++detHist[bin];
+                // Transient count relative to running peak: same count
+                // loud or quiet (absolute thresholds lied with gain).
+                prevEnv += 0.02f * (rawMax - prevEnv);
+                float armHi = 0.45f * learnPeak, armLo = 0.22f * learnPeak;
+                if (learnArmed && prevEnv > armHi) { ++learnTransients; learnArmed = false; }
+                else if (! learnArmed && prevEnv < armLo) learnArmed = true;
+                if ((rawL >= 0) != (prevSample >= 0)) ++learnZeroCross;
+                prevSample = rawL;
             }
         }
 
@@ -714,8 +770,13 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         rmsIn = sane (rmsIn + c * (blockRmsIn - rmsIn));
         rmsOut = sane (rmsOut + c * (blockRmsOut - rmsOut));
         float target = 0.0f;
+        // v1.0.6: match keeps B at A's loudness (no volume cut) but
+        // never undoes the gain stage into the ceiling - B peak stays
+        // at or under about -1.2, soft ceiling -1 behind it.
+        float matchCap = juce::jlimit (0.0f, 9.0f,
+            -1.2f - (autoPeakHoldDb + stageSmoothDb + smMakeup + smInput));
         if (gainMatch && abFade > 0.5f && deltaFade < 0.5f && soloAmt < 0.5f && rmsIn > 0.003f && rmsOut > 0.003f)
-            target = juce::jlimit (-9.0f, 9.0f,
+            target = juce::jlimit (-9.0f, matchCap,
                 juce::Decibels::gainToDecibels (rmsIn, -60.0f)
               - juce::Decibels::gainToDecibels (rmsOut, -60.0f) + matchCompDb);
         if (std::abs (target - matchCompDb) > 0.25f)
@@ -750,7 +811,7 @@ void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destD
     state.setProperty ("detectedSource", detectedSource.load(), nullptr);
     state.setProperty ("stageDb", stageDb.load(), nullptr);
     state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
-    state.setProperty ("sigVer", 5, nullptr); // v1.0.5 (WHY teacher); v1.0.4 sig numbers still valid
+    state.setProperty ("sigVer", 6, nullptr); // v1.0.6 hot full-mix law; older sig numbers dropped
     for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
     {
         juce::String s = juce::String (sigs[k].peakDb,3)+","+juce::String (sigs[k].stage,3)
@@ -779,7 +840,7 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
             // Old signatures carry old numbers/timer (v1.0.3: 12s; v1.0.2: 8s, RELEASE 340, MIX 90):
             // drop them so the next LEARN turtle-cooks fresh, never holds stale.
             int sigVer = (int) state.getProperty ("sigVer", 0);
-            bool sigOk = sigVer == 4 || sigVer == 5; // same 25s/220cap/MIX100 numbers law
+            bool sigOk = sigVer == 6; // v1.0.5 sigs held wrong BASS numbers - drop, relearn fresh
             for (int k = 0; k < numPresets; ++k)
             {
                 sigs[k] = LearnSig {};
