@@ -40,6 +40,12 @@ jobs:
           cp auval.log dist/
           cp -R "build/GuttaPreciseCut_artefacts/Release/AU/GUTTA PRECISE CUT.component" dist/AU/
           cp -R "build/GuttaPreciseCut_artefacts/Release/VST3/GUTTA PRECISE CUT.vst3" dist/VST3/
+          rm -rf "dist/AU/GUTTA PRECISE CUT.component/Contents/Resources/TRY-COPY-TRANSPORT"
+          if find dist -iname "*TRY-COPY-TRANSPORT*" -o -iname "*TRY Installer*" -o -iname "*TRY-MANUAL*" | grep -q .; then echo "TRY LEAK IN DIST"; exit 1; fi
+          codesign --force --deep -s - "dist/AU/GUTTA PRECISE CUT.component"
+          codesign --verify --deep --strict "dist/AU/GUTTA PRECISE CUT.component"
+          codesign --verify --deep --strict "dist/VST3/GUTTA PRECISE CUT.vst3"
+          shasum -a 256 "dist/GUTTA PRECISE CUT Installer.pkg"
           find dist -maxdepth 3 -print
       - uses: actions/upload-artifact@v4
         with:
