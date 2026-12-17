@@ -227,6 +227,8 @@ void GuttaSlicerProcessor::applyPreset (int index)
     setParam ("length", 25); setParam ("decay", 0);
     setParam ("reverb", 0); setParam ("watery", 0);
     setParam ("ab", 0); setParam ("learn", 0); setParam ("solo", 0);
+    hasLearned = false;
+    for (int k = 0; k < NumKnobs; ++k) takenOver[k] = false;
     learnState.store ((int) LearnState::Idle); learnProgress.store (0);
     setProducer (juce::String (presetCategory (index)) + " - " + presetName (index)
         + " waiting zero/A/red. Why: " + presetWhy (index)
@@ -428,6 +430,45 @@ juce::String GuttaSlicerProcessor::applySuggestion (int index)
     return sug.title;
 }
 
+bool GuttaSlicerProcessor::knobLocked (int knob) const
+{ return hasLearned && knob >= 0 && knob < NumKnobs && knob != Output
+         && ! takenOver[knob]; }
+void GuttaSlicerProcessor::takeOverKnob (int knob)
+{
+    if (knob < 0 || knob >= NumKnobs) return;
+    takenOver[knob] = true;
+    setProducer (juce::String (knobName (knob))
+        + " is yours now (double-tap takeover). Why: learned spot held until you claimed it, now it sticks where you put it.");
+}
+void GuttaSlicerProcessor::zeroAll()
+{
+    // ZERO law: A/red/all zero, learned + selection cleared, stays
+    // zero. Preset/mode/text-size/snap are choices, not knobs: kept.
+    playing.store (false); frozen.store (false);
+    { const juce::ScopedLock sl (sliceLock);
+      slice[0].clear(); slice[1].clear();
+      frozenBuf[0].clear(); frozenBuf[1].clear(); }
+    sliceLenMs = 0; chopHistory.clear();
+    lastRepeats.store (0); lastReversed.store (false);
+    hasLearned = false;
+    for (int k = 0; k < NumKnobs; ++k) takenOver[k] = false;
+    learnState.store ((int) LearnState::Idle); learnProgress.store (0);
+    learnSignal = 0; learnSumSq = 0; learnPeak = 0; learnTransients = 0;
+    abFade = 0; mixSmooth = 0; dryEnv = wetEnv = 0; matchGain = 1.0;
+    matchDb.store (0.0f);
+    for (int c = 0; c < 2; ++c)
+    {
+        for (auto& cb : combs[c]) { std::fill (cb.buf.begin(), cb.buf.end(), 0.0f); cb.lp = 0; }
+        for (auto& ap : allpasses[c]) std::fill (ap.buf.begin(), ap.buf.end(), 0.0f);
+        std::fill (wateryBuf[c].begin(), wateryBuf[c].end(), 0.0f);
+    }
+    setParam ("rate",0); setParam ("repeats",1); setParam ("mix",0);
+    setParam ("length",25); setParam ("decay",0); setParam ("output",0);
+    setParam ("reverb",0); setParam ("watery",0); setParam ("auto",0);
+    setParam ("ab",0); setParam ("learn",0); setParam ("reverse",0);
+    setParam ("solo",0); setParam ("start",0.5f);
+    setProducer ("ZERO: A dry, LEARN red, every knob zero, word cleared. Why: clean slate - LEARN from here is fresh, no old numbers jump back.");
+}
 void GuttaSlicerProcessor::startLearn()
 {
     learnSignal = 0; learnSumSq = 0; learnPeak = 0; learnTransients = 0;
@@ -458,6 +499,14 @@ void GuttaSlicerProcessor::finishLearn()
     setParam ("length", pr.length); setParam ("decay", pr.decay);
     setParam ("reverb", pr.reverb); setParam ("watery", pr.watery);
     setParam ("ab", 1.0f);
+    // LEARN-lock: learned knobs hold these spots until double-tap
+    // takeover. OUTPUT is always the user's hand, never locked.
+    learnedVals[Rate] = pr.rate; learnedVals[Repeats] = pr.repeats;
+    learnedVals[Mix] = juce::jlimit (0.0f, 100.0f, mix);
+    learnedVals[Length] = pr.length; learnedVals[Decay] = pr.decay;
+    learnedVals[Output] = pOutput->load();
+    hasLearned = true;
+    for (int k = 0; k < NumKnobs; ++k) takenOver[k] = false;
     // LEARN never touches REVERSE, OUTPUT, TEXT SIZE, SOLO, AUTO.
     learnState.store ((int) LearnState::Learned); learnProgress.store (1);
     setProducer (juce::String (presetCategory (currentPreset())) + " - " + presetName (currentPreset())
@@ -479,7 +528,8 @@ juce::StringArray GuttaSlicerProcessor::whySteps() const
            + ". Why: REVERSE plays that word backwards, new hook from the same take, no re-record.");
     s.add ("7. REVERB " + juce::String ((int) pReverb->load()) + "%, WATERY " + juce::String ((int) pWatery->load())
            + "%. Why: room tail melts the chop back in, watery makes it swim and rise.");
-    s.add ("8. OUTPUT " + juce::String (pOutput->load(), 1) + " dB, ceiling -1, A dry / B chopped. Why: your hand, never red.");
+    s.add ("8. OUTPUT " + juce::String (pOutput->load(), 1) + " dB, ceiling -1, A dry / B chopped loudness-matched ("
+           + juce::String (matchDb.load(), 1) + " dB), ZERO clears to A/red/all-zero. Why: compare the chop, not a volume jump; your hand, never red.");
     s.add (juce::String ("9. BEAT SNAP ") + (snapOn() ? "ON" : "OFF") + " grid "
            + juce::String ((int) gridMs()) + "ms, UNDO brings the prior chop back. Why: drag lands on the exact beat grid, and a good chop is never lost.");
     s.add (juce::String ("10. MODE ") + modeName (currentMode()) + ". Why: " + modeWhy (currentMode()) + ".");
@@ -487,6 +537,16 @@ juce::StringArray GuttaSlicerProcessor::whySteps() const
 }
 void GuttaSlicerProcessor::timerCallback()
 {
+    // LEARN-lock enforcement: a locked knob dragged by hand or host
+    // snaps back to its learned spot; double-tap takeover frees it.
+    if (hasLearned)
+        for (int k = 0; k < NumKnobs; ++k)
+            if (knobLocked (k))
+            {
+                auto* raw = apvts.getRawParameterValue (knobId (k));
+                if (raw != nullptr && std::abs (raw->load() - learnedVals[k]) > 0.001f)
+                    setParam (knobId (k), learnedVals[k]);
+            }
     if (learnState.load() == (int) LearnState::Learning)
     {
         learnProgress.store ((float) juce::jlimit (0.0, 1.0, learnSignal / (25.0 * sr)));
@@ -520,6 +580,8 @@ void GuttaSlicerProcessor::resetAllForTest()
         std::fill (wateryBuf[c].begin(), wateryBuf[c].end(), 0.0f);
     }
     stageSmoothDb = 0; peakHoldDb = -60; abFade = 0; mixSmooth = 0;
+    hasLearned = false; dryEnv = wetEnv = 0; matchGain = 1.0; matchDb.store (0.0f);
+    for (int k = 0; k < NumKnobs; ++k) takenOver[k] = false;
     for (auto& b : bins) b.store (0.0f);
 }
 
@@ -635,8 +697,26 @@ void GuttaSlicerProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Mi
                     rev = out;
                 }
             }
-            float wetOut = (wet + rev * reverbAmt * 1.2f) * makeup * outGain;
-            wetOut = std::tanh (wetOut * 1.12f) / 1.12f; // soft ceiling ~-1
+            float wetPre = std::tanh ((wet + rev * reverbAmt * 1.2f) * makeup * 1.12f)
+                           / 1.12f; // soft ceiling ~-1, before match/trim
+            if (c == 0)
+            {   // A/B loudness match: B rides to A's level so the
+                // compare is the chop, not a volume jump. Holds its
+                // last gain over silence so chops still ring out.
+                double coef = 1.0 / (0.35 * sr);
+                dryEnv += ((double) dry * dry - dryEnv) * coef;
+                wetEnv += ((double) wetPre * wetPre - wetEnv) * coef;
+                if (dryEnv > 1.0e-4 && wetEnv > 1.0e-6)
+                {
+                    double target = juce::jlimit (0.25, 4.0,
+                                                  std::sqrt (dryEnv / wetEnv));
+                    matchGain += (target - matchGain) * coef * 2.0;
+                    matchDb.store ((float) juce::Decibels::gainToDecibels (
+                                       (float) matchGain, -24.0f));
+                }
+            }
+            float wetOut = std::tanh (wetPre * (float) matchGain * outGain * 1.12f)
+                           / 1.12f; // ceiling holds after match + trim
             float out = dry * (1.0f - abFade) + wetOut * abFade; // A exact dry
             buf.setSample (c, i, out);
             inPeak = juce::jmax (inPeak, std::abs (dry));

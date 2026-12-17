@@ -16,8 +16,7 @@ pkgbuild --ownership recommended --root "$STAGE/root" \
   --identifier "com.dgutta912.guttaslicer.pkg" --version "$VERSION" \
   --install-location "/" --scripts "$PACKAGING/scripts" "$OUT"
 echo "PKG BUILT: $OUT"
-if command -v xar >/dev/null 2>&1; then
-  TOC="$(xar -tf "$OUT")"; echo "$TOC"
-  for f in Bom Payload PackageInfo; do echo "$TOC" | grep -qx "$f" || { echo "FAILED missing $f"; exit 1; }; done
-  echo "PKG TOC OK"
-fi
+command -v xar >/dev/null 2>&1 || { echo "FAILED xar missing - cannot verify pkg TOC"; exit 1; }
+TOC="$(xar -tf "$OUT")"; echo "$TOC"
+for f in Bom Payload PackageInfo Scripts; do echo "$TOC" | grep -qx "$f" || { echo "FAILED missing $f"; exit 1; }; done
+echo "PKG TOC OK Bom Payload PackageInfo Scripts"

@@ -101,6 +101,14 @@ public:
     std::atomic<float> stageDb { 0.0f }, bpm { 90.0f };
     std::atomic<float> inLevelDb { -60.0f }, outLevelDb { -60.0f };
     void startLearn();
+    // ZERO law: A/red/all knobs zero, learned + selection cleared,
+    // stays zero; LEARN after ZERO is fresh (no instant B/old numbers).
+    void zeroAll();
+    // LEARN-lock: learned knobs snap back until double-tap takeover;
+    // a taken-over knob is the user's and sticks.
+    void takeOverKnob (int knob);
+    bool knobLocked (int knob) const;
+    float matchGainDb() const { return matchDb.load(); }
     void completeLearnForTest (double hitsPerSec);
     juce::StringArray whySteps() const;
     void resetAllForTest();
@@ -153,5 +161,11 @@ private:
     void restoreChopState (const ChopState& s);
     double songSignal = 0; long songTransients = 0; bool songArmed = true;
     float songPeak = 0;
+    // LEARN-lock state + A/B loudness match
+    float learnedVals[NumKnobs] = {0,1,0,25,0,0};
+    bool hasLearned = false;
+    bool takenOver[NumKnobs] = {false,false,false,false,false,false};
+    double dryEnv = 0, wetEnv = 0, matchGain = 1.0;
+    std::atomic<float> matchDb { 0.0f };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaSlicerProcessor)
 };

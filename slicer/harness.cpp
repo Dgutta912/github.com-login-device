@@ -45,7 +45,7 @@ static void pump (int ms=300)
 { auto end=juce::Time::getMillisecondCounter()+(juce::uint32)ms;
   while(juce::Time::getMillisecondCounter()<end) juce::MessageManager::getInstance()->runDispatchLoopUntil(20); }
 
-int main()
+int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     const double sr = 44100;
@@ -342,6 +342,182 @@ int main()
     check(render(p,bad).finite, "NaN/huge input finite out");
     bool soak=true; for(int i=0;i<10;++i){ p.triggerDoubleChop(); soak &= render(p,vox).finite; }
     check(soak, "10x double-chop soak finite");
+
+    // ---- ZERO law: A/red/all-zero, stays, fresh LEARN after ----
+    { GuttaSlicerProcessor pz; pz.prepareToPlay(sr,512); pz.setSnap(false);
+      render(pz,vox); pz.freezeAndSelect(0.90f,250.0f);
+      pz.applyPreset(8); pz.completeLearnForTest(2.0);
+      setP(pz,"output",3.0f); pz.setReverse(true); pz.triggerChop(); render(pz,vox);
+      pz.zeroAll(); pump(300);
+      check(getP(pz,"rate")==0 && getP(pz,"repeats")==1 && getP(pz,"mix")==0
+            && getP(pz,"length")==25 && getP(pz,"decay")==0 && getP(pz,"output")==0
+            && getP(pz,"reverb")==0 && getP(pz,"watery")==0 && getP(pz,"ab")==0
+            && !pz.reverseOn() && !pz.soloChopOn() && !pz.isFrozen()
+            && pz.learnState.load()==0 && pz.chopHistorySize()==0,
+            "ZERO = A/red/all-zero, learned+selection cleared");
+      render(pz,vox); pump(300);
+      check(getP(pz,"mix")==0 && getP(pz,"ab")==0 && pz.learnState.load()==0,
+            "ZERO stays zero through playback");
+      pz.startLearn();
+      check(pz.learnState.load()==1 && getP(pz,"ab")==0 && getP(pz,"mix")==0,
+            "LEARN after ZERO fresh, no instant B/old numbers");
+      render(pz,vocal(sr,26)); pump(600);
+      check(pz.learnState.load()==2 && getP(pz,"ab")==1 && getP(pz,"mix")>40,
+            "fresh LEARN after ZERO learns full 25s then B", getP(pz,"mix")); }
+
+    // ---- LEARN-lock + double-tap takeover + manual sticks ----
+    { GuttaSlicerProcessor pk; pk.prepareToPlay(sr,512);
+      setP(pk,"mix",33); pump(300);
+      check(getP(pk,"mix")==33, "manual knob before LEARN sticks", getP(pk,"mix"));
+      pk.applyPreset(0); pk.completeLearnForTest(2.0);
+      float learnedMix=getP(pk,"mix");
+      check(pk.knobLocked(GuttaSlicerProcessor::Mix), "learned knob locked");
+      setP(pk,"mix",10); pump(400);
+      check(std::abs(getP(pk,"mix")-learnedMix)<0.01,
+            "locked knob snaps back to learned spot", getP(pk,"mix"));
+      pk.takeOverKnob(GuttaSlicerProcessor::Mix);
+      check(!pk.knobLocked(GuttaSlicerProcessor::Mix), "double-tap takeover frees knob");
+      setP(pk,"mix",10); pump(400); render(pk,vox); pump(200);
+      check(getP(pk,"mix")==10, "taken-over knob sticks where user put it", getP(pk,"mix"));
+      check(!pk.knobLocked(GuttaSlicerProcessor::Output), "OUTPUT never locked");
+      pk.completeLearnForTest(2.0); // repeat LEARN same preset
+      check(std::abs(getP(pk,"mix")-learnedMix)<0.01 && pk.knobLocked(GuttaSlicerProcessor::Mix),
+            "repeat LEARN same numbers, relocks", getP(pk,"mix")); }
+
+    // ---- A/B loudness match on programme ----
+    { GuttaSlicerProcessor pl; pl.prepareToPlay(sr,512); pl.setSnap(false);
+      auto prog=vocal(sr,6,0.5f);
+      render(pl,prog); pl.freezeAndSelect(0.90f,250.0f);
+      setP(pl,"rate",2); setP(pl,"repeats",8); setP(pl,"mix",100); setP(pl,"decay",0);
+      setP(pl,"ab",0); auto rDry=render(pl,prog);
+      pl.triggerChop(); setP(pl,"auto",1);
+      auto rWet=render(pl,prog); setP(pl,"auto",0);
+      double dryTail=windowRms(rDry.out,sr,4.0,6.0);
+      double wetTail=windowRms(rWet.out,sr,4.0,6.0);
+      double dbDiff=20*std::log10(std::max(1e-9,wetTail)/std::max(1e-9,dryTail));
+      check(std::abs(dbDiff)<2.5, "A/B loudness matched within 2.5dB tail", dbDiff);
+      check(rWet.peak<=1.0 && rWet.finite, "matched B ceiling held", rWet.peak); }
+
+    // ---- genre programmes x10 functions, chain/stacked, rates ----
+    auto genre=[&](double bpm,double root,double density){
+        int n=(int)(sr*4); std::vector<float> x((size_t)n,0);
+        double beat=60.0/bpm;
+        for(int i=0;i<n;++i){ double t=i/sr; double ph=std::fmod(t,beat);
+          double kick=ph<0.12?std::sin(2*3.14159*55*t)*std::exp(-ph*30):0;
+          double hat=std::fmod(t,beat/2)<0.03?0.25*std::sin(2*3.14159*8000*t):0;
+          double voxPh=std::fmod(t,beat*2);
+          double v=voxPh<beat*density?0.55*std::sin(2*3.14159*root*t)*(0.7+0.3*std::sin(2*3.14159*5*t)):0;
+          x[(size_t)i]=(float)(0.55*(0.7*kick+hat+v)); }
+        return x; };
+    struct Genre{const char* name; double bpm,root,density;};
+    for(auto g:{Genre{"RAP",90,196,1.4},Genre{"R&B",72,262,1.7},Genre{"ROCK",128,330,1.2},
+                Genre{"EDM",140,440,0.9},Genre{"BALLAD",62,220,1.8}}){
+        auto prog=genre(g.bpm,g.root,g.density);
+        bool ok=true; double lastRms=0;
+        for(int rep=0;rep<10;++rep){
+            GuttaSlicerProcessor pg2; pg2.prepareToPlay(sr,512); pg2.bpm.store((float)g.bpm);
+            render(pg2,prog); pg2.freezeAndSelect(0.88f,250.0f);
+            pg2.applyPreset(rep%20); pg2.completeLearnForTest(2.0);
+            if(rep%3==0) pg2.setReverse(true);
+            if(rep%2==0) pg2.triggerDoubleChop(); else pg2.triggerChop();
+            auto rr=render(pg2,prog); ok&=rr.finite && rr.peak<=1.0 && rr.rms>0.005;
+            lastRms=rr.rms;
+            pg2.undoLastChop(); pg2.zeroAll();
+            ok&=getP(pg2,"mix")==0 && getP(pg2,"ab")==0;
+        }
+        char nm[96]; std::snprintf(nm,sizeof nm,"genre %s 10x chop/double/reverse/undo/zero",g.name);
+        check(ok,nm,lastRms);
+    }
+    { // stacked: 3 Slicers in chain + insert/remove/bypass-A
+      GuttaSlicerProcessor c1,c2,c3;
+      for(auto* c:{&c1,&c2,&c3}){ c->prepareToPlay(sr,512); c->setSnap(false); }
+      auto prog=genre(90,196,1.4);
+      auto chain=[&](const std::vector<float>& in){
+          std::vector<float> cur=in;
+          for(auto* c:{&c1,&c2,&c3}){
+              std::vector<float> nxt; nxt.reserve(cur.size());
+              for(size_t pos=0;pos<cur.size();pos+=512){ int nn=(int)std::min<size_t>(512,cur.size()-pos);
+                  juce::AudioBuffer<float> buf(2,nn); juce::MidiBuffer midi;
+                  for(int ch=0;ch<2;++ch) for(int i=0;i<nn;++i) buf.setSample(ch,i,cur[pos+(size_t)i]);
+                  c->processBlock(buf,midi);
+                  for(int i=0;i<nn;++i) nxt.push_back(buf.getSample(0,i)); }
+              cur=nxt; }
+          return cur; };
+      chain(prog);
+      for(auto* c:{&c1,&c2,&c3}){ c->freezeAndSelect(0.88f,250.0f);
+          setP(*c,"mix",60); setP(*c,"repeats",4); c->triggerChop(); }
+      auto stacked=chain(prog);
+      double sRms=0,sPeak=0; bool sFin=true;
+      for(auto v:stacked){ sFin&=std::isfinite(v); sPeak=std::max(sPeak,(double)std::abs(v)); sRms+=(double)v*v; }
+      sRms=std::sqrt(sRms/stacked.size());
+      check(sFin && sPeak<=1.0 && sRms>0.005,"stacked 3x Slicer chain finite/ceiling/audible",sRms);
+      for(auto* c:{&c1,&c2,&c3}) c->zeroAll();
+      auto bypassed=chain(prog);
+      double bDiff=0; for(size_t i=0;i<prog.size();++i){ double d=bypassed[i]-prog[i]; bDiff+=d*d; }
+      check(std::sqrt(bDiff/prog.size())<0.01,"chain ZERO/A bypass returns dry",std::sqrt(bDiff/prog.size())); }
+    for(double rate:{22050.0,44100.0,48000.0,96000.0}){
+        GuttaSlicerProcessor pr2; pr2.prepareToPlay(rate,64);
+        auto prog=vocal(rate,2);
+        auto rr=render(pr2,prog,rate,64);
+        char nm[64]; std::snprintf(nm,sizeof nm,"sample rate %.0f block64 finite",rate);
+        check(rr.finite && rr.rms>0.01,nm,rr.rms);
+    }
+    { // mono bus
+      GuttaSlicerProcessor pm2; pm2.prepareToPlay(sr,512);
+      juce::AudioBuffer<float> buf(1,512); juce::MidiBuffer midi;
+      for(int i=0;i<512;++i) buf.setSample(0,i,0.5f*std::sin(2*3.14159*220*i/sr));
+      pm2.processBlock(buf,midi);
+      check(std::isfinite(buf.getSample(0,256)),"mono bus finite",buf.getSample(0,256)); }
+
+    // ---- real programme files passed on argv (optional) ----
+    for(int a=1;a<argc;++a){
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd(fm.createReaderFor(juce::File(argv[a])));
+        if(!rd){ check(false,"real file readable",a); continue; }
+        int len=(int)std::min<juce::int64>(rd->lengthInSamples,(juce::int64)(rd->sampleRate*30));
+        juce::AudioBuffer<float> fb(2,len); rd->read(&fb,0,len,0,true,true);
+        std::vector<float> prog((size_t)len);
+        for(int i=0;i<len;++i) prog[(size_t)i]=fb.getSample(0,i);
+        GuttaSlicerProcessor pf; pf.prepareToPlay(rd->sampleRate,512); pf.setSnap(false);
+        auto head=std::vector<float>(prog.begin(),prog.begin()+std::min<size_t>(prog.size(),(size_t)(rd->sampleRate*4)));
+        render(pf,head,rd->sampleRate);
+        pf.freezeAndSelect(0.88f,250.0f);
+        pf.applyPreset(0); pf.completeLearnForTest(2.0);
+        pf.triggerChop();
+        auto rr=render(pf,head,rd->sampleRate);
+        char nm[128]; std::snprintf(nm,sizeof nm,"real programme %s chop finite/audible",
+                                    juce::File(argv[a]).getFileName().toRawUTF8());
+        check(rr.finite && rr.peak<=1.0 && rr.rms>0.002,nm,rr.rms);
+        pf.zeroAll();
+        check(getP(pf,"mix")==0 && getP(pf,"ab")==0,"real programme ZERO after chop");
+    }
+
+    // ---- renders min/default/max + open drawer ----
+    { GuttaSlicerProcessor pe; pe.prepareToPlay(sr,512);
+      render(pe,vox); pe.freezeAndSelect(0.88f,250.0f);
+      pe.applyPreset(0); pe.completeLearnForTest(2.0);
+      std::unique_ptr<juce::AudioProcessorEditor> ed(pe.createEditor());
+      auto* sed=dynamic_cast<GuttaSlicerEditor*>(ed.get());
+      pump(200);
+      struct Sz{int w,h; const char* name;};
+      for(auto sz:{Sz{672,420,"editor-render-min.png"},Sz{840,525,"editor-render-v100.png"},
+                   Sz{1050,656,"editor-render-max.png"}}){
+          ed->setSize(sz.w,sz.h); pump(120);
+          bool inside=true;
+          for(auto* ch:ed->getChildren()) inside&=ed->getLocalBounds().contains(ch->getBounds());
+          juce::Image img=ed->createComponentSnapshot(ed->getLocalBounds());
+          juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile(sz.name));
+          f.deleteFile(); { juce::FileOutputStream os(f); juce::PNGImageFormat png; png.writeImageToStream(img,os); }
+          char nm[96]; std::snprintf(nm,sizeof nm,"render %dx%d controls inside + written",sz.w,sz.h);
+          check(inside && f.existsAsFile() && f.getSize()>8000,nm,(double)f.getSize());
+      }
+      if(sed){ ed->setSize(840,525); sed->setProducerOpen(true); pump(150);
+          juce::Image img=ed->createComponentSnapshot(ed->getLocalBounds());
+          juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("editor-render-open.png"));
+          f.deleteFile(); { juce::FileOutputStream os(f); juce::PNGImageFormat png; png.writeImageToStream(img,os); }
+          check(f.existsAsFile() && f.getSize()>8000,"render Producer OPEN drawer",(double)f.getSize());
+          sed->setProducerOpen(false); } }
+
     std::printf("RESULT %d PASS %d FAIL\n", pass, fail);
     return fail?1:0;
 }

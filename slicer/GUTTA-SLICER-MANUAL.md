@@ -29,7 +29,7 @@ double-chops, or flips that word backwards — on the beat.
 - **CHOP** — repeats the frozen word. RATE = chop speed
   (1/32–1/2), REPEATS = how many (1–16), MIX = how much,
   LENGTH = word size (25–1000ms), DECAY = fade out,
-  OUTPUT = your trim. Double-tap a knob to take control (zero).
+  OUTPUT = your trim. Double-tap a knob to take it over.
 - **DOUBLE CHOP** — one push, repeats x2 (cap 16). Your REPEATS
   knob does not move. Instant build.
 - **REVERSE** — gold = ON. The frozen word plays **backwards**
@@ -40,7 +40,14 @@ double-chops, or flips that word backwards — on the beat.
 - **SOLO CHOP** — hear the chop alone, full mix.
 - **AUTO** — OFF / every 1 bar / every 2 bars, on tempo.
 - **FREEZE / FROZEN** — lock the waveform so your word stays put.
-- **A / B** — A = dry original exact, B = chopped.
+- **A / B** — A = dry original exact, B = chopped, loudness-matched
+  to A so you compare the chop, not a volume jump.
+- **ZERO** — back to A dry, LEARN red, every knob zero, word
+  cleared. It stays zero. LEARN after ZERO is fresh — no old
+  numbers jump back. Your preset/mode/text size stay picked.
+- **Knob lock** — after LEARN the learned knobs hold their spots
+  (dragging snaps back). **Double-tap a knob** to take it over;
+  then it sticks where you put it. OUTPUT is always yours.
 - **ADD: ...** — the Producer in the room suggests a trick and
   tells you why. One push adds it (reverse, double, reverb,
   watery). **OPEN** shows the full numbered why 1–8 and all

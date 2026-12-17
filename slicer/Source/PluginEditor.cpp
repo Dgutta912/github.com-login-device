@@ -106,7 +106,10 @@ GuttaSlicerEditor::GuttaSlicerEditor (P& p) : AudioProcessorEditor (&p), proc (p
     {
         knobs[k].setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         knobs[k].setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        knobs[k].setDoubleClickReturnValue (true, k == P::Repeats ? 1.0 : k == P::Length ? 25.0 : 0.0);
+        // Double-tap = takeover: frees a LEARN-locked knob so the
+        // user's hand sticks. (ZERO button is the all-zero reset.)
+        knobs[k].setDoubleClickReturnValue (false, 0.0);
+        knobs[k].onDoubleTap = [this, k] { proc.takeOverKnob (k); };
         addAndMakeVisible (knobs[k]);
         atts[k] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>
                       (proc.apvts, P::knobId (k), knobs[k]);
@@ -123,6 +126,7 @@ GuttaSlicerEditor::GuttaSlicerEditor (P& p) : AudioProcessorEditor (&p), proc (p
     auto mkBtn = [this] (juce::TextButton& b, juce::Colour bg, juce::Colour fg)
     { styleBtn (b, bg, fg); addAndMakeVisible (b); };
     mkBtn (aBtn, ringGray, white); mkBtn (bBtn, header, white);
+    mkBtn (zeroBtn, header, red);
     mkBtn (learnBtn, red, white);
     mkBtn (freezeBtn, header, white); mkBtn (doubleBtn, darkRed, white);
     mkBtn (chopBtn, red, white); mkBtn (reverseBtn, header, gray);
@@ -138,6 +142,9 @@ GuttaSlicerEditor::GuttaSlicerEditor (P& p) : AudioProcessorEditor (&p), proc (p
       par->setValueNotifyingHost (par->convertTo0to1 (v)); };
     aBtn.onClick = [setP] { setP ("ab", 0); };
     bBtn.onClick = [setP] { setP ("ab", 1); };
+    zeroBtn.onClick = [this] { quizState = 0;
+        knobValues[P::Rate].setAlpha (1.0f);
+        proc.zeroAll(); refreshButtons(); };
     learnBtn.onClick = [this] { quizState = 0; proc.startLearn(); };
     freezeBtn.onClick = [this]
     { if (proc.isFrozen()) proc.unfreeze();
@@ -230,6 +237,7 @@ void GuttaSlicerEditor::resized()
     int abW = (int) (W * 0.052f), abX = m + (int) (W * 0.494f);
     aBtn.setBounds (abX, rowY, abW, rowH);
     bBtn.setBounds (abX + abW + 6, rowY, abW, rowH);
+    zeroBtn.setBounds ((int) (W * 0.665f), rowY, (int) (W * 0.085f), rowH);
     learnBtn.setBounds ((int) (W * 0.760f), rowY, r.getWidth() - m - (int) (W * 0.760f), rowH);
     // waveform + levels
     int waveY = (int) (H * 0.192f), waveH = (int) (H * 0.252f);
@@ -278,10 +286,10 @@ void GuttaSlicerEditor::resized()
     textPlusBtn.setBounds (textMinusBtn.getRight() + 6, chipY, (int) (W * 0.070f), chipH);
     quizA.setBounds (producerRect.getX() + 14, chipY, (int) (W * 0.240f), chipH);
     quizB.setBounds (quizA.getRight() + 8, chipY, (int) (W * 0.240f), chipH);
-    teacher.setFont (juce::Font (juce::FontOptions (13.5f * s)));
+    teacher.setFont (juce::Font (juce::FontOptions ((open ? 10.5f : 13.5f) * s)));
     if (open)
     {
-        teacher.setBounds (m + 14, (int) (H * 0.462f), r.getWidth() - 2 * m - 28, (int) (H * 0.300f));
+        teacher.setBounds (m + 14, (int) (H * 0.486f), r.getWidth() - 2 * m - 28, (int) (H * 0.278f));
         int aw = (int) (W * 0.300f);
         for (int i = 0; i < 3; ++i)
             addBtns[i].setBounds (m + 14 + i * (aw + 10), (int) (H * 0.772f), aw, (int) (H * 0.052f));
@@ -293,7 +301,7 @@ void GuttaSlicerEditor::resized()
         for (int i = 0; i < 3; ++i)
             addBtns[i].setBounds (m + 14, chipY, (int) (W * 0.200f), chipH);
     }
-    for (auto* b : { &aBtn, &bBtn, &learnBtn, &freezeBtn, &doubleBtn, &chopBtn,
+    for (auto* b : { &aBtn, &bBtn, &zeroBtn, &learnBtn, &freezeBtn, &doubleBtn, &chopBtn,
                      &reverseBtn, &soloBtn, &autoBtn, &openBtn, &addBtn,
                      &reverbBtn, &wateryBtn, &textMinusBtn, &textPlusBtn, &undoBtn, &snapBtn, &quizA, &quizB })
         b->setSize (b->getWidth(), b->getHeight()); // keep bounds, font via lnf default
@@ -359,10 +367,17 @@ void GuttaSlicerEditor::timerCallback()
         for (auto* b : { &addBtn, &undoBtn, &snapBtn, &reverbBtn, &wateryBtn, &textMinusBtn, &textPlusBtn })
             b->setVisible (false);
     }
-    if (quizState != 1)
+    if (open && quizState == 1)
+    {   // OPEN drawer wins over quiz display; quiz returns on close
+        quizA.setVisible (false); quizB.setVisible (false);
+    }
+    else if (quizState == 1)
+    { quizA.setVisible (true); quizB.setVisible (true); }
+    if (quizState != 1 || open)
     {
-        for (auto* b : { &addBtn, &undoBtn, &snapBtn, &reverbBtn, &wateryBtn, &textMinusBtn, &textPlusBtn })
-            b->setVisible (true);
+        if (quizState != 1)
+            for (auto* b : { &addBtn, &undoBtn, &snapBtn, &reverbBtn, &wateryBtn, &textMinusBtn, &textPlusBtn })
+                b->setVisible (true);
         juce::String text;
         if (open)
         {
@@ -407,9 +422,7 @@ void GuttaSlicerEditor::paint (juce::Graphics& g)
     g.setColour (gray); g.setFont (juce::Font (juce::FontOptions (12.5f * s)));
     g.drawText ("stutter + reverse - 2056", (int) (W * 0.60f), (int) (hy + H * 0.036f),
                 (int) (W * 0.378f), (int) (H * 0.032f), juce::Justification::centredRight);
-    g.setColour (gray); g.setFont (juce::Font (juce::FontOptions (12.0f * s)));
-    g.drawText ("A dry - B chopped", (int) (W * 0.628f), (int) (H * 0.108f),
-                (int) (W * 0.125f), (int) (H * 0.066f), juce::Justification::centredLeft);
+    // A/B loudness-matched (manual + Producer step 8 say it)
     // waveform deck: black, gray outline, red wave, white word in dark-red block
     auto w = waveRect.toFloat();
     g.setColour (deck); g.fillRoundedRectangle (w, 10.0f);

@@ -28,14 +28,20 @@ private:
     GuttaSlicerProcessor& proc;
     struct BlenderLookAndFeel;
     std::unique_ptr<BlenderLookAndFeel> lnf;
-    juce::Slider knobs[GuttaSlicerProcessor::NumKnobs];
+    struct KnobSlider : public juce::Slider
+    {
+        std::function<void()> onDoubleTap;
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        { if (onDoubleTap) onDoubleTap(); juce::Slider::mouseDoubleClick (e); }
+    };
+    KnobSlider knobs[GuttaSlicerProcessor::NumKnobs];
     juce::Label knobLabels[GuttaSlicerProcessor::NumKnobs],
                 knobSubs[GuttaSlicerProcessor::NumKnobs],
                 knobValues[GuttaSlicerProcessor::NumKnobs],
                 knobRanges[GuttaSlicerProcessor::NumKnobs];
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> atts[GuttaSlicerProcessor::NumKnobs];
     juce::ComboBox presetBox, modeBox;
-    juce::TextButton aBtn {"A"}, bBtn {"B"}, learnBtn {"LEARN"},
+    juce::TextButton aBtn {"A"}, bBtn {"B"}, zeroBtn {"ZERO"}, learnBtn {"LEARN"},
                      freezeBtn {"FREEZE"}, doubleBtn {"DOUBLE CHOP"},
                      chopBtn {"CHOP"}, reverseBtn {"REVERSE OFF"},
                      soloBtn {"SOLO CHOP"}, autoBtn {"AUTO: OFF"},
