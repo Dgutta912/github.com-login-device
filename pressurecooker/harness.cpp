@@ -23,8 +23,8 @@ static void fillGenre(juce::AudioBuffer<float>&b,int start,int genre){
 static void pump(){juce::MessageManager::getInstance()->runDispatchLoopUntil(1900);}
 static void learnGenre(GuttaPressureCookerProcessor&p,int genre,int offset=0){
  juce::MidiBuffer midi; setP(p,"learn",1);
- for(int blk=0;blk<760;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,offset+blk*512,genre);p.processBlock(x,midi);}
- pump();} // 760*512/44100 = 8.8s turtle LEARN + message-thread finish
+ for(int blk=0;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,offset+blk*512,genre);p.processBlock(x,midi);}
+ pump();} // 1100*512/44100 = 12.8s turtle LEARN (12s +4) + message-thread finish
 static float run(GuttaPressureCookerProcessor&p,int blocks,float f=220){
  juce::MidiBuffer midi; double s=0; long cnt=0;
  for(int blk=0;blk<blocks;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,f);p.processBlock(x,midi);
@@ -83,10 +83,13 @@ int main(int argc,char**argv){
  CHECK(p.learnState.load()==1,"turtle LEARN still cooking at 3.7s (not fast)");
  for(int blk=320;blk<760;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,220);p.processBlock(x,midi);}
  pump();
- CHECK(p.learnState.load()==2,"LEARN learned + holds (green) after 8s");
- { char m[128];snprintf(m,128,"SLOW COOK gentle atk %.0f rel %.0f ratio %.1f makeup %.1f thr %.1f",
+ CHECK(p.learnState.load()==1,"turtle LEARN still cooking at 8.8s (old 8s finish gone, +4)");
+ for(int blk=760;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100,220);p.processBlock(x,midi);}
+ pump();
+ CHECK(p.learnState.load()==2,"LEARN learned + holds (green) after 12s");
+ { char m[128];snprintf(m,128,"TIMER FIX atk %.0f rel %.0f (cap220) ratio %.1f makeup %.1f thr %.1f mix100",
      getP(p,"attack"),getP(p,"release"),getP(p,"ratio"),getP(p,"makeup"),getP(p,"threshold"));
-   CHECK(getP(p,"attack")>=30&&getP(p,"release")>=180&&getP(p,"ratio")<=3.5f&&getP(p,"makeup")<=4.5f,m); }
+   CHECK(getP(p,"attack")>=30&&getP(p,"release")>=180&&getP(p,"release")<=220&&getP(p,"mix")==100&&getP(p,"ratio")<=3.5f&&getP(p,"makeup")<=4.5f,m); }
  CHECK(getP(p,"ab")>0.5f,"after LEARN on B cooked");
  CHECK(std::abs(getP(p,"taste")-5.0f)<0.01f,"LEARN does not touch TASTE");
  printf("learned: in %.1f thr %.1f ratio %.1f atk %.0f rel %.0f knee %.0f makeup %.1f mix %.0f src %s\n",
@@ -96,6 +99,9 @@ int main(int argc,char**argv){
  printf("teacher: %s\n",p.teacherLine().toRawUTF8());
  CHECK(p.teacherLine().startsWith("GAIN STAGED:"),"GAIN STAGE top of teacher");
  CHECK(p.teacherLine().contains("RULES:"),"teacher teaches rules");
+ CHECK(p.teacherLine().contains("threshold = where it grabs"),"teaching exact threshold = where it grabs");
+ CHECK(p.teacherLine().contains("ratio = how hard it squeezes"),"teaching exact ratio = how hard it squeezes");
+ CHECK(p.teacherLine().contains("SLOW COOKED 12 seconds"),"teacher says 12 seconds");
  CHECK(std::abs(getP(p,"input"))<0.01f,"INPUT trim zero after staging");
  // repeat LEARN same song different section = exact same numbers
  { float before[8]; const char* ids[8]={"input","threshold","ratio","attack","release","knee","makeup","mix"};
@@ -139,16 +145,17 @@ int main(int argc,char**argv){
  for(int genre=0;genre<4;++genre){GuttaPressureCookerProcessor g;
    g.setPlayConfigDetails(2,2,44100,512);g.prepareToPlay(44100,512);setP(g,"taste",3);
    learnGenre(g,genre);
-   char m[96];snprintf(m,96,"LEARN genre %d src %s stage %.1f",genre,
+   char m[96];snprintf(m,96,"LEARN genre %d src %s stage %.1f rel<=220 mix100",genre,
      GuttaPressureCookerProcessor::presetName(g.detectedSource.load()),g.stageDb.load());
    CHECK(g.learnState.load()==2&&getP(g,"ab")>0.5f&&g.teacherLine().startsWith("GAIN STAGED:")
+     &&getP(g,"release")<=220&&getP(g,"mix")==100
      &&std::abs(getP(g,"taste")-3)<0.01f,m);}
  for(int pi=1;pi<=4;++pi){GuttaPressureCookerProcessor g;
    g.setPlayConfigDetails(2,2,44100,512);g.prepareToPlay(44100,512);
    g.applyPreset(pi); learnGenre(g,pi-1);
    char m[96];snprintf(m,96,"LEARN preset %s learned src %s",
      GuttaPressureCookerProcessor::presetName(pi),GuttaPressureCookerProcessor::presetName(g.detectedSource.load()));
-   CHECK(g.learnState.load()==2&&g.detectedSource.load()==pi,m);}
+   CHECK(g.learnState.load()==2&&g.detectedSource.load()==pi&&getP(g,"release")<=220&&getP(g,"mix")==100,m);}
  // quiz red A/B wrong red open, right green open, locked till answer
  { auto* ed=dynamic_cast<GuttaPressureCookerEditor*>(p.createEditor());
    bool sawWrong=false,sawRight=false,locked=true;
@@ -183,18 +190,20 @@ int main(int argc,char**argv){
    CHECK(ok&&g.grDb.load()<-1.0f,m); }
  // source ears: bass-heavy programme calls BASS
  { GuttaPressureCookerProcessor g; base(g); setP(g,"learn",1);
-   for(int blk=0;blk<760;++blk){juce::AudioBuffer<float> x(2,512);
+   for(int blk=0;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);
      for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;
        x.setSample(c,i,0.8f*std::sin(2*3.14159*55*n/44100));}
      g.processBlock(x,midi);}
    pump();
-   char m[96];snprintf(m,96,"smart ears bass -> %s",GuttaPressureCookerProcessor::presetName(g.detectedSource.load()));
-   CHECK(g.detectedSource.load()==3,m); }
+   char m[160];snprintf(m,160,"smart ears bass -> %s rel %.0f (was 340) mix %.0f (was 90) ratio %.1f atk %.0f",
+     GuttaPressureCookerProcessor::presetName(g.detectedSource.load()),getP(g,"release"),getP(g,"mix"),getP(g,"ratio"),getP(g,"attack"));
+   CHECK(g.detectedSource.load()==3&&getP(g,"release")==220&&getP(g,"mix")==100,m); }
  // state restore holds
  { juce::MemoryBlock mb;p.getStateInformation(mb);float thr=getP(p,"threshold");
    GuttaPressureCookerProcessor p2;p2.setStateInformation(mb.getData(),(int)mb.getSize());
    CHECK(std::abs(getP(p2,"threshold")-thr)<0.01f,"restore holds learned numbers");
-   CHECK(p2.learnState.load()==2,"restore holds LEARNED"); }
+   CHECK(p2.learnState.load()==2,"restore holds LEARNED");
+   CHECK(getP(p2,"release")<=220&&getP(p2,"mix")==100,"restore holds RELEASE cap + MIX 100"); }
  // soak + ceiling -1, hot everything
  { GuttaPressureCookerProcessor g; base(g); setP(g,"input",12);setP(g,"makeup",18);
    setP(g,"threshold",-40);setP(g,"ratio",20); float pk=0; bool finite=true;
@@ -237,7 +246,7 @@ int main(int argc,char**argv){
  { GuttaPressureCookerProcessor g;
    g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512); setP(g,"taste",3);
    setP(g,"learn",1);
-   for(int blk=0;blk<760;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,blk*512,0);g.processBlock(x,midi);}
+   for(int blk=0;blk<1100;++blk){juce::AudioBuffer<float> x(2,512);fillGenre(x,blk*512,0);g.processBlock(x,midi);}
    juce::MessageManager::getInstance()->runDispatchLoopUntil(250);
    float midThr=getP(g,"threshold"); bool wasGliding=g.numbersGliding();
    float prev=midThr; bool mono=true;
@@ -334,6 +343,53 @@ int main(int argc,char**argv){
    snprintf(m,160,"SQUEEZE POP 10x max-delta ratio learned %.2f fast-manual %.2f knob-jump %.2f",
      worstLearned,worstFast,worstJump);
    CHECK(worstLearned<1.35f&&worstFast<1.80f&&worstJump<3.20f,m); }
+ // CHAIN proxy Precise -> Cooker -> Boss, 10x genre steps: no pop/cut.
+ // Precise proxy = gentle EQ-ish one-pole blend + trim; Boss proxy =
+ // soft ceiling -1. Cooker at his LUNA numbers with v1.0.3 timer fix
+ // (thr -26 ratio 3 atk 45 rel 220 makeup +4.2 mix 100 taste 0).
+ { float worst=0; bool finite=true; float ceilPk=0;
+   for(int rep=0;rep<10;++rep){
+     GuttaPressureCookerProcessor g; base(g);
+     setP(g,"threshold",-26);setP(g,"ratio",3);setP(g,"attack",45);
+     setP(g,"release",220);setP(g,"knee",14);setP(g,"makeup",4.2f);
+     setP(g,"mix",100);setP(g,"taste",0);setP(g,"gainmatch",1);
+     float lp[2]={0,0}; float maxIn=0,maxOut=0,prevIn=0,prevOut=0; bool first=true;
+     for(int blk=0;blk<240;++blk){ juce::AudioBuffer<float> x(2,512);
+       fillGenre(x,blk*512,rep%4);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i){ // Precise proxy in front
+         float v=x.getSample(c,i); lp[c]+=0.18f*(v-lp[c]);
+         x.setSample(c,i,juce::jlimit(-0.98f,0.98f,(v*0.75f+lp[c]*0.45f)*0.9f)); }
+       juce::AudioBuffer<float> orig=x; g.processBlock(x,midi);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i){ // Boss proxy ceiling -1
+         float v=x.getSample(c,i); float a=std::abs(v);
+         if(a>0.7f)v=std::copysign(0.7f+(0.891f-0.7f)*std::tanh((a-0.7f)/(0.891f-0.7f)),v);
+         x.setSample(c,i,juce::jlimit(-0.891f,0.891f,v)); }
+       ceilPk=juce::jmax(ceilPk,peak(x));
+       for(int i=0;i<512;++i){ finite&=std::isfinite(x.getSample(0,i));
+         if(!first){ maxIn=juce::jmax(maxIn,std::abs(orig.getSample(0,i)-prevIn));
+                     maxOut=juce::jmax(maxOut,std::abs(x.getSample(0,i)-prevOut)); }
+         first=false; prevIn=orig.getSample(0,i); prevOut=x.getSample(0,i); } }
+     worst=juce::jmax(worst,maxOut/juce::jmax(1e-6f,maxIn)); }
+   char m[160];snprintf(m,160,"CHAIN Precise+Cooker+Boss proxy 10x pop ratio %.2f ceiling %.3f finite %d",
+     worst,ceilPk,(int)finite);
+   CHECK(finite&&ceilPk<=0.892f&&worst<1.60f,m); }
+ // INSERT/B: fresh A passes original exact, flip to B fades (no pop)
+ { GuttaPressureCookerProcessor g; // true fresh insert: A/red, abFade 0
+   g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   setP(g,"threshold",-26);setP(g,"ratio",3);setP(g,"release",220);
+   setP(g,"makeup",4.2f);setP(g,"mix",100);setP(g,"taste",0);
+   juce::AudioBuffer<float> x(2,512); fillDyn(x,0,44100); auto orig=x;
+   g.processBlock(x,midi);
+   bool aExact=x.getSample(0,100)==orig.getSample(0,100);
+   setP(g,"ab",1); float maxIn=0,maxOut=0,prevIn=orig.getSample(0,511),prevOut=x.getSample(0,511);
+   for(int blk=1;blk<61;++blk){ juce::AudioBuffer<float> y(2,512);
+     fillDyn(y,blk*512,44100); juce::AudioBuffer<float> yo=y; g.processBlock(y,midi);
+     for(int i=0;i<512;++i){ maxIn=juce::jmax(maxIn,std::abs(yo.getSample(0,i)-prevIn));
+       maxOut=juce::jmax(maxOut,std::abs(y.getSample(0,i)-prevOut));
+       prevIn=yo.getSample(0,i); prevOut=y.getSample(0,i);} }
+   float ratio=maxOut/juce::jmax(1e-6f,maxIn);
+   char m[128];snprintf(m,128,"INSERT A exact %d B-flip pop ratio %.2f no pop",(int)aExact,ratio);
+   CHECK(aExact&&ratio<1.35f,m); }
  // editor
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 v7 right-sized");

@@ -299,11 +299,11 @@ void GuttaPressureCookerEditor::toggleQuiz()
            +juce::String(proc.stageDb.load(),1)+" first. GAIN STAGE top lesson."; }
     else if (quizIdx == 1) { quizQ="QUIZ: threshold does what?";
         right="Where it grabs"; wrong="How hard it squeezes";
-        why="threshold = where it grabs, ratio = how hard."; }
+        why="threshold = where it grabs, ratio = how hard it squeezes."; }
     else if (quizIdx == 2) { quizQ="QUIZ: what ratio did I set? Look at the knob.";
         right=juce::String(ratio,1)+":1";
         wrong=juce::String(ratio>=6?ratio-4:ratio+4,1)+":1";
-        why="RATIO "+right+" - how hard the squeeze is."; }
+        why="RATIO "+right+" - ratio = how hard it squeezes."; }
     else if (quizIdx == 3) { quizQ="QUIZ: attack does what?";
         right="Lets the punch through"; wrong="Lets go after the squeeze";
         why="attack lets punch through, release lets go in time."; }
@@ -349,7 +349,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.drawText ("TEACHES COMPRESSION", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("stop all the guessing - v1.0.2", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("stop all the guessing - v1.0.3", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B cooked", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     bool cooked = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
@@ -537,7 +537,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.drawText ("SET THE PRESSURE", juce::Rectangle<float> (18, 312, 180, 16), juce::Justification::centredLeft);
     g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
     g.drawText ("double-tap a knob to take control", juce::Rectangle<float> (560, 312, 262, 16), juce::Justification::centredRight);
-    static const char* sub[] = { "trim in", "where it grabs", "how hard", "catch speed",
+    static const char* sub[] = { "trim in", "where it grabs", "how hard it squeezes", "catch speed",
                                  "let go", "soft / hard", "bring it back", "dry + cooked", "seasoning" };
     for (int k = 0; k < 9; ++k)
     {
@@ -547,7 +547,9 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
         g.drawText (GuttaPressureCookerProcessor::knobName (k),
                     juce::Rectangle<float> (x - 4, 328, 92, 17), juce::Justification::centred);
         g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
-        g.drawText (sub[k], juce::Rectangle<float> (x - 4, 344, 92, 14), juce::Justification::centred);
+        g.drawText (sub[k], k == 2 ? juce::Rectangle<float> (x - 16, 344, 116, 14)
+                                   : juce::Rectangle<float> (x - 4, 344, 92, 14),
+                    juce::Justification::centred);
         knobs[k].setColour (juce::Slider::textBoxTextColourId,
                             k == 5 ? red.brighter (0.3f) : cream);
     }

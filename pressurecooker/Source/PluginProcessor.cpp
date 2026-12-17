@@ -149,7 +149,7 @@ void GuttaPressureCookerProcessor::applyPreset (int index)
     const juce::ScopedLock sl (teacherLock);
     teacher = juce::String ("GAIN STAGE first: peak sits about -12 (stage ")
             + juce::String (stageDb.load(), 1) + ") before any squeeze | "
-            + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook 8 seconds.";
+            + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook 12 seconds.";
 }
 
 void GuttaPressureCookerProcessor::resetLearnCounters()
@@ -173,7 +173,7 @@ void GuttaPressureCookerProcessor::startLearn()
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
     const juce::ScopedLock sl (teacherLock);
-    teacher = "GAIN STAGE first, then SLOW COOKING... play it a full 8 seconds, turtle pace, I'm reading the pressure.";
+    teacher = "GAIN STAGE first, then SLOW COOKING... play it a full 12 seconds, turtle pace, I'm reading the pressure.";
 }
 
 void GuttaPressureCookerProcessor::handleAsyncUpdate()
@@ -195,7 +195,7 @@ void GuttaPressureCookerProcessor::handleAsyncUpdate()
         && learnState.load() == (int) LearnState::Learning)
     {
         const juce::ScopedLock sl (teacherLock);
-        teacher = "GAIN STAGE first, then SLOW COOKING... play it a full 8 seconds, turtle pace, I'm reading the pressure.";
+        teacher = "GAIN STAGE first, then SLOW COOKING... play it a full 12 seconds, turtle pace, I'm reading the pressure.";
     }
 }
 
@@ -248,14 +248,18 @@ void GuttaPressureCookerProcessor::finishLearn()
     float ratio = src == 4 ? 2.0f : src == 3 ? 3.0f : crest > 14.0f ? 3.5f : 2.5f;
     // 4/5 attack lets punch through, release in time with the song.
     float attack  = src == 2 ? 50.0f : src == 3 ? 45.0f : src == 4 ? 50.0f : 35.0f;
-    float release = src == 3 ? 340.0f : src == 4 ? 300.0f
-                  : juce::jlimit (180.0f, 420.0f, 320.0f - transPerSec * 14.0f);
+    // v1.0.3 TIMER FIX: learned RELEASE capped at 220ms for every source.
+    // 340ms (his LUNA bass read) held the squeeze too long / too slow to
+    // let go between words and hits; 220 lets go in time, no pumping.
+    // The RELEASE knob itself still goes to 1000ms by hand - cap is LEARN only.
+    float release = juce::jmin (220.0f, src == 3 ? 340.0f : src == 4 ? 300.0f
+                  : juce::jlimit (180.0f, 420.0f, 320.0f - transPerSec * 14.0f));
     float knee = src == 2 ? 10.0f : src == 3 ? 14.0f : src == 4 ? 20.0f : 16.0f;
     // 7 makeup brings back about what the squeeze took (2-4 dB cooking).
     float estGr = juce::jlimit (0.0f, 5.0f,
         (peakDb + stage - thr) * (1.0f - 1.0f / ratio) * 0.45f);
     float makeup = std::round (juce::jmin (estGr, 4.5f) * 10.0f) / 10.0f;
-    float mix = src == 2 ? 80.0f : src == 4 ? 65.0f : src == 3 ? 90.0f : 100.0f;
+    float mix = 100.0f; // v1.0.3: learned MIX always 100, never 90/80/65 - full cook, parallel is his hand
 
     float set[NumKnobs - 1] = { input, thr, ratio, attack, release, knee, makeup, mix }; // TASTE untouched by LEARN
     for (int k = 0; k < NumKnobs - 1; ++k)
@@ -267,14 +271,14 @@ void GuttaPressureCookerProcessor::finishLearn()
     { return (v >= 0 ? "+" : "") + juce::String (v, dec); };
     juce::String line =
         "GAIN STAGED: peak " + juce::String (peakDb, 1) + " pulled "
-        + fmt (stage) + " to about -12 first | SLOW COOKED 8 seconds, I HEARD "
+        + fmt (stage) + " to about -12 first | SLOW COOKED 12 seconds, I HEARD "
         + juce::String (presetName (src)) + ": INPUT " + fmt (set[0])
         + " THRESHOLD " + juce::String (set[1], 0) + " RATIO " + juce::String (set[2], 1) + ":1"
         + " ATTACK " + juce::String (set[3], 0) + "ms RELEASE " + juce::String (set[4], 0) + "ms"
         + " KNEE " + juce::String (set[5] >= 10 ? "SOFT" : set[5] >= 3 ? "MED" : "HARD")
         + " MAKEUP " + fmt (set[6]) + " MIX " + juce::String (set[7], 0) + "%"
         + " - gentle squeeze about " + juce::String (estGr, 1) + "dB, slow attack so it never grabs. "
-        "RULES: 1 GAIN STAGE first, peak about -12 2 threshold = where it grabs 3 ratio = how hard "
+        "RULES: 1 GAIN STAGE first, peak about -12 2 threshold = where it grabs 3 ratio = how hard it squeezes "
         "4 attack lets the punch through 5 release in time with the song, no pumping "
         "6 knee soft = smooth, hard = obvious 7 makeup brings it back "
         "8 mix = parallel squeeze 9 gain-match A/B same loudness, louder ain't better "
@@ -585,7 +589,7 @@ void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destD
     state.setProperty ("detectedSource", detectedSource.load(), nullptr);
     state.setProperty ("stageDb", stageDb.load(), nullptr);
     state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
-    state.setProperty ("sigVer", 2, nullptr); // v1.0.2 slow-cook signatures only
+    state.setProperty ("sigVer", 3, nullptr); // v1.0.3 timer-fix signatures only (12s/220cap/MIX100)
     for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
     {
         juce::String s = juce::String (sigs[k].peakDb,3)+","+juce::String (sigs[k].stage,3)
@@ -611,9 +615,9 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
             stageDb = juce::jlimit (-18.0f, 6.0f, sane ((float) state.getProperty ("stageDb", 0.0)));
             stageSmoothDb = stageDb.load();
             learnPeakDb = juce::jlimit (-60.0f, 0.0f, sane ((float) state.getProperty ("learnPeakDb", -60.0)));
-            // Old v1.0.1 signatures carry the too-fast numbers: drop them
-            // so the next LEARN slow-cooks fresh instead of holding fast.
-            bool sigOk = (int) state.getProperty ("sigVer", 0) == 2;
+            // Old signatures carry the old numbers (v1.0.2: 8s, RELEASE 340, MIX 90):
+            // drop them so the next LEARN turtle-cooks fresh, never holds stale.
+            bool sigOk = (int) state.getProperty ("sigVer", 0) == 3;
             for (int k = 0; k < numPresets; ++k)
             {
                 sigs[k] = LearnSig {};
