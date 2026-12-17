@@ -21,7 +21,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.10";
+    static constexpr const char* version = "1.0.11";
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -164,6 +164,7 @@ private:
     // ever reads the atomic snapshot taken when LEARN finishes.
     std::atomic<bool> learnWasOn { false };
     std::atomic<bool> learnArm { false };
+    std::atomic<bool> relearnFromZero { false }; // ZERO pressed: next LEARN relearns from zero on A, no instant B/old numbers
     std::atomic<bool> pendingFinish { false }, pendingNoSignal { false };
     std::atomic<bool> pendingProvisional { false }, pendingStarted { false };
     double learnSignalSamples = 0, learnTotalSamples = 0;

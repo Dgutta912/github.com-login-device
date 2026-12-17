@@ -483,7 +483,7 @@ int main(int argc,char**argv){
  }
 
  // ---- v1.0.6: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
- CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.10","VERSION 1.0.10");
+ CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.11","VERSION 1.0.11");
  {
    struct GP{const char*name;int preset;float f[5];float a[5];};
    GP gps[4]={{"RAP",1,{90,300,600,3000,12000},{0.65f,0.55f,0.25f,0.35f,0.15f}},
@@ -1085,8 +1085,16 @@ int main(int argc,char**argv){
        CHECK(learnTxt=="LEARN","V109 ZERO LEARN button back to LEARN (red waiting)"); }
      feedSmoke(z,0.999f,100,5200L*512,nullptr);
      CHECK(allZero(z,true),"V109 ZERO only LEARN sets: playing alone stays zero/A");
-     // LEARN again from ZERO (exact repeat), then preset mash
-     setP(z,"learn",1); feedSmoke(z,0.999f,2300,0,nullptr); pump();
+     // LEARN again from ZERO: relearn FROM ZERO on A, no instant
+     // B / old numbers while learning; B + exact numbers at finish
+     setP(z,"learn",1); feedSmoke(z,0.999f,100,0,nullptr); pump();
+     CHECK(z.learnState.load()==1&&z.apvts.getRawParameterValue("ab")->load()<0.5f,
+       "V1011 ZERO->LEARN stays A while relearning (no instant B)");
+     CHECK(std::abs(knob(z,0))<1.0f&&std::abs(z.apvts.getRawParameterValue("breathe")->load())<2.0f,
+       "V1011 ZERO->LEARN numbers build from zero, old numbers not back");
+     feedSmoke(z,0.999f,2200,100L*512,nullptr); pump();
+     CHECK(z.apvts.getRawParameterValue("ab")->load()>0.5f,
+       "V1011 ZERO->LEARN B lands at finish");
      CHECK(z.learnState.load()==2&&std::abs(knob(z,0)+3.3f)<0.001f
          &&std::abs(knob(z,5))<0.001f,"V109 ZERO then LEARN again exact Smoke numbers");
      setP(z,"output",2.5f); setP(z,"sc1on",1);
@@ -1102,6 +1110,29 @@ int main(int argc,char**argv){
      feedSmoke(z,0.999f,100,5200L*512,nullptr);
      CHECK(allZero(z,false),"V109 PRESET MASH only LEARN sets: playing alone stays zero/A"); }
  }
+ // V1011 producer box: bigger words, scratch/scroll, hold still
+ { p.editorCovered=0;
+   std::unique_ptr<juce::AudioProcessorEditor> pe(p.createEditor()); pe->setBounds(0,0,840,525);
+   auto* ped=dynamic_cast<GuttaPreciseCutEditor*>(pe.get());
+   CHECK(ped&&ped->producerFontHeight()>=15.0f,"V1011 producer words bigger (>=15px, was 13)");
+   ped->scrollProducerBy(24.0f);
+   CHECK(ped->producerScrollOffset()>0.0f&&ped->producerManualHold(),"V1011 producer scroll moves + manual hold stops flipping");
+   float held=ped->producerScrollOffset(); ped->scrollProducerBy(10000.0f);
+   CHECK(ped->producerScrollOffset()>=held&&ped->producerScrollOffset()<400.0f,"V1011 producer scroll clamps at end of lesson");
+   ped->scrollProducerBy(-10000.0f);
+   CHECK(ped->producerScrollOffset()==0.0f,"V1011 producer scroll back to top");
+   int arrows=0; for(int i=0;i<pe->getNumChildComponents();++i)
+     if(auto*b=dynamic_cast<juce::TextButton*>(pe->getChildComponent(i)))
+       if(b->getButtonText()=="^"||b->getButtonText()=="v") ++arrows;
+   CHECK(arrows==2,"V1011 producer up/down scroll arrows on face");
+   auto mkEv=[&](float x,float y){ juce::Point<float> pos(x,y);
+     return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),pos,juce::ModifierKeys(),0,0,0,0,0,ped,ped,juce::Time::getCurrentTime(),pos,juce::Time::getCurrentTime(),1,false); };
+   ped->mouseDown(mkEv(300,495)); ped->mouseDrag(mkEv(300,475)); ped->mouseUp(mkEv(300,475));
+   CHECK(ped->producerScrollOffset()>0.0f,"V1011 scratch drag up scrolls producer box");
+   int whyBefore=ped->whyLessonIndex();
+   ped->mouseDown(mkEv(300,495)); ped->mouseUp(mkEv(300,495));
+   CHECK(ped->whyLessonIndex()==(whyBefore+1)%12&&ped->producerScrollOffset()==0.0f,"V1011 tap box (no drag) next lesson, scroll reset");
+   p.editorCovered=1; }
  // editor render size
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 default leaves DAW visible");
@@ -1110,12 +1141,14 @@ int main(int argc,char**argv){
    CHECK(inside,"SIZE all controls inside at min/default/max"); ed->setSize(840,525); }
  CHECK(p.detectedGenre.load()>=1&&p.detectedGenre.load()<=3,"smart ears genre detected");
  printf("genre: %s preset: %.0f\n",GuttaPreciseCutProcessor::presetName(p.detectedGenre.load()),p.apvts.getRawParameterValue("preset")->load());
- if(argc>1){ std::unique_ptr<juce::AudioProcessorEditor> e2(p.createEditor());
+ if(argc>1){ p.editorCovered = argc>2 ? 0 : 1;
+   std::unique_ptr<juce::AudioProcessorEditor> e2(p.createEditor());
    e2->setBounds(0,0,1024,640);
    auto*ed2=dynamic_cast<GuttaPreciseCutEditor*>(e2.get()); float sc=1024/840.0f;
-   juce::Point<float> pos(803*sc,125*sc);
+   if(argc>2) ed2->scrollProducerBy(18.0f); // render open producer box, scrolled
+   else { juce::Point<float> pos(803*sc,125*sc);
    juce::MouseEvent ev(juce::Desktop::getInstance().getMainMouseSource(),pos,juce::ModifierKeys(),0,0,0,0,0,ed2,ed2,juce::Time::getCurrentTime(),pos,juce::Time::getCurrentTime(),1,false);
-   ed2->mouseDown(ev); // render quiz black start + A/B buttons
+   ed2->mouseDown(ev); } // render quiz black start + A/B buttons
    auto img=e2->createComponentSnapshot(e2->getLocalBounds(),true,2.0f);
    juce::File f(argv[1]); f.deleteFile();
    juce::FileOutputStream os(f); juce::PNGImageFormat png; png.writeImageToStream(img,os);

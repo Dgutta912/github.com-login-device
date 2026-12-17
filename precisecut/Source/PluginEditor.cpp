@@ -133,6 +133,10 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     styleBtn (aBtn); styleBtn (bBtn); styleBtn (zeroBtn); styleBtn (learnBtn); styleBtn (openBtn);
     styleBtn (quizBtnA); styleBtn (quizBtnB);
     quizBtnA.setVisible (false); quizBtnB.setVisible (false);
+    styleBtn (producerUpBtn); styleBtn (producerDownBtn);
+    producerUpBtn.setVisible (false); producerDownBtn.setVisible (false);
+    producerUpBtn.onClick = [this] { scrollProducerBy (-17.0f); };
+    producerDownBtn.onClick = [this] { scrollProducerBy (17.0f); };
     // SOLO each band/function like Final Boss: hear it alone, clear,
     // pop-free; solo never changes learned numbers. Pressing solo
     // flips B live and opens that move's WHY lesson.
@@ -148,7 +152,7 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
             if (! clearing)
             {
                 if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
-                whyIdx = why; whyTick = 0;
+                whyIdx = why; whyTick = 0; producerScroll = 0.0f;
                 if (proc.learnState.load() == 2) { covered = false; proc.editorCovered = 0; }
             }
             repaint();
@@ -176,6 +180,7 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
         // on, quiz cleared. Only LEARN sets the numbers again.
         covered = true; proc.editorCovered = 1;
         quizFace = false; quizIdx = -1; quizAnswered = -1; quizPicked = -1; quizReveal = 0.0f; whyIdx = 0;
+        producerScroll = 0.0f; producerManual = false; producerDragging = false;
         quizBtnA.setVisible (false); quizBtnB.setVisible (false);
         proc.zeroAll();
         repaint();
@@ -186,6 +191,7 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     {
         covered = true; proc.editorCovered = 1; // cover goes back on while he works
         quizFace = false; quizIdx = -1; quizAnswered = -1; quizPicked = -1; quizReveal = 0.0f; whyIdx = 0;
+        producerScroll = 0.0f; producerManual = false; producerDragging = false;
         quizBtnA.setVisible (false); quizBtnB.setVisible (false);
         proc.startLearn();
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
@@ -227,8 +233,11 @@ void GuttaPreciseCutEditor::timerCallback()
     }
     if (quizAnswered >= 0 && quizReveal < 1.0f)
         quizReveal = juce::jmin (1.0f, quizReveal + 0.18f); // pops back in ~0.3s
-    if (! covered && proc.learnState.load() == 2 && ++whyTick >= 160)
-    { whyTick = 0; whyIdx = (whyIdx + 1) % 12; } // WHY lessons cycle while open
+    bool producerOpen = ! covered && proc.learnState.load() == 2;
+    producerUpBtn.setVisible (producerOpen);
+    producerDownBtn.setVisible (producerOpen);
+    if (producerOpen && ! producerManual && ++whyTick >= 160)
+    { whyTick = 0; whyIdx = (whyIdx + 1) % 12; producerScroll = 0.0f; }
     repaint();
 }
 
@@ -254,6 +263,8 @@ void GuttaPreciseCutEditor::resized()
     breathe.setBounds (R (128, 424, 244, 34));
     output.setBounds (R (492, 424, 262, 34));
     openBtn.setBounds (R (712, 478, 110, 34));
+    producerUpBtn.setBounds (R (682, 473, 24, 19));
+    producerDownBtn.setBounds (R (682, 493, 24, 19));
     quizBtnA.setBounds (R (658, 226, 150, 27)); // centered in quiz panel
     quizBtnB.setBounds (R (658, 258, 150, 27));
 }
@@ -273,10 +284,14 @@ void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
     };
     if (sc1R.contains (ev.position)) { toggle ("sc1on"); return; }
     if (sc2R.contains (ev.position)) { toggle ("sc2on"); return; }
-    // Tap the open producer box (not OPEN) for the next WHY lesson.
-    auto boxR = juce::Rectangle<float> (18 * s, 470 * s, 680 * s, 44 * s);
+    auto boxR = juce::Rectangle<float> (18 * s, 470 * s, 660 * s, 44 * s);
     if (! covered && proc.learnState.load() == 2 && boxR.contains (ev.position))
-    { whyIdx = (whyIdx + 1) % 12; whyTick = 0; repaint(); return; }
+    {
+        producerDragging = true; producerDragMoved = false;
+        producerDragStartY = ev.position.y / s;
+        producerDragStartScroll = producerScroll;
+        return;
+    }
     auto dot = juce::Rectangle<float> (788 * s, 110 * s, 30 * s, 30 * s);
     if (! dot.contains (ev.position) || proc.learnState.load() != 2) return;
     if (quizFace) { quizFace = false; quizBtnA.setVisible (false); quizBtnB.setVisible (false); repaint(); return; }
@@ -363,6 +378,65 @@ void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
     quizBtnB.setButtonText ("B: " + quizChoiceB);
     quizBtnA.setVisible (true); quizBtnB.setVisible (true);
     repaint();
+}
+
+
+juce::String GuttaPreciseCutEditor::producerPageText()
+{
+    if (proc.learnState.load() != 2) return proc.teacherLine();
+    auto lessons = proc.whyLessons();
+    int idx = juce::jlimit (0, lessons.size() - 1, whyIdx);
+    juce::String page = lessons[idx] + "  [WHY " + juce::String (idx + 1) + "/"
+        + juce::String (lessons.size()) + " - scratch/scroll to read, tap box for next]";
+    if (quizIdx >= 0 && quizAnswered >= 0)
+        page = (quizAnswered == 1 ? "RIGHT! " : "WRONG - ") + quizA + " | " + page;
+    return page;
+}
+float GuttaPreciseCutEditor::producerTextHeight()
+{
+    juce::AttributedString as;
+    as.setJustification (juce::Justification::topLeft);
+    as.append (producerPageText(), juce::Font (juce::FontOptions (producerFontHeight())), juce::Colours::white);
+    juce::TextLayout layout;
+    layout.createLayout (as, 632.0f);
+    return layout.getHeight();
+}
+void GuttaPreciseCutEditor::scrollProducerBy (float delta)
+{
+    if (covered || proc.learnState.load() != 2) return;
+    float maxScroll = juce::jmax (0.0f, producerTextHeight() - 22.0f);
+    producerScroll = juce::jlimit (0.0f, maxScroll, producerScroll + delta);
+    producerManual = true;
+    whyTick = 0;
+    repaint();
+}
+void GuttaPreciseCutEditor::mouseDrag (const juce::MouseEvent& ev)
+{
+    if (! producerDragging) return;
+    float s = getWidth() / 840.0f;
+    float dy = ev.position.y / s - producerDragStartY;
+    if (std::abs (dy) > 4.0f) producerDragMoved = true;
+    if (producerDragMoved)
+    {
+        float target = producerDragStartScroll - dy;
+        scrollProducerBy (target - producerScroll);
+    }
+}
+void GuttaPreciseCutEditor::mouseUp (const juce::MouseEvent&)
+{
+    if (! producerDragging) return;
+    producerDragging = false;
+    if (! producerDragMoved && ! covered && proc.learnState.load() == 2)
+    { whyIdx = (whyIdx + 1) % 12; whyTick = 0; producerScroll = 0.0f; repaint(); }
+}
+void GuttaPreciseCutEditor::mouseWheelMove (const juce::MouseEvent& ev, const juce::MouseWheelDetails& wheel)
+{
+    float s = getWidth() / 840.0f;
+    auto boxR = juce::Rectangle<float> (18 * s, 470 * s, 688 * s, 44 * s);
+    if (! covered && proc.learnState.load() == 2 && boxR.contains (ev.position))
+        scrollProducerBy (-wheel.deltaY * 42.0f);
+    else
+        AudioProcessorEditor::mouseWheelMove (ev, wheel);
 }
 
 void GuttaPreciseCutEditor::paint (juce::Graphics& g)
@@ -705,23 +779,35 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     }
     else
     {
-        g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (13.0f)));
-        if (ls == 2)
+        auto view = juce::Rectangle<float> (36, 491, 632, 22);
+        juce::AttributedString as;
+        as.setJustification (juce::Justification::topLeft);
+        as.append (producerPageText(), juce::Font (juce::FontOptions (producerFontHeight())), cream);
+        juce::TextLayout layout;
+        layout.createLayout (as, view.getWidth());
+        float maxScroll = juce::jmax (0.0f, layout.getHeight() - view.getHeight());
+        producerScroll = juce::jlimit (0.0f, maxScroll, producerScroll);
         {
-            auto lessons = proc.whyLessons();
-            int idx = juce::jlimit (0, lessons.size() - 1, whyIdx);
-            juce::String page = lessons[idx] + "  [WHY " + juce::String (idx + 1) + "/"
-                + juce::String (lessons.size()) + " - tap box for next]";
-            if (quizIdx >= 0 && quizAnswered >= 0)
-                page = (quizAnswered == 1 ? "RIGHT! " : "WRONG - ") + quizA + " | " + page;
-            g.drawFittedText (page, juce::Rectangle<int> (36, 489, 660, 24),
-                              juce::Justification::centredLeft, 2, 0.85f);
+            juce::Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (view.toNearestInt());
+            layout.draw (g, view.translated (0.0f, -producerScroll));
         }
-        else
-            g.drawFittedText (proc.teacherLine(), juce::Rectangle<int> (36, 489, 660, 24),
-                              juce::Justification::centredLeft, 2, 0.85f);
+        if (maxScroll > 0.5f)
+        {
+            auto track = juce::Rectangle<float> (672, 474, 5, 36);
+            g.setColour (juce::Colour (0xff2a2e34));
+            g.fillRoundedRectangle (track, 2.5f);
+            float thumbH = juce::jmax (10.0f, track.getHeight() * view.getHeight() / layout.getHeight());
+            float thumbY = track.getY() + (track.getHeight() - thumbH) * (producerScroll / maxScroll);
+            g.setColour (gold);
+            g.fillRoundedRectangle ({ track.getX(), thumbY, track.getWidth(), thumbH }, 2.5f);
+        }
     }
     // OPEN only works after LEARN; then the cover pops bright to tap.
+    producerUpBtn.setVisible (! covered && ls == 2);
+    producerDownBtn.setVisible (! covered && ls == 2);
+    producerUpBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
+    producerDownBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
     openBtn.setButtonText (! covered ? "COVER"
                            : quizIdx >= 0 && quizAnswered < 0 ? "ANSWER FIRST"
                            : quizAnswered == 0 ? "PRESS OPEN" : ls == 2 ? "OPEN!" : "OPEN");

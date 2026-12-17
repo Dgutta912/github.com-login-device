@@ -14,6 +14,13 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    float producerScrollOffset() const { return producerScroll; }
+    bool producerManualHold() const { return producerManual; }
+    static constexpr float producerFontHeight() { return 15.5f; }
+    void scrollProducerBy (float delta);
     // test hooks: quiz answer fades pending (alpha 0, no text), pops back answered
     float quizRevealAlpha() const { return quizAnswered >= 0 ? quizReveal : 0.0f; }
     juce::String quizExplanationText() const { return quizAnswered >= 0 ? quizA : juce::String(); }
@@ -28,9 +35,16 @@ private:
     juce::ComboBox presetBox;
     juce::TextButton aBtn { "A" }, bBtn { "B" }, zeroBtn { "ZERO" }, learnBtn { "LEARN" }, openBtn { "OPEN" };
     juce::TextButton quizBtnA { "A" }, quizBtnB { "B" };
+    juce::TextButton producerUpBtn { "^" }, producerDownBtn { "v" };
     juce::TextButton soloBtns[GuttaPreciseCutProcessor::NumBands];
     juce::TextButton breatheSoloBtn { "S" }, sc1SoloBtn { "S" }, sc2SoloBtn { "S" };
     int whyIdx = 0; int whyTick = 0; float quizReveal = 0.0f;
+    float producerScroll = 0.0f;
+    bool producerManual = false;
+    bool producerDragging = false, producerDragMoved = false;
+    float producerDragStartY = 0.0f, producerDragStartScroll = 0.0f;
+    juce::String producerPageText();
+    float producerTextHeight();
     bool covered = true;      // producer box covered by default
     int quizIdx = -1;
     bool quizFace = false; // LEVELS flipped to questions         // teacher quiz, click LEVELS after LEARN

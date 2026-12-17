@@ -208,6 +208,7 @@ void GuttaPreciseCutProcessor::applyPreset (int index)
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false;
     learnArm = false;
+    relearnFromZero = false;
     solo = SoloNone; // solo is a listen tool, never part of a preset/learn
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
     learnState = (int) LearnState::Idle;
@@ -225,8 +226,9 @@ void GuttaPreciseCutProcessor::zeroAll()
     // zero / A original / LEARN red waiting. Every knob, BREATHE and
     // OUTPUT to zero, SC1/SC2 off, solo cleared. Preset choice and
     // the auto gain stage STAY (no crazy jump, beat already sits
-    // right) and repeat-LEARN memory stays, so LEARN again on the
-    // same song + preset returns the exact same numbers. Only LEARN
+    // right). Old learned memory is CLEARED: LEARN after ZERO
+    // relearns fresh from zero on A - no instant B, no old numbers
+    // snapping back while it learns. Only LEARN
     // sets the numbers again. DSP smoothing (A/B crossfade, coeff
     // lerp, gain smoothing) makes the click pop-free.
     for (int b = 0; b < NumBands; ++b)
@@ -239,6 +241,9 @@ void GuttaPreciseCutProcessor::zeroAll()
     if (auto* par = apvts.getParameter ("sc2on")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false;
     learnArm = false;
+    relearnFromZero = true;
+    for (auto& s : sigs) s.valid = false; // old numbers gone, relearn fresh
+    for (int b = 0; b < NumBands; ++b) learnedRelDb[b] = 0.0f;
     solo = SoloNone;
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
     learnState = (int) LearnState::Idle;
@@ -264,6 +269,19 @@ void GuttaPreciseCutProcessor::startLearn()
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
     learnArm = true;
+    if (relearnFromZero.load())
+    {
+        // ZERO -> LEARN: relearn FROM ZERO. Knobs/breathe back to
+        // zero and A stays live while it learns - B and the new
+        // numbers only land when LEARN finishes. No old numbers.
+        for (int b = 0; b < NumBands; ++b)
+            if (auto* par = apvts.getParameter (bandId (b))) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+        if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+        if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
+        const juce::ScopedLock sl (teacherLock);
+        teacher = "RELEARNING FROM ZERO on A... give me at least 25 seconds - numbers build fresh from zero, B lands when I finish.";
+        return;
+    }
     // B goes LIVE at LEARN start (slow pop-free crossfade in process):
     // he hears the numbers glide and the sidechains carve WHILE it
     // learns, not only after. A stays one press away for compare.
@@ -385,10 +403,24 @@ void GuttaPreciseCutProcessor::handleAsyncUpdate()
     }
     if (pendingStarted.exchange (false))
     {
-        // Host-automation LEARN: B live too (message thread notify).
-        if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
-        const juce::ScopedLock sl (teacherLock);
-        teacher = "LEARNING on B... give me at least 25 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
+        if (relearnFromZero.load())
+        {
+            // Host-automation LEARN after ZERO: same law - zero/A
+            // while learning, B only at the finish.
+            for (int b = 0; b < NumBands; ++b)
+                if (auto* par = apvts.getParameter (bandId (b))) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+            if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+            if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
+            const juce::ScopedLock sl (teacherLock);
+            teacher = "RELEARNING FROM ZERO on A... give me at least 25 seconds - numbers build fresh from zero, B lands when I finish.";
+        }
+        else
+        {
+            // Host-automation LEARN: B live too (message thread notify).
+            if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
+            const juce::ScopedLock sl (teacherLock);
+            teacher = "LEARNING on B... give me at least 25 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
+        }
     }
     if (pendingProvisional.exchange (false)) provisionalLearn();
 }
@@ -430,7 +462,7 @@ void GuttaPreciseCutProcessor::finishLearn()
             detectedGenre = sigs[key].genre;
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
             if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
-            learnWasOn = false; learnProgress = 1.0f;
+            learnWasOn = false; learnProgress = 1.0f; relearnFromZero = false;
             learnState = (int) LearnState::Learned;
             const juce::ScopedLock sl (teacherLock);
             teacher = sigs[key].teacher + " | LEARN AGAIN: same song, same numbers held.";
@@ -507,6 +539,7 @@ void GuttaPreciseCutProcessor::finishLearn()
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false;
     learnProgress = 1.0f;
+    relearnFromZero = false;
     learnState = (int) LearnState::Learned;
     {
         LearnSig s; s.valid = true; s.peakDb = peakDb; s.stage = stage;
