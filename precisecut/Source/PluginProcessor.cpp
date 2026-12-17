@@ -25,7 +25,7 @@ const char* GuttaPreciseCutProcessor::bandName (int b)
 const char* GuttaPreciseCutProcessor::bandId (int b)
 { static const char* n[] = {"mud","boxy","harsh","warmth","punch","presence","air"}; return n[b]; }
 float GuttaPreciseCutProcessor::bandFreq (int b)
-{ static const float f[] = {300.0f,600.0f,6500.0f,180.0f,90.0f,3000.0f,14000.0f}; return f[b]; }
+{ static const float f[] = {300.0f,800.0f,4500.0f,160.0f,90.0f,3000.0f,14000.0f}; return f[b]; } // v1.0.5 distinct homes: mud 300 / boxy 800 / harsh 4.5k / warmth 160 shelf
 const char* GuttaPreciseCutProcessor::presetName (int i)
 { static const char* n[] = {"AUTO","GUTTA RAP","GUTTA R&B","GUTTA ALL GENRES"}; return n[juce::jlimit(0,3,i)]; }
 
@@ -102,6 +102,7 @@ void GuttaPreciseCutProcessor::syncAudioState()
     mixSmooth = paramOr (abParam, 0.0f) > 0.5f ? 1.0f : 0.0f;
     breatheSmooth = paramOr (breatheParam, 0.0f);
     outputSmoothDb = paramOr (outputParam, 0.0f);
+    compSmoothDb = 0.0f;
     warmthSmooth = juce::jmax (0.0f, paramOr (bandParam[Warmth], 0.0f));
     presSmooth   = juce::jmax (0.0f, paramOr (bandParam[Presence], 0.0f));
     airSmooth    = juce::jmax (0.0f, paramOr (bandParam[Air], 0.0f));
@@ -188,7 +189,7 @@ void GuttaPreciseCutProcessor::applyPreset (int index)
     for (int b = 0; b < NumBands; ++b)
         if (auto* par = apvts.getParameter (bandId (b))) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
     if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
-    if (auto* par = apvts.getParameter ("output")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+    // OUTPUT is Gutta's trim: preset choice and LEARN never reset it.
     if (auto* par = apvts.getParameter ("preset")) par->setValueNotifyingHost (par->convertTo0to1 ((float) index));
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
@@ -219,8 +220,12 @@ void GuttaPreciseCutProcessor::startLearn()
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
     learnArm = true;
+    // B goes LIVE at LEARN start (slow pop-free crossfade in process):
+    // he hears the numbers glide and the sidechains carve WHILE it
+    // learns, not only after. A stays one press away for compare.
+    if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     const juce::ScopedLock sl (teacherLock);
-    teacher = "LEARNING... play the beat, I'm listening in order.";
+    teacher = "LEARNING on B... give me at least 25 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
 }
 
 void GuttaPreciseCutProcessor::snapshotLearn()
@@ -280,7 +285,7 @@ void GuttaPreciseCutProcessor::provisionalLearn()
     int key = learnPresetAtStart.load();
     float set[NumBands], breatheTgt = 0.0f;
     computeSet (db, key == 0 ? detectedGenre.load() : key, set, breatheTgt);
-    const float glide = 0.5f;
+    const float glide = 0.35f; // turtle steps, B live: no audible step/pop
     for (int b = 0; b < NumBands; ++b)
     {
         float cur = paramOr (bandParam[b], 0.0f);
@@ -301,6 +306,7 @@ void GuttaPreciseCutProcessor::handleAsyncUpdate()
     if (pendingNoSignal.exchange (false))
     {
         learnState = (int) LearnState::NoSignal;
+        if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); // back to A waiting
         if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
         learnWasOn = false;
         const juce::ScopedLock sl (teacherLock);
@@ -309,8 +315,10 @@ void GuttaPreciseCutProcessor::handleAsyncUpdate()
     }
     if (pendingStarted.exchange (false))
     {
+        // Host-automation LEARN: B live too (message thread notify).
+        if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
         const juce::ScopedLock sl (teacherLock);
-        teacher = "LEARNING... play the beat, I'm listening in order.";
+        teacher = "LEARNING on B... give me at least 25 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
     }
     if (pendingProvisional.exchange (false)) provisionalLearn();
 }
@@ -363,7 +371,10 @@ void GuttaPreciseCutProcessor::finishLearn()
     {
         auto excess = [&] (int b) { return db[b] - mid; };
         float lowHit = excess (Punch) + excess (Mud), smooth = excess (Warmth) - excess (Harsh);
-        genre = (lowHit > 3.0f && excess (Presence) > -2.0f) ? 1
+        // Warmth-dominant + smooth = R&B even when the low end hits;
+        // punch/mud-dominant without that warmth bed = RAP.
+        genre = (excess (Warmth) > 5.5f && smooth > 2.0f && excess (Harsh) < 1.0f) ? 2
+              : (lowHit > 3.0f && excess (Presence) > -2.0f) ? 1
               : (smooth > 2.0f && excess (Harsh) < 1.0f) ? 2 : 3;
         detectedGenre = genre;
         if ((int) paramOr (presetParam, 0.0f) == 0)
@@ -472,7 +483,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     const float atkK  = 1.0f - std::exp (-1.0f / (0.010f * (float) sr));
     const float relK  = 1.0f - std::exp (-1.0f / (0.180f * (float) sr));
     const float fadeK = 1.0f - std::exp (-1.0f / (0.008f * (float) sr));
-    const float mixK  = 1.0f - std::exp (-1.0f / (0.018f * (float) sr));
+    const float mixK  = 1.0f - std::exp (-1.0f / (0.090f * (float) sr)); // A/B + LEARN flip: 90ms crossfade, no pop (was 18ms, small pop in LUNA)
     const float gainK = 1.0f - std::exp (-1.0f / (0.060f * (float) sr));
     const float stageK = 1.0f - std::exp (-1.0f / (0.250f * (float) sr));
     const float coeffK = 1.0f - std::exp (-1.0f / (0.020f * (float) sr));
@@ -528,14 +539,14 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             learnSignalSamples += n;
             for (int b = 0; b < NumBands; ++b) learnEnergy[b] += blockEnergy[b];
         }
-        learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignalSamples / (8.0 * sr)); // turtle ~8s
-        if (learnSignalSamples >= 8.0 * sr)
+        learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignalSamples / (25.0 * sr)); // Gutta law 2026-12-16: at least 25s signal, start or middle hard part, not half the song
+        if (learnSignalSamples >= 25.0 * sr)
         {
             snapshotLearn();
             pendingFinish = true;
             triggerAsyncUpdate(); // finish on message thread, never here
         }
-        else if (learnTotalSamples >= 24.0 * sr)
+        else if (learnTotalSamples >= 75.0 * sr) // no-signal timeout scaled with 25s LEARN
         {
             pendingNoSignal = true;
             triggerAsyncUpdate();
@@ -651,6 +662,12 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         presSmooth   += gainK * (presTarget - presSmooth);
         airSmooth    += gainK * (airTarget - airSmooth);
         breatheSmooth += gainK * (breathe - breatheSmooth);
+        // Instant per-band loudness comp: character changes, volume
+        // does not jump. The slow servo then holds B level with A.
+        float compTargetDb = juce::jlimit (-4.0f, 4.0f,
+            -0.16f * knob[Mud] - 0.12f * knob[Boxy] - 0.10f * knob[Harsh]
+            - 0.20f * warmthSmooth - 0.25f * presSmooth - 0.25f * airSmooth);
+        compSmoothDb += gainK * (compTargetDb - compSmoothDb);
         for (int b = 0; b < NumBands; ++b)
         {
             float k = dynTarget[b] < dynSmooth[b] ? dynAtkK : dynRelK;
@@ -664,7 +681,15 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             coeffCounter = 0;
             for (int b = 0; b < NumBands; ++b)
             {
-                float gain = knob[b] + dynSmooth[b];
+                // v1.0.5 distinct character: cuts bite deeper at their
+                // own home, boosts of a cut band stay gentle. LEARN
+                // numbers stay subtle, manual moves are noticeable.
+                float k = knob[b];
+                if (b == Mud)         k *= (k < 0.0f ? 1.35f : 0.8f);
+                else if (b == Boxy)   k *= (k < 0.0f ? 1.25f : 0.8f);
+                else if (b == Harsh)  k *= (k < 0.0f ? 1.30f : 0.7f);
+                else if (b == Warmth) k *= 1.35f; // body peak + harmonic glow
+                float gain = k + dynSmooth[b];
                 if (b == Harsh) gain -= 0.85f * airSmooth;
                 if (b == Air && gain > 0.0f) gain *= 1.5f; // clean shine you can hear
                 if (coeffSync || std::abs (gain - lastTargetGain[b]) > 0.005f)
@@ -672,9 +697,9 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
                     lastTargetGain[b] = gain;
                     for (int c = 0; c < 2; ++c)
                     {
-                        if (b == Warmth)      setShelf (eq[c][b], bandFreq (b), gain, false);
+                        if (b == Warmth)      setPeak  (eq[c][b], bandFreq (b), 0.9f, gain); // body peak, distinct from mud 300
                         else if (b == Air)    setShelf (eq[c][b], bandFreq (b), gain, true);
-                        else                  setPeak  (eq[c][b], bandFreq (b), b == Punch ? 0.8f : b == Harsh ? 2.2f : 1.1f, gain);
+                        else                  setPeak  (eq[c][b], bandFreq (b), b == Punch ? 0.8f : b == Mud ? 2.0f : b == Boxy ? 1.8f : b == Harsh ? 2.8f : 1.1f, gain);
                         if (coeffSync) eq[c][b].snapToTarget();
                     }
                 }
@@ -688,9 +713,8 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         // Stage down to about -12 before EQ; makeup after EQ brings B
         // back level with A (net -0.3 dB + character comp + OUTPUT).
         float stageGain = juce::Decibels::decibelsToGain (stageSmoothDb);
-        float compDb = -0.30f * warmthSmooth - 0.25f * presSmooth - 0.25f * airSmooth;
         float servoMakeupGain = juce::Decibels::decibelsToGain (
-            -stageSmoothDb - 0.3f + compDb);
+            -stageSmoothDb - 0.3f + compSmoothDb);
         float makeupGain = servoMakeupGain * juce::Decibels::decibelsToGain (
             makeupCorrSmoothDb + outputSmoothDb);
 
@@ -699,11 +723,14 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             float dry = finiteOr (mainBus.getSample (c, i), 0.0f);
             float x = dry * stageGain;
             for (int b = 0; b < NumBands; ++b) x = eq[c][b].process (x);
-            if (warmthSmooth > 0.01f) // harmonic warmth glow, not volume
+            if (warmthSmooth > 0.01f) // harmonic warmth glow, level-neutral
             {
-                float drive = 1.0f + warmthSmooth * 0.55f;
-                float sat = std::tanh (x * drive) / std::tanh (drive * 0.7f) * 0.7f;
-                x = x * (1.0f - warmthSmooth * 0.07f) + sat * (warmthSmooth * 0.07f) * 1.6f;
+                // Normalised at the staged working level (0.2): the
+                // glow adds harmonics/crest change, not loudness.
+                float drive = 1.0f + warmthSmooth * 0.90f;
+                float sat = std::tanh (x * drive) / std::tanh (drive * 0.25f) * 0.25f;
+                float mix = juce::jmin (0.75f, warmthSmooth * 0.12f);
+                x = x * (1.0f - mix) + sat * mix;
             }
             if (presSmooth > 0.01f) // up-front pop: fast-vs-slow transient lift
             {
@@ -741,7 +768,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             double wetRms = std::sqrt (juce::jmax (0.0, wetSqEnv));
             if (dryRms > 0.003 && wetRms > 0.0005)
             {
-                float target = juce::jlimit (-2.0f, 7.0f,
+                float target = juce::jlimit (-5.0f, 7.0f,
                     (float) (20.0 * std::log10 (dryRms / wetRms)));
                 if (! makeupAcquired)
                 {

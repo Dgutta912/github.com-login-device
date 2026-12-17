@@ -21,7 +21,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.4";
+    static constexpr const char* version = "1.0.6";
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -134,7 +134,7 @@ private:
     float stageSmoothDb = 0.0f;
     float mixSmooth = 0.0f;          // 0 = A original, 1 = B carved
     float fadeGain = 0.0f;           // insert/restart/restore fade-in
-    float breatheSmooth = 0.0f, outputSmoothDb = 0.0f;
+    float breatheSmooth = 0.0f, outputSmoothDb = 0.0f, compSmoothDb = 0.0f;
     float warmthSmooth = 0.0f, presSmooth = 0.0f, airSmooth = 0.0f;
     float presFast[2] {}, presSlow[2] {};
     // Loudness-match servo: slow makeup correction so B sits level
