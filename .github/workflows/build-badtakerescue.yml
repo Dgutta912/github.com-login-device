@@ -35,14 +35,19 @@ jobs:
       - name: Stage artifact
         run: |
           mkdir -p dist/AU dist/VST3
+          mkdir -p build-badtakerescue
           cp "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg" dist/
+          cp "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg" build-badtakerescue/
           cp badtakerescue/BAD-TAKE-RESCUE-MANUAL.md dist/
           cp auval.log dist/
           cp -R "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component" dist/AU/
           cp -R "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" dist/VST3/
           find dist -maxdepth 3 -print
+          ls -l build-badtakerescue/*.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: GUTTA-BAD-TAKE-RESCUE-Mac
-          path: dist/
+          path: |
+            dist/**
+            build-badtakerescue/*.pkg
           if-no-files-found: error
