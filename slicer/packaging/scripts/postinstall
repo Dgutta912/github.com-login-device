@@ -1,0 +1,5 @@
+#!/bin/bash
+# Verify exact install paths landed (preinstall removed old copies).
+[ -d "/Library/Audio/Plug-Ins/Components/GUTTA SLICER.component" ] || exit 1
+[ -d "/Library/Audio/Plug-Ins/VST3/GUTTA SLICER.vst3" ] || exit 1
+exit 0

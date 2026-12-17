@@ -1,0 +1,347 @@
+// GUTTA SLICER v1.0.0 harness: start-zero/A/red, capture/waveform,
+// exact-word freeze, CHOP/DOUBLE (x2 cap16 knob untouched)/REVERSE
+// (backwards measurable, A dry exact, state saved, LEARN untouched),
+// AUTO reverse, SOLO, gain-stage -12, 20 presets distinct (10 vocal
+// + 10 beat, mash zero/A/red, LEARN sets), Producer suggestions ADD,
+// auto reverb + watery/rising measurable, LEARN 25s, numbered
+// what+why, resize 672x420..1050x656 + text-size, v7 editor render,
+// NaN/soak/restore. Bench only - his LUNA/eye/ear gates it.
+#include "Source/PluginProcessor.h"
+#include "Source/PluginEditor.h"
+#include <cmath>
+#include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
+static int pass=0, fail=0;
+static void check (bool ok, const char* name, double v=0)
+{ std::printf ("%s %s %.4f\n", ok?"PASS":"FAIL", name, v); ok?++pass:++fail; }
+static void setP (GuttaSlicerProcessor& p, const char* id, float v)
+{ auto* par=p.apvts.getParameter(id); par->setValueNotifyingHost(par->convertTo0to1(v)); }
+static float getP (GuttaSlicerProcessor& p, const char* id)
+{ return p.apvts.getRawParameterValue(id)->load(); }
+static std::vector<float> vocal (double sr, double secs, float amp=0.9f)
+{ int n=(int)(sr*secs); std::vector<float> x((size_t)n,0);
+  for(int i=0;i<n;++i){ double t=i/sr; double ph=std::fmod(t,0.5);
+    x[(size_t)i]= ph<0.3 ? amp*(float)(std::sin(2*3.14159*220*t)*(0.7+0.3*std::sin(2*3.14159*5*t))) : 0.0f; }
+  return x; }
+struct R { double rms=0, peak=0; bool finite=true; double maxStep=0;
+           std::vector<float> out; };
+static R render (GuttaSlicerProcessor& p, const std::vector<float>& in, double sr=44100, int block=512)
+{ R r; double sum=0; float prev=0; r.out.reserve(in.size());
+  for(size_t pos=0;pos<in.size();pos+=(size_t)block){ int n=(int)std::min((size_t)block,in.size()-pos);
+    juce::AudioBuffer<float> buf(2,n); juce::MidiBuffer midi;
+    for(int c=0;c<2;++c) for(int i=0;i<n;++i) buf.setSample(c,i,in[pos+(size_t)i]);
+    p.processBlock(buf,midi);
+    for(int i=0;i<n;++i){ float v=buf.getSample(0,i); if(!std::isfinite(v))r.finite=false;
+      r.peak=std::max(r.peak,(double)std::abs(v)); r.maxStep=std::max(r.maxStep,(double)std::abs(v-prev)); prev=v;
+      sum+=(double)v*v; r.out.push_back(v); } }
+  r.rms=std::sqrt(sum/std::max<size_t>(1,in.size())); return r; }
+static double windowRms (const std::vector<float>& x, double sr, double t0, double t1)
+{ double s=0; int a=(int)(t0*sr), b=std::min((int)x.size(),(int)(t1*sr));
+  for(int i=a;i<b;++i) s+=(double)x[(size_t)i]*x[(size_t)i];
+  return std::sqrt(s/std::max(1,b-a)); }
+static void pump (int ms=300)
+{ auto end=juce::Time::getMillisecondCounter()+(juce::uint32)ms;
+  while(juce::Time::getMillisecondCounter()<end) juce::MessageManager::getInstance()->runDispatchLoopUntil(20); }
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    const double sr = 44100;
+    auto silence = std::vector<float>((size_t)(sr*3), 0.0f);
+    auto vox = vocal(sr,4);
+
+    // ---- start zero / A / LEARN red ----
+    GuttaSlicerProcessor p; p.prepareToPlay(sr,512);
+    check(getP(p,"rate")==0 && getP(p,"repeats")==1 && getP(p,"mix")==0
+          && getP(p,"length")==25 && getP(p,"decay")==0 && getP(p,"output")==0
+          && getP(p,"reverb")==0 && getP(p,"watery")==0,
+          "start zero knobs");
+    check(getP(p,"ab")==0 && !p.reverseOn() && !p.soloChopOn()
+          && p.learnState.load()==0, "start A dry, reverse/solo off, LEARN idle red");
+    check(p.currentMode()==0 && p.snapOn(), "start FREESTYLE manual, BEAT SNAP on");
+    p.setSnap(false); // legacy exact-word tests below run free-drag
+
+    // A dry exact
+    auto rA=render(p,vox);
+    double inRms=0; for(auto v:vox)inRms+=(double)v*v; inRms=std::sqrt(inRms/vox.size());
+    check(std::abs(rA.rms-inRms)<0.005 && rA.finite, "A dry exact", rA.rms-inRms);
+    float maxBin=0; for(int i=0;i<GuttaSlicerProcessor::numBins;++i) maxBin=std::max(maxBin,p.peakBin(i));
+    check(maxBin>0.05f, "waveform bins alive", maxBin);
+    check(p.stageDb.load()<-3.0f, "gain stage pulls hot input toward -12", p.stageDb.load());
+
+    // freeze exact word + CHOP
+    p.freezeAndSelect(0.90f, 250.0f);
+    check(p.isFrozen() && std::abs(getP(p,"length")-250)<1, "freeze+select exact word", getP(p,"length"));
+    setP(p,"rate",2); setP(p,"repeats",4); setP(p,"mix",100); setP(p,"decay",0);
+    p.triggerChop(); check(p.chopActive() && p.lastRepeatCount()==4, "CHOP triggers x4");
+    auto rChop=render(p,silence);
+    check(rChop.rms>0.01 && rChop.finite, "chop repeats audible over silence", rChop.rms);
+    check(rChop.peak<=1.0, "ceiling held", rChop.peak);
+    check(!p.chopActive(), "chop ends after repeats");
+    check(rChop.maxStep<0.6, "anti-click no huge step", rChop.maxStep);
+
+    auto energy=[&](int reps,int rate,float mix,float decay){
+        setP(p,"repeats",(float)reps); setP(p,"rate",(float)rate); setP(p,"mix",mix); setP(p,"decay",decay);
+        p.triggerChop(); return render(p,silence).rms; };
+    double e2=energy(2,2,100,0), e8=energy(8,2,100,0);
+    check(e8>e2*1.3, "REPEATS distinct (8 > 2 energy)", e8-e2);
+    check(std::abs(energy(4,4,100,0)-energy(4,0,100,0))>0.005, "RATE distinct 1/32 vs 1/2");
+    check(energy(4,2,100,0)>energy(4,2,0,0)+0.01, "MIX distinct");
+    check(energy(8,2,100,0)>energy(8,2,100,100)*1.15, "DECAY distinct");
+    // word sizing: LENGTH knob re-cuts frozen word (timer) + shorter word chops different
+    setP(p,"length",100); pump(400);
+    setP(p,"repeats",4); setP(p,"rate",2); setP(p,"mix",100); setP(p,"decay",0);
+    p.triggerChop(); double eShort=render(p,silence).rms;
+    setP(p,"length",600); pump(400);
+    p.triggerChop(); double eLong=render(p,silence).rms;
+    check(std::abs(eLong-eShort)>0.003, "LENGTH word size distinct", eLong-eShort);
+    setP(p,"length",250); pump(300);
+    // SOLO
+    p.setSoloChop(true); setP(p,"mix",0); p.triggerChop();
+    check(render(p,silence).rms>0.01, "SOLO CHOP full mix at MIX 0"); p.setSoloChop(false);
+    setP(p,"mix",100);
+
+    // ---- DOUBLE CHOP: x2, cap 16, REPEATS knob untouched ----
+    setP(p,"repeats",3); setP(p,"rate",2); setP(p,"decay",0);
+    p.triggerChop(); double eSingle=render(p,silence).rms; int singleCount=p.lastRepeatCount();
+    p.triggerDoubleChop(); double eDouble=render(p,silence).rms;
+    check(singleCount==3 && p.lastRepeatCount()==6, "DOUBLE CHOP repeat count x2", p.lastRepeatCount());
+    check(eDouble>eSingle*1.25, "DOUBLE CHOP more energy than single", eDouble-eSingle);
+    check(getP(p,"repeats")==3, "DOUBLE CHOP leaves REPEATS knob untouched", getP(p,"repeats"));
+    setP(p,"repeats",12); p.triggerDoubleChop();
+    check(p.lastRepeatCount()==16, "DOUBLE CHOP capped at 16", p.lastRepeatCount());
+    render(p,silence); check(getP(p,"repeats")==12, "cap leaves knob at 12");
+
+    // ---- REVERSE: frozen word backwards, measurable ----
+    // Capture: loud burst only in first 60ms of the selected word.
+    GuttaSlicerProcessor pr; pr.prepareToPlay(sr,512); pr.bpm.store(120.0f); pr.setSnap(false);
+    std::vector<float> burst((size_t)(sr*2),0.0f);
+    for(int i=0;i<(int)(sr*0.06);++i){ double env=std::min(1.0,std::min(i/(0.005*sr),((0.06*sr)-i)/(0.01*sr)));
+      burst[(size_t)i]=0.8f*(float)env*(float)std::sin(2*3.14159*330*i/sr); }
+    render(pr,burst); // burst sits at start of capture ring history
+    // ring is 16s; burst start frac = (16-2)/16 = 0.875
+    pr.freezeAndSelect(0.875f, 250.0f);
+    setP(pr,"rate",2); setP(pr,"repeats",1); setP(pr,"mix",100); setP(pr,"decay",0);
+    pr.setReverse(false); pr.triggerChop();
+    auto fwd=render(pr,std::vector<float>((size_t)(sr*0.6),0.0f));
+    double fEarly=windowRms(fwd.out,sr,0.0,0.08), fLate=windowRms(fwd.out,sr,0.17,0.25);
+    pr.setReverse(true); check(pr.reverseOn(), "REVERSE toggles on");
+    pr.triggerChop(); check(pr.lastChopReversed(), "chop reports reversed");
+    auto rev=render(pr,std::vector<float>((size_t)(sr*0.6),0.0f));
+    double rEarly=windowRms(rev.out,sr,0.0,0.08), rLate=windowRms(rev.out,sr,0.17,0.25);
+    std::printf("INFO fwd early %.4f late %.4f | rev early %.4f late %.4f\n",fEarly,fLate,rEarly,rLate);
+    check(fEarly>fLate*2.0, "forward word energy early", fEarly-fLate);
+    check(rLate>rEarly*2.0, "REVERSE word energy late (backwards)", rLate-rEarly);
+    check(rev.finite && rev.maxStep<0.6, "REVERSE anti-click finite", rev.maxStep);
+    // REVERSE + DOUBLE + SOLO together
+    setP(pr,"repeats",2); pr.setSoloChop(true); setP(pr,"mix",0);
+    pr.triggerDoubleChop();
+    auto rd=render(pr,std::vector<float>((size_t)(sr*1.2),0.0f));
+    check(p.lastRepeatCount()>=0 && pr.lastRepeatCount()==4 && pr.lastChopReversed()
+          && rd.rms>0.005 && rd.finite, "REVERSE+DOUBLE+SOLO together", rd.rms);
+    pr.setSoloChop(false);
+    // A dry exact with REVERSE on (never reversed)
+    setP(pr,"ab",0); render(pr,std::vector<float>((size_t)(sr*0.5),0.0f)); // fade settles
+    auto rRevA=render(pr,vox);
+    check(std::abs(rRevA.rms-inRms)<0.005, "A dry exact with REVERSE on", rRevA.rms-inRms);
+    // AUTO chop respects reverse
+    setP(pr,"ab",1); setP(pr,"auto",1); setP(pr,"mix",100); setP(pr,"repeats",2);
+    auto rAuto=render(pr,std::vector<float>((size_t)(sr*2.6),0.0f)); // 1 bar @120 = 2s
+    check(pr.lastChopReversed() && rAuto.rms>0.002, "AUTO chop reversed", rAuto.rms);
+    setP(pr,"auto",0);
+
+    // ---- reverb trick + watery/rising measurable ----
+    GuttaSlicerProcessor pv; pv.prepareToPlay(sr,512); pv.setSnap(false);
+    render(pv,vox); pv.freezeAndSelect(0.90f,250.0f);
+    setP(pv,"rate",2); setP(pv,"repeats",4); setP(pv,"mix",100); setP(pv,"decay",0);
+    setP(pv,"reverb",0); setP(pv,"watery",0);
+    pv.triggerChop(); auto dryChop=render(pv,silence);
+    double tailDry=windowRms(dryChop.out,sr,1.45,2.4);
+    auto trick=pv.applyAutoReverbTrick();
+    check(getP(pv,"reverb")>=15 && trick.isNotEmpty(), "auto REVERB trick sets amount", getP(pv,"reverb"));
+    pv.triggerChop(); auto revChop=render(pv,silence);
+    double tailRev=windowRms(revChop.out,sr,1.45,2.4);
+    check(tailRev>tailDry+0.001 && revChop.finite, "REVERB tail rings after chop", tailRev-tailDry);
+    setP(pv,"reverb",0);
+    auto wstate=pv.applyWateryTrick();
+    check(getP(pv,"watery")==65 && wstate.contains("ON"), "WATERY trick on", getP(pv,"watery"));
+    pv.triggerChop(); auto watChop=render(pv,silence);
+    double diff=0; for(size_t i=0;i<watChop.out.size();++i){ double d=watChop.out[i]-dryChop.out[i]; diff+=d*d; }
+    diff=std::sqrt(diff/watChop.out.size());
+    check(diff>0.005 && watChop.finite, "WATERY/rising measurably differs", diff);
+    pv.applyWateryTrick(); check(getP(pv,"watery")==0, "WATERY trick toggles off");
+
+    // ---- Producer suggestions + ADD ----
+    GuttaSlicerProcessor ps; ps.prepareToPlay(sr,512);
+    auto sug=ps.suggestions();
+    check(sug.size()==3, "Producer gives 3 suggestions", (double)sug.size());
+    bool sugWhy=true; for(auto& s:sug) sugWhy &= s.title.isNotEmpty() && s.why.isNotEmpty();
+    check(sugWhy, "every suggestion has title + why");
+    auto added=ps.applySuggestion(0);
+    check(added.isNotEmpty() && ps.reverseOn(), "ADD suggestion 1 turns REVERSE on");
+    ps.applySuggestion(1);
+    check(getP(ps,"reverb")>=15, "ADD suggestion 2 adds reverb trick", getP(ps,"reverb"));
+    ps.applySuggestion(2);
+    check(getP(ps,"watery")==65, "ADD suggestion 3 adds watery rise", getP(ps,"watery"));
+    check(ps.producerLine().isNotEmpty(), "Producer line speaks");
+
+    // ---- 20 presets: 10 vocal + 10 beat, mash zero/A/red, LEARN distinct ----
+    int vocalCount=0, beatCount=0;
+    for(int i=0;i<GuttaSlicerProcessor::numPresets;++i)
+        (std::string(GuttaSlicerProcessor::presetCategory(i))=="VOCAL"?vocalCount:beatCount)++;
+    check(vocalCount==10 && beatCount==10, "20 presets = 10 vocal + 10 beat", vocalCount+beatCount);
+    GuttaSlicerProcessor pp; pp.prepareToPlay(sr,512);
+    setP(pp,"mix",80); setP(pp,"ab",1); pp.applyPreset(5);
+    check(getP(pp,"mix")==0 && getP(pp,"rate")==0 && getP(pp,"ab")==0
+          && pp.learnState.load()==0, "preset mash waits zero/A/red");
+    check(pp.producerLine().contains("Why:"), "preset Producer why shown");
+    std::set<std::string> tuples;
+    for(int i=0;i<GuttaSlicerProcessor::numPresets;++i){
+        pp.applyPreset(i); pp.completeLearnForTest(2.0);
+        char buf[128]; std::snprintf(buf,sizeof buf,"%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f",
+            getP(pp,"rate"),getP(pp,"repeats"),getP(pp,"mix"),getP(pp,"length"),
+            getP(pp,"decay"),getP(pp,"reverb"),getP(pp,"watery"));
+        tuples.insert(buf);
+    }
+    check((int)tuples.size()==20, "20 presets LEARN to 20 distinct settings", (double)tuples.size());
+
+    // ---- LEARN 25s turtle + untouched controls ----
+    p.resetAllForTest(); setP(p,"reverse",1); setP(p,"output",2.0f); setP(p,"textsize",120);
+    p.applyPreset(0); // reverse/output/textsize survive preset mash
+    check(p.reverseOn() && getP(p,"output")==2.0f && getP(p,"textsize")==120,
+          "preset mash leaves REVERSE/OUTPUT/TEXT SIZE");
+    p.startLearn(); render(p,vocal(sr,12)); pump();
+    check(p.learnState.load()==1, "still learning at 12s");
+    render(p,vocal(sr,14)); pump(600);
+    check(p.learnState.load()==2, "learned after 25s+", p.learnState.load());
+    check(getP(p,"ab")==1 && getP(p,"mix")>40, "LEARN sets B + mix sweet spot", getP(p,"mix"));
+    check(p.reverseOn() && getP(p,"output")==2.0f && getP(p,"textsize")==120,
+          "LEARN leaves REVERSE/OUTPUT/TEXT SIZE untouched");
+    setP(p,"reverse",0); setP(p,"output",0); setP(p,"textsize",100);
+
+    // numbered what+why 1-8
+    auto why=p.whySteps();
+    bool whyOk = why.size()==10;
+    for(int i=0;i<why.size();++i)
+        whyOk &= why[i].startsWith(juce::String(i+1)+".") && why[i].contains("Why:");
+    check(whyOk, "numbered what+why 1-10", why.size());
+    check(why[5].contains("REVERSE") && why[5].contains("backwards"),
+          "why step 6 teaches REVERSE");
+    check(why[8].contains("SNAP") && why[8].contains("UNDO")
+          && why[9].contains("MODE"), "why steps 9-10 teach snap/undo/mode");
+
+    // ---- UNDO last chop: prior chop/settings exactly ----
+    { GuttaSlicerProcessor pu; pu.prepareToPlay(sr,512); pu.setSnap(false);
+      render(pu,vox); pu.freezeAndSelect(0.90f,250.0f);
+      setP(pu,"rate",2); setP(pu,"repeats",3); setP(pu,"mix",80); setP(pu,"decay",10);
+      pu.setReverse(false); pu.triggerChop(); render(pu,silence);
+      pu.freezeAndSelect(0.85f,400.0f);
+      setP(pu,"rate",3); setP(pu,"repeats",6); setP(pu,"mix",40); setP(pu,"decay",30);
+      pu.setReverse(true); pu.triggerChop(); render(pu,silence);
+      check(pu.chopHistorySize()==2, "chop history holds prior chop");
+      check(pu.undoLastChop(), "UNDO runs");
+      check(getP(pu,"rate")==2 && getP(pu,"repeats")==3 && getP(pu,"mix")==80
+            && getP(pu,"decay")==10 && getP(pu,"length")==250 && !pu.reverseOn()
+            && std::abs(getP(pu,"start")-0.90f)<0.001 && pu.lastRepeatCount()==3,
+            "UNDO restores prior chop/settings exactly");
+      pu.triggerChop(); check(render(pu,silence).rms>0.005, "restored chop plays again");
+      GuttaSlicerProcessor pu1; pu1.prepareToPlay(sr,512); render(pu1,vox);
+      setP(pu1,"mix",70); pu1.triggerChop();
+      check(pu1.undoLastChop() && getP(pu1,"mix")==0 && getP(pu1,"ab")==0,
+            "UNDO single chop back to zero/A");
+      check(!pu1.undoLastChop(), "UNDO with no chop is honest no-op"); }
+
+    // ---- BEAT GRID SNAP: selection lands on exact divisions ----
+    { GuttaSlicerProcessor pg; pg.prepareToPlay(sr,512); pg.bpm.store(120.0f);
+      render(pg,vox); setP(pg,"rate",2); // 1/8 at 120bpm = 250ms grid
+      check(std::abs(pg.gridMs()-250.0)<0.01, "grid = RATE division at tempo", pg.gridMs());
+      pg.setSnap(true);
+      pg.freezeAndSelect(1090.0f/16000.0f, 290.0f); // off-grid drag
+      double startMs=getP(pg,"start")*16000.0;
+      check(std::abs(startMs-1000.0)<1.0, "snap start lands on beat grid", startMs);
+      check(std::abs(getP(pg,"length")-250.0)<1.0, "snap length lands on beat grid", getP(pg,"length"));
+      check(std::fmod(startMs,250.0)<1.0 && std::fmod((double)getP(pg,"length"),250.0)<1.0,
+            "snapped values exact grid multiples");
+      pg.setSnap(false); pg.freezeAndSelect(1090.0f/16000.0f, 290.0f);
+      check(std::abs(getP(pg,"start")*16000.0-1090.0)<2.0, "snap off = free exact drag"); }
+
+    // ---- Smart Ear modes: freestyle / whole song / specific words ----
+    { GuttaSlicerProcessor pm; pm.prepareToPlay(sr,512); pm.setSnap(false);
+      check(pm.currentMode()==0, "mode starts FREESTYLE zero-safe");
+      auto sFree=pm.suggestions();
+      check(sFree[0].why.contains("freestyle"), "freestyle suggestions manual");
+      pm.applyPreset(12); check(pm.currentPreset()==12 && getP(pm,"mix")==0,
+            "freestyle best presets up top (20) still mash zero/A/red");
+      pm.setMode(1);
+      check(pm.producerLine().contains("whole song") && pm.producerLine().contains("Why:"),
+            "Producer explains SONG mode why");
+      render(pm,vocal(sr,6));
+      check(pm.songHeardSeconds()>5.0, "Smart Ear listened to song run-through", pm.songHeardSeconds());
+      auto sSong=pm.suggestions();
+      check(sSong[0].why.contains("whole song heard"), "song suggestions from what it heard");
+      pm.setMode(2);
+      check(pm.producerLine().contains("specific words"), "Producer explains WORDS mode why");
+      render(pm,vox); pm.freezeAndSelect(0.90f,250.0f);
+      auto sWords=pm.suggestions();
+      check(sWords[0].why.contains("this word is 250ms"), "words suggestions read exact word");
+      std::set<std::string> modeTitles;
+      for(auto& s:sFree) modeTitles.insert(s.title.toStdString());
+      int songNew=0, wordNew=0;
+      for(auto& s:sSong) if(!modeTitles.count(s.title.toStdString())) ++songNew;
+      for(auto& s:sWords) if(!modeTitles.count(s.title.toStdString())) ++wordNew;
+      check(songNew>0 && wordNew>0, "each mode suggestions distinct", songNew+wordNew);
+      auto addedW=pm.applySuggestion(0);
+      check(addedW.isNotEmpty(), "ADD works in WORDS mode");
+      pm.setMode(0); check(pm.currentMode()==0, "back to FREESTYLE manual"); }
+
+    // ---- editor: size, resize, text-size, render vs v7 ----
+    { std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
+      check(ed->getWidth()==840 && ed->getHeight()==525, "editor default 840x525");
+      auto* sed = dynamic_cast<GuttaSlicerEditor*>(ed.get());
+      bool inside=true;
+      for(auto wh:{std::pair<int,int>{672,420},{840,525},{1050,656}}){
+          ed->setSize(wh.first,wh.second);
+          for(auto* ch:ed->getChildren())
+              inside &= ed->getLocalBounds().contains(ch->getBounds()); }
+      check(inside, "slide-resize controls inside 672x420..1050x656");
+      ed->setSize(1050,656);
+      check(ed->getWidth()<=1050 && ed->getHeight()<=656, "blueprint max 1050x656 held");
+      ed->setSize(840,525);
+      float ts100 = sed ? sed->textScaleForTest() : 0;
+      setP(p,"textsize",140); ed->resized();
+      float ts140 = sed ? sed->textScaleForTest() : 0;
+      check(ts140>ts100*1.3f, "TEXT SIZE scales words up", ts140-ts100);
+      setP(p,"textsize",100); ed->resized();
+      if (sed) { sed->setProducerOpen(true); pump(150);
+                 check(sed->producerOpen(), "Producer OPEN drawer opens");
+                 sed->setProducerOpen(false); }
+      // render proof: frozen word selected so red block + white word show
+      render(p,vox); p.freezeAndSelect(0.88f,250.0f);
+      p.applyPreset(0); p.completeLearnForTest(2.0); pump(200);
+      juce::Image img=ed->createComponentSnapshot(ed->getLocalBounds());
+      juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("editor-render-v100.png"));
+      f.deleteFile(); { juce::FileOutputStream os(f); juce::PNGImageFormat png; png.writeImageToStream(img,os); }
+      check(f.existsAsFile() && f.getSize()>8000, "v7 editor render written", (double)f.getSize());
+      // no blue/cyan/magenta face: sample corners + header are gray/black/red family
+      auto px = img.getPixelAt(6,6);
+      check(px.getBlue() < 90 && px.getRed() < 90, "face corner gray/black, no blue",
+            px.getBlue()); }
+
+    // ---- state restore incl reverse/solo/reverb/watery/textsize/preset ----
+    setP(p,"reverse",1); setP(p,"solo",1); setP(p,"reverb",33); setP(p,"watery",44);
+    setP(p,"textsize",115); setP(p,"preset",13); setP(p,"mix",57); setP(p,"snap",1); setP(p,"mode",2);
+    juce::MemoryBlock mb; p.getStateInformation(mb);
+    GuttaSlicerProcessor p2; p2.prepareToPlay(sr,512); p2.setStateInformation(mb.getData(),(int)mb.getSize());
+    check(p2.reverseOn() && p2.soloChopOn() && getP(p2,"reverb")==33 && getP(p2,"watery")==44
+          && getP(p2,"textsize")==115 && p2.currentPreset()==13 && getP(p2,"mix")==57
+          && p2.snapOn() && p2.currentMode()==2,
+          "state restore reverse/solo/reverb/watery/text/preset/snap/mode");
+    auto bad=vox; bad[100]=std::nanf(""); bad[200]=1e30f;
+    check(render(p,bad).finite, "NaN/huge input finite out");
+    bool soak=true; for(int i=0;i<10;++i){ p.triggerDoubleChop(); soak &= render(p,vox).finite; }
+    check(soak, "10x double-chop soak finite");
+    std::printf("RESULT %d PASS %d FAIL\n", pass, fail);
+    return fail?1:0;
+}

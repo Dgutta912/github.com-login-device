@@ -1,0 +1,4 @@
+#!/bin/bash
+rm -rf "/Library/Audio/Plug-Ins/Components/GUTTA SLICER.component" \
+       "/Library/Audio/Plug-Ins/VST3/GUTTA SLICER.vst3"
+exit 0
