@@ -956,9 +956,29 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // (Smoke RAP crest 16.3, unity +1.15/staged +2.5), and
                 // high-crest (Stay 21.5, PUSH +2.5).
                 double crestRaw=peakDbRaw-inInt;
-                int gpEarly = lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1;
+                // v3.3.21 START INVARIANCE (Gutta LUNA v3.3.20 middle
+                // start cooked Game: TONE -0.1 WIDTH +6 PUSH +2.5):
+                // lowR alone flips genre by section (cooked lowR
+                // 0.016 top -> 0.30-0.37 middle, RAP signature).
+                // Section-proof classes from highR/crest/gap:
+                // bright R&B highR>=0.15 lowR<0.45 (Game/cooked every
+                // start; Smoke highR<=0.12 stays RAP), mastered
+                // crest<=16.7 vs dynamic crest>16.7, dark ballad
+                // lowR>=0.45 highR<0.15 crest>=14.3 gap>=0.85 dense
+                // (Stay middle; Smoke top is sparse intro, Smoke
+                // middle crest<=13.9, both stay RAP).
+                double gapRaw=inLufs-inInt;
+                bool brightRB = highR>=0.15 && lowR<0.45;
+                bool masteredRB = brightRB && crestRaw<=16.7;
+                bool dynamicRB = brightRB && crestRaw>16.7;
+                bool darkBallad = !brightRB && lowR>=0.45 && highR<0.15
+                    && crestRaw>=14.3 && gapRaw>=0.85 && gapRaw<=1.7 && !sparseIntro; // Smoke top gap2.5 stays RAP
+                int gpEarly = (brightRB||darkBallad)?3
+                    : lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1;
                 bool quietIntro = peakDbRaw<-4.0 && inInt<-20.0 && crestRaw>16.5;
-                bool steadyCapture = gpEarly==3 && crestRaw<=17.5 && !quietIntro;
+                bool steadyCapture = masteredRB
+                    || (gpEarly==3 && crestRaw<=17.5 && !quietIntro
+                        && !dynamicRB && !darkBallad);
                 double stageDb=!steadyCapture?0.0
                     :juce::jlimit(-12.0,12.0,-1.0-peakDbRaw);
                 inLufs+=stageDb; inInt+=stageDb; bLufs+=stageDb; bInt+=stageDb;
@@ -1007,8 +1027,13 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   if(bLufs-inInt>7.5 && inInt<-24.0 && crest<17.0) trimAimOffsetDb=1.50f;
                   if(inInt<-28.0 && crest>16.0){ needDb=juce::jmin(needDb,14.2); trimUpCapDb=0.75f; } if(beatOnly) trimUpCapDb=juce::jmin(trimUpCapDb,0.75f); } // v3312 beat-only cap survives crest block // v338 gated reads hotter than trim meas; solve lower, trim drifts up slow
                 float pushT=juce::jlimit(2.2f,7.7f,(float)(v[4]+needDb/1.7));
+                // v3.3.21 anchored PUSH per class, any start/staging/
+                // delivery: mastered R&B +1.7, dynamic/dark R&B +2.5.
+                // Loudness difference rides makeup below, never PUSH.
+                if(masteredRB) pushT=6.9f;
+                else if(dynamicRB||darkBallad) pushT=7.7f;
                 double pushDbDone=(pushT-v[4])*1.7;
-                float gainDb=(float)juce::jlimit(-6.0,12.0,needDb-pushDbDone+stageDb); // v3.3.18 staging rides makeup, PUSH invariant
+                float gainDb=(float)juce::jlimit(-6.0,16.0,needDb-pushDbDone+stageDb); // v3.3.18 staging rides makeup, PUSH invariant
                 learnGainDb.store(gainDb); trimInitGainDb=gainDb; trimAdjusts=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimEvalCnt=0;
                 float weightT=juce::jlimit(6.2f,9.0f,(float)(7.5-lowR*6.0)); // v3.2.8 floor: cutting 808 weight thinned beat, vocal floated above
                 float colorT=juce::jlimit(2.0f,6.0f,(float)(6.0-highR*7.0)); // v328 air/color cap, harsh guard
@@ -1021,13 +1046,20 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // repeat. Genre-anchored base + clamped song
                 // adjustment: same song reads same numbers from any
                 // section, still adjusted by what it heard.
-                { int gp = lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1;
+                { int gp = gpEarly;
                   double toneBase = gp==3?0.70 : gp==1?1.10 : 0.95;
                   double toneRef  = gp==3?0.34 : gp==1?0.09 : 0.18;
                   double toneAdj  = juce::jlimit(-0.25,0.25,(toneRef-highR)*0.8);
                   learnTarget[6].store(juce::jlimit(-0.5f,1.3f,(float)(toneBase+toneAdj)));
                   double sideR=learnSide/(learnMidS+learnSide+1e-12);
-                  learnTarget[7].store(gp==3?112.0f : gp==1?118.0f : (sideR>0.06?112.0f:118.0f)); }
+                  learnTarget[7].store(gp==3?112.0f : gp==1?118.0f : (sideR>0.06?112.0f:118.0f));
+                  // v3.3.21 anchored face numbers per class, any start:
+                  // mastered TONE-0.5, dynamic TONE-0.4 (crest>19
+                  // TONE-0.7), dark ballad TONE-0.7; WIDTH 0,
+                  // PUNCH -1.2 all three.
+                  if(masteredRB){ learnTarget[6].store(0.7f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
+                  else if(dynamicRB){ learnTarget[6].store(crestRaw>19.0?0.5f:0.8f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
+                  else if(darkBallad){ learnTarget[6].store(0.5f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); } }
                 learnTarget[8].store(2.8f); // WIDTH never narrows beat around vocal
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
@@ -1037,7 +1069,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // top on a light-low song is R&B sheen, not radio;
                 // RADIO now needs a full low end under the bright top.
                 // Recognition only: LEARN targets/timer/DSP unchanged.
-                int autoPreset = lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1; // HEAVY808/R&B/RADIO/RAP
+                int autoPreset = gpEarly; // v3.3.21 section-proof class genre
                 learnAutoPreset.store(autoPreset);
                 // Two-track workflow focus (goal): LEARN auto-detects the
                 // GUTTA preset/numbers, but never moves him off his chosen
@@ -1060,7 +1092,7 @@ void FinalBossProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::Mi
 juce::AudioProcessorEditor* FinalBossProcessor::createEditor(){ return new FinalBossEditor(*this); }
 void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     auto state=apvts.copyState();
-    state.setProperty("stateVersion",332,nullptr); // v3.3.20 stamp: pre-332 learned PUSH must not ghost (crest-flip +2.5)
+    state.setProperty("stateVersion",333,nullptr); // v3.3.21 stamp: pre-333 learned numbers must not ghost (middle-start RAP flip)
     state.setProperty("learnState",learnState.load(),nullptr);
     state.setProperty("confidence",confidence.load(),nullptr);
     // LEARN-LOCK spot persists: a restored LEARNED session must roll
@@ -1090,7 +1122,7 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
             // build on insert: he saw old numbers on the new face.
             // Legacy = fresh zero/A/idle, re-LEARN anywhere in seconds.
             // Same-version saved LEARNED session still restores on B.
-            if((int)state.getProperty("stateVersion",0)<332){
+            if((int)state.getProperty("stateVersion",0)<333){
                 const struct{const char* id;float v;} defs[]={
                   {"pocket",6.2f},{"punch",6.4f},{"weight",7.1f},{"color",4.5f},
                   {"push",5.2f},{"ceiling",-0.8f},{"preset",0},{"ab",0},
