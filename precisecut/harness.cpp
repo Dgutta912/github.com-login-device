@@ -45,7 +45,7 @@ int main(int argc,char**argv){
    CHECK(band<3? moved<base*0.85f : moved>base*1.15f,msg); }
  // LEARN muddy beat: heavy 300 + some 90/3000
  p.applyPreset(0); setP(p,"learn",1);
- for(int blk=0;blk<1150;++blk){ juce::AudioBuffer<float> x(2,512);
+ for(int blk=0;blk<2300;++blk){ juce::AudioBuffer<float> x(2,512);
    for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;x.setSample(c,i,0.6f*std::sin(2*3.14159*300*n/44100)+0.2f*std::sin(2*3.14159*90*n/44100)+0.15f*std::sin(2*3.14159*3000*n/44100));}
    p.processBlock(x,midi); }
  pump();
@@ -92,7 +92,7 @@ int main(int argc,char**argv){
    GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
    g.applyPreset(0); setP(g,"learn",1);
    float peak=0;
-   for(int blk=0;blk<1150;++blk){ juce::AudioBuffer<float> x(2,512);
+   for(int blk=0;blk<2300;++blk){ juce::AudioBuffer<float> x(2,512);
      for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;float v=0;
        for(int k=0;k<5;++k)v+=pr.a[k]*std::sin(2*3.14159*pr.f[k]*n/44100);
        x.setSample(c,i,v*0.5f);}
@@ -210,13 +210,41 @@ int main(int argc,char**argv){
    setP(g,"output",-9); CHECK(g.apvts.getRawParameterValue("output")->load()<-8.9f,"OUTPUT bipolar -9 left, 0 middle");
    setP(g,"breathe",0); setP(g,"output",0);
    CHECK(std::abs(g.apvts.getRawParameterValue("breathe")->load())<0.01f,"BREATHE 0 middle seat");
+   g.applyPreset(0); setP(g,"output",2.5f); setP(g,"learn",1);
+   { juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); } pump();
+   CHECK(g.teacherLine().contains("25 seconds"),"teacher says at least 25 seconds, start/middle hard part");
+   CHECK(g.apvts.getRawParameterValue("ab")->load()>0.5f,"LEARN start flips B live (sidechains audible while learning)");
+   auto feed=[&](int blocks,float amp,long ph){ for(int blk=0;blk<blocks;++blk){ juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){ long n=ph+blk*512+i;
+       x.setSample(c,i,amp*(0.55f*std::sin(2*3.14159*300*n/44100)+0.3f*std::sin(2*3.14159*3000*n/44100))); }
+     g.processBlock(x,midi); } pump(); };
+   feed(1034,0.5f,0); // ~12.0s signal (old v1.0.5 finish)
+   CHECK(g.learnState.load()==1,"LEARN >=25s: still learning at 12s");
+   bool gradual=false; for(int b=0;b<7;++b) gradual|=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())>0.05f;
+   CHECK(gradual,"LEARN gradual numbers while listening (12s)");
+   feed(689,0.5f,1034L*512); // ~20.0s total
+   CHECK(g.learnState.load()==1,"LEARN >=25s: still learning at 20s");
+   feed(600,0.5f,1723L*512); // ~27s total, past 25s
+   CHECK(g.learnState.load()==2,"LEARN learned at 25s+ signal");
+   CHECK(std::abs(g.apvts.getRawParameterValue("output")->load()-2.5f)<0.001f,"OUTPUT kept through 25s LEARN"); }
+ { // MIDDLE HARD PART: LEARN pressed mid-song on hot dense section
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   g.applyPreset(1); setP(g,"output",-1.5f); setP(g,"learn",1);
+   for(int blk=0;blk<2300;++blk){ juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){ long n=44100L*95+blk*512+i; // 1:35 into song
+       x.setSample(c,i,0.62f*std::sin(2*3.14159*300*n/44100)+0.35f*std::sin(2*3.14159*90*n/44100)
+         +0.30f*std::sin(2*3.14159*3000*n/44100)+0.15f*std::sin(2*3.14159*12000*n/44100)); }
+     g.processBlock(x,midi); }
+   pump();
+   CHECK(g.learnState.load()==2&&g.apvts.getRawParameterValue("ab")->load()>0.5f,"MIDDLE hard part LEARN learned, flips B");
+   CHECK(g.apvts.getRawParameterValue("mud")->load()<-0.5f,"MIDDLE hard part cuts mud first");
+   CHECK(std::abs(g.apvts.getRawParameterValue("output")->load()+1.5f)<0.001f,"MIDDLE hard part OUTPUT kept"); }
+ { // NO-SIGNAL timeout longer than 25s LEARN: silence must not finish early
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
    g.applyPreset(0); setP(g,"learn",1);
-   for(int blk=0;blk<700;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
+   for(int blk=0;blk<2600;++blk){ juce::AudioBuffer<float> x(2,512); x.clear(); g.processBlock(x,midi); } // ~30s silence
    pump();
-   CHECK(g.learnState.load()==1,"LEARN turtle: still listening at ~8.1s (old finish, +4 now)");
-   for(int blk=0;blk<400;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
-   pump();
-   CHECK(g.learnState.load()==2,"LEARN done after words+beat listen (~12s)"); }
+   CHECK(g.learnState.load()==1,"NO-SIGNAL: still waiting at 30s silence (75s timeout)"); }
 
  // LEARN TRUTH v1.0.4: repeat LEARN same song+preset = EXACT same
  // numbers/stage, no volume cut. Different section variant included.
@@ -234,7 +262,7 @@ int main(int argc,char**argv){
      // rep1 = different section: amps shifted, phase offset, hotter
      float ampMul = rep==1?1.25f:1.0f; int ph = rep==1?77777:0;
      float mudMul = rep==1?0.8f:1.0f, airMul = rep==1?1.3f:1.0f;
-     for(int blk=0;blk<1150;++blk){ juce::AudioBuffer<float> x(2,512);
+     for(int blk=0;blk<2300;++blk){ juce::AudioBuffer<float> x(2,512);
        for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i+ph;
          x.setSample(c,i,ampMul*(0.55f*mudMul*std::sin(2*3.14159*300*n/44100)
            +0.3f*std::sin(2*3.14159*90*n/44100)+0.25f*std::sin(2*3.14159*180*n/44100)
@@ -376,8 +404,8 @@ int main(int argc,char**argv){
    CHECK(c4.getRed()>c4.getGreen()+20,"QUIZ answer locks, colour triggers only first answer");
  }
 
- // ---- v1.0.5: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
- CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.5","VERSION 1.0.5");
+ // ---- v1.0.6: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
+ CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.6","VERSION 1.0.6");
  {
    struct GP{const char*name;int preset;float f[5];float a[5];};
    GP gps[4]={{"RAP",1,{90,300,600,3000,12000},{0.65f,0.55f,0.25f,0.35f,0.15f}},
@@ -395,13 +423,13 @@ int main(int argc,char**argv){
        g.applyPreset(pi);
        if(learnRep==1){
          bool zero=true; for(int b=0;b<7;++b) zero&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
-         char zm[96]; snprintf(zm,96,"V105 %s rep%d preset mash zero/A/red",gp.name,rep/4);
+         char zm[96]; snprintf(zm,96,"V106 %s rep%d preset mash zero/A/red",gp.name,rep/4);
          CHECK(zero&&g.apvts.getRawParameterValue("ab")->load()<0.5f&&g.learnState.load()==0,zm);
        }
        setP(g,"output",2.5f); // Gutta's trim: LEARN must not move it
        setP(g,"learn",1);
        bool gradual=false;
-       for(int blk=0;blk<1150;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int blk=0;blk<2300;++blk){ juce::AudioBuffer<float> x(2,512);
          for(int c=0;c<2;++c)for(int i=0;i<512;++i) x.setSample(c,i,genreSample(gp,blk*512+i));
          g.processBlock(x,midi);
          if(blk%100==99){ juce::MessageManager::getInstance()->runDispatchLoopUntil(2);
@@ -409,11 +437,11 @@ int main(int argc,char**argv){
              gradual|=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())>0.05f; } }
        pump();
        if(learnRep==0){
-         char gm[96]; snprintf(gm,96,"V105 %s rep%d LEARN turtle gradual numbers",gp.name,rep/4);
+         char gm[96]; snprintf(gm,96,"V106 %s rep%d LEARN turtle gradual numbers",gp.name,rep/4);
          CHECK(gradual,gm);
-         char lm[96]; snprintf(lm,96,"V105 %s rep%d LEARN learned B green",gp.name,rep/4);
+         char lm[96]; snprintf(lm,96,"V106 %s rep%d LEARN learned B green",gp.name,rep/4);
          CHECK(g.learnState.load()==2&&g.apvts.getRawParameterValue("ab")->load()>0.5f,lm);
-         char om[96]; snprintf(om,96,"V105 %s rep%d OUTPUT kept through LEARN",gp.name,rep/4);
+         char om[96]; snprintf(om,96,"V106 %s rep%d OUTPUT kept through LEARN",gp.name,rep/4);
          CHECK(std::abs(g.apvts.getRawParameterValue("output")->load()-2.5f)<0.001f,om);
          setP(g,"output",0);
          for(int b=0;b<7;++b)first[b]=g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load();
@@ -423,7 +451,7 @@ int main(int argc,char**argv){
            exact&=std::abs(g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load()-first[b])<0.001f;
          exact&=std::abs(g.stageDb.load()-firstStage)<0.001f;
          exact&=std::abs(g.apvts.getRawParameterValue("breathe")->load()-firstBreathe)<0.001f;
-         char em[112]; snprintf(em,112,"V105 %s rep%d repeat LEARN exact same numbers/stage",gp.name,rep/4);
+         char em[112]; snprintf(em,112,"V106 %s rep%d repeat LEARN exact same numbers/stage",gp.name,rep/4);
          CHECK(exact,em);
        }
      }
@@ -436,7 +464,7 @@ int main(int argc,char**argv){
          if(blk>=10) for(int i=0;i<512;++i){ maxD=std::max(maxD,std::abs(x.getSample(0,i)-prev)); prev=x.getSample(0,i); }
          else prev=x.getSample(0,511); }
        setP(g,"ab",1);
-       char m[112]; snprintf(m,112,"V105 %s rep%d A/B x10 crossfade maxDelta %.3f",gp.name,rep/4,maxD);
+       char m[112]; snprintf(m,112,"V106 %s rep%d A/B x10 crossfade maxDelta %.3f",gp.name,rep/4,maxD);
        CHECK(maxD<0.09f,m); }
      // restart x10 (prepare from stop): fade-in, no pop, no silence hole
      { float maxD=0, lastRms=0;
@@ -446,7 +474,7 @@ int main(int argc,char**argv){
          juce::AudioBuffer<float> tail(2,2048);
          for(int c=0;c<2;++c)for(int i=0;i<2048;++i)tail.setSample(c,i,x.getSample(c,i+2048));
          lastRms=rms(tail); }
-       char m[112]; snprintf(m,112,"V105 %s rep%d restart x10 fade maxDelta %.3f rms %.3f",gp.name,rep/4,maxD,lastRms);
+       char m[112]; snprintf(m,112,"V106 %s rep%d restart x10 fade maxDelta %.3f rms %.3f",gp.name,rep/4,maxD,lastRms);
        CHECK(maxD<0.09f&&lastRms>0.10f,m); }
      // BREATHE clearly audible + releases
      { setP(g,"sc1on",0); setP(g,"sc2on",0); setP(g,"breathe",10);
@@ -455,7 +483,7 @@ int main(int argc,char**argv){
        setP(g,"breathe",0);
        for(int blk=0;blk<64;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100); g.processBlock(x,midi); }
        float off=g.dynCutDb[0].load();
-       char m[112]; snprintf(m,112,"V105 %s rep%d BREATHE audible dyn %.2f -> %.2f dB",gp.name,rep/4,on,off);
+       char m[112]; snprintf(m,112,"V106 %s rep%d BREATHE audible dyn %.2f -> %.2f dB",gp.name,rep/4,on,off);
        CHECK(on<-2.0f&&off>-0.6f,m); }
      // SIDECHAINS wider/full at BREATHE 0
      { setP(g,"sc1on",1);
@@ -463,14 +491,14 @@ int main(int argc,char**argv){
        float sc1=g.dynCutDb[5].load(); setP(g,"sc1on",0); setP(g,"sc2on",1);
        for(int blk=0;blk<32;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,90,0.8,44100); g.processBlock(x,midi); }
        float sc2=g.dynCutDb[0].load(); setP(g,"sc2on",0);
-       char m[112]; snprintf(m,112,"V105 %s rep%d SC1 presence %.2f SC2 mud %.2f dB",gp.name,rep/4,sc1,sc2);
+       char m[112]; snprintf(m,112,"V106 %s rep%d SC1 presence %.2f SC2 mud %.2f dB",gp.name,rep/4,sc1,sc2);
        CHECK(sc1<-1.0f&&sc2<-1.0f,m); }
      // OUTPUT direction
      { auto outRms=[&](float o){ setP(g,"output",o); float r=0;
          for(int blk=0;blk<32;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.4,44100);
            g.processBlock(x,midi); if(blk>=16) r=std::max(r,rms(x)); } return r; };
        float lo=outRms(-6), hi=outRms(0); setP(g,"output",0);
-       char m[112]; snprintf(m,112,"V105 %s rep%d OUTPUT -6 %.3f -> 0 %.3f",gp.name,rep/4,lo,hi);
+       char m[112]; snprintf(m,112,"V106 %s rep%d OUTPUT -6 %.3f -> 0 %.3f",gp.name,rep/4,lo,hi);
        CHECK(hi>lo*1.6f,m); }
      // NaN/Inf guard: poison block, then tone must come back clean
      { juce::AudioBuffer<float> x(2,512);
@@ -479,19 +507,19 @@ int main(int argc,char**argv){
        for(int c=0;c<2;++c)for(int i=0;i<512;++i)fin&=std::isfinite(x.getSample(c,i));
        float r=0; for(int blk=0;blk<32;++blk){ juce::AudioBuffer<float> y(2,512); fill(y,300,0.5,44100);
          g.processBlock(y,midi); if(blk>=16)r=std::max(r,rms(y)); }
-       char m[96]; snprintf(m,96,"V105 %s rep%d NaN guard finite, tone back rms %.3f",gp.name,rep/4,r);
+       char m[96]; snprintf(m,96,"V106 %s rep%d NaN guard finite, tone back rms %.3f",gp.name,rep/4,r);
        CHECK(fin&&r>0.1f,m); }
      // variable + oversize blocks
      { bool fin=true; float pk=0; int sizes[]={1,3,17,128,511,1024,4096};
        for(int s:sizes){ juce::AudioBuffer<float> x(2,s); fill(x,300,0.5,44100); g.processBlock(x,midi);
          for(int c=0;c<2;++c)for(int i=0;i<s;++i){ fin&=std::isfinite(x.getSample(c,i));
            pk=std::max(pk,std::abs(x.getSample(c,i))); } }
-       char m[96]; snprintf(m,96,"V105 %s rep%d variable/oversize blocks finite peak %.3f",gp.name,rep/4,pk);
+       char m[96]; snprintf(m,96,"V106 %s rep%d variable/oversize blocks finite peak %.3f",gp.name,rep/4,pk);
        CHECK(fin&&pk<=0.892f,m); }
      // idle silence
      { float mx=0; for(int blk=0;blk<172;++blk){ juce::AudioBuffer<float> x(2,512); x.clear();
          g.processBlock(x,midi); if(blk>150) mx=std::max(mx,x.getMagnitude(0,0,512)); }
-       char m[96]; snprintf(m,96,"V105 %s rep%d idle silence max %.6f",gp.name,rep/4,mx);
+       char m[96]; snprintf(m,96,"V106 %s rep%d idle silence max %.6f",gp.name,rep/4,mx);
        CHECK(mx<0.001f,m); }
      // restore: numbers/stage/learned exact, fade-in clean
      { juce::MemoryBlock mb3; g.getStateInformation(mb3);
@@ -502,11 +530,102 @@ int main(int argc,char**argv){
          -g.apvts.getRawParameterValue(GuttaPreciseCutProcessor::bandId(b))->load())<0.001f;
        float r=0; for(int blk=0;blk<32;++blk){ juce::AudioBuffer<float> x(2,512); fill(x,300,0.5,44100);
          g2.processBlock(x,midi); if(blk>=16)r=std::max(r,rms(x)); }
-       char m[112]; snprintf(m,112,"V105 %s rep%d restore exact + clean rms %.3f",gp.name,rep/4,r);
+       char m[112]; snprintf(m,112,"V106 %s rep%d restore exact + clean rms %.3f",gp.name,rep/4,r);
        CHECK(exact&&r>0.1f,m); }
    }
  }
- // ---- v1.0.5 distinct character: each knob owns its home ----
+ // ---- v1.0.6 LUNA fixes: LEARN-click pop + sidechains DURING learn ----
+ { // contiguous tone, LEARN clicked mid-stream (editor path startLearn):
+   // max sample-to-sample delta must stay tone-like, no pop step.
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   g.applyPreset(0); setP(g,"sc1on",1); setP(g,"sc2on",1);
+   float prev=0, maxD=0, baseD=0; long n0=0;
+   for(int blk=0;blk<200;++blk){
+     if(blk==40){ g.startLearn(); setP(g,"learn",1); }
+     if(blk%20==19) pump(); // provisional glides land like message thread
+     juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){ long n=n0+i;
+       x.setSample(c,i,0.45f*std::sin(2*3.14159*300*n/44100)+0.25f*std::sin(2*3.14159*3000*n/44100)
+         +0.2f*std::sin(2*3.14159*90*n/44100)); }
+     n0+=512; g.processBlock(x,midi);
+     for(int i=0;i<512;++i){ float d=std::abs(x.getSample(0,i)-prev); prev=x.getSample(0,i);
+       if(blk>=20&&blk<40) baseD=std::max(baseD,d);       // tone's own step, pre-click
+       if(blk>=40) maxD=std::max(maxD,d); }              // click + glides
+   }
+   pump();
+   char m[192]; snprintf(m,192,"LEARN CLICK pop check maxDelta %.4f vs tone baseline %.4f (pop = spike above tone)",maxD,baseD);
+   CHECK(maxD<baseD*1.15f+0.01f,m);
+   CHECK(g.learnState.load()==1&&g.apvts.getRawParameterValue("ab")->load()>0.5f,
+     "DURING LEARN: still learning, B live");
+   float scDuring=g.dynCutDb[5].load();
+   snprintf(m,160,"SIDECHAIN DURING LEARN SC1 presence carve %.2f dB (was inaudible on A)",scDuring);
+   CHECK(scDuring<-0.8f,m);
+   // audible in a mix: 3kHz component (Goertzel) drops SC on vs off
+   // while learning; broadband servo keeps level, carve is spectral.
+   auto learn3k=[&](float sc){ GuttaPreciseCutProcessor h; h.setPlayConfigDetails(2,2,44100,512);
+     h.prepareToPlay(44100,512); h.applyPreset(0); setP(h,"sc1on",sc); h.startLearn(); setP(h,"learn",1);
+     double re=0,im=0; long cnt=0;
+     for(int blk=0;blk<160;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i){ long n=blk*512+i;
+         x.setSample(c,i,0.45f*std::sin(2*3.14159*300*n/44100)+0.35f*std::sin(2*3.14159*3000*n/44100)); }
+       h.processBlock(x,midi); if(blk%20==19) pump();
+       if(blk>=80)for(int i=0;i<512;++i){ double ph=2*3.14159265*3000*(blk*512+i)/44100;
+         re+=x.getSample(0,i)*std::cos(ph); im+=x.getSample(0,i)*std::sin(ph); ++cnt; } }
+     return (float)(2*std::sqrt(re*re+im*im)/cnt); };
+   float rOff=learn3k(0), rOn=learn3k(1);
+   snprintf(m,192,"SIDECHAIN DURING LEARN audible 3k in mix off %.3f on %.3f (%.1f dB carve, level held)",rOff,rOn,20*std::log10(rOn/rOff));
+   CHECK(rOn<rOff*0.90f,m);
+   // AFTER LEARN: finish, SC still carves without off/on toggle
+   g.finishLearnNowForTest(); pump();
+   for(int blk=0;blk<60;++blk){ juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i)x.setSample(c,i,0.7f*std::sin(2*3.14159*3000*(blk*512+i)/44100));
+     g.processBlock(x,midi); }
+   float scAfter=g.dynCutDb[5].load();
+   snprintf(m,160,"SIDECHAIN AFTER LEARN SC1 presence carve %.2f dB, no toggle needed",scAfter);
+   CHECK(g.learnState.load()==2&&scAfter<-0.8f,m);
+   // BOUNCE (offline contiguous render): A=original, B=carved, no flip
+   auto bounce=[&](float ab){ setP(g,"ab",ab); double s=0; long cnt=0; float pk=0;
+     for(int blk=0;blk<100;++blk){ juce::AudioBuffer<float> x(2,512);
+       for(int c=0;c<2;++c)for(int i=0;i<512;++i){ long n=blk*512+i;
+         x.setSample(c,i,0.45f*std::sin(2*3.14159*300*n/44100)+0.25f*std::sin(2*3.14159*3000*n/44100)); }
+       g.processBlock(x,midi); pk=std::max(pk,x.getMagnitude(0,0,512));
+       if(blk>=50)for(int i=0;i<512;++i){ double v=x.getSample(0,i); s+=v*v; ++cnt; } }
+     return std::pair<float,float>{(float)std::sqrt(s/cnt),pk}; };
+   auto bA=bounce(0), bB=bounce(1);
+   snprintf(m,160,"BOUNCE A rms %.3f pk %.3f | B rms %.3f pk %.3f, state held",bA.first,bA.second,bB.first,bB.second);
+   CHECK(bA.first>0.2f&&bB.first>0.15f&&bB.second<=0.892f&&g.learnState.load()==2,m);
+   setP(g,"ab",1);
+ }
+ { // CHAIN PROXY: Precise -> comp proxy (Pressure stand-in) -> -1 ceiling
+   // proxy (Boss stand-in). Honest proxy, not the real plugins: checks
+   // Precise transitions don't pop/cut/lag into a downstream chain.
+   GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,512); g.prepareToPlay(44100,512);
+   g.applyPreset(0); setP(g,"sc1on",1); setP(g,"sc2on",1);
+   float env=0, prev=0, maxD=0, pk=0, minBlkRms=9; long n0=0;
+   for(int blk=0;blk<300;++blk){
+     if(blk==60){ g.startLearn(); setP(g,"learn",1); }
+     if(blk%20==19) pump();
+     juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){ long n=n0+i;
+       float beat=(n%22050)<2000?0.5f*std::sin(2*3.14159*90*n/44100):0.0f;
+       x.setSample(c,i,beat+0.35f*std::sin(2*3.14159*300*n/44100)+0.2f*std::sin(2*3.14159*3000*n/44100)); }
+     n0+=512; g.processBlock(x,midi);
+     double s=0;
+     for(int i=0;i<512;++i){ float v=x.getSample(0,i);
+       env+=(std::abs(v)>env?0.01f:0.0005f)*(std::abs(v)-env);       // comp proxy
+       float gr=env>0.25f?0.25f+(env-0.25f)*0.4f:env;
+       float y=v*(env>0.001f?gr/env:1.0f);
+       y=std::max(-0.891f,std::min(0.891f,y));                        // ceiling proxy
+       pk=std::max(pk,std::abs(y)); s+=y*y;
+       if(blk>=58){ maxD=std::max(maxD,std::abs(y-prev)); }
+       prev=y; }
+     if(blk>=60) minBlkRms=std::min(minBlkRms,(float)std::sqrt(s/512));
+   }
+   pump();
+   char m[192]; snprintf(m,192,"CHAIN PROXY Precise->comp->ceiling LEARN mid-chain maxDelta %.4f peak %.3f minBlkRms %.3f (no pop/cut)",maxD,pk,minBlkRms);
+   CHECK(maxD<0.15f&&pk<=0.892f&&minBlkRms>0.05f,m);
+ }
+ // ---- v1.0.6 distinct (frozen from v1.0.5) character: each knob owns its home ----
  { auto toneRms=[&](float freq,const char*id,float val){
      GuttaPreciseCutProcessor g; g.setPlayConfigDetails(2,2,44100,4096); g.prepareToPlay(44100,4096);
      for(int b=0;b<7;++b)setP(g,GuttaPreciseCutProcessor::bandId(b),0);

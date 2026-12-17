@@ -220,8 +220,12 @@ void GuttaPreciseCutProcessor::startLearn()
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
     learnArm = true;
+    // B goes LIVE at LEARN start (slow pop-free crossfade in process):
+    // he hears the numbers glide and the sidechains carve WHILE it
+    // learns, not only after. A stays one press away for compare.
+    if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     const juce::ScopedLock sl (teacherLock);
-    teacher = "LEARNING... play the beat, I'm listening in order.";
+    teacher = "LEARNING on B... give me at least 25 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
 }
 
 void GuttaPreciseCutProcessor::snapshotLearn()
@@ -281,7 +285,7 @@ void GuttaPreciseCutProcessor::provisionalLearn()
     int key = learnPresetAtStart.load();
     float set[NumBands], breatheTgt = 0.0f;
     computeSet (db, key == 0 ? detectedGenre.load() : key, set, breatheTgt);
-    const float glide = 0.5f;
+    const float glide = 0.35f; // turtle steps, B live: no audible step/pop
     for (int b = 0; b < NumBands; ++b)
     {
         float cur = paramOr (bandParam[b], 0.0f);
@@ -302,6 +306,7 @@ void GuttaPreciseCutProcessor::handleAsyncUpdate()
     if (pendingNoSignal.exchange (false))
     {
         learnState = (int) LearnState::NoSignal;
+        if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); // back to A waiting
         if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
         learnWasOn = false;
         const juce::ScopedLock sl (teacherLock);
@@ -310,8 +315,10 @@ void GuttaPreciseCutProcessor::handleAsyncUpdate()
     }
     if (pendingStarted.exchange (false))
     {
+        // Host-automation LEARN: B live too (message thread notify).
+        if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
         const juce::ScopedLock sl (teacherLock);
-        teacher = "LEARNING... play the beat, I'm listening in order.";
+        teacher = "LEARNING on B... give me at least 25 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
     }
     if (pendingProvisional.exchange (false)) provisionalLearn();
 }
@@ -476,7 +483,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     const float atkK  = 1.0f - std::exp (-1.0f / (0.010f * (float) sr));
     const float relK  = 1.0f - std::exp (-1.0f / (0.180f * (float) sr));
     const float fadeK = 1.0f - std::exp (-1.0f / (0.008f * (float) sr));
-    const float mixK  = 1.0f - std::exp (-1.0f / (0.018f * (float) sr));
+    const float mixK  = 1.0f - std::exp (-1.0f / (0.090f * (float) sr)); // A/B + LEARN flip: 90ms crossfade, no pop (was 18ms, small pop in LUNA)
     const float gainK = 1.0f - std::exp (-1.0f / (0.060f * (float) sr));
     const float stageK = 1.0f - std::exp (-1.0f / (0.250f * (float) sr));
     const float coeffK = 1.0f - std::exp (-1.0f / (0.020f * (float) sr));
@@ -532,14 +539,14 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             learnSignalSamples += n;
             for (int b = 0; b < NumBands; ++b) learnEnergy[b] += blockEnergy[b];
         }
-        learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignalSamples / (12.0 * sr)); // turtle ~12s (+4, catches bass dropping in)
-        if (learnSignalSamples >= 12.0 * sr)
+        learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignalSamples / (25.0 * sr)); // Gutta law 2026-12-16: at least 25s signal, start or middle hard part, not half the song
+        if (learnSignalSamples >= 25.0 * sr)
         {
             snapshotLearn();
             pendingFinish = true;
             triggerAsyncUpdate(); // finish on message thread, never here
         }
-        else if (learnTotalSamples >= 36.0 * sr)
+        else if (learnTotalSamples >= 75.0 * sr) // no-signal timeout scaled with 25s LEARN
         {
             pendingNoSignal = true;
             triggerAsyncUpdate();
