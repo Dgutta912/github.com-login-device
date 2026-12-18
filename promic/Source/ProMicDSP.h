@@ -1,0 +1,248 @@
+// GUTTA PRO MIC — original DSP. One knob + LEARN.
+// LEARN listens to the voice/room/mic in front of it (built around a home
+// cardioid condenser like the sE X1 A) and computes a capped correction
+// toward a bright, forward, airy professional-studio vocal character:
+// controlled low-mids, forward presence, open air, tamed sibilance,
+// gentle levelling. No third-party microphone is modelled, named, or
+// claimed; the target is a generic character curve and the correction is
+// measured from the actual take, so it adapts to any voice/song/room.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace promic {
+
+inline float clampf(float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); }
+inline float dbToLin(float db) { return std::pow(10.0f, db / 20.0f); }
+inline float linToDb(float lin) { return 20.0f * std::log10(std::max(lin, 1.0e-9f)); }
+
+// RBJ biquad, transposed direct form II.
+struct Biquad {
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    void reset() { z1 = z2 = 0; }
+    float process(float x) {
+        float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+    void setPeaking(double sr, float freq, float q, float gainDb) {
+        double A = std::pow(10.0, gainDb / 40.0);
+        double w = 2.0 * 3.141592653589793 * freq / sr;
+        double alpha = std::sin(w) / (2.0 * q), cw = std::cos(w);
+        double a0 = 1.0 + alpha / A;
+        b0 = float((1.0 + alpha * A) / a0); b1 = float(-2.0 * cw / a0);
+        b2 = float((1.0 - alpha * A) / a0); a1 = float(-2.0 * cw / a0);
+        a2 = float((1.0 - alpha / A) / a0);
+    }
+    void setHighShelf(double sr, float freq, float gainDb) {
+        double A = std::pow(10.0, gainDb / 40.0);
+        double w = 2.0 * 3.141592653589793 * freq / sr;
+        double alpha = std::sin(w) / 2.0 * std::sqrt(2.0), cw = std::cos(w);
+        double sq = 2.0 * std::sqrt(A) * alpha;
+        double a0 = (A + 1.0) - (A - 1.0) * cw + sq;
+        b0 = float(A * ((A + 1.0) + (A - 1.0) * cw + sq) / a0);
+        b1 = float(-2.0 * A * ((A - 1.0) + (A + 1.0) * cw) / a0);
+        b2 = float(A * ((A + 1.0) + (A - 1.0) * cw - sq) / a0);
+        a1 = float(2.0 * ((A - 1.0) - (A + 1.0) * cw) / a0);
+        a2 = float(((A + 1.0) - (A - 1.0) * cw - sq) / a0);
+    }
+    void setLowShelf(double sr, float freq, float gainDb) {
+        double A = std::pow(10.0, gainDb / 40.0);
+        double w = 2.0 * 3.141592653589793 * freq / sr;
+        double alpha = std::sin(w) / 2.0 * std::sqrt(2.0), cw = std::cos(w);
+        double sq = 2.0 * std::sqrt(A) * alpha;
+        double a0 = (A + 1.0) + (A - 1.0) * cw + sq;
+        b0 = float(A * ((A + 1.0) - (A - 1.0) * cw + sq) / a0);
+        b1 = float(2.0 * A * ((A - 1.0) - (A + 1.0) * cw) / a0);
+        b2 = float(A * ((A + 1.0) - (A - 1.0) * cw - sq) / a0);
+        a1 = float(-2.0 * ((A - 1.0) + (A + 1.0) * cw) / a0);
+        a2 = float(((A + 1.0) + (A - 1.0) * cw - sq) / a0);
+    }
+    void setHighPass(double sr, float freq, float q = 0.7071f) {
+        double w = 2.0 * 3.141592653589793 * freq / sr;
+        double alpha = std::sin(w) / (2.0 * q), cw = std::cos(w);
+        double a0 = 1.0 + alpha;
+        b0 = float(((1.0 + cw) / 2.0) / a0); b1 = float((-(1.0 + cw)) / a0);
+        b2 = b0; a1 = float(-2.0 * cw / a0); a2 = float((1.0 - alpha) / a0);
+    }
+    void setBandPass(double sr, float freq, float q = 1.0f) { // constant 0 dB peak gain
+        double w = 2.0 * 3.141592653589793 * freq / sr;
+        double alpha = std::sin(w) / (2.0 * q), cw = std::cos(w);
+        double a0 = 1.0 + alpha;
+        b0 = float(alpha / a0); b1 = 0; b2 = float(-alpha / a0);
+        a1 = float(-2.0 * cw / a0); a2 = float((1.0 - alpha) / a0);
+    }
+};
+
+// What LEARN decided. All dB, all capped — teaching numbers, shown on face.
+struct Correction {
+    float mudDb = 0;      // ~250 Hz peaking (proximity / room build-up)
+    float boxDb = 0;      // ~500 Hz peaking (boxiness)
+    float presenceDb = 0; // ~4 kHz peaking (forward, sits in the beat)
+    float airDb = 0;      // 12 kHz high shelf (open top, expensive sheen)
+    float bodyDb = 0;     // 150 Hz low shelf (chest, kept under control)
+    float deEssDb = 0;    // max dynamic cut 6-9 kHz, >= 0
+    float compThreshDb = -18.0f;
+    float compRatio = 2.5f;
+    float makeupDb = 0;
+    float inputRmsDb = -60.0f;
+    bool learned = false;
+};
+
+// Default (pre-LEARN) gentle character so the knob still does something
+// honest before learning; LEARN replaces it with measured numbers.
+inline Correction defaultCorrection() {
+    Correction c;
+    c.mudDb = -1.5f; c.boxDb = -1.0f; c.presenceDb = 2.0f;
+    c.airDb = 2.5f; c.bodyDb = 0.5f; c.deEssDb = 3.0f;
+    c.compThreshDb = -18.0f; c.compRatio = 2.5f; c.makeupDb = 1.5f;
+    return c;
+}
+
+// LEARN analyser: 8-band filter bank on the mono sum, voiced frames only.
+// No allocation; safe on the audio thread.
+struct Analyzer {
+    static constexpr int kBands = 8;
+    static constexpr float kFreq[kBands] = {125, 250, 500, 1000, 2000, 4000, 8000, 12000};
+    // Expected band level (dB re 1 kHz) for a typical sung/rapped voice on a
+    // neutral home condenser. Deviation from this is what we correct.
+    static constexpr float kExpected[kBands] = {5, 3.5f, 1.5f, 0, -2, -5, -9, -14};
+    // Desired deviation: a little leaner low-mids, a little more presence/air
+    // than neutral — the bright pro-studio character, in generic terms.
+    static constexpr float kDesired[kBands] = {-0.5f, -1, -0.5f, 0, 0.5f, 1.5f, 1.0f, 2.0f};
+
+    std::array<Biquad, kBands> bank;
+    std::array<double, kBands> energy{};
+    double sumSq = 0; long long voiced = 0; double sr = 48000;
+    float gateLin = dbToLin(-45.0f);
+
+    void prepare(double sampleRate) {
+        sr = sampleRate;
+        for (int i = 0; i < kBands; ++i) bank[i].setBandPass(sr, kFreq[i], 1.0f);
+        clear();
+    }
+    void clear() { energy.fill(0); sumSq = 0; voiced = 0; for (auto& b : bank) b.reset(); }
+
+    // Feed one mono sample. Returns true when enough voiced audio collected.
+    bool feed(float x, double needSeconds = 10.0) {
+        std::array<float, kBands> y;
+        for (int i = 0; i < kBands; ++i) y[i] = bank[i].process(x);
+        if (std::abs(x) < gateLin) return false; // silence / between phrases: don't learn
+        for (int i = 0; i < kBands; ++i) energy[i] += double(y[i]) * y[i];
+        sumSq += double(x) * x; ++voiced;
+        return voiced >= (long long)(sr * needSeconds);
+    }
+    double progress(double needSeconds = 10.0) const {
+        return clampf(float(voiced / std::max(1.0, sr * needSeconds)), 0.0f, 1.0f);
+    }
+
+    Correction finish() const {
+        Correction c = defaultCorrection();
+        if (voiced < (long long)(sr * 2.0)) return c; // not enough voice: stay honest
+        std::array<float, kBands> dev;
+        float ref = linToDb(float(std::sqrt(energy[3] / double(voiced))));
+        for (int i = 0; i < kBands; ++i) {
+            float bandDb = linToDb(float(std::sqrt(energy[i] / double(voiced))));
+            dev[i] = (bandDb - ref) - kExpected[i];
+        }
+        auto fix = [&](int i, float cap) {
+            return clampf(0.7f * (kDesired[i] - dev[i]), -cap, cap);
+        };
+        c.bodyDb     = clampf(fix(0, 3.0f), -3.0f, 2.0f);
+        c.mudDb      = clampf(fix(1, 5.0f), -5.0f, 2.0f);   // mostly cut mud
+        c.boxDb      = clampf(fix(2, 4.0f), -4.0f, 2.0f);
+        c.presenceDb = clampf(1.0f + fix(5, 4.0f), -1.0f, 4.5f);
+        c.airDb      = clampf(2.0f + fix(7, 4.0f), -1.0f, 6.0f);
+        // Sibilance: 8 kHz hotter than expected vs presence -> deeper de-ess.
+        float sib = dev[6] - dev[5];
+        c.deEssDb = clampf(3.0f + 0.8f * sib, 1.5f, 7.0f);
+        c.inputRmsDb = linToDb(float(std::sqrt(sumSq / double(voiced))));
+        c.compThreshDb = clampf(c.inputRmsDb + 4.0f, -30.0f, -8.0f);
+        c.compRatio = 2.5f;
+        c.makeupDb = clampf(-14.0f - c.inputRmsDb, 0.0f, 8.0f) * 0.5f + 1.0f;
+        c.learned = true;
+        return c;
+    }
+};
+
+// Stereo processor. amount 0..1 (the one knob). 0 = dry (bit-transparent
+// except the safety ceiling). No allocation in process().
+struct Processor {
+    double sr = 48000;
+    Correction corr = defaultCorrection();
+    float amount = 0.65f;
+    // per-channel filters: hpf, body, mud, box, presence, air
+    Biquad filt[2][6];
+    Biquad deEssBand[2];
+    float compEnv = 0, deEssEnv = 0, gainSmooth = 1.0f;
+
+    void prepare(double sampleRate) {
+        sr = sampleRate; compEnv = deEssEnv = 0; gainSmooth = 1.0f;
+        rebuild();
+    }
+    void rebuild() {
+        float a = amount;
+        for (int ch = 0; ch < 2; ++ch) {
+            filt[ch][0].setHighPass(sr, 70.0f);
+            filt[ch][1].setLowShelf(sr, 150.0f, corr.bodyDb * a);
+            filt[ch][2].setPeaking(sr, 250.0f, 1.0f, corr.mudDb * a);
+            filt[ch][3].setPeaking(sr, 500.0f, 1.1f, corr.boxDb * a);
+            filt[ch][4].setPeaking(sr, 4000.0f, 0.9f, corr.presenceDb * a);
+            filt[ch][5].setHighShelf(sr, 12000.0f, corr.airDb * a);
+            deEssBand[ch].setBandPass(sr, 7500.0f, 0.8f);
+        }
+    }
+    void setAmount(float a) { amount = clampf(a, 0.0f, 1.0f); rebuild(); }
+    void setCorrection(const Correction& c) { corr = c; rebuild(); }
+
+    // in-place stereo (or mono: pass same pointer twice with mono=true)
+    void process(float* L, float* R, int n, bool mono = false) {
+        const float atk = std::exp(-1.0f / (0.005f * float(sr)));
+        const float rel = std::exp(-1.0f / (0.120f * float(sr)));
+        const float dAtk = std::exp(-1.0f / (0.001f * float(sr)));
+        const float dRel = std::exp(-1.0f / (0.060f * float(sr)));
+        const float ceilLin = dbToLin(-1.0f);
+        for (int i = 0; i < n; ++i) {
+            float dryL = L[i], dryR = mono ? L[i] : R[i];
+            if (amount <= 0.001f) { // knob at zero: dry, ceiling only
+                L[i] = clampf(dryL, -ceilLin, ceilLin);
+                if (!mono) R[i] = clampf(dryR, -ceilLin, ceilLin);
+                continue;
+            }
+            float x[2] = {dryL, dryR};
+            float sib = 0;
+            for (int ch = 0; ch < 2; ++ch) {
+                for (int f = 0; f < 6; ++f) x[ch] = filt[ch][f].process(x[ch]);
+                sib = std::max(sib, std::abs(deEssBand[ch].process(x[ch])));
+            }
+            // dynamic de-ess: duck the whole signal a touch only on sibilance
+            deEssEnv = sib > deEssEnv ? dAtk * deEssEnv + (1 - dAtk) * sib
+                                      : dRel * deEssEnv + (1 - dRel) * sib;
+            float sibDb = linToDb(deEssEnv);
+            float over = sibDb - (corr.compThreshDb + 6.0f);
+            float deGainDb = over > 0 ? -std::min(corr.deEssDb * amount, over * 0.7f) : 0.0f;
+            // gentle levelling compressor (linked)
+            float peak = std::max(std::abs(x[0]), std::abs(x[1]));
+            compEnv = peak > compEnv ? atk * compEnv + (1 - atk) * peak
+                                     : rel * compEnv + (1 - rel) * peak;
+            float envDb = linToDb(compEnv);
+            float grDb = envDb > corr.compThreshDb
+                ? -(envDb - corr.compThreshDb) * (1.0f - 1.0f / corr.compRatio) * amount : 0.0f;
+            float target = dbToLin(grDb + deGainDb + corr.makeupDb * amount);
+            gainSmooth = 0.995f * gainSmooth + 0.005f * target;
+            float yL = x[0] * gainSmooth, yR = x[1] * gainSmooth;
+            // soft ceiling at -1 dBFS
+            auto soft = [&](float v) {
+                float a = std::abs(v);
+                if (a <= ceilLin) return v;
+                return std::copysign(ceilLin + (a - ceilLin) * 0.1f, v);
+            };
+            L[i] = clampf(soft(yL), -1.0f, 1.0f);
+            if (!mono) R[i] = clampf(soft(yR), -1.0f, 1.0f);
+        }
+    }
+};
+
+} // namespace promic
