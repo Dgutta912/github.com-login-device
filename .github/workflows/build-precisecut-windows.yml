@@ -25,17 +25,17 @@ jobs:
           [Setup]
           AppId={{84dfa63a-e4d9-4144-8ffe-33ebd3f2f47c}}
           AppName=GUTTA PRECISE CUT
-          AppVersion=1.0.14
-          VersionInfoVersion=1.0.14
+          AppVersion=1.0.19
+          VersionInfoVersion=1.0.19
           AppPublisher=DGUTTA912
           DefaultDirName={commonpf64}\Common Files\VST3
           DisableDirPage=yes
           PrivilegesRequired=admin
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
-          UninstallDisplayName=GUTTA PRECISE CUT v1.0.14
+          UninstallDisplayName=GUTTA PRECISE CUT v1.0.19
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-PRECISE-CUT-v1.0.14-Windows-Setup
+          OutputBaseFilename=GUTTA-PRECISE-CUT-v1.0.19-Windows-Setup
           Compression=lzma
           SolidCompression=yes
           [InstallDelete]
@@ -44,19 +44,19 @@ jobs:
           Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\GUTTA PRECISE CUT.vst3"
           Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\*PRECISE*CUT*.vst3"
           [Files]
-          Source: "dist-win\GUTTA PRECISE CUT.vst3\*"; DestDir: "{app}\GUTTA PRECISE CUT.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist-win\GUTTA-PRECISE-CUT-v1.0.19-Windows-Setup.exe\*"; DestDir: "{app}\GUTTA PRECISE CUT.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
           Source: "dist-win\PRECISE-CUT-MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
           "@ | Set-Content installer.iss
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "Inno Setup missing - hard fail, no Windows ship" }
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          Compress-Archive -Path "dist-win\GUTTA PRECISE CUT.vst3","dist-win\PRECISE-CUT-MANUAL.md" -DestinationPath "dist-win\GUTTA-PRECISE-CUT-v1.0.14-Windows.zip" -Force
-          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.14-Windows-Setup.exe -Algorithm SHA256
-          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.14-Windows.zip -Algorithm SHA256
+          Compress-Archive -Path "dist-win\GUTTA-PRECISE-CUT-v1.0.19-Windows-Setup.exe","dist-win\PRECISE-CUT-MANUAL.md" -DestinationPath "dist-win\GUTTA-PRECISE-CUT-v1.0.19-Windows.zip" -Force
+          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.19-Windows-Setup.exe -Algorithm SHA256
+          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.19-Windows.zip -Algorithm SHA256
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-PRECISE-CUT-Windows-v1.0.14
+          name: GUTTA-PRECISE-CUT-Windows-v1.0.19
           path: dist-win/**
           if-no-files-found: error

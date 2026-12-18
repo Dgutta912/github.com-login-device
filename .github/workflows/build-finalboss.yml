@@ -20,20 +20,37 @@ jobs:
           -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
 
-      - name: Build
-        run: cmake --build build-finalboss --config Release -j3
+      - name: Build AU + VST3
+        run: cmake --build build-finalboss --config Release -j3 --target GuttaFinalBoss_AU GuttaFinalBoss_VST3
+      - name: Ad-hoc sign
+        run: |
+          codesign --force --deep -s - "build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS.component"
+          codesign --force --deep -s - "build-finalboss/GuttaFinalBoss_artefacts/Release/VST3/GUTTA FINAL BOSS.vst3"
 
       - name: Validate AU with auval
+        shell: bash
         run: |
-          ls "$HOME/Library/Audio/Plug-Ins/Components/" || true
-          auval -v aufx Gfb1 Dgt9
+          set -o pipefail
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -v aufx Gfb1 Dgt9 2>&1 | tee auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log
+      - name: Build installer pkg + stage
+        run: |
+          cmake --build build-finalboss --config Release --target GuttaFinalBossPkg
+          mkdir -p dist/AU dist/VST3
+          cp "build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS Installer.pkg" dist/
+          cp finalboss/FINAL-BOSS-MANUAL.md dist/
+          cp auval.log dist/
+          cp -R "build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS.component" dist/AU/
+          cp -R "build-finalboss/GuttaFinalBoss_artefacts/Release/VST3/GUTTA FINAL BOSS.vst3" dist/VST3/
+          find dist -maxdepth 3 -print
 
       - name: Upload Mac artifacts
         uses: actions/upload-artifact@v4
         with:
           name: GUTTA-FINAL-BOSS-Mac
-          path: |
-            build-finalboss/GuttaFinalBoss_artefacts/Release/VST3/**
-            build-finalboss/GuttaFinalBoss_artefacts/Release/AU/**
-            build-finalboss/GuttaFinalBoss_artefacts/Release/Standalone/**
+          path: dist/
           if-no-files-found: error

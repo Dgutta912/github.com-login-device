@@ -36,21 +36,21 @@ jobs:
           [Setup]
           AppId={{9f3b6c2a-8d41-4e7f-b5a6-1c2d3e4f5a6b}}
           AppName=GUTTA FINAL BOSS
-          AppVersion=3.3.23
-          VersionInfoVersion=3.3.23
+          AppVersion=3.3.28
+          VersionInfoVersion=3.3.28
           AppPublisher=DGUTTA912
           DefaultDirName={commonpf64}\Common Files\VST3
           DisableDirPage=yes
           DisableProgramGroupPage=yes
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-FINAL-BOSS-v3.3.23-Windows-Setup
+          OutputBaseFilename=GUTTA-FINAL-BOSS-v3.3.28-Windows-Setup
           Compression=lzma2
           SolidCompression=yes
           WizardStyle=modern
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
           PrivilegesRequired=admin
-          UninstallDisplayName=GUTTA FINAL BOSS v3.3.23
+          UninstallDisplayName=GUTTA FINAL BOSS v3.3.28
           [InstallDelete]
           Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\FINAL BOSS.vst3"
           Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\*FINAL*BOSS*.vst3"
@@ -62,12 +62,12 @@ jobs:
           "@
           $iss | Out-File -Encoding ascii finalboss.iss
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" finalboss.iss
-          if (-not (Test-Path "dist-win/GUTTA-FINAL-BOSS-v3.3.23-Windows-Setup.exe")) { throw "Installer not created" }
-          Compress-Archive -Path "dist-win/GUTTA FINAL BOSS.vst3","dist-win/FINAL-BOSS-MANUAL.md" -DestinationPath "dist-win/GUTTA-FINAL-BOSS-v3.3.23-Windows.zip" -Force
+          if (-not (Test-Path "dist-win/GUTTA-FINAL-BOSS-v3.3.28-Windows-Setup.exe")) { throw "Installer not created" }
+          Compress-Archive -Path "dist-win/GUTTA-FINAL-BOSS-v3.3.28-Windows-Setup.exe","dist-win/FINAL-BOSS-MANUAL.md" -DestinationPath "dist-win/GUTTA-FINAL-BOSS-v3.3.28-Windows.zip" -Force
           Get-ChildItem dist-win -File | ForEach-Object { Write-Host "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
-      - name: Upload Windows v3.3.23
+      - name: Upload Windows v3.3.28
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-FINAL-BOSS-Windows-v3.3.23
+          name: GUTTA-FINAL-BOSS-Windows-v3.3.28
           path: dist-win/**
           if-no-files-found: error
