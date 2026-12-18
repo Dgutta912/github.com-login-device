@@ -1,29 +1,73 @@
 name: Build GUTTA FINAL BOSS (Windows)
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - "finalboss/**"
       - ".github/workflows/build-finalboss-windows.yml"
-  workflow_dispatch:
 
 jobs:
-  build-windows:
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
       - name: Configure
-        run: cmake -S finalboss -B build-finalboss -A x64
-
-      - name: Build
-        run: cmake --build build-finalboss --config Release
-
-      - name: Upload Windows artifacts
+        run: cmake -S finalboss -B build-finalboss-win -DCMAKE_BUILD_TYPE=Release
+      - name: Build VST3 only
+        run: cmake --build build-finalboss-win --config Release --target GuttaFinalBoss_VST3
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vst3 = "build-finalboss-win/GuttaFinalBoss_artefacts/Release/VST3/GUTTA FINAL BOSS.vst3"
+          if (-not (Test-Path $vst3)) { Get-ChildItem -Recurse build-finalboss-win | Select-Object -ExpandProperty FullName; throw "VST3 not found: $vst3" }
+          New-Item -ItemType Directory -Force dist-win | Out-Null
+          Copy-Item -Recurse $vst3 "dist-win/GUTTA FINAL BOSS.vst3"
+          if (Test-Path "finalboss/FINAL-BOSS-MANUAL.md") { Copy-Item "finalboss/FINAL-BOSS-MANUAL.md" "dist-win/FINAL-BOSS-MANUAL.md" }
+          $dll = Get-ChildItem -Recurse "dist-win/GUTTA FINAL BOSS.vst3" -Filter *.vst3 -File | Select-Object -First 1
+          if (-not $dll) { throw "VST3 binary missing inside bundle" }
+          $bytes = [IO.File]::ReadAllBytes($dll.FullName)
+          $text = [Text.Encoding]::Unicode.GetString($bytes)
+          if ($text -match "Try GUTTA FINAL BOSS|Try Gutta|Unregistered|TRIAL|Trial") { throw "TRIAL BUILD DETECTED - refusing to package" }
+          Write-Host "Trial-string guard passed (no Try/Unregistered strings)"
+          choco install innosetup -y --no-progress
+          $iss = @"
+          [Setup]
+          AppId={{9f3b6c2a-8d41-4e7f-b5a6-1c2d3e4f5a6b}}
+          AppName=GUTTA FINAL BOSS
+          AppVersion=3.3.22
+          VersionInfoVersion=3.3.22
+          AppPublisher=DGUTTA912
+          DefaultDirName={commonpf64}\Common Files\VST3
+          DisableDirPage=yes
+          DisableProgramGroupPage=yes
+          OutputDir=dist-win
+          OutputBaseFilename=GUTTA-FINAL-BOSS-v3.3.22-Windows-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          PrivilegesRequired=admin
+          UninstallDisplayName=GUTTA FINAL BOSS v3.3.22
+          [InstallDelete]
+          Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\FINAL BOSS.vst3"
+          Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\*FINAL*BOSS*.vst3"
+          Type: filesandordirs; Name: "{localappdata}\Programs\Common\VST3\FINAL BOSS.vst3"
+          Type: filesandordirs; Name: "{localappdata}\Programs\Common\VST3\*FINAL*BOSS*.vst3"
+          [Files]
+          Source: "dist-win\GUTTA FINAL BOSS.vst3\*"; DestDir: "{app}\GUTTA FINAL BOSS.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
+          Source: "dist-win\FINAL-BOSS-MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+          "@
+          $iss | Out-File -Encoding ascii finalboss.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" finalboss.iss
+          if (-not (Test-Path "dist-win/GUTTA-FINAL-BOSS-v3.3.22-Windows-Setup.exe")) { throw "Installer not created" }
+          Compress-Archive -Path "dist-win/GUTTA FINAL BOSS.vst3","dist-win/FINAL-BOSS-MANUAL.md" -DestinationPath "dist-win/GUTTA-FINAL-BOSS-v3.3.22-Windows.zip" -Force
+          Get-ChildItem dist-win -File | ForEach-Object { Write-Host "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
+      - name: Upload Windows v3.3.22
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-FINAL-BOSS-Windows
-          path: |
-            build-finalboss/GuttaFinalBoss_artefacts/Release/VST3/**
-            build-finalboss/GuttaFinalBoss_artefacts/Release/Standalone/**
+          name: GUTTA-FINAL-BOSS-Windows-v3.3.22
+          path: dist-win/**
           if-no-files-found: error
