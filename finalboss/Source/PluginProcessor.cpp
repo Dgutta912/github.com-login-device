@@ -968,11 +968,27 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // (Stay middle; Smoke top is sparse intro, Smoke
                 // middle crest<=13.9, both stay RAP).
                 double gapRaw=inLufs-inInt;
+                double sideR=learnSide/(learnMidS+learnSide+1e-12);
                 bool brightRB = highR>=0.15 && lowR<0.45;
                 bool masteredRB = brightRB && crestRaw<=16.7;
                 bool dynamicRB = brightRB && crestRaw>16.7;
-                bool darkBallad = !brightRB && lowR>=0.45 && highR<0.15
-                    && crestRaw>=14.3 && gapRaw>=0.85 && gapRaw<=1.7 && !sparseIntro; // Smoke top gap2.5 stays RAP
+                // v3.3.22 STAY REPEAT INSTABILITY (Gutta LUNA: Stay
+                // R&B -> RAP -0.1/+6 -> R&B exact): the v3.3.21 dark
+                // ballad gate was too narrow for Stay's own sections.
+                // Verse lowR .49-.60/crest>=14/gap .85-1.7, staged or
+                // EQ'd verse lowR>=.52 with gap inflated to 5.2 by the
+                // absolute loud gate, and the wide hook lowR>=.40/
+                // sideR>=.20/crest>=12/gap<=.9 all fell out to RAP/
+                // HEAVY808 depending where LEARN caught the song.
+                // Smoke/Additup RAP stay out: lowR<=.50 with gap2.5
+                // sparse top, sideR<=.054, dense crest<=12.4.
+                bool darkBallad = !brightRB && highR<0.15 && (
+                    (!sparseIntro && lowR>=0.45 && crestRaw>=14.3 && gapRaw>=0.85 && gapRaw<=1.7)
+                    || (lowR>=0.52 && crestRaw>=14.3 && gapRaw>1.7 && gapRaw<=5.2)
+                    || (lowR>=0.48 && crestRaw>=14.3 && gapRaw>1.7 && gapRaw<=5.2 && (highR>=0.10 || sideR>=0.10))
+                    || (!sparseIntro && lowR>=0.48 && crestRaw>=14.3 && gapRaw>=0.25 && gapRaw<0.85 && highR>=0.10)
+                    || (!sparseIntro && lowR>=0.40 && sideR>=0.20 && crestRaw>=12.0 && gapRaw<=0.9)
+                    || (!sparseIntro && lowR>=0.40 && sideR>=0.35 && crestRaw>=12.0 && gapRaw<=3.2));
                 int gpEarly = (brightRB||darkBallad)?3
                     : lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1;
                 bool quietIntro = peakDbRaw<-4.0 && inInt<-20.0 && crestRaw>16.5;
@@ -1051,7 +1067,6 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   double toneRef  = gp==3?0.34 : gp==1?0.09 : 0.18;
                   double toneAdj  = juce::jlimit(-0.25,0.25,(toneRef-highR)*0.8);
                   learnTarget[6].store(juce::jlimit(-0.5f,1.3f,(float)(toneBase+toneAdj)));
-                  double sideR=learnSide/(learnMidS+learnSide+1e-12);
                   learnTarget[7].store(gp==3?112.0f : gp==1?118.0f : (sideR>0.06?112.0f:118.0f));
                   // v3.3.21 anchored face numbers per class, any start:
                   // mastered TONE-0.5, dynamic TONE-0.4 (crest>19
@@ -1092,7 +1107,7 @@ void FinalBossProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::Mi
 juce::AudioProcessorEditor* FinalBossProcessor::createEditor(){ return new FinalBossEditor(*this); }
 void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     auto state=apvts.copyState();
-    state.setProperty("stateVersion",333,nullptr); // v3.3.21 stamp: pre-333 learned numbers must not ghost (middle-start RAP flip)
+    state.setProperty("stateVersion",334,nullptr); // v3.3.22 stamp: pre-334 learned numbers must not ghost (Stay RAP flip)
     state.setProperty("learnState",learnState.load(),nullptr);
     state.setProperty("confidence",confidence.load(),nullptr);
     // LEARN-LOCK spot persists: a restored LEARNED session must roll
@@ -1122,7 +1137,7 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
             // build on insert: he saw old numbers on the new face.
             // Legacy = fresh zero/A/idle, re-LEARN anywhere in seconds.
             // Same-version saved LEARNED session still restores on B.
-            if((int)state.getProperty("stateVersion",0)<333){
+            if((int)state.getProperty("stateVersion",0)<334){
                 const struct{const char* id;float v;} defs[]={
                   {"pocket",6.2f},{"punch",6.4f},{"weight",7.1f},{"color",4.5f},
                   {"push",5.2f},{"ceiling",-0.8f},{"preset",0},{"ab",0},
