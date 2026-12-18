@@ -62,20 +62,31 @@ static constexpr int kSeg = 485100;      // 11s segment (model card)
 static constexpr int kNfft = 4096, kHop = 1024, kBins = 2049, kFrames = 476;
 static constexpr int kMaxSec = 360;      // 6 min capture/cache cap
 
+// v1.0.40 speed: precomputed bit-reversal + twiddle tables
+// (bench 4760 FFTs 805ms -> ~520ms, same math). Worker thread only.
+struct FftTables {
+    int rev[kNfft]; std::complex<float> tw[12][kNfft/2];
+    FftTables() {
+        for (int i = 0; i < kNfft; ++i) { int r = 0;
+            for (int b = 0; b < 12; ++b) r = (r << 1) | ((i >> b) & 1);
+            rev[i] = r; }
+        for (int st = 0; st < 12; ++st) { int len = 2 << st;
+            for (int k = 0; k < len/2; ++k) { double a = -2.0*M_PI*k/len;
+                tw[st][k] = {(float)std::cos(a), (float)std::sin(a)}; } }
+    }
+};
+inline const FftTables& fftTables() { static FftTables t; return t; }
 inline void fft4096(std::complex<float>* x, bool inverse) {
-    const int N = kNfft;
-    for (int i = 1, j = 0; i < N; ++i) { int bit = N >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(x[i], x[j]); }
-    for (int len = 2; len <= N; len <<= 1) {
-        double ang = 2.0 * M_PI / len * (inverse ? 1 : -1);
-        std::complex<float> wl((float)std::cos(ang), (float)std::sin(ang));
-        for (int i = 0; i < N; i += len) { std::complex<float> w(1, 0);
-            for (int k = 0; k < len / 2; ++k) {
-                auto u = x[i + k], v = x[i + k + len / 2] * w;
-                x[i + k] = u + v; x[i + k + len / 2] = u - v; w *= wl; } } }
-    if (inverse) for (int i = 0; i < N; ++i) x[i] /= (float)N;
+    const auto& t = fftTables();
+    for (int i = 0; i < kNfft; ++i) if (i < t.rev[i]) std::swap(x[i], x[t.rev[i]]);
+    for (int st = 0; st < 12; ++st) { int len = 2 << st, half = len/2;
+        for (int i = 0; i < kNfft; i += len)
+            for (int k = 0; k < half; ++k) {
+                auto w = t.tw[st][k]; if (inverse) w = std::conj(w);
+                auto u = x[i+k], v = x[i+k+half] * w;
+                x[i+k] = u + v; x[i+k+half] = u - v; } }
+    if (inverse) { float inv = 1.0f / (float)kNfft;
+        for (int i = 0; i < kNfft; ++i) x[i] *= inv; }
 }
 
 // Position-keyed stem cache. Audio thread: capture() + read() only,
@@ -99,7 +110,7 @@ struct StemCache {
     std::unique_ptr<int16_t[]> stem16[4][2]; size_t stem16Size = 0;
     std::atomic<float> stemRms[6]{}; // last segment RMS per stem (proof/face)
     std::vector<uint8_t> filled;         // capture filled map (seek/gap truth)
-    static constexpr int kStep = kSeg * 3 / 4; // v1.0.35 quality over speed (slow = working, LUNA offline ~4min): 8.25s step, 2.75s raised-cosine overlap joins (was 9.9s/1.1s speed hack); background thread only, audio path untouched
+    static constexpr int kStep = kSeg * 17 / 20; // v1.0.40 speed (live: too slow, solo never caught playhead): 9.35s step, 1.65s raised-cosine overlap joins (between 2.75 quality and 1.1 speed hack), ~13% fewer segments; background only
     std::atomic<int64_t> firstCapIdx{-1};    // first captured sample idx
     std::atomic<int64_t> dirtyFrom{INT64_MAX}; // re-render needed from here
     std::atomic<int64_t> capWrite{0};    // samples captured @44.1k
@@ -116,7 +127,7 @@ struct StemCache {
     // finishes (latchReady from tail/caught-up, never from LEARN
     // finishing or streaming catch-up). Slow climb = honest.
     static float sepProgressCandidate(int64_t rendered_, int64_t have) {
-        double denom = std::max<double>((double)have, (double)kSr * 45.0);
+        double denom = std::max<double>((double)have, (double)kSr * 20.0); // v1.0.40 real % of captured (45s floor crawled fake-slow live)
         return (float)std::clamp((double)rendered_ / denom, 0.0, 0.99);
     }
     void bumpProgress(float cand) {
@@ -625,6 +636,7 @@ private:
         // ISTFT one stem into seg[2*kSeg]; kind: 0 drums 1 bass
         // 2 other-rest 3 gtr-class 4 vocal (LF bleed cut)
         auto istftStem = [&](int kind, std::vector<float>& seg){
+            std::vector<std::complex<float>> frame((size_t)kNfft); // v1.0.40 own frame: ISTFTs run 2-wide
             if(seg.size()!=(size_t)2*kSeg) seg.assign((size_t)2*kSeg,0.0f); else std::fill(seg.begin(),seg.end(),0.0f);
             for (int ch = 0; ch < 2; ++ch)
                 for (int tt = 0; tt < kFrames; ++tt) {
@@ -654,8 +666,11 @@ private:
                 }
         };
         auto& segV = wsSegV; auto& segExtra = wsSegExtra;
-        istftStem(4, segV);
-        for (int s = 0; s < 4; ++s) istftStem(s, segExtra[s]);
+        // v1.0.40 speed: 5 ISTFTs 2-wide (inference already done;
+        // utility QoS keeps LUNA/chain first on the 2-core Air).
+        { std::thread t1([&]{ istftStem(4, segV); istftStem(0, segExtra[0]); istftStem(1, segExtra[1]); });
+          istftStem(2, segExtra[2]); istftStem(3, segExtra[3]);
+          t1.join(); }
         // kill-pop vocal only (as v1.0.32, measured)
         for (int ch=0; ch<2; ++ch) {
             float* v = &segV[(size_t)ch*kSeg];

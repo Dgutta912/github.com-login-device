@@ -108,7 +108,7 @@ private:
     float fadeIn = 0.0f; // insert/restore/restart fade 0->1
     std::atomic<bool> fadeRequest{true};
     float soloGainC = 1.0f, soloGainV = 0.0f, soloGainB = 0.0f; // solo crossfade
-    float superGain = 0.0f; int superStemCurrent = -1; // v1.0.37 six-stem solo fade
+    float superGains[6] = {}; // v1.0.40 per-stem latch fades
     float dryRing[2][2048] = {}; int dryRingPos = 0; // always primed
     int reportedLatency = -1; std::atomic<bool> stemLatencyOn{false};
     int preparedBlock = 0;

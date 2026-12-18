@@ -292,15 +292,13 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         // v1.0.27 mute/unmute NEVER writes regular knobs: display
         // reads the solo box while muted, regular when unmuted.
         (void)now;
-        if (auto* par = proc.apvts.getParameter("stemSolo"))
-            par->setValueNotifyingHost(par->convertTo0to1(-1.0f));
+        // v1.0.40 corner buttons latch too: never clear stem pills
         if (auto* par = proc.apvts.getParameter("stemEngaged"))
             par->setValueNotifyingHost(1.0f);
         if (auto* par = proc.apvts.getParameter(id))
             par->setValueNotifyingHost(now ? 1.0f : 0.0f);
+        (void)other; // v1.0.40 latch: other side stays lit
         if (now) {
-            if (auto* par = proc.apvts.getParameter(other))
-                par->setValueNotifyingHost(0.0f);
             if (auto* par = proc.apvts.getParameter("sideB"))
                 par->setValueNotifyingHost(1.0f);
         }
@@ -316,10 +314,19 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         auto setP = [&](const char* pid, float v){
             if (auto* par = proc.apvts.getParameter(pid))
                 par->setValueNotifyingHost(par->convertTo0to1(v)); };
-        int cur = (int)proc.apvts.getRawParameterValue("stemSolo")->load();
-        setP("stemSolo", cur == i ? -1.0f : (float)i);
-        setP("muteBeat", 0.0f); setP("muteWords", 0.0f);
-        if (cur != i) { setP("stemEngaged", 1.0f); setP("sideB", 1.0f); }
+        // v1.0.40 LATCH law: stays lit until clicked again, many
+        // together. BEAT = connected group (beat+drums+bass+other
+        // +guitar all light at once); separate buttons remain --
+        // clicking a sub off cuts that instrument (BEAT light drops,
+        // rest of group keeps sounding). VOC independent.
+        int mask = juce::jmax(0, (int)proc.apvts.getRawParameterValue("stemSolo")->load());
+        const int beatGroup = 0x3e; // bits 1..5
+        if (i == 0) mask ^= 1;
+        else if (i == 1) mask = ((mask & beatGroup) == beatGroup) ? (mask & ~beatGroup) : (mask | beatGroup);
+        else if (mask & (1 << i)) mask &= ~((1 << i) | 2);
+        else mask |= (1 << i);
+        setP("stemSolo", mask ? (float)mask : -1.0f);
+        if (mask) { setP("stemEngaged", 1.0f); setP("sideB", 1.0f); }
         repaint(); return;
     }
     if (zeroBounds().contains(pos)) { // v1.0.37 ZERO law
@@ -432,11 +439,12 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                S({742, 136, 220, 16}), juce::Justification::centredRight);
     // v1.0.37 six-stem super pills: VOC BEAT DRM / BAS OTH GTR
     { static const char* stemNames[6] = {"VOC","BEAT","DRM","BAS","OTH","GTR"};
-      int curSolo = (int)proc.apvts.getRawParameterValue("stemSolo")->load();
+      int mask = juce::jmax(0, (int)proc.apvts.getRawParameterValue("stemSolo")->load());
       for (int i = 0; i < 6; ++i) {
-          auto r = stemBounds(i); bool lit = curSolo == i;
-          if (lit) { juce::ColourGradient sg(juce::Colour(0xffe83a40),r.getX(),r.getY(),
-                                             juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
+          auto r = stemBounds(i); bool lit = (mask & (1 << i)) != 0;
+          // v1.0.40 his colors: VOC green, BEAT + beat family red
+          if (lit) { juce::ColourGradient sg(i == 0 ? juce::Colour(0xff2ecc71) : juce::Colour(0xffe83a40),r.getX(),r.getY(),
+                                             i == 0 ? juce::Colour(0xff147a3d) : juce::Colour(0xff8f1218),r.getX(),r.getBottom(),false);
                      g.setGradientFill(sg); }
           else g.setColour(juce::Colour(0xff17171a));
           g.fillRoundedRectangle(r, 6);
@@ -576,9 +584,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         bool lit = proc.apvts.getRawParameterValue(side == 1 ? "muteWords" : "muteBeat")->load() > 0.5f;
         g.setColour(juce::Colours::black.withAlpha(0.6f));
         g.fillRoundedRectangle(r.translated(0, 2 * sy), 7);
-        if (lit) {
-            juce::ColourGradient bg2(juce::Colour(0xffe83a40), r.getX(), r.getY(),
-                                     juce::Colour(0xff8f1218), r.getX(), r.getBottom(), false);
+        if (lit) { // v1.0.40 BEAT red, VOCAL green
+            juce::ColourGradient bg2(side == 0 ? juce::Colour(0xffe83a40) : juce::Colour(0xff2ecc71), r.getX(), r.getY(),
+                                     side == 0 ? juce::Colour(0xff8f1218) : juce::Colour(0xff147a3d), r.getX(), r.getBottom(), false);
             g.setGradientFill(bg2);
         } else {
             juce::ColourGradient bg2(juce::Colour(0xff2a2a2f), r.getX(), r.getY(),
@@ -668,26 +676,26 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     juce::Colour statusColour = grey;
     bool soloing = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f
                 || proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f
-                || proc.apvts.getRawParameterValue("stemSolo")->load() >= 0.0f;
+                || proc.apvts.getRawParameterValue("stemSolo")->load() > 0.0f;
     if (stemState == 2) {
-        status = "v1.0.39 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.40 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (soloing && !proc.stemSoloCleanUi.load() && stemState != 3) {
         // v1.0.34 truth: solo before cache covers playhead HOLDS
         // the clean combined mix. Never rough realtime stems.
         status = stemState == 0
-            ? "v1.0.39 MASH LEARN FIRST - CLEAN MIX HELD"
-            : "v1.0.39 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+            ? "v1.0.40 MASH LEARN FIRST - CLEAN MIX HELD"
+            : "v1.0.40 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1 && !proc.transportPlayingUi.load()) {
         // v1.0.39 stems never blank on stop: % holds, play continues it
-        status = "v1.0.39 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
+        status = "v1.0.40 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1) {
-        status = "v1.0.39 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
+        status = "v1.0.40 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.39 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.40 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 3) {
         status = "STEMS FAILED - MODEL DID NOT LOAD";

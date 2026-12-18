@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.39 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.40 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -126,6 +126,14 @@ Opens 840x521 so the DAW stays visible on a 1280x800 screen. Drag the corner dow
 - All knobs at zero = exact original sound, nothing touching it.
 - CLEAN high-pass actually works as CLEAN rises; bypassed at 0.
 - OUT meter label readable.
+
+## v1.0.40 fixes
+- Stem buttons LATCH: each stays lit until you click it again,
+  many together. VOC lights green. BEAT lights red and lights
+  the whole beat group at once (beat/drums/bass/other/guitar);
+  click a sub-stem off to cut that instrument out.
+- LEARN after STEMS READY relearns fresh (no dead LEARN).
+- Stem rendering faster, counter is real percent of captured.
 
 ## Six-stem super mode (automatic)
 LEARN separates six stems under the hood in the same pass:

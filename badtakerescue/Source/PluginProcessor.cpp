@@ -54,10 +54,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout BadTakeRescueProcessor::layo
         juce::ParameterID{"stemEngaged", 1}, "Stem memory engaged", false));
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"presetLocked", 1}, "Preset LEARN locked", false));
-    // v1.0.37 six-stem super solo: -1 none, 0 vocal 1 beat
-    // 2 drums 3 bass 4 other 5 guitar/piano class
+    // v1.0.40 stem LATCH mask (was exclusive solo): -1/0 none,
+    // bit0 vocal bit1 beat bit2 drums bit3 bass bit4 other bit5 gtr.
+    // Buttons stay lit until clicked again; several together.
     p.push_back(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID{"stemSolo", 1}, "Stem Solo", -1, 5, -1));
+        juce::ParameterID{"stemSolo", 1}, "Stem Latch Mask", -1, 63, -1));
     return {p.begin(), p.end()};
 }
 
@@ -224,9 +225,12 @@ void BadTakeRescueProcessor::timerCallback() {
         // v1.0.39 click-restart fault: LEARN clicked while learning/
         // separating/ready restarted separation from 0. Duplicate
         // LEARN holds numbers+stems exactly; ZERO/preset rearm it.
+        // v1.0.40 live fault fix: hold ONLY while learning/separating.
+        // v1.0.39 also held at stemState 2 (READY), so after the first
+        // song LEARN was dead forever until ZERO/preset and stems for
+        // a new song never started. READY + LEARN = fresh relearn.
         if (!learnRearmed.load() && !stemUiSuppressed.load()
-            && (learnState.load() == 1 || stemStateUi.load() == 1
-                || stemStateUi.load() == 2)) {
+            && (learnState.load() == 1 || stemStateUi.load() == 1)) {
             // hold: same song, same numbers, stems keep cooking
         } else {
         learnRearmed.store(false);
@@ -382,7 +386,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     if (zeroApply.exchange(false)) { // v1.0.37 ZERO lands on audio thread
         engine.zeroAll(); engineBeat.zeroAll(); engineCombined.zeroAll();
         cacheMix = 0.0f; soloGainC = 1.0f; soloGainV = 0.0f; soloGainB = 0.0f;
-        superGain = 0.0f; superStemCurrent = -1;
+        for (auto& g : superGains) g = 0.0f;
         for (auto& v : prevCache) v = 0.0f;
     }
     const bool offline = isNonRealtime();
@@ -429,11 +433,12 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     engine.p.level = apvts.getRawParameterValue("level")->load();
     const bool muteBeatP = apvts.getRawParameterValue("muteBeat")->load() > 0.5f;
     const bool muteWordsP = apvts.getRawParameterValue("muteWords")->load() > 0.5f;
-    const int stemSoloP = (int)apvts.getRawParameterValue("stemSolo")->load();
+    const int stemMaskP = juce::jmax(0, (int)apvts.getRawParameterValue("stemSolo")->load());
+    const bool stemSoloP = stemMaskP != 0;
     const bool sideB = apvts.getRawParameterValue("sideB")->load() > 0.5f
-        || muteBeatP || muteWordsP || stemSoloP >= 0; // v1.0.16 mute lives on B
+        || muteBeatP || muteWordsP || stemSoloP; // v1.0.16 mute lives on B
     const bool stemEngaged = apvts.getRawParameterValue("stemEngaged")->load() > 0.5f
-        || muteBeatP || muteWordsP || stemSoloP >= 0;
+        || muteBeatP || muteWordsP || stemSoloP;
 
     float inPeak = 0; double inSq = 0;
     for (int c = 0; c < ch; ++c) {
@@ -530,9 +535,10 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // Solo targets: a stem only sounds once cache has fully
         // arrived; before that combined holds at full level.
         // Offline bounce is always the full combined mix.
-        const bool soloV = (muteBeatP || stemSoloP == 0) && !offline && cacheArrived;
-        const bool soloB = (muteWordsP || stemSoloP == 1) && !offline && cacheArrived;
-        const float tC = (!soloV && !soloB) ? 1.0f : 0.0f;
+        const bool soloV = (muteBeatP || (stemMaskP & 1)) && !offline && cacheArrived;
+        const bool soloB = (muteWordsP || (stemMaskP & 2)) && !offline && cacheArrived;
+        const bool subSolo = (stemMaskP & 0x3c) && !(stemMaskP & 2) && !muteWordsP && !offline && cacheArrived;
+        const float tC = (!soloV && !soloB && !subSolo) ? 1.0f : 0.0f;
         const float tV = soloV ? 1.0f : 0.0f;
         const float tB = soloB ? 1.0f : 0.0f;
         if (!wetMixInit) { soloGainC = tC; soloGainV = tV; soloGainB = tB; }
@@ -573,20 +579,37 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // v1.0.37 six-stem super solo (drums/bass/other/gtr class):
         // raw cached stem, 120ms fade through combined, hold combined
         // until cache covers playhead (SOLO WAITING truth on face).
-        if (stemSoloP >= 2 && !offline) {
-            if (superStemCurrent != stemSoloP) { superStemCurrent = stemSoloP; superGain = 0.0f; }
-            float target = cacheArrived ? 1.0f : 0.0f;
+        // v1.0.40 latched sub-stems SUM (cut instruments in/out).
+        // BEAT lit = full beat already sounds, subs are its lights
+        // only (no double-count). Each sub fades on its own gain.
+        {
             float inc = 1.0f / std::max(1.0, sr * 0.120);
-            for (int i = 0; i < n; ++i) {
-                superGain = target > superGain ? std::min(target, superGain + inc)
-                          : target < superGain ? std::max(target, superGain - inc) : superGain;
-                float sL = 0, sR = 0;
-                bool ok = stemCache.readStem(stemSoloP, pos, i, sL, sR);
-                if (!ok) { sL = wetBuf.getSample(0,i); sR = wetBuf.getSample(1,i); }
-                wetBuf.setSample(0,i, wetBuf.getSample(0,i)*(1.0f-superGain) + sL*superGain);
-                wetBuf.setSample(1,i, wetBuf.getSample(1,i)*(1.0f-superGain) + sR*superGain);
+            bool anySub = false;
+            for (int st = 2; st < 6; ++st) {
+                bool on = subSolo && (stemMaskP & (1 << st));
+                float target = on ? 1.0f : 0.0f;
+                if (superGains[st] > 0.0f || target > 0.0f) anySub = true;
+                (void)target;
             }
-        } else { superGain = 0.0f; superStemCurrent = -1; }
+            if (anySub && !offline) {
+                for (int i = 0; i < n; ++i) {
+                    float sL = 0, sR = 0, gSum = 0;
+                    for (int st = 2; st < 6; ++st) {
+                        bool on = subSolo && (stemMaskP & (1 << st));
+                        float target = on ? 1.0f : 0.0f;
+                        float& g = superGains[st];
+                        g = target > g ? std::min(target, g + inc)
+                          : target < g ? std::max(target, g - inc) : g;
+                        if (g > 0.0f) { float a=0,b=0;
+                            if (stemCache.readStem(st, pos, i, a, b)) { sL += a*g; sR += b*g; gSum += g; } }
+                    }
+                    // fade combined/vocal bed out as subs arrive
+                    float bed = 1.0f - juce::jmin(1.0f, gSum);
+                    wetBuf.setSample(0,i, wetBuf.getSample(0,i)*bed + sL);
+                    wetBuf.setSample(1,i, wetBuf.getSample(1,i)*bed + sR);
+                }
+            } else for (int st = 2; st < 6; ++st) superGains[st] = 0.0f;
+        }
     } else {
         engine.stemMode = false; engineBeat.stemMode = false;
         // v1.0.34: no realtime-split priming during LEARN (CPU +
