@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.14 — plain English
+# GUTTA PRECISE CUT v1.0.15 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -60,7 +60,7 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.14 copy is yours only - no try copy in this delivery.
+This v1.0.15 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
 ## v1.0.11 new — PRODUCER BOX YOU CAN READ
@@ -130,3 +130,14 @@ Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner dow
 
 ## v1.0.14 new — NUMBERS DO NOT DRIFT WITH STAGING
 Gain-stage to -12 or leave it hot: LEARN reads the same numbers either way. Hot-master law reads the song crest (how squashed the master is), not how loud it hits the plugin. A different section relearns fresh - LEARN does not lock to the first capture. For the blueprint numbers, LEARN from the top of the song.
+
+
+## Plugin windows in LUNA (host-controlled)
+
+LUNA owns every floating plugin window — no plugin can close or hide
+its own host window, and these plugins do not fake it. Before switching
+songs press **Shift+W** to hide all floating windows (Shift+W again
+brings them back; opening a new plugin window brings hidden ones back
+too), or press **Command+W** repeatedly to close the topmost floating
+window. **Command+Shift+W** closes the session. A yellow outline on an
+insert plate means LUNA still has that plugin window open.
