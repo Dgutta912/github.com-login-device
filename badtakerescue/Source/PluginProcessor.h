@@ -3,6 +3,10 @@
 #include "RescueDSP.h"
 #include "License.h"
 #include "ScNetCache.h"
+#include "StemLatch.h"
+#include "SmartEarTempoKey.h"
+#include "SmartAnalyzeWorker.h"
+#include "BundleHandshake.h"
 #include <atomic>
 #include <array>
 #include <condition_variable>
@@ -12,6 +16,7 @@
 class BadTakeRescueProcessor : public juce::AudioProcessor,
                                private juce::AsyncUpdater, private juce::Timer {
 public:
+    static constexpr const char* version = "1.0.44-bench";
     BadTakeRescueProcessor();
     ~BadTakeRescueProcessor() override;
     void prepareToPlay(double, int) override;
@@ -38,6 +43,12 @@ public:
     rescue::MonitorSplit monitor; // stem split
     rescue::Engine engineBeat; // v1.0.14 beat stem own remembered settings
     rescue::Engine engineCombined; // v1.0.34 clean combined (v1.0.11 path) + LEARN analysis
+    rescue::Engine engineSub; // v1.0.41 latched sub-stems hear the beat box (knob truth)
+    gutta::SmartEarTempoKey smartEars; // merged shared V3 ears, whole set
+    gutta::SmartAnalyzeWorker smartWorker;
+    std::atomic<int> smartDisplayBpm{0};
+    std::atomic<bool> smartBpmUnsure{true}, smartMemberUnsure{true}, smartKeyUnsure{true};
+    std::atomic<bool> smartReady{false};
     scnetcache::StemCache stemCache; // v1.0.28 offline AI stems
     std::atomic<int64_t> hostPos{0};
     // editor-facing truthful state
@@ -47,6 +58,9 @@ public:
     std::atomic<bool> learnRequest{false};
     std::atomic<bool> zeroRequest{false}; // v1.0.37 ZERO button (message thread)
     void zeroAll(); // v1.0.37 ZERO law, message thread, never blocks
+    void cancelLearnForPreset(); // preset pick: cancel LEARN/worker/tap, zero/A/red wait
+    void normalizeLatch(); // canonical stem latch params (message thread)
+    void invalidateStems(bool rearm); // song/SR/restore: old stems never sound
     // v1.0.31 truthful stems state for the face:
     // 0 idle, 1 rendering, 2 ready at playhead, 3 failed (model load)
     std::atomic<int> stemStateUi{0};
@@ -55,6 +69,13 @@ public:
     std::atomic<bool> learnRearmed{true}; // v1.0.39 duplicate LEARN never restarts stems
     std::atomic<bool> stemSoloCleanUi{false}; // v1.0.32 solo is on rendered cache right now
     std::atomic<int> producerAdvice{0}; // v1.0.35 bottom-line Producer advice code
+    // v1.0.41 smart ears face truth: 0/-1 = unsure, never fake
+    std::atomic<bool> smartArmed{false};
+    std::atomic<float> bpmUi{0}, bpmScoreUi{0}, bpmMarginUi{0}, altBpmUi{0};
+    std::atomic<int> keyRootUi{-1}; std::atomic<bool> keyMinorUi{false};
+    juce::String smartEarWords;
+    bool hsBpmUnsure=false, hsMemberUnsure=false, hsKeyUnsure=false; // message-thread V2 words (family/unsure), same read as handshake
+    std::atomic<float> keyScoreUi{0}, keyMarginUi{0};
     std::array<std::atomic<float>, 160> waveIn{}, waveOut{};
     std::atomic<int> wavePos{0};
     int presetIndex = 0;
@@ -70,10 +91,10 @@ public:
     bool tryUnlock(const juce::String& code); // message thread; persists per-machine
     void loadLicense();
     static const char* presetNames(int i);
-    static rescue::Params presetParams(int i);
     static constexpr int numPresets = 4;
 private:
     void handleAsyncUpdate() override; // LEARN result -> params, message thread only
+    void publishHandshake(); // bundle hand-to-hand after LEARN, message thread
     void timerCallback() override; // v1.0.37 posts only; starter thread does the heavy start
     juce::String modelPath() const; // starter thread only (filesystem + copy)
     // v1.0.37 pinwheel fix: ONE background starter owns model
@@ -96,6 +117,31 @@ private:
     float wavePeakIn = 0, wavePeakOut = 0; double preparedSr = 0;
     juce::AudioBuffer<float> scratch, wordsBuf, beatBuf, dryBuf, rawBuf, altBuf;
     juce::AudioBuffer<float> wetBuf, inBuf; // v1.0.33 A/B crossfade pair
+    juce::AudioBuffer<float> gainBuf; // v1.0.41 per-sample latch gains C/V/B
+    std::atomic<bool> smartResetRequest{false}; // audio thread owns detector reset
+    std::atomic<bool> smartFeedStarted{false};
+    gutta::TempoKey lastTk;
+    void clearSmart(); void postSmartAnalyze(int tag); bool pollSmart();
+    void applySmartTk(gutta::TempoKey tk);
+    // Original-dynamics tap (Pressure pressureOrig + Precise origCrest),
+    // audio thread accumulates, message thread publishes at finish.
+    struct OrigTap {
+        std::atomic<bool> active{false}, done{false};
+        double signal=0,sumSq=0,lowSq=0; float peak=0,detEnvSq=0,prevEnv=0,prevSample=0;
+        float lowL=0,lowR=0; long trans=0,zc=0; bool armed=true; long hist[161]={};
+        double crestSignal=0,crestMonoE=0,crestEnergySamples=0; float crestPeak=0;
+        int chunkFill=0; float chunkPeakMono=0,chunkRawPeak=0; double chunkMonoE=0;
+        float crestDb=-1;
+    } tap;
+    std::atomic<bool> tapResetRequest{false};
+    std::atomic<bool> tapPublished{false};
+    int tapGen=0;
+    void tapReset(); void tapFeed(const float* L,const float* R,int n,double sr);
+    void publishTap(); // merge-publish pressureOrig+origCrest
+    int64_t lastPlayPos=INT64_MIN; bool wasStopped=false;
+    int seenSongChangedGen=-1;
+    double lastSmartEstimateSec = -1; float pendingBpm = 0; int pendingBpmCount = 0;
+    int pendingKeyRoot = -2; bool pendingKeyMinor = false; int pendingKeyCount = 0; // message thread
     float cacheMix = 0.0f; float prevCache[6] = {}; // equal-power cache crossfade + held sample
     int64_t lastBlockPos = INT64_MIN; // v1.0.32 frozen-playhead (stopped) detection
     int64_t lastBlockEnd = INT64_MIN; // v1.0.33 seek/restart detection

@@ -87,6 +87,7 @@ struct GuttaPreciseCutEditor::Look : juce::LookAndFeel_V4
 GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     : AudioProcessorEditor (&p), proc (p), look (std::make_unique<Look>())
 {
+    setOpaque (true); // paint() fills the whole face opaque
     setLookAndFeel (look.get());
     auto setupSlider = [this] (juce::Slider& s, const char* id, bool valueBelow)
     {
@@ -102,6 +103,8 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     for (int b = 0; b < GuttaPreciseCutProcessor::NumBands; ++b)
     {
         setupSlider (knobs[b], GuttaPreciseCutProcessor::bandId (b), true);
+        knobs[b].setColour (juce::Slider::textBoxTextColourId,
+                            b < 3 ? red.brighter (0.3f) : cream); // static, was in paint()
         att[b] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             proc.apvts, GuttaPreciseCutProcessor::bandId (b), knobs[b]);
     }
@@ -155,7 +158,7 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
                 whyIdx = why; whyTick = 0; producerScroll = 0.0f;
                 if (proc.learnState.load() == 2) { covered = false; proc.editorCovered = 0; }
             }
-            repaint();
+            refreshFace();
         };
         addAndMakeVisible (btn);
     };
@@ -170,7 +173,7 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
         quizPicked = picked;
         quizAnswered = (picked == quizCorrect) ? 1 : 0;
         quizReveal = 0.0f; // answer was faded/hidden pending - now it pops back
-        repaint();
+        refreshFace();
     };
     quizBtnA.onClick = [answerQuiz] { answerQuiz (0); };
     quizBtnB.onClick = [answerQuiz] { answerQuiz (1); };
@@ -183,10 +186,10 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
         producerScroll = 0.0f; producerManual = false; producerDragging = false;
         quizBtnA.setVisible (false); quizBtnB.setVisible (false);
         proc.zeroAll();
-        repaint();
+        refreshFace();
     };
-    aBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); repaint(); };
-    bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); repaint(); };
+    aBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); refreshFace(); };
+    bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); refreshFace(); };
     learnBtn.onClick = [this]
     {
         covered = true; proc.editorCovered = 1; // cover goes back on while he works
@@ -195,7 +198,7 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
         quizBtnA.setVisible (false); quizBtnB.setVisible (false);
         proc.startLearn();
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
-        repaint();
+        refreshFace();
     };
     covered = proc.editorCovered.load() != 0; // reopen exactly as left
     openBtn.onClick = [this]
@@ -203,13 +206,15 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
         // Quiz up + no answer yet: cannot OPEN. Answer first.
         if (quizIdx >= 0 && quizAnswered < 0 && covered) return;
         if (proc.learnState.load() == 2)
-        { covered = ! covered; proc.editorCovered = covered ? 1 : 0; repaint(); }
+        { covered = ! covered; proc.editorCovered = covered ? 1 : 0; refreshFace(); }
     };
     setResizable (true, true);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (840.0 / 525.0);
     setResizeLimits (672, 420, 1050, 656); // shrink to see DAW, grow but still fit 1280x800 + host chrome
     setSize (840, 525); // default leaves DAW visible on 1280x800, no dragging owed
-    startTimerHz (20);
+    syncChildState();
+    lastFace = makeFaceState(); faceValid = true; lastWidth = getWidth();
+    startTimerHz (20); // poll only: repaint() below is dirty-rect, never full-face
 }
 
 GuttaPreciseCutEditor::~GuttaPreciseCutEditor()
@@ -229,16 +234,145 @@ void GuttaPreciseCutEditor::timerCallback()
     if (presetBox.getItemText (0) != autoText)
     {
         presetBox.changeItemText (1, autoText);
+        if (preset == 0) // changeItemText does not refresh closed label
+            presetBox.setText (autoText, juce::dontSendNotification);
         presetBox.repaint();
     }
     if (quizAnswered >= 0 && quizReveal < 1.0f)
         quizReveal = juce::jmin (1.0f, quizReveal + 0.18f); // pops back in ~0.3s
     bool producerOpen = ! covered && proc.learnState.load() == 2;
-    producerUpBtn.setVisible (producerOpen);
-    producerDownBtn.setVisible (producerOpen);
     if (producerOpen && ! producerManual && ++whyTick >= 160)
     { whyTick = 0; whyIdx = (whyIdx + 1) % 12; producerScroll = 0.0f; }
-    repaint();
+    syncChildState();
+    auto now = makeFaceState();
+    if (! faceValid || getWidth() != lastWidth)
+    {
+        requestFullRepaint();
+    }
+    else
+    {
+        auto& o = lastFace;
+        bool top = now.ab != o.ab || now.ls != o.ls || now.progressPct != o.progressPct
+                || now.solo != o.solo || now.tryBlocked != o.tryBlocked;
+        bool eq = now.solo != o.solo || now.sc1 != o.sc1 || now.sc2 != o.sc2;
+        bool levels = now.inQ != o.inQ || now.outQ != o.outQ || now.ls != o.ls
+                || now.quizFace != o.quizFace || now.quizIdx != o.quizIdx
+                || now.quizAnswered != o.quizAnswered || now.quizPicked != o.quizPicked;
+        bool knobsDirty = now.solo != o.solo;
+        bool box = now.covered != o.covered || now.ls != o.ls || now.quizIdx != o.quizIdx
+                || now.quizAnswered != o.quizAnswered || now.quizRevealQ != o.quizRevealQ
+                || now.whyIdx != o.whyIdx || now.scrollQ != o.scrollQ;
+        for (int b = 0; b < 7; ++b)
+        {
+            eq = eq || now.bandQ[b] != o.bandQ[b] || now.dynQ[b] != o.dynQ[b]
+                      || now.params[b] != o.params[b];
+            if (! now.covered) box = box || now.params[b] != o.params[b];
+        }
+        if (! now.covered) box = box || now.params[7] != o.params[7];
+        if (top) requestRepaint (rect840 (0, 0, 840, 104));
+        if (eq) requestRepaint (rect840 (18, 104, 612, 196));
+        if (levels) requestRepaint (rect840 (644, 104, 178, 196));
+        if (knobsDirty) requestRepaint (rect840 (0, 304, 840, 166));
+        if (box) requestRepaint (rect840 (18, 470, 804, 55));
+    }
+    lastFace = now; faceValid = true; lastWidth = getWidth();
+}
+
+juce::Rectangle<int> GuttaPreciseCutEditor::rect840 (int x, int y, int w, int h) const
+{
+    float sc = getWidth() / 840.0f;
+    return juce::Rectangle<int> ((int) (x * sc), (int) (y * sc),
+                                 (int) std::ceil (w * sc), (int) std::ceil (h * sc))
+               .expanded (2).getIntersection (getLocalBounds());
+}
+GuttaPreciseCutEditor::FaceState GuttaPreciseCutEditor::makeFaceState() const
+{
+    FaceState f;
+    f.ab = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f ? 1 : 0;
+    f.ls = proc.learnState.load();
+    f.progressPct = (int) (proc.learnProgress.load() * 100.0f);
+    f.solo = proc.solo.load();
+    f.sc1 = proc.apvts.getRawParameterValue ("sc1on")->load() > 0.5f ? 1 : 0;
+    f.sc2 = proc.apvts.getRawParameterValue ("sc2on")->load() > 0.5f ? 1 : 0;
+    f.covered = covered; f.quizFace = quizFace;
+    f.tryBlocked = proc.tryBlocked.load();
+    f.quizIdx = quizIdx; f.quizAnswered = quizAnswered; f.quizPicked = quizPicked;
+    f.whyIdx = whyIdx;
+    f.quizRevealQ = (int) std::round (quizReveal * 20.0f);
+    f.scrollQ = (int) std::round (producerScroll);
+    f.inQ = (int) std::round (proc.inLevelDb.load() * 4.0f);   // 0.25 dB meter steps
+    f.outQ = (int) std::round (proc.outLevelDb.load() * 4.0f);
+    for (int b = 0; b < 7; ++b)
+    {
+        f.bandQ[b] = (int) std::round (proc.bandLevelDb[b].load() * 2.0f); // 0.5 dB dot steps
+        f.dynQ[b] = (int) std::round (proc.dynCutDb[b].load() * 10.0f);
+        f.params[b] = proc.apvts.getRawParameterValue (
+            GuttaPreciseCutProcessor::bandId (b))->load();
+    }
+    f.params[7] = proc.apvts.getRawParameterValue ("breathe")->load();
+    f.params[8] = proc.apvts.getRawParameterValue ("output")->load();
+    return f;
+}
+void GuttaPreciseCutEditor::refreshFace()
+{
+    syncChildState();
+    requestFullRepaint(); // click-driven only, never the 20 Hz poll
+    lastFace = makeFaceState(); faceValid = true; lastWidth = getWidth();
+}
+void GuttaPreciseCutEditor::syncChildState()
+{
+    bool carved = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
+    aBtn.setColour (juce::TextButton::buttonColourId, carved ? juce::Colour (0xff2a2e34) : red.darker (0.2f));
+    bBtn.setColour (juce::TextButton::buttonColourId, carved ? green.darker (0.25f) : juce::Colour (0xff2a2e34));
+    zeroBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
+    zeroBtn.setColour (juce::TextButton::textColourOffId, white);
+    int ls = proc.learnState.load();
+    int pct = (int) (proc.learnProgress.load() * 100.0f);
+    if (ls != lastLearnTextState || (ls == 1 && pct != lastLearnTextPct))
+    {
+        lastLearnTextState = ls; lastLearnTextPct = pct;
+        learnBtn.setButtonText (ls == 1 ? "LEARNING " + juce::String (pct) + "%"
+                              : ls == 2 ? "LEARNED" : ls == 3 ? "NO SIGNAL" : "LEARN");
+    }
+    learnBtn.setColour (juce::TextButton::buttonColourId,
+                        ls == 2 ? green.darker (0.3f) : ls == 1 ? juce::Colour (0xffd97a16) : red.darker (0.15f));
+    auto quizColour = [this] (juce::TextButton& btn, int idx)
+    {
+        juce::Colour c = juce::Colour (0xff050506);
+        if (quizAnswered >= 0 && quizPicked == idx)
+            c = quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.25f);
+        btn.setColour (juce::TextButton::buttonColourId, c);
+        btn.setColour (juce::TextButton::textColourOffId, white);
+    };
+    quizColour (quizBtnA, 0); quizColour (quizBtnB, 1);
+    quizBtnA.setAlpha (quizAnswered >= 0 && quizPicked != 0 ? 0.45f : 1.0f);
+    quizBtnB.setAlpha (quizAnswered >= 0 && quizPicked != 1 ? 0.45f : 1.0f);
+    int curSolo = proc.solo.load();
+    auto soloColour = [&] (juce::TextButton& btn, int id)
+    {
+        bool on = curSolo == id;
+        btn.setColour (juce::TextButton::buttonColourId,
+                       on ? gold.darker (0.25f) : juce::Colour (0xff2a2e34));
+        btn.setColour (juce::TextButton::textColourOffId, on ? juce::Colour (0xff14161a) : dim);
+    };
+    for (int b = 0; b < 7; ++b) soloColour (soloBtns[b], b);
+    soloColour (breatheSoloBtn, GuttaPreciseCutProcessor::SoloBreathe);
+    soloColour (sc1SoloBtn, GuttaPreciseCutProcessor::SoloSc1);
+    soloColour (sc2SoloBtn, GuttaPreciseCutProcessor::SoloSc2);
+    bool producerOpen = ! covered && ls == 2;
+    producerUpBtn.setVisible (producerOpen);
+    producerDownBtn.setVisible (producerOpen);
+    producerUpBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
+    producerDownBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
+    openBtn.setButtonText (! covered ? "COVER"
+                           : quizIdx >= 0 && quizAnswered < 0 ? "ANSWER FIRST"
+                           : quizAnswered == 0 ? "PRESS OPEN" : ls == 2 ? "OPEN!" : "OPEN");
+    openBtn.setEnabled (! (quizIdx >= 0 && quizAnswered < 0 && covered));
+    openBtn.setColour (juce::TextButton::buttonColourId,
+                       quizIdx >= 0 && ls == 2 && covered
+                           ? (quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.15f))
+                           : ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
+    openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
 }
 
 void GuttaPreciseCutEditor::resized()
@@ -280,7 +414,7 @@ void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
     {
         if (auto* par = proc.apvts.getParameter (id))
             par->setValueNotifyingHost (par->getValue() > 0.5f ? 0.0f : 1.0f);
-        repaint();
+        refreshFace();
     };
     if (sc1R.contains (ev.position)) { toggle ("sc1on"); return; }
     if (sc2R.contains (ev.position)) { toggle ("sc2on"); return; }
@@ -294,7 +428,7 @@ void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
     }
     auto dot = juce::Rectangle<float> (788 * s, 110 * s, 30 * s, 30 * s);
     if (! dot.contains (ev.position) || proc.learnState.load() != 2) return;
-    if (quizFace) { quizFace = false; quizBtnA.setVisible (false); quizBtnB.setVisible (false); repaint(); return; }
+    if (quizFace) { quizFace = false; quizBtnA.setVisible (false); quizBtnB.setVisible (false); refreshFace(); return; }
     quizFace = true;
     // Teacher quiz: RANDOM question, fits this song/genre/move truthfully.
     // Every question is about an EQ move LEARN actually made/taught here.
@@ -377,7 +511,7 @@ void GuttaPreciseCutEditor::mouseDown (const juce::MouseEvent& ev)
     quizBtnA.setButtonText ("A: " + quizChoiceA);
     quizBtnB.setButtonText ("B: " + quizChoiceB);
     quizBtnA.setVisible (true); quizBtnB.setVisible (true);
-    repaint();
+    refreshFace();
 }
 
 
@@ -408,7 +542,9 @@ void GuttaPreciseCutEditor::scrollProducerBy (float delta)
     producerScroll = juce::jlimit (0.0f, maxScroll, producerScroll + delta);
     producerManual = true;
     whyTick = 0;
-    repaint();
+    syncChildState();
+    requestRepaint (rect840 (18, 470, 804, 55));
+    lastFace = makeFaceState(); faceValid = true;
 }
 void GuttaPreciseCutEditor::mouseDrag (const juce::MouseEvent& ev)
 {
@@ -427,7 +563,7 @@ void GuttaPreciseCutEditor::mouseUp (const juce::MouseEvent&)
     if (! producerDragging) return;
     producerDragging = false;
     if (! producerDragMoved && ! covered && proc.learnState.load() == 2)
-    { whyIdx = (whyIdx + 1) % 12; whyTick = 0; producerScroll = 0.0f; repaint(); }
+    { whyIdx = (whyIdx + 1) % 12; whyTick = 0; producerScroll = 0.0f; refreshFace(); }
 }
 void GuttaPreciseCutEditor::mouseWheelMove (const juce::MouseEvent& ev, const juce::MouseWheelDetails& wheel)
 {
@@ -441,6 +577,7 @@ void GuttaPreciseCutEditor::mouseWheelMove (const juce::MouseEvent& ev, const ju
 
 void GuttaPreciseCutEditor::paint (juce::Graphics& g)
 {
+    ++paintCount; paintClipArea += (long long) g.getClipBounds().getWidth() * g.getClipBounds().getHeight();
     float s = getWidth() / 840.0f;
     g.addTransform (juce::AffineTransform::scale (s));
     auto full = juce::Rectangle<float> (0, 0, 840, 525);
@@ -482,16 +619,7 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
 
     // A / B / LEARN states (notes from the working plugins: red fresh,
     // orange learning, green learned and staying green)
-    bool carved = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
-    aBtn.setColour (juce::TextButton::buttonColourId, carved ? juce::Colour (0xff2a2e34) : red.darker (0.2f));
-    bBtn.setColour (juce::TextButton::buttonColourId, carved ? green.darker (0.25f) : juce::Colour (0xff2a2e34));
-    zeroBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
-    zeroBtn.setColour (juce::TextButton::textColourOffId, white);
-    int ls = proc.learnState.load();
-    learnBtn.setButtonText (ls == 1 ? "LEARNING " + juce::String ((int) (proc.learnProgress.load() * 100)) + "%"
-                          : ls == 2 ? "LEARNED" : ls == 3 ? "NO SIGNAL" : "LEARN");
-    learnBtn.setColour (juce::TextButton::buttonColourId,
-                        ls == 2 ? green.darker (0.3f) : ls == 1 ? juce::Colour (0xffd97a16) : red.darker (0.15f));
+    int ls = proc.learnState.load(); // child state synced in syncChildState(), paint draws only
 
     // ---- Dots-only 2078 EQ: dots jump truthfully with the real bands ----
     auto eq = juce::Rectangle<float> (18, 104, 612, 196);
@@ -619,18 +747,7 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
             g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (14.0f)));
             g.drawFittedText (quizQ, juce::Rectangle<int> ((int) lv.getX() + 14, (int) lv.getY() + 56,
                               (int) lv.getWidth() - 28, 72), juce::Justification::centred, 4, 0.9f);
-            // A/B press buttons: black start, picked turns red/green only after answering.
-            auto paintQuizBtn = [this] (juce::TextButton& btn, int idx)
-            {
-                juce::Colour c = juce::Colour (0xff050506);
-                if (quizAnswered >= 0 && quizPicked == idx)
-                    c = quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.25f);
-                btn.setColour (juce::TextButton::buttonColourId, c);
-                btn.setColour (juce::TextButton::textColourOffId, white);
-            };
-            paintQuizBtn (quizBtnA, 0); paintQuizBtn (quizBtnB, 1);
-            quizBtnA.setAlpha (quizAnswered >= 0 && quizPicked != 0 ? 0.45f : 1.0f);
-            quizBtnB.setAlpha (quizAnswered >= 0 && quizPicked != 1 ? 0.45f : 1.0f);
+            // A/B press buttons: colours/alpha synced in syncChildState().
         }
     }
     g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.0f)));
@@ -687,8 +804,7 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
         g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
         g.drawText (juce::String (sub[b]) + " " + GuttaPreciseCutProcessor::bandFreqLabel (b),
                     juce::Rectangle<float> (x, 344, 104, 14), juce::Justification::centred);
-        // value colour: cuts red, season cream (textbox text set in timer-free way)
-        knobs[b].setColour (juce::Slider::textBoxTextColourId, b < 3 ? red.brighter (0.3f) : cream);
+        // value colour: cuts red, season cream (set once in ctor)
     }
     g.setColour (white); g.setFont (juce::Font (juce::FontOptions (13.5f, juce::Font::bold)));
     g.drawText ("BREATHE", juce::Rectangle<float> (18, 426, 76, 16), juce::Justification::centredLeft);
@@ -710,18 +826,7 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
 
     // SOLO buttons lit gold when active, clear at a glance.
     {
-        int curSolo = proc.solo.load();
-        auto soloColour = [&] (juce::TextButton& btn, int id)
-        {
-            bool on = curSolo == id;
-            btn.setColour (juce::TextButton::buttonColourId,
-                           on ? gold.darker (0.25f) : juce::Colour (0xff2a2e34));
-            btn.setColour (juce::TextButton::textColourOffId, on ? juce::Colour (0xff14161a) : dim);
-        };
-        for (int b = 0; b < 7; ++b) soloColour (soloBtns[b], b);
-        soloColour (breatheSoloBtn, GuttaPreciseCutProcessor::SoloBreathe);
-        soloColour (sc1SoloBtn, GuttaPreciseCutProcessor::SoloSc1);
-        soloColour (sc2SoloBtn, GuttaPreciseCutProcessor::SoloSc2);
+        int curSolo = proc.solo.load(); // solo button colours synced in syncChildState()
         if (curSolo >= 0)
         {
             g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
@@ -786,11 +891,11 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
         juce::TextLayout layout;
         layout.createLayout (as, view.getWidth());
         float maxScroll = juce::jmax (0.0f, layout.getHeight() - view.getHeight());
-        producerScroll = juce::jlimit (0.0f, maxScroll, producerScroll);
+        float effScroll = juce::jlimit (0.0f, maxScroll, producerScroll); // paint mutates nothing
         {
             juce::Graphics::ScopedSaveState clip (g);
             g.reduceClipRegion (view.toNearestInt());
-            layout.draw (g, view.translated (0.0f, -producerScroll));
+            layout.draw (g, view.translated (0.0f, -effScroll));
         }
         if (maxScroll > 0.5f)
         {
@@ -798,23 +903,10 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
             g.setColour (juce::Colour (0xff2a2e34));
             g.fillRoundedRectangle (track, 2.5f);
             float thumbH = juce::jmax (10.0f, track.getHeight() * view.getHeight() / layout.getHeight());
-            float thumbY = track.getY() + (track.getHeight() - thumbH) * (producerScroll / maxScroll);
+            float thumbY = track.getY() + (track.getHeight() - thumbH) * (effScroll / maxScroll);
             g.setColour (gold);
             g.fillRoundedRectangle ({ track.getX(), thumbY, track.getWidth(), thumbH }, 2.5f);
         }
     }
-    // OPEN only works after LEARN; then the cover pops bright to tap.
-    producerUpBtn.setVisible (! covered && ls == 2);
-    producerDownBtn.setVisible (! covered && ls == 2);
-    producerUpBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
-    producerDownBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e34));
-    openBtn.setButtonText (! covered ? "COVER"
-                           : quizIdx >= 0 && quizAnswered < 0 ? "ANSWER FIRST"
-                           : quizAnswered == 0 ? "PRESS OPEN" : ls == 2 ? "OPEN!" : "OPEN");
-    openBtn.setEnabled (! (quizIdx >= 0 && quizAnswered < 0 && covered));
-    openBtn.setColour (juce::TextButton::buttonColourId,
-                       quizIdx >= 0 && ls == 2 && covered
-                           ? (quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.15f))
-                           : ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
-    openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
+    // OPEN button state synced in syncChildState().
 }

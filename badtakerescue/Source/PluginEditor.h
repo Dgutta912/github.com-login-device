@@ -13,6 +13,7 @@ public:
     void mouseDoubleClick(const juce::MouseEvent&) override;
 private:
     void timerCallback() override;
+    int waveTick = 0;
     juce::Rectangle<float> knobBounds(int i) const;
     juce::Rectangle<float> knobCellBounds(int i) const; // knob + ticks + name + number + sub
     juce::Rectangle<float> lifesaverBounds() const;
@@ -20,7 +21,7 @@ private:
     juce::Rectangle<float> abBounds(bool b) const;
     juce::Rectangle<float> zeroBounds() const; // v1.0.37 ZERO pill
     juce::Rectangle<float> stemBounds(int i) const; // v1.0.37 six-stem pills
-    int lastStemSolo = -99;
+    int lastStemSolo = -99; int lastSmartTag = -99; // v1.0.41
     juce::Rectangle<float> waveBounds(bool after) const;
     juce::Rectangle<float> muteBounds(bool words) const; // v1.0.12 side buttons
     float knobValue(int i) const;

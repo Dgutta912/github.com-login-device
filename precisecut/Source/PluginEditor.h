@@ -25,8 +25,32 @@ public:
     float quizRevealAlpha() const { return quizAnswered >= 0 ? quizReveal : 0.0f; }
     juce::String quizExplanationText() const { return quizAnswered >= 0 ? quizA : juce::String(); }
     int whyLessonIndex() const { return whyIdx; }
+    // Bench repaint proof (message thread only): paint() calls + clip
+    // area, and repaint requests issued by timer/refresh + their area.
+    long long paintCountForTest() const { return paintCount; }
+    long long paintClipAreaForTest() const { return paintClipArea; }
+    long long repaintReqCountForTest() const { return repaintReqCount; }
+    long long repaintReqAreaForTest() const { return repaintReqArea; }
+    void resetRepaintCountersForTest() { paintCount = paintClipArea = repaintReqCount = repaintReqArea = 0; }
 private:
     void timerCallback() override;
+    void syncChildState();   // ALL child mutation lives here, never paint()
+    void refreshFace();      // sync + full repaint (clicks only)
+    struct FaceState {
+        int ab = -1, ls = -1, progressPct = -1, solo = -99, sc1 = -1, sc2 = -1;
+        bool covered = true, quizFace = false, tryBlocked = false;
+        int quizIdx = -2, quizAnswered = -2, quizPicked = -2, whyIdx = -1;
+        int quizRevealQ = -1, scrollQ = -1, inQ = 0, outQ = 0;
+        int bandQ[7] = {}, dynQ[7] = {};
+        float params[9] = {};
+    };
+    FaceState makeFaceState() const;
+    FaceState lastFace; bool faceValid = false; int lastWidth = 0;
+    int lastLearnTextState = -1, lastLearnTextPct = -1;
+    juce::Rectangle<int> rect840 (int x, int y, int w, int h) const;
+    long long paintCount = 0, paintClipArea = 0, repaintReqCount = 0, repaintReqArea = 0;
+    void requestRepaint (juce::Rectangle<int> r) { ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
+    void requestFullRepaint() { requestRepaint (getLocalBounds()); }
     GuttaPreciseCutProcessor& proc;
     juce::Slider knobs[GuttaPreciseCutProcessor::NumBands];
     juce::Slider breathe, output;

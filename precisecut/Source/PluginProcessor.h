@@ -3,6 +3,9 @@
 #include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <atomic>
+#include "SmartEarTempoKey.h"
+#include "SmartAnalyzeWorker.h"
+#include "BundleHandshake.h"
 
 // GUTTA PRECISE CUT - simple learning EQ.
 // Cut before boost, in order. Dynamics breathes. Two sidechains,
@@ -21,7 +24,12 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.14";
+    static constexpr const char* version = "1.0.19-bench";
+    // v1.0.15: LEARN signature stamp. Signatures saved before
+    // v1.0.15 (no stamp) are invalid on restore - a stale stored
+    // set (e.g. HARSH -6.3, which fresh LEARN can never produce)
+    // must never snap back on repeat LEARN.
+    static constexpr int sigVersionCurrent = 1019; // merged V3/worker/handshake: older sigs relearn fresh
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -85,6 +93,17 @@ public:
     std::atomic<int> editorCovered { 1 };      // producer box cover survives reopen
     std::atomic<float> dynCutDb[NumBands];
     std::atomic<float> makeupDb { 0.0f }; // level-match makeup correction, diagnostics
+    // Smart ear tempo/key (bench): fed during LEARN, analyzed on
+    // message thread at finish. Estimate + alt, never hidden.
+    std::atomic<float> smartBpm { 0 }, smartAltBpm { 0 }, smartBpmConf { 0 };
+    std::atomic<int> smartKeyRoot { -1 }; std::atomic<bool> smartKeyMinor { true };
+    std::atomic<float> smartKeyCorr { 0 }, smartKeyMargin { 0 };
+    // MERGED V3: display-locked BPM + unsure flags + worker words.
+    std::atomic<int> smartDisplayBpm { 0 };
+    std::atomic<bool> smartBpmUnsure { true }, smartMemberUnsure { true }, smartKeyUnsure { true };
+    std::atomic<bool> smartReady { false };
+    gutta::SmartAnalyzeWorker smartWorker;
+    juce::String smartEarLine();
     juce::String teacherLine(); // message thread only
     void startLearn();          // message thread only: arms, audio thread consumes
     // Cousin try copy (compile-time variant, owner build has none of
@@ -131,6 +150,10 @@ private:
     void snapshotLearn();               // audio thread: atomics only
     void computeSet (const float db[NumBands], int effGenre, float peakDb,
                      float set[NumBands], float& breatheOut) const;
+    static constexpr int histBins = 192;
+    float histPercentileDb (const long hist[histBins], double q) const; // snapshot histogram
+    float robustCrestDb (float rmsDb) const; // p99.5 block-peak crest, snapshot
+    float gateCrestDb (const float db[NumBands], float absCrestDb, float rmsDb) const;
     void syncAudioState();              // prepare/restore: no jumps, fade in
     void checkTryBinding();             // try variant only, message thread
 
@@ -169,15 +192,36 @@ private:
     std::atomic<bool> pendingProvisional { false }, pendingStarted { false };
     double learnSignalSamples = 0, learnTotalSamples = 0;
     double learnEnergy[NumBands] {}; double learnMonoEnergy = 0; double learnEnergySamples = 0;
+    double learnMidSq = 0, learnSideSq = 0; // song stereo identity, hand-to-hand to Boss
     float learnPeak = 0.0f;
+    // chainfix3 bench: block peak/RMS dB histograms over the LEARN
+    // programme window (0.5 dB bins, -90..+6). Percentile crest is
+    // robust to a few upstream-boosted transients; absolute-peak
+    // crest is not (Bounce -12 chain crest 18.11 vs solo 15.98).
+    long learnHistPeak[histBins] {}; long learnHistRms[histBins] {}; long learnHistBlocks = 0;
+    long snapHistPeak[histBins] {}; long snapHistRms[histBins] {}; long snapHistBlocks = 0;
+    // MERGED canonical LEARN chunks: 512-sample accounting at any
+    // host buffer (64..2048 numbers/hist/clock identical to 512).
+    int chunkFill = 0; double chunkEnergy[NumBands] {};
+    double chunkMono = 0, chunkMid = 0, chunkSide = 0;
+    float chunkPeakMono = 0, chunkRawPeak = 0;
     double lastProvisionalSamples = 0;
+    gutta::SmartEarTempoKey tempoEar;
+    std::atomic<int> smartGen { 0 };
+    std::atomic<bool> smartFeedStarted { false };
+    gutta::TempoKey lastTk; juce::String smartWords;
+    bool smartFingerprintOk = false;
+    float lastGenreRel[NumBands] {}; float lastGenreCrest = -1, lastGenreSideR = -1;
+    int64_t lastPlayPos = INT64_MIN; bool wasStopped = false;
+    void clearSmart(); void postSmartAnalyze(); bool pollSmart(); void applySmartTk (gutta::TempoKey tk);
     std::atomic<double> snapEnergy[NumBands];
     std::atomic<double> snapSignalSamples { 0.0 };
     std::atomic<float> snapPeak { 0.0f }; std::atomic<double> snapMonoEnergy { 0.0 }; std::atomic<double> snapEnergySamples { 0.0 };
+    std::atomic<double> snapMidSq { 0.0 }; std::atomic<double> snapSideSq { 0.0 };
     // LEARN TRUTH: song+preset signature. Repeat LEARN same song+preset
     // returns EXACT stored numbers/stage - no drift, no volume cut.
-    struct LearnSig { bool valid=false; float rel[NumBands]{}; float peakDb=-60;
-        float set[NumBands]{}; float breathe=0, stage=0; int genre=3; juce::String teacher; };
+    struct LearnSig { bool valid=false; int sigVersion=0; float rel[NumBands]{}; float peakDb=-60;
+        float set[NumBands]{}; float breathe=0, stage=0; int genre=3; float crestDb=99.0f; float sideR=-1.0f; juce::String teacher; };
     LearnSig sigs[numPresets];
     std::atomic<int> learnPresetAtStart { 0 };
     float autoPeakHoldDb = -60.0f;

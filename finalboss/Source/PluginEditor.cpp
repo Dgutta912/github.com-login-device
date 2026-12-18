@@ -40,6 +40,7 @@ FinalBossEditor::FinalBossEditor (FinalBossProcessor& p)
     // 16:9 so the face never stretches; min 672x378 still readable.
     setResizeLimits (672,378,1152,648);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (16.0/9.0);
+    setOpaque(true); // paint fills face; dirty-rect timer
     startTimerHz (8); // v332 dropout: 8Hz dirty only, EQ 4Hz (2017 Air)
 }
 FinalBossEditor::~FinalBossEditor(){ stopTimer(); }
@@ -78,6 +79,10 @@ void FinalBossEditor::timerCallback()
         if (!standardsVisible && !drawerOpen)
             repaint(R(945,138,300,332).toNearestInt());  // meter box only
     }
+    { static int prevFlavor=-2, prevPreset=-2;
+      int fl=proc.flavorPreset.load(), pr=(int)proc.apvts.getRawParameterValue("preset")->load();
+      if(fl!=prevFlavor||pr!=prevPreset){ prevFlavor=fl; prevPreset=pr;
+          repaint(R(520,40,764,84).toNearestInt()); } }
     bool knobsMoved=false;
     for(int i=0;i<6;i++){ float nn=knobNorm(proc,i);
         if(std::abs(nn-prevKnobNorm[i])>0.0005f){ prevKnobNorm[i]=nn; knobsMoved=true; } }
@@ -131,8 +136,8 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
         m.addSeparator();
         // GUTTA sound presets: there if he wants one, never required.
         // LEARN auto-detects what the song needs with no picking.
-        for(int i=0;i<7;i++) m.addItem(10+i,FinalBossProcessor::presetNames[i],true,
-                                       (int)proc.apvts.getRawParameterValue("preset")->load()==i);
+        for(int i=0;i<7;i++) m.addItem(10+i,juce::String(FinalBossProcessor::presetNames[i])+" flavor (LEARN sets numbers)",true,
+                                       proc.flavorPreset.load()==i);
         // Target area = the pill itself. v3.1.0 had no target area, so
         // the menu words landed over in the LEFT CORNER of the plugin.
         juce::Component::SafePointer<FinalBossEditor> safe(this);
@@ -190,8 +195,14 @@ void FinalBossEditor::paint (juce::Graphics& g)
     // (painted pill said HEAVY 808; the preset is GUTTA HEAVY 808)
     {
         const char* prof[3]={"2-TRACK+VOX","FULL MIX","STEMS"};
-        coverText(R(543,70,244,32),juce::Colour(0xff101216),
-            juce::String(prof[(int)get("profile")])+"  -  "+FinalBossProcessor::presetNames[(int)get("preset")],
+        int fl=proc.flavorPreset.load(); int lsPill=proc.learnState.load();
+        juce::String pill = juce::String(prof[(int)get("profile")])+"  -  ";
+        if(fl>=0 && lsPill!=2) pill += juce::String(FinalBossProcessor::presetNames[fl])+" flavor";
+        else if(lsPill==2 && fl>=0 && fl!=(int)get("preset"))
+            pill += juce::String(FinalBossProcessor::presetNames[(int)get("preset")])+" + flavor";
+        else if(lsPill==2) pill += FinalBossProcessor::presetNames[(int)get("preset")];
+        else pill += "AUTO - LEARN sets it";
+        coverText(R(543,70,244,32),juce::Colour(0xff101216),pill,
             juce::Colours::white,15,true);
     }
     // LEARN: only if not idle painted state
@@ -543,8 +554,8 @@ void FinalBossEditor::paint (juce::Graphics& g)
         };
         auto report=proc.producerReportLines();
         wrap(report[0],200,38);
-        wrap(report[1],240,54); // v3.2.9 complete I-did (up to 5 jobs, 4 lines)
-        wrap(report[2],296,32);
+        wrap(report[1],238,50);
+        wrap(report[2],288,42); // exact knob numbers line, words=knob=inside
         g.setColour(juce::Colour(0x66ffffff));
         g.drawLine(sx(977),sy(330),sx(1213),sy(330),1.0f*u);
         const char* stem[3]={"MAIN","SHOW (vocal)","INST"};

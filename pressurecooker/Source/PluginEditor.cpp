@@ -70,6 +70,7 @@ struct GuttaPressureCookerEditor::Look : juce::LookAndFeel_V4
 GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcessor& p)
     : AudioProcessorEditor (&p), proc (p), look (std::make_unique<Look>())
 {
+    setOpaque (true); // paint() fills the whole face opaque
     setLookAndFeel (look.get());
     for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
     {
@@ -77,7 +78,8 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
         s.setName (GuttaPressureCookerProcessor::knobId (k));
         s.setSliderStyle (juce::Slider::LinearHorizontal);
         s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 16); // value + unit fits
-        s.setColour (juce::Slider::textBoxTextColourId, cream);
+        s.setColour (juce::Slider::textBoxTextColourId,
+                     k == 5 ? red.brighter (0.3f) : cream); // static, was in paint()
         s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         s.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
         s.setDoubleClickReturnValue (false, 0.0); // double-click = take control, not reset
@@ -138,8 +140,8 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
     quizBtnA.setVisible (false); quizBtnB.setVisible (false);
     quizBtnA.onClick = [this] { answerQuiz (0); };
     quizBtnB.onClick = [this] { answerQuiz (1); };
-    aBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); repaint(); };
-    bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); repaint(); };
+    aBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f); refreshFace(); };
+    bBtn.onClick = [this] { if (auto* par = proc.apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f); refreshFace(); };
     learnBtn.onClick = [this]
     {
         covered = true;
@@ -147,7 +149,7 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
         quizBtnA.setVisible (false); quizBtnB.setVisible (false);
         for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k) unlocked[k] = false;
         if (auto* par = proc.apvts.getParameter ("learn")) par->setValueNotifyingHost (1.0f);
-        proc.startLearn(); repaint();
+        proc.startLearn(); refreshFace();
     };
     zeroBtn.onClick = [this]
     {
@@ -156,18 +158,20 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
         quizBtnA.setVisible (false); quizBtnB.setVisible (false);
         for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
         { unlocked[k] = false; dragging[k] = false; snapCountdown[k] = 0; }
-        proc.zeroAll(); repaint();
+        proc.zeroAll(); refreshFace();
     };
     openBtn.onClick = [this]
     {
         if (openLocked()) return; // answer first, then OPEN
-        if (proc.learnState.load() == 2) { covered = ! covered; repaint(); }
+        if (proc.learnState.load() == 2) { covered = ! covered; refreshFace(); }
     };
     setResizable (true, true);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (840.0 / 525.0);
     setResizeLimits (672, 420, 1050, 656); // shrink to see DAW, grow but still fit 1280x800 + host chrome
     setSize (840, 525); // default leaves DAW visible, no dragging owed
-    startTimerHz (20);
+    syncChildState();
+    lastFace = makeFaceState(); faceValid = true; lastWidth = getWidth();
+    startTimerHz (20); // poll only: repaint() below is dirty-rect, never full-face
 }
 
 GuttaPressureCookerEditor::~GuttaPressureCookerEditor() { setLookAndFeel (nullptr); }
@@ -185,34 +189,158 @@ void GuttaPressureCookerEditor::timerCallback()
     if (presetBox.getItemText (0) != autoText)
     {
         presetBox.changeItemText (1, autoText);
+        // Task C eye-proof: changeItemText does NOT refresh closed label.
+        if (preset == 0)
+            presetBox.setText (autoText, juce::dontSendNotification);
         presetBox.repaint();
     }
     int ls = proc.learnState.load();
-    if (ls == 2 && lastLearnState != 2) // just learned: lock the lesson in
+    int prevLs = lastLearnState;
+    if (ls == 2 && prevLs != 2) // just learned: lock exact taught targets
         for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
-        { learnedVal[k] = (float) knobs[k].getValue(); unlocked[k] = (k == GuttaPressureCookerProcessor::Taste); snapCountdown[k] = 0; }
+        { learnedVal[k] = (k < GuttaPressureCookerProcessor::NumKnobs - 1 && proc.learnedTargetValid.load())
+                              ? proc.learnedTargetFor (k) : (float) knobs[k].getValue();
+          unlocked[k] = (k == GuttaPressureCookerProcessor::Taste); snapCountdown[k] = 0; }
     lastLearnState = ls;
     if (ls == 2 && proc.numbersGliding())
     {
-        // Numbers still counting gradual to the lesson: follow them,
-        // never snapback-fight the glide.
-        for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
-            if (! unlocked[k]) learnedVal[k] = (float) knobs[k].getValue();
+        // Numbers still counting gradual to the lesson: home is the
+        // EXACT taught target, never a mid-glide knob reading.
+        // (Following the knob landed Attack 44.9 vs taught 45:
+        // glide finished between editor ticks, snapback then held
+        // the 39/40-step reading forever. Same thief took
+        // threshold/release/knee/mix a step short.)
+        for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs - 1; ++k)
+            if (! unlocked[k]) learnedVal[k] = proc.learnedTargetFor (k);
     }
-    else if (ls == 2) snapbackTick();
+    else if (ls == 2)
+    {
+        // Re-home exact, then snapback actually runs.
+        for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs - 1; ++k)
+            if (! unlocked[k] && proc.learnedTargetValid.load())
+                learnedVal[k] = proc.learnedTargetFor (k);
+        snapbackTick();
+    }
     // Quiz fade: answer knob fades OUT while pending, pops back on answer.
     bool quizPending = quizIdx >= 0 && quizAnswered < 0;
     quizFade = quizPending ? juce::jmax (0.08f, quizFade - 0.09f) : 1.0f;
     for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
     {
         bool faded = quizPending && k == quizFadeKnob;
-        knobs[k].setAlpha (faded ? quizFade : 1.0f);
-        knobs[k].setEnabled (! faded); // can't drag the answer back into view
+        float alpha = faded ? quizFade : 1.0f;
+        if (std::abs (knobs[k].getAlpha() - alpha) > 0.001f) knobs[k].setAlpha (alpha);
+        if (knobs[k].isEnabled() == faded) knobs[k].setEnabled (! faded);
     }
     // WHY producer page covers the quiz face; buttons return when covered.
     quizBtnA.setVisible (quizFace && covered);
     quizBtnB.setVisible (quizFace && covered);
-    repaint();
+    syncChildState();
+    auto now = makeFaceState();
+    if (! faceValid || getWidth() != lastWidth)
+    {
+        requestFullRepaint();
+    }
+    else
+    {
+        auto& o = lastFace;
+        bool top = now.ab != o.ab || now.ls != o.ls || now.progressPct != o.progressPct;
+        bool big = now.grQ != o.grQ || now.markQ != o.markQ
+                || now.pressureState != o.pressureState || now.inQ != o.inQ
+                || now.ls != o.ls || now.progressPct != o.progressPct
+                || now.gainmatch != o.gainmatch || now.delta != o.delta
+                || now.covered != o.covered || now.quizFadeQ != o.quizFadeQ
+                || now.params[1] != o.params[1] || now.params[2] != o.params[2]
+                || now.params[5] != o.params[5];
+        bool levels = now.inQ != o.inQ || now.outQ != o.outQ || now.quizFace != o.quizFace
+                || now.quizIdx != o.quizIdx || now.quizAnswered != o.quizAnswered
+                || now.quizPicked != o.quizPicked || now.covered != o.covered;
+        bool knobsDirty = now.solo != o.solo || now.quizFadeQ != o.quizFadeQ
+                || now.quizIdx != o.quizIdx || now.quizAnswered != o.quizAnswered;
+        bool box = now.covered != o.covered || now.ls != o.ls || now.quizIdx != o.quizIdx
+                || now.quizAnswered != o.quizAnswered;
+        if (! now.covered) // WHY page over big+levels: teacher words/numbers
+        {
+            big = big || now.smartAnalyzed != o.smartAnalyzed
+                      || now.quizAnswered != o.quizAnswered;
+            levels = levels || now.smartAnalyzed != o.smartAnalyzed;
+            for (int k = 0; k < 9; ++k)
+            { big = big || now.params[k] != o.params[k];
+              levels = levels || now.params[k] != o.params[k]; }
+        }
+        if (top) requestRepaint (rect840 (0, 0, 840, 104));
+        if (big) requestRepaint (rect840 (18, 104, 612, 196));
+        if (levels) requestRepaint (rect840 (644, 104, 178, 196));
+        if (knobsDirty) requestRepaint (rect840 (0, 304, 840, 166));
+        if (box) requestRepaint (rect840 (18, 470, 804, 55));
+    }
+    lastFace = now; faceValid = true; lastWidth = getWidth();
+}
+
+juce::Rectangle<int> GuttaPressureCookerEditor::rect840 (int x, int y, int w, int h) const
+{
+    float sc = getWidth() / 840.0f;
+    return juce::Rectangle<int> ((int) (x * sc), (int) (y * sc),
+                                 (int) std::ceil (w * sc), (int) std::ceil (h * sc))
+               .expanded (2).getIntersection (getLocalBounds());
+}
+GuttaPressureCookerEditor::FaceState GuttaPressureCookerEditor::makeFaceState() const
+{
+    FaceState f;
+    f.ab = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f ? 1 : 0;
+    f.ls = proc.learnState.load();
+    f.progressPct = (int) (proc.learnProgress.load() * 100.0f);
+    f.solo = proc.soloMode();
+    f.covered = covered; f.quizFace = quizFace;
+    f.gainmatch = proc.apvts.getRawParameterValue ("gainmatch")->load() > 0.5f;
+    f.delta = proc.apvts.getRawParameterValue ("delta")->load() > 0.5f;
+    f.quizIdx = quizIdx; f.quizAnswered = quizAnswered; f.quizPicked = quizPicked;
+    f.quizFadeQ = (int) std::round (quizFade * 20.0f);
+    f.grQ = (int) std::round (proc.grDb.load() * 10.0f);        // 0.1 dB gauge steps
+    f.markQ = (int) std::round (proc.pressureMarkFrac.load() * 1000.0f);
+    f.pressureState = proc.pressureState.load();
+    f.inQ = (int) std::round (proc.inLevelDb.load() * 4.0f);    // 0.25 dB meter steps
+    f.outQ = (int) std::round (proc.outLevelDb.load() * 4.0f);
+    f.smartAnalyzed = proc.smartReady.load() ? 1 : 0;
+    for (int k = 0; k < 9; ++k)
+        f.params[k] = proc.apvts.getRawParameterValue (
+            GuttaPressureCookerProcessor::knobId (k))->load();
+    return f;
+}
+void GuttaPressureCookerEditor::refreshFace()
+{
+    syncChildState();
+    requestFullRepaint(); // click-driven only, never the 20 Hz poll
+    lastFace = makeFaceState(); faceValid = true; lastWidth = getWidth();
+}
+void GuttaPressureCookerEditor::syncChildState()
+{
+    bool cooked = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
+    aBtn.setColour (juce::TextButton::buttonColourId, cooked ? juce::Colour (0xff2a2e34) : red.darker (0.2f));
+    bBtn.setColour (juce::TextButton::buttonColourId, cooked ? green.darker (0.25f) : juce::Colour (0xff2a2e34));
+    int ls = proc.learnState.load();
+    int pct = (int) (proc.learnProgress.load() * 100.0f);
+    if (ls != lastLearnTextState || (ls == 1 && pct != lastLearnTextPct))
+    {
+        lastLearnTextState = ls; lastLearnTextPct = pct;
+        learnBtn.setButtonText (ls == 1 ? "LEARNING " + juce::String (pct) + "%"
+                              : ls == 2 ? "LEARNED" : ls == 3 ? "NO SIGNAL" : "LEARN");
+    }
+    learnBtn.setColour (juce::TextButton::buttonColourId,
+                        ls == 2 ? green.darker (0.3f) : ls == 1 ? juce::Colour (0xffd97a16) : red.darker (0.15f));
+    auto quizColour = [this] (juce::TextButton& btn, int idx)
+    {
+        juce::Colour c = juce::Colour (0xff2a2e34);
+        if (quizAnswered >= 0 && quizPicked == idx)
+            c = quizAnswered == 1 ? green.darker (0.35f) : red.darker (0.25f);
+        btn.setColour (juce::TextButton::buttonColourId, c);
+    };
+    quizColour (quizBtnA, 0); quizColour (quizBtnB, 1);
+    openBtn.setButtonText (! covered ? "COVER" : openLocked() ? "ANSWER FIRST"
+                           : quizAnswered == 0 ? "PRESS OPEN" : "OPEN");
+    openBtn.setEnabled (! openLocked());
+    openBtn.setColour (juce::TextButton::buttonColourId,
+                       ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
+    openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
 }
 
 void GuttaPressureCookerEditor::snapbackTick()
@@ -248,7 +376,7 @@ void GuttaPressureCookerEditor::unlockKnob (int k)
     unlocked[k] = true;
     snapCountdown[k] = 0;
     learnedVal[k] = (float) knobs[k].getValue();
-    repaint();
+    refreshFace();
 }
 
 void GuttaPressureCookerEditor::resized()
@@ -274,7 +402,7 @@ void GuttaPressureCookerEditor::toggleSolo (int k)
     int next = (cur == k + 1) ? 0 : k + 1; // click again = full cook back
     if (auto* par = proc.apvts.getParameter ("solo"))
         par->setValueNotifyingHost (par->convertTo0to1 ((float) next));
-    repaint();
+    refreshFace();
 }
 void GuttaPressureCookerEditor::mouseDown (const juce::MouseEvent& ev)
 {
@@ -292,7 +420,7 @@ void GuttaPressureCookerEditor::mouseDown (const juce::MouseEvent& ev)
         bool on = proc.apvts.getRawParameterValue ("gainmatch")->load() > 0.5f;
         if (auto* par = proc.apvts.getParameter ("gainmatch"))
             par->setValueNotifyingHost (on ? 0.0f : 1.0f);
-        repaint(); return;
+        refreshFace(); return;
     }
     // Pressure gauge: click to hear only what's squeezed (delta).
     if (juce::Rectangle<float> (492, 140, 116, 128).contains (p))
@@ -300,7 +428,7 @@ void GuttaPressureCookerEditor::mouseDown (const juce::MouseEvent& ev)
         bool on = proc.apvts.getRawParameterValue ("delta")->load() > 0.5f;
         if (auto* par = proc.apvts.getParameter ("delta"))
             par->setValueNotifyingHost (on ? 0.0f : 1.0f);
-        repaint();
+        refreshFace();
     }
 }
 
@@ -322,11 +450,11 @@ void GuttaPressureCookerEditor::answerQuiz (int picked)
     quizPicked = picked;
     quizAnswered = (picked == quizCorrect) ? 1 : 0;
     quizFade = 1.0f; // right or wrong, the answer pops back up
-    repaint();
+    refreshFace();
 }
 void GuttaPressureCookerEditor::toggleQuiz()
 {
-    if (quizFace) { quizFace=false; quizBtnA.setVisible(false); quizBtnB.setVisible(false); repaint(); return; }
+    if (quizFace) { quizFace=false; quizBtnA.setVisible(false); quizBtnB.setVisible(false); refreshFace(); return; }
     quizFace = true; covered = true; // no answers on the front page
     auto& rng = juce::Random::getSystemRandom();
     int next = quizIdx; while (next == quizIdx) next = rng.nextInt (12);
@@ -384,10 +512,11 @@ void GuttaPressureCookerEditor::toggleQuiz()
     quizBtnB.setButtonText ("B: " + (quizCorrect==1?right:wrong));
     quizA = juce::String ("ANSWER: ") + (quizCorrect==0?"A":"B") + " - " + why;
     quizBtnA.setVisible (true); quizBtnB.setVisible (true);
-    repaint();
+    refreshFace();
 }
 void GuttaPressureCookerEditor::paint (juce::Graphics& g)
 {
+    ++paintCount; paintClipArea += (long long) g.getClipBounds().getWidth() * g.getClipBounds().getHeight();
     float s = getWidth() / 840.0f;
     g.addTransform (juce::AffineTransform::scale (s));
     auto full = juce::Rectangle<float> (0, 0, 840, 525);
@@ -415,17 +544,10 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.drawText ("TEACHES COMPRESSION", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("stop all the guessing - v1.0.7", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText (juce::String ("stop all the guessing - v") + GuttaPressureCookerProcessor::version + " bench", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B cooked", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
-    bool cooked = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
-    aBtn.setColour (juce::TextButton::buttonColourId, cooked ? juce::Colour (0xff2a2e34) : red.darker (0.2f));
-    bBtn.setColour (juce::TextButton::buttonColourId, cooked ? green.darker (0.25f) : juce::Colour (0xff2a2e34));
-    int ls = proc.learnState.load();
-    learnBtn.setButtonText (ls == 1 ? "LEARNING " + juce::String ((int) (proc.learnProgress.load() * 100)) + "%"
-                          : ls == 2 ? "LEARNED" : ls == 3 ? "NO SIGNAL" : "LEARN");
-    learnBtn.setColour (juce::TextButton::buttonColourId,
-                        ls == 2 ? green.darker (0.3f) : ls == 1 ? juce::Colour (0xffd97a16) : red.darker (0.15f));
+    int ls = proc.learnState.load(); // child state synced in syncChildState(), paint draws only
 
     // ---- IN-OUT curve + pressure gauge in one big box ----
     auto big = juce::Rectangle<float> (18, 104, 612, 196);
@@ -520,15 +642,17 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
         float needleFrac = learningNow
             ? juce::jlimit (0.0f, 1.0f, proc.learnProgress.load())
             : juce::jlimit (0.0f, 1.0f, -gr / 12.0f);
+        float markNow = proc.pressureMarkFrac.load();
         float frac = learningNow ? needleFrac
-            : juce::jmax (needleFrac, proc.pressureMarkFrac.load());
+            : markNow > 0.001f ? markNow : needleFrac; // Task C: red arc stays at mark
         juce::Path arc;
         arc.addCentredArc (cx, cy, r - 7, r - 7, 0, -2.35f, -2.35f + 4.7f * frac, true);
         g.setColour (red);
         g.strokePath (arc, juce::PathStrokeType (5.0f));
-        if (! learningNow && frac > 0.001f) // landed mark tick, stays
+        float markFrac = proc.pressureMarkFrac.load();
+        if (! learningNow && markFrac > 0.001f) // landed tick AT THE MARK, stays put while hand moves
         {
-            float ma = -2.35f + 4.7f * frac;
+            float ma = -2.35f + 4.7f * markFrac;
             g.setColour (red.brighter (0.45f));
             g.drawLine (cx + std::sin (ma) * (r - 13), cy - std::cos (ma) * (r - 13),
                         cx + std::sin (ma) * (r - 2),  cy - std::cos (ma) * (r - 2), 3.4f);
@@ -556,10 +680,20 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
             g.drawText (t, juce::Rectangle<float> (wx - 44, wy - 8, 88, 16), juce::Justification::centred);
             g.restoreState();
         };
-        word ("SIMMER", -0.95f, white, -0.95f);
-        word ("SQUEEZE", 0.95f, white, 0.95f);
-        word ("COOK", 2.25f, red.brighter (0.2f), 2.25f - 3.14159f);
-        word ("SERVE", -2.25f, red.brighter (0.2f), -2.25f + 3.14159f);
+        // State words POP: the live state lights red+bold, rest dim.
+        // SIMMER pops at 0.3-3dB squeeze, SQUEEZE 3-8, COOK over 8,
+        // SERVE when the hand rests. (Was: all static, simmer dead.)
+        int ps = learningNow ? -1 : proc.pressureState.load();
+        auto stateWord = [&] (const char* t, float ang, float rot, int state) {
+            bool on = ps == state;
+            float wx = cx + std::sin (ang) * 74.0f, wy = cy - std::cos (ang) * 74.0f;
+            if (on) { g.setColour (red); g.fillEllipse (wx - 4, wy - 20, 8, 8); }
+            word (t, ang, on ? red.brighter (0.35f) : dim, rot);
+        };
+        stateWord ("SIMMER", -0.95f, -0.95f, 1);
+        stateWord ("SQUEEZE", 0.95f, 0.95f, 2);
+        stateWord ("COOK", 2.25f, 2.25f - 3.14159f, 3);
+        stateWord ("SERVE", -2.25f, -2.25f + 3.14159f, 0);
         g.setColour (red); g.fillEllipse (cx - 82, cy - 3, 6, 6); g.fillEllipse (cx + 76, cy - 3, 6, 6);
     }
 
@@ -574,12 +708,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
         g.setColour (cream); g.setFont (juce::Font (juce::FontOptions (12.0f)));
         g.drawFittedText (quizQ, juce::Rectangle<int> ((int)lv.getX()+14,(int)lv.getY()+36,150,84),
                           juce::Justification::centred, 5, 0.85f);
-        auto paintQ = [this] (juce::TextButton& btn, int idx)
-        { juce::Colour c = juce::Colour (0xff2a2e34);
-          if (quizAnswered >= 0 && quizPicked == idx)
-              c = quizAnswered == 1 ? green.darker(0.35f) : red.darker(0.25f);
-          btn.setColour (juce::TextButton::buttonColourId, c); };
-        paintQ (quizBtnA,0); paintQ (quizBtnB,1);
+        // quiz button colours synced in syncChildState().
     }
     g.setColour (dim); g.setFont (juce::Font (juce::FontOptions (10.0f)));
     g.drawText ("dB", juce::Rectangle<float> (lv.getRight() - 26, lv.getY() + 34, 20, 12), juce::Justification::centred);
@@ -642,8 +771,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
         g.setFont (juce::Font (juce::FontOptions (8.0f)));
         g.drawText (rangeMin[k], juce::Rectangle<float> (x, 358, 42, 10), juce::Justification::centredLeft);
         g.drawText (rangeMax[k], juce::Rectangle<float> (x + 42, 358, 42, 10), juce::Justification::centredRight);
-        knobs[k].setColour (juce::Slider::textBoxTextColourId,
-                            k == 5 ? red.brighter (0.3f) : cream);
+        // knob textbox colour set once in ctor
         // SOLO pill under each knob.
         auto pill = juce::Rectangle<float> (x + 14, 410, 56, 19);
         bool soloOn = proc.soloMode() == k + 1;
@@ -719,10 +847,5 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
                     : "WHY page open above - COVER to go back",
                     juce::Rectangle<float> (36, 493, 520, 15), juce::Justification::centredLeft);
     }
-    openBtn.setButtonText (! covered ? "COVER" : openLocked() ? "ANSWER FIRST"
-                           : quizAnswered == 0 ? "PRESS OPEN" : "OPEN");
-    openBtn.setEnabled (! openLocked());
-    openBtn.setColour (juce::TextButton::buttonColourId,
-                       ls == 2 ? red.darker (0.15f) : juce::Colour (0xff2a2e34));
-    openBtn.setColour (juce::TextButton::textColourOffId, ls == 2 ? white : dim);
+    // OPEN button state synced in syncChildState().
 }

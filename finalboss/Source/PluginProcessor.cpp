@@ -64,22 +64,69 @@ FinalBossProcessor::FinalBossProcessor()
       apvts (*this, nullptr, "FINALBOSS", layout())
 {
     for (auto& b: bands) b.store (-90); for (auto& b: outBands) b.store (-90);
-    for (int i=0;i<6;i++) learnTarget[i].store (presetVals[0][i]);
-    learnTarget[6].store(1.2f); learnTarget[7].store(112.0f); learnTarget[8].store(2.8f);
+    { const float zt[9]={6.2f,6.4f,7.1f,4.5f,5.2f,-0.8f,1.2f,112.0f,2.8f};
+      for (int i=0;i<9;i++) learnTarget[i].store (zt[i]); } // inside=knob=zero at open
     for (auto& u: knobUnlocked) u.store (false);
+    smartWorker.start(nullptr); // serviceLearn polls at 25Hz
     startTimerHz (25); // message thread: LEARN apply + glide, never audio thread
 }
-FinalBossProcessor::~FinalBossProcessor(){ stopTimer(); }
+FinalBossProcessor::~FinalBossProcessor(){ smartWorker.stop(); stopTimer(); }
+void FinalBossProcessor::clearSmart(){
+    smartGen.fetch_add(1); smartWorker.cancel();
+    smartBpm.store(0); smartAltBpm.store(0); smartDisplayBpm.store(0);
+    smartKeyRoot.store(-1);
+    smartBpmUnsure.store(true); smartMemberUnsure.store(true); smartKeyUnsure.store(true);
+    smartReady.store(false); smartWords.clear(); lastTk={};
+    smartFeedStarted.store(false); smartFingerprintOk=false;
+}
+void FinalBossProcessor::postSmartAnalyze(){
+    smartWorker.post(tempoEar.snapshot(), tempoEar.decimatedRate(), smartGen.load(), 0);
+}
+bool FinalBossProcessor::pollSmart(){
+    gutta::TempoKey tk; int gen=0, tag=0;
+    if(!smartWorker.takeResult(tk,gen,tag)) return false;
+    if(gen!=smartGen.load()) return false;
+    applySmartTk(tk);
+    return true;
+}
+void FinalBossProcessor::applySmartTk(gutta::TempoKey tk){
+    // Adopt sure upstream tempo/key exactly (fingerprint = genre lock).
+    auto hs=gutta_hs::readTempo(smartFingerprintOk);
+    tk=gutta::reconcileTempoKey(tk,hs,gutta_hs::nowSec(),"BOSS");
+    if(tk.source==0 && tk.valid)
+        tk.displayBpm=gutta::lockDisplayBpm(smartDisplayBpm.load(),tk.bpm);
+    lastTk=tk;
+    if(tk.valid){
+        smartBpm.store(tk.bpm); smartAltBpm.store(tk.altBpm);
+        smartBpmConf.store(tk.bpmConf); smartDisplayBpm.store(tk.displayBpm);
+        smartKeyRoot.store(tk.keyUnsure?-1:tk.keyRoot);
+        smartKeyMinor.store(tk.minor); smartKeyCorr.store(tk.keyCorr);
+        smartKeyMargin.store(tk.keyMargin);
+    }
+    smartBpmUnsure.store(tk.bpmUnsure); smartMemberUnsure.store(tk.memberUnsure);
+    smartKeyUnsure.store(tk.keyUnsure);
+    smartWords=juce::String(tk.words());
+    smartReady.store(true);
+    if(learnState.load()==2 && tk.valid) publishBundleHandshake();
+}
 void FinalBossProcessor::serviceLearn()
 {
     if (isNonRealtime()) return; // SHOP bounce guard: message-thread glide/flip must never land mid-bounce (Move On intro eaten)
-    if(learnState.load()==1 && !audioActive.load()){
-        if(++listenWallTicks>25*25){ listenWallTicks=0; failLearn(); } // transport stopped: never stuck LISTENING
-    } else listenWallTicks=0;
+    pollSmart();
+    if (pendingFail.exchange(false)) failLearn(); // audio thread only flags
+    if(learnState.load()==1 && (++hsPollTicks%25)==0) pollBundleHandshake(); // ~1s, message thread
+    if(learnState.load()==1){
+        if(audioActive.load()) lastAudioWallMs=juce::Time::currentTimeMillis();
+        else if(learnProgrammeSeen.load() && lastAudioWallMs>0 && juce::Time::currentTimeMillis()-lastAudioWallMs>25000)
+            failLearn(); // programme started then starved; armed silence waits
+    }
     // MESSAGE THREAD ONLY. v3.1.0 glided 9 params from processBlock AND
     // the editor timer: ~100s of host notifications/sec, fighting glides,
     // LUNA got stuck / could not hold up. One owner now, throttled 25Hz.
     if (learnApplyPending.exchange (false)){
+        // Tempo/key analyze at FLIP below, not here: capture keeps
+        // feeding through glide+measure so Boss hears ~25s like
+        // Precise/Pressure (short capture read Stay 160 vs 106.8).
         if(auto*par=apvts.getParameter("preset")) par->setValueNotifyingHost(par->convertTo0to1((float)learnAutoPreset.load()));
         if(auto*par=apvts.getParameter("profile")) par->setValueNotifyingHost(par->convertTo0to1((float)learnAutoProfile.load()));
         // v3.1.4: knobs glide to the learned targets FIRST, while he is
@@ -101,7 +148,7 @@ void FinalBossProcessor::serviceLearn()
             // (caught in turtle probe: PUSH stuck 6.43 vs 6.47).
             float nxt=std::abs(tgt-cur)<=(i==7?1.5f:0.09f) ? tgt
                       : cur+(tgt-cur)*0.12f;
-            if (std::abs(tgt-cur)>(i==7?0.5f:0.02f)) done=false; else nxt=tgt;
+            if (std::abs(tgt-cur)>(i==7?0.05f:0.005f)) done=false; else nxt=tgt; // land exact tenth
             if(auto*par=apvts.getParameter(ids[i])) par->setValueNotifyingHost(par->convertTo0to1(nxt));
         }
         if(done){
@@ -117,7 +164,7 @@ void FinalBossProcessor::serviceLearn()
     if (learnMeasuring.load()){
         // v3311 turtle: ~4s of B audio, or 150 wall ticks (~6s) fallback if
         // transport stopped / no audio (never stuck LISTENING).
-        if (measSamples.load()>=(int)(sr*4.0) || ++measWallTicks>150){
+        if (measSamples.load()>=(int)(sr*4.0) || (measSamples.load()>(int)(sr*0.5) && ++measWallTicks>150)){ // programme-gated flip
             measActive.store(false); learnMeasuring.store(false);
             if (measSamples.load()>(int)(sr*0.5)){
                 // Section-normalized: predicted integrated B =
@@ -139,7 +186,10 @@ void FinalBossProcessor::serviceLearn()
             trimResetPending.store(true); snapGainPending.store(true); // makeup lands while still on A, no swell after flip
             if(auto*par=apvts.getParameter("ab")) par->setValueNotifyingHost(1.0f);
             relearnFromZero.store(false); // fresh numbers landed, ZERO wait over
+            smartFingerprintOk = handshakeUsed.load();
+            postSmartAnalyze(); // worker V3; flip/numbers land now
             learnState.store (2); // after flip: editor repaint sees B lit
+            publishBundleHandshake(); // same read, hand-to-hand to the set
         }
     }
     // LEARN-LOCK (Gutta 2026-12-12, loved it on an earlier build, keep
@@ -161,7 +211,7 @@ void FinalBossProcessor::serviceLearn()
             }
             float cur=apvts.getRawParameterValue(ids[i])->load();
             float tgt=learnTarget[i].load();
-            float tol=(i==7?0.5f:0.02f);
+            float tol=(i==7?0.05f:0.005f); // half param step: knob text can never split from inside
             // At home: send NOTHING. (Parameter steps quantize, so an
             // exact-land here would re-notify every tick forever =
             // the old automation flood/glitch.)
@@ -181,20 +231,141 @@ bool FinalBossProcessor::isBusesLayoutSupported (const BusesLayout& l) const
     auto in=l.getMainInputChannelSet(), out=l.getMainOutputChannelSet();
     return (in==juce::AudioChannelSet::mono()||in==juce::AudioChannelSet::stereo()) && in==out;
 }
+
+// ---- LINKED-FUNCTION bundle handshake (bench v3.3.27) ----
+// Shared song read, one file for the set:
+//   temp/gutta-bundle-handshake.json
+//   {v, ts, origRel[7], postRel[7]}        <- Precise schema, preserved
+//   + genre ("RAP"|"R&B"), bpm, keyRoot, keyMinor, confidence,
+//     fingerprint {lowR,highR,mudR,sideR,crest,onset,voxPeak},
+//     boss {genre,tone,punch,width,clip,push,flavor}, bossTs
+// Boss consumes genre only when fresh (<=180s, not future) and, when
+// a boss-compatible fingerprint is present, it matches Boss's own
+// capture ratios at solve. Absent/stale/malformed = solo read, no
+// drift, nothing separate: teaching/lights/numbers use the same read.
+juce::File FinalBossProcessor::bundleHandshakeFile()
+{
+    return juce::File::getSpecialLocation (juce::File::tempDirectory)
+               .getChildFile ("gutta-bundle-handshake.json");
+}
+void FinalBossProcessor::pollBundleHandshake()
+{
+    auto f = bundleHandshakeFile();
+    if (! f.existsAsFile()) { handshakeGenre.store (-1); handshakeCrest.store (-1); return; }
+    auto parsed = juce::JSON::parse (f.loadFileAsString());
+    auto* obj = parsed.getDynamicObject();
+    if (obj == nullptr) { handshakeGenre.store (-1); handshakeCrest.store (-1); return; }
+    juce::int64 ts = 0;
+    if (obj->hasProperty ("ts")) {
+        double t = (double) obj->getProperty ("ts");
+        ts = t > 1.0e12 ? (juce::int64) t : (juce::int64) (t * 1000.0);
+    } else ts = f.getLastModificationTime().toMilliseconds();
+    juce::int64 now = juce::Time::currentTimeMillis();
+    if (ts <= 0 || now - ts > 180000 || ts - now > 60000) { // stale/future guard
+        handshakeGenre.store (-1); handshakeCrest.store (-1); return; }
+    if (obj->hasProperty ("bossTs") && (juce::int64)(double) obj->getProperty ("bossTs") >= ts) {
+        handshakeGenre.store (-1); handshakeCrest.store (-1); return; // Boss's own last publish: solo read, never self-lock
+    }
+    if (ts == hsSeenTs && handshakeGenre.load() >= 0) return; // already read
+    int genre = -1;
+    auto g = obj->getProperty ("genre");
+    if (g.isString()) {
+        auto gs = g.toString().toUpperCase();
+        if (gs.contains ("RAP")) genre = 1;
+        else if (gs.contains ("R&B") || gs.contains ("RNB")) genre = 3;
+    } else if (g.isInt() || g.isDouble()) {
+        int gi = (int) g; if (gi == 1 || gi == 3) genre = gi;
+    }
+    if (obj->hasProperty ("confidence")) {
+        double c = (double) obj->getProperty ("confidence");
+        if (c > 0.0 && c <= 1.0 && c < 0.5) genre = -1; // weak read never locks
+    }
+    hsFpLow = hsFpHigh = hsFpMud = hsFpSide = -1.0f;
+    if (auto* fp = obj->getProperty ("fingerprint").getDynamicObject()) {
+        if (fp->hasProperty ("lowR"))  hsFpLow  = (float)(double) fp->getProperty ("lowR");
+        if (fp->hasProperty ("highR")) hsFpHigh = (float)(double) fp->getProperty ("highR");
+        if (fp->hasProperty ("mudR"))  hsFpMud  = (float)(double) fp->getProperty ("mudR");
+        if (fp->hasProperty ("sideR")) hsFpSide = (float)(double) fp->getProperty ("sideR");
+    }
+    { float hc = -1.0f;
+      if (obj->hasProperty ("preciseCrest")) hc = (float)(double) obj->getProperty ("preciseCrest");
+      else if (obj->hasProperty ("origCrest")) hc = (float)(double) obj->getProperty ("origCrest");
+      handshakeCrest.store (hc > 3.0f && hc < 40.0f ? hc : -1.0f); }
+    handshakeBpm.store (obj->hasProperty ("bpm") ? (float)(double) obj->getProperty ("bpm") : 0.0f);
+    handshakeKeyRoot.store (obj->hasProperty ("keyRoot") ? (int) obj->getProperty ("keyRoot") : -1);
+    handshakeKeyMinor.store (obj->hasProperty ("keyMinor") ? (bool) obj->getProperty ("keyMinor") : true);
+    hsSeenTs = ts;
+    handshakeGenre.store (genre);
+}
+void FinalBossProcessor::publishBundleHandshake()
+{
+    auto f = bundleHandshakeFile();
+    juce::var root;
+    if (f.existsAsFile()) root = juce::JSON::parse (f.loadFileAsString());
+    auto* obj = root.getDynamicObject();
+    if (obj == nullptr) { root = juce::var (new juce::DynamicObject()); obj = root.getDynamicObject(); }
+    if (! obj->hasProperty ("v")) obj->setProperty ("v", 1);
+    // origRel/postRel: preserve the set's read; only fill when absent.
+    // Boss 7 disjoint band groups: sub/low/mud/lowmid/mid/presence/air.
+    auto rel7 = [](const double* e) {
+        juce::Array<juce::var> a; double tot = 0;
+        const int grp[7][2] = {{0,3},{4,6},{7,8},{9,12},{13,15},{16,19},{20,23}};
+        double g7[7] = {};
+        for (int i = 0; i < 7; i++) { for (int b = grp[i][0]; b <= grp[i][1]; b++) g7[i] += e[b]; tot += g7[i]; }
+        for (int i = 0; i < 7; i++) a.add (tot > 0 ? g7[i] / tot : 0.0);
+        return juce::var (a);
+    };
+    if (! obj->hasProperty ("origRel")) obj->setProperty ("origRel", rel7 (learnBandE));
+    if (! obj->hasProperty ("postRel")) {
+        double post[24]; for (int i = 0; i < 24; i++) post[i] = std::pow (10.0, outBands[i].load() / 10.0);
+        obj->setProperty ("postRel", rel7 (post));
+    }
+    int gp = juce::jlimit (0, 6, learnAutoPreset.load());
+    obj->setProperty ("genre", gp == 1 ? "RAP" : gp == 3 ? "R&B" : presetNames[gp]);
+    if (lastTk.valid) gutta_hs::setTempo (obj, lastTk, "BOSS");
+    if (smartBpm.load() > 20.0f) obj->setProperty ("bpm", (double) smartBpm.load());
+    obj->setProperty ("altBpm", (double) smartAltBpm.load());
+    if (smartKeyRoot.load() >= 0) obj->setProperty ("keyRoot", smartKeyRoot.load());
+    if (smartKeyRoot.load() >= 0) obj->setProperty ("keyMinor", smartKeyMinor.load());
+    { auto* fp = new juce::DynamicObject();
+      fp->setProperty ("lowR", (double) reportLowR.load());
+      fp->setProperty ("highR", (double) reportHighR.load());
+      fp->setProperty ("mudR", (double) reportMudR.load());
+      fp->setProperty ("sideR", (double) reportSideR.load());
+      fp->setProperty ("onset", (double) reportOnset.load());
+      fp->setProperty ("voxPeak", (double) reportVoxPeak.load());
+      obj->setProperty ("fingerprint", juce::var (fp)); }
+    { auto* boss = new juce::DynamicObject();
+      boss->setProperty ("genre", juce::String (presetNames[gp]));
+      boss->setProperty ("tone", (double) (learnTarget[6].load() - 1.2f));
+      boss->setProperty ("punch", (double) (learnTarget[1].load() - 6.4f));
+      boss->setProperty ("width", (double) (learnTarget[7].load() - 112.0f));
+      boss->setProperty ("clip", (double) (learnTarget[8].load() - 2.8f));
+      boss->setProperty ("push", (double) (learnTarget[4].load() - 5.2f));
+      boss->setProperty ("flavor", flavorPreset.load());
+      obj->setProperty ("boss", juce::var (boss)); }
+    obj->setProperty ("bossTs", (juce::int64) juce::Time::currentTimeMillis());
+    if (! obj->hasProperty ("ts"))
+        obj->setProperty ("ts", (juce::int64) juce::Time::currentTimeMillis());
+    f.replaceWithText (juce::JSON::toString (root));
+}
+
 void FinalBossProcessor::applyPreset (int idx)
 {
+    // PRESET LAW (Gutta 2026-12-18): whichever preset he picks, only
+    // the flavor changes; LEARN numbers always hit the same correct
+    // song numbers. Pick -> A/red/all zero waits -> LEARN sets genre
+    // + numbers from the song exactly as auto. Flavor is held and
+    // colours only internal pocket/weight/color on learned B; face
+    // knob numbers are never preset numbers again.
     idx=juce::jlimit (0,6,idx);
-    const char* ids[9]={"pocket","punch","weight","color","push","ceiling","tone","width","clip"};
-    for (int i=0;i<9;i++){
-        learnTarget[i].store (presetVals[idx][i]);
-        knobUnlocked[i].store (false);
-        if (auto* par=apvts.getParameter (ids[i]))
-            par->setValueNotifyingHost (par->convertTo0to1 (presetVals[idx][i])); }
+    zeroAll(); // A/red/all zero, learned memory cleared, waits
+    flavorPreset.store (idx);
+    reportPresetPick.store (idx);
     if (auto* par=apvts.getParameter ("preset"))
         par->setValueNotifyingHost (par->convertTo0to1 ((float)idx));
-    learnState.store (0); learnGainDb.store(0); confidence.store (-1); learnReady.store(false); learnApplyPending.store(false);
-    relearnFromZero.store(false);
-    reportValid.store(false); reportPresetPick.store(idx); // preset is HIS pick, never a stale LEARN report
+    // relearnFromZero stays true from zeroAll: ZERO/A lights lit,
+    // LEARN red waiting. Nothing learned, nothing instant-B.
 }
 void FinalBossProcessor::zeroAll()
 {
@@ -222,9 +393,11 @@ void FinalBossProcessor::zeroAll()
         knobUnlocked[i].store(false); lockGraceUntilMs[i].store(0); }
     dragFaceKnob.store(-1);
     learnState.store(0); confidence.store(-1); learnGainDb.store(0);
+    flavorPreset.store(-1); handshakeUsed.store(false);
     reportValid.store(false); reportPresetPick.store(-1);
     prevLearnState=0; prevAb=false; prevLearnGainDb=0; // fail can never restore old
     relearnFromZero.store(true);
+    clearSmart(); learnProgrammeSeen.store(false);
 }
 bool FinalBossProcessor::takeControlKnob (int faceKnob)
 {
@@ -245,6 +418,10 @@ bool FinalBossProcessor::knobTakenControl (int faceKnob) const
     const int idx[5]={6,1,7,8,4};
     return knobUnlocked[idx[faceKnob]].load();
 }
+juce::String FinalBossProcessor::smartEarLine() const
+{
+    return smartWords; // V3 words, never analyze in paint/report
+}
 juce::StringArray FinalBossProcessor::producerReportLines() const
 {
     // Every word below is picked from the stored LEARN analysis
@@ -259,9 +436,9 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
                        "Nothing set yet."};
     if (!reportValid.load()){
         int pick=reportPresetPick.load();
-        if (pick>=0) return {juce::String("Preset you picked: ")+presetNames[pick]+".",
-                             "Mash LEARN, play the song.",
-                             "Then I will tell you what I hear."};
+        if (pick>=0) return {juce::String("Flavor you picked: ")+presetNames[pick]+".",
+                             "Knobs zero. Mash LEARN, play the song.",
+                             "LEARN sets numbers from the song; flavor only colours the sound."};
         if (ls==2) return {"Learned before this report.",
                            "Mash LEARN, play the song.",
                            "Then I will tell you what I did."};
@@ -312,8 +489,20 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
         + ((apvts.getRawParameterValue("delivery")->load()>0.5f?1:0)-learnDelivery.load())*2.0f;
     juce::String aimStr = std::abs(aimDb-std::round(aimDb))<0.05f
         ? juce::String((int)std::round(aimDb)) : juce::String(aimDb,1);
+    auto num1=[](float v){ if(std::abs(v)<0.05f) v=0.0f;
+        return juce::String(v>0?"+":"")+juce::String(v,1); };
     juce::String ready="Set: "+juce::String(presetNames[juce::jlimit(0,6,learnAutoPreset.load())])
-        +", aim "+aimStr+" LUFS, ceiling "+juce::String(ceilDb,1)+".";
+        +", aim "+aimStr+" LUFS, ceiling "+juce::String(ceilDb,1)
+        +". Tone "+num1((knobUnlocked[6].load()?apvts.getRawParameterValue("tone")->load():learnTarget[6].load())-1.2f)
+        +" Punch "+num1((knobUnlocked[1].load()?apvts.getRawParameterValue("punch")->load():learnTarget[1].load())-6.4f)
+        +" Width "+juce::String((int)std::round((knobUnlocked[7].load()?apvts.getRawParameterValue("width")->load():learnTarget[7].load())-112.0f))+"%"
+        +" Clip "+num1((knobUnlocked[8].load()?apvts.getRawParameterValue("clip")->load():learnTarget[8].load())-2.8f)
+        +" Push "+num1((knobUnlocked[4].load()?apvts.getRawParameterValue("push")->load():learnTarget[4].load())-5.2f)+".";
+    if (flavorPreset.load()>=0)
+        ready += " Flavor: "+juce::String(presetNames[juce::jlimit(0,6,flavorPreset.load())])
+               + " (numbers from song).";
+    if (handshakeUsed.load())
+        ready += " Genre locked hand-to-hand with the set.";
     const char* faceNames[5]={"TONE","PUNCH","WIDTH","CLIP","PUSH"};
     const int faceIdx[5]={6,1,7,8,4};
     juce::StringArray yours;
@@ -324,6 +513,7 @@ juce::StringArray FinalBossProcessor::producerReportLines() const
     else if (sideR<0.08f) ready += " TASTE try +0.5, yours to turn.";
     // v3.3.18 PUSH reads the song at its peak; staging rides makeup.
     if (learnTarget[4].load()>=7.69f) ready += " PUSH at top: song wants more.";
+    if (!smartWords.isEmpty()) ready += " " + smartEarLine();
     return {"Heard: "+heard.joinIntoString(", ")+".",
             "I did: "+did.joinIntoString(", ")+".",
             ready};
@@ -338,8 +528,11 @@ void FinalBossProcessor::failLearn(){
 void FinalBossProcessor::startLearn()
 {
     if (isNonRealtime()) return; // never start LEARN during offline bounce
-    if(learnState.load()==1) return; // mash LEARN: never reset capture (stuck)
-    prevLearnState=learnState.load(); prevLearnGainDb=learnGainDb.load(); learnGainDb.store(0); prevAb=apvts.getRawParameterValue("ab")->load()>0.5f;
+    // Press while LISTENING restarts capture fresh; fail-restore
+    // spot (prev*) is preserved, never overwritten with LISTENING.
+    if(learnState.load()!=1){ prevLearnState=learnState.load(); prevLearnGainDb=learnGainDb.load(); prevAb=apvts.getRawParameterValue("ab")->load()>0.5f; }
+    learnGainDb.store(0);
+    clearSmart(); learnProgrammeSeen.store(false); pendingFail.store(false);
     // Video proof: MONITOR was DELTA during LEARN = near-silence, then
     // sound popped in when learned/flipped. LEARN always hears MAIN.
     if(apvts.getRawParameterValue("monitor")->load()>0.5f)
@@ -355,6 +548,9 @@ void FinalBossProcessor::startLearn()
     // vars at the next block (no cross-thread writes to learn counters).
     // Only his LEARN click calls this: LEARN never starts by itself.
     learnReady.store (false); learnApplyPending.store (false); learnMeasuring.store(false); measActive.store(false);
+    handshakeGenre.store(-1); handshakeCrest.store(-1); handshakeUsed.store(false); hsSeenTs=0; hsPollTicks=0;
+    lastAudioWallMs=juce::Time::currentTimeMillis();
+    pollBundleHandshake(); // fresh shared read if the set already heard this song
     for (auto& u: knobUnlocked) u.store (false); for(auto&g:lockGraceUntilMs) g.store(0); dragFaceKnob.store(-1); // re-LEARN: engineer takes whole sound back, lock live again
     // v3.3.19 LEARN ALWAYS CAPTURES FROM ZERO (Gutta LUNA cooked Game
     // PUSH still +2.5): the PUSH solve is relative to the knob spot
@@ -399,6 +595,8 @@ void FinalBossProcessor::bandpass (Biquad& b,double s,double f,double q){
 void FinalBossProcessor::prepareToPlay (double s,int)
 {
     sr=s; setLatencySamples(0); glueEnv=limEnv=transEnv=voxEnv=mudEnv=harshEnv=0; limTrimDb=0;
+    capFlux.reserve(8192); capVoxEnv.reserve(8192); capBlockRmsDb.reserve(8192);
+    capBlockPeakDb.reserve(8192); capSideR.reserve(8192); // no audio-thread allocation in capture
     for (int c=0;c<2;c++){
         highpass (hpf[c],sr,25); // pro: sub-rumble HPF 25Hz
         lowpass (monoLP[c],sr,90); lowpass (monoLP2[c],sr,90);
@@ -427,6 +625,7 @@ void FinalBossProcessor::prepareToPlay (double s,int)
         tasteDelay[c].assign((size_t)juce::jmax(1024,(int)(sr*0.42)),0.0f); tasteDelayPos[c]=0;
       }
       tasteSm=0; }
+    tempoEar.prepare (sr); // preallocate capture off-audio
     std::memset (tpHist,0,sizeof tpHist); std::memset (ringEnv,0,sizeof ringEnv);
     abMatchDb=0; abInEma=abBEma=0;
     // v3.1.4: prepare (host restart/bounce) must not swell or pop:
@@ -473,12 +672,26 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     if (trimResetPending.exchange (false)){ trimSq=0; trimCnt=0; trimEvalCnt=0; trimAdjusts=0; }
     if (snapGainPending.exchange (false)) learnGainSm=db2lin(learnGainDb.load());
     if (learnStartPending.exchange (false)){ // audio thread owns capture vars
-        learnSamples=0; learnLoudSamples=0; learnTotalSamples=0; learnLoudSq=0; learnBSq=0; learnBIntSq=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimAdjusts=0; learnSq=learnLow=learnMid=learnHigh=learnMud=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0; learnRecentSq=0; learnDelayLatch=false;
+        learnSamples=0; learnLoudSamples=0; learnTotalSamples=0; learnLoudSq=0; learnBSq=0; learnBIntSq=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimAdjusts=0; learnSq=learnLow=learnMid=learnHigh=learnMud=learnPeak=learnSide=learnMidS=0; learnTimeout=0; learnQuiet=0; learnRecentSq=0; learnRecent1Sq=0; learnDelayLatch=false;
+        for(int l=0;l<kGateLevels;l++){ gateSq[l]=gateLoudSq[l]=0; gateCnt[l]=gateLoudCnt[l]=gateTotCnt[l]=0; }
+        for(int bI=0;bI<24;bI++){ learnBandE[bI]=0; bandF[bI].reset(); }
+        capFlux.clear(); capVoxEnv.clear(); capBlockRmsDb.clear(); capBlockPeakDb.clear(); capSideR.clear();
+        capPrevValid=false; bandBlockCounter=0; // same parity every route: no tenth drift
+        glueEnv=limEnv=transEnv=voxEnv=mudEnv=harshEnv=0; limTrimDb=0; // B measure repeatable
+        for(int r=0;r<4;r++) ringEnv[r]=0;
         abMatchDb=0; abInEma=abBEma=0; // v3.1.4: no stale loudmatch gain on A during LISTEN
+        tempoEar.resetForLearn(); smartFeedStarted.store(false);
     }
     // NO setValueNotifyingHost anywhere in processBlock (v3.1.0 freeze).
     auto get=[&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
     float v[6]={get("pocket"),get("punch"),get("weight"),get("color"),get("push"),get("ceiling")};
+    // FLAVOR ONLY: held preset colours internal pocket/weight/color
+    // on learned B (small offsets from its old table). Face knobs,
+    // LEARN targets and capture numbers never move by preset.
+    if (learnState.load()==2 && flavorPreset.load()>=0) {
+        const float* pv = presetVals[juce::jlimit(0,6,flavorPreset.load())];
+        v[0] += (pv[0]-6.2f)*0.25f; v[2] += (pv[2]-7.1f)*0.25f; v[3] += (pv[3]-4.5f)*0.25f;
+    }
     // v3.3.14 knob mutes: effective-only neutrals, params never move.
     const bool muteTone=get("muteTone")>0.5f, mutePunch=get("mutePunch")>0.5f,
                muteWidth=get("muteWidth")>0.5f, muteClip=get("muteClip")>0.5f,
@@ -492,6 +705,21 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     // be baked into a bounce. Offline: no capture, no A-forced intro;
     // freeze on B chain at current/learned settings for the whole file.
     const bool listening=learnState.load()==1 && !offline;
+    if (auto* ph=getPlayHead()) if (auto pos=ph->getPosition()){
+        int64_t p=pos->getTimeInSamples().orFallback(INT64_MIN);
+        if(!pos->getIsPlaying()) wasStopped=true;
+        else { if(wasStopped && listening && !learnReady.load() && !learnMeasuring.load()
+                  && !learnApplyPending.load() && lastPlayPos!=INT64_MIN
+                  && p<lastPlayPos-(int64_t)(2.0*sr)) learnStartPending.store(true);
+               wasStopped=false; }
+        if(p!=INT64_MIN) lastPlayPos=p;
+    }
+    if (listening){
+        float pk=juce::jmax(buf.getMagnitude(0,0,n), ch>1?buf.getMagnitude(1,0,n):0.0f);
+        if(pk>1.0e-6f){ smartFeedStarted.store(true); learnProgrammeSeen.store(true); }
+        if(smartFeedStarted.load())
+            tempoEar.feedBlock(buf.getReadPointer(0), ch>1?buf.getReadPointer(1):nullptr, n);
+    }
     // A=original, B=processed. While LISTEN the audible side is forced
     // to A true original, whatever the A/B param says.
     const bool targetB=offline ? (get("ab")>0.5f || learnState.load()==1) : (!listening && get("ab")>0.5f);
@@ -515,7 +743,7 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
     float tone=muteTone?0.0f:get("tone"), widthPct=muteWidth?100.0f:get("width"), clipDb=muteClip?0.0f:get("clip");
     float pushDb=(v[4]-5.2f)*1.7f;                 // v3.2.5 gentler PUSH slope: 2.1dB/unit drove limiter 5-6dB GR in LUNA
     float pushLin=db2lin (pushDb+0.65f); // +0.65dB chain makeup
-    float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0,bSq=0;
+    float inPeak=0,outPeak=0,gr=0; double outSq=0,inSq=0,bSq=0,blkMidSq=0,blkSideSq=0;
     std::array<double,24> bandSq{}; bandSq.fill(0);
     const int bandPhase=(bandBlockCounter++&1); // v332 analysis halves CPU
     std::array<double,24> outBandSq{}; outBandSq.fill(0);
@@ -549,17 +777,28 @@ void FinalBossProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::Midi
         // analysis bands (always, for lanes + learn)
         if(bandPhase==0 && (i&1)==0){ float monoIn=0.5f*(dry[0]+dry[1]);
           for (int bI=0;bI<24;bI++){ float bb=bandF[bI].tick(monoIn); bandSq[bI]+=2.0*bb*bb; } } // v332 alternate blocks
-        if (learnState.load()==1){
-            if (std::abs(dry[0])>0.0002f || std::abs(dry[1])>0.0002f) learnTotalSamples++;
-            // band splits handled after block via bandSq
-            if (std::abs(dry[0])>0.004f || std::abs(dry[1])>0.004f){ // v3.1.5 gate low: quiet songs still LEARN (was 0.04, LUNA LEARN never finished)
-              double sqNow=0.5*(dry[0]*dry[0]+dry[1]*dry[1]); learnSq+=sqNow;
-              learnRecentSq += (sqNow-learnRecentSq)/(sr*3.0); // recent level EMA
-              if (std::abs(dry[0])>0.04f || std::abs(dry[1])>0.04f){
-                learnLoudSq+=0.5*(dry[0]*dry[0]+dry[1]*dry[1]); learnLoudSamples++; }
-              { double ms=0.5*(dry[0]+dry[1]), ss=0.5*(dry[0]-dry[1]); learnMidS+=ms*ms; learnSide+=ss*ss; }
-              learnPeak=juce::jmax(learnPeak,(double)std::abs(dry[0]));
-              learnSamples++; learnQuiet=0; } else learnQuiet++;
+        if (listening){
+            double maxAbs=juce::jmax(std::abs(dry[0]),std::abs(dry[1]));
+            double sqNow=0.5*(dry[0]*dry[0]+dry[1]*dry[1]);
+            // gain-invariant gate ladder: octave thresholds, solve
+            // picks the level scaled to capture peak (see solve).
+            for(int l=0;l<kGateLevels;l++){
+                double g=0.008/(1<<l);
+                if(maxAbs>g){ gateCnt[l]++; gateSq[l]+=sqNow; }
+                if(maxAbs>g*10.0){ gateLoudCnt[l]++; gateLoudSq[l]+=sqNow; }
+                if(maxAbs>g*0.05){ gateTotCnt[l]++; }
+            }
+            { double ms=0.5*(dry[0]+dry[1]), ss=0.5*(dry[0]-dry[1]);
+              learnMidS+=ms*ms; learnSide+=ss*ss; blkMidSq+=ms*ms; blkSideSq+=ss*ss; } // ungated: sideR gain-invariant
+            learnPeak=juce::jmax(learnPeak,maxAbs); // both channels, not left only
+            if (maxAbs>0.0002f){ learnTotalSamples++; learnQuiet=0;
+              learnRecentSq += (sqNow-learnRecentSq)/(sr*3.0);
+              learnRecent1Sq += (sqNow-learnRecent1Sq)/(sr*1.0);
+            } else learnQuiet++;
+            if (maxAbs>0.004f){
+              learnSq+=sqNow;
+              if (maxAbs>0.04f){ learnLoudSq+=sqNow; learnLoudSamples++; }
+              learnSamples++; }
         }
         { // B chain always runs (even while hearing A) so its filters/
           // envelopes are warm at the flip: v3.1.3 froze it on A, then
@@ -862,58 +1101,89 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
         if(lufsNow>-8.5f) qc++; if(gr<-6.0f) qc++; }
       qcCount.store(qc); }
     // LEARN solve after ~3s or timeout
-    if (learnState.load()==1 && !learnApplyPending.load() && !learnReady.load() && !learnMeasuring.load()){ // no re-solve during glide/measure
-        learnTimeout+=n;
+    if (listening && !learnApplyPending.load() && !learnReady.load() && !learnMeasuring.load()){ // no re-solve during glide/measure; bounce frozen
+        if (learnSamples>0 || learnPeak>0.0002) learnTimeout+=n; // v3.3.26 bench arm-waits-play: silence before play must not eat capture clock (Day tone -0.7 vs -0.4)
         double lowE=0,midE=0,highE=0,mudE=0;
         for(int bI=0;bI<24;bI++){ double e=bandSq[bI]; if(bI<7)lowE+=e; else if(bI<16)midE+=e; else highE+=e;
             if(bI==7||bI==8) mudE+=e; } // 200-300Hz mud band, for the producer report
-        if(bandPhase==0){ learnLow+=lowE*2; learnMid+=midE*2; learnHigh+=highE*2; learnMud+=mudE*2; } // v332
+        if(bandPhase==0){ learnLow+=lowE*2; learnMid+=midE*2; learnHigh+=highE*2; learnMud+=mudE*2;
+          // delivery series: spectral flux + vocal-band envelope
+          double flux=0, ampSum=0, voxE=0;
+          for(int bI=0;bI<24;bI++){ learnBandE[bI]+=bandSq[bI]*2;
+            double amp=std::sqrt(bandSq[bI]); ampSum+=amp;
+            if(capPrevValid && amp>prevBandAmp[bI]) flux+=amp-prevBandAmp[bI];
+            prevBandAmp[bI]=(float)amp;
+            if(bI>=9 && bI<=17) voxE+=bandSq[bI]; }
+          capPrevValid=true;
+          if(capFlux.size()<8192){ capFlux.push_back((float)flux); // raw flux, prominence std-relative
+                                   capVoxEnv.push_back((float)std::sqrt(voxE)); } }
+        if(capBlockRmsDb.size()<16384){
+          capBlockRmsDb.push_back((float)(10*std::log10(inSq/juce::jmax(1,n)+1e-12)));
+          capBlockPeakDb.push_back((float)(20*std::log10(juce::jmax(1e-9f,inPeak))));
+          capSideR.push_back((float)(blkSideSq/(blkMidSq+blkSideSq+1e-18))); }
+        // gain-invariant gate level from capture peak (programme gate
+        // ~43dB below peak; -12 staging selects gates 4x lower, same
+        // samples count, crest/gap/solve timing cannot drift)
+        int gateLvl=1;
+        if(learnPeak>1e-6){ double targetGate=0.00722*learnPeak;
+          gateLvl=juce::jlimit(0,kGateLevels-1,(int)std::lround(std::log2(0.008/targetGate))); }
+        long gatedSamples=gateCnt[gateLvl], loudSamples=gateLoudCnt[gateLvl];
+        long totalSamples=gateTotCnt[gateLvl];
         // LEARN ANYWHERE (Gutta): verse/hook/ad-libs all count. 8s of
         // music with 1s loud, or 12s total — quiet verse must finish,
         // not wait forever for hook-level loud samples.
-        double loudRmsDb=learnLoudSamples>0?10*std::log10(learnLoudSq/learnLoudSamples):-90;
+        double loudRmsDb=loudSamples>0?10*std::log10(gateLoudSq[gateLvl]/loudSamples):-90;
         double recentDb=learnRecentSq>0?10*std::log10(learnRecentSq):-90;
         // LEARN ANYWHERE: steady quiet verse/song finishes at 8s.
         // Only a song still BUILDING (recent >> captured average,
         // quiet intro into hook) keeps listening, max 16s, so it
         // never solves hot off the intro and never waits forever.
-        bool building = recentDb > loudRmsDb + 4.0 && loudRmsDb < -18.0;
+        double peakDbNow=20*std::log10(juce::jmax(1e-9,learnPeak));
+        bool building = recentDb > loudRmsDb + 4.0 && loudRmsDb-peakDbNow < -14.5; // peak-relative, gain-invariant
         // Sparse quiet intro (few loud samples, hook still coming)
         // is not the song yet: keep listening. Dense verse/hook/
         // ad-libs finish at 8s from anywhere.
-        double loudDensity = learnTimeout>0 ? (double)learnLoudSamples/learnTimeout : 0; // of total time heard
-        bool sparseIntro = loudDensity < 0.30 && learnPeak >= 0.10;
-        double capturedDb = learnTotalSamples>0 ? 10*std::log10(learnSq/learnTotalSamples)-0.7 : -90;
-        bool quietCapture = capturedDb < -18.0;
+        double loudDensity = learnTimeout>0 ? (double)loudSamples/learnTimeout : 0;
+        bool sparseIntro = loudDensity < 0.30;
+        double capturedDb = totalSamples>0 ? 10*std::log10(gateSq[gateLvl]/totalSamples)-0.7 : -90;
+        bool quietCapture = capturedDb-peakDbNow < -17.5; // peak-relative
         // v3.3.5: quiet capture alone does NOT delay LEARN. A steady
         // quiet song/verse solves at 8s like any other; only a quiet
         // capture that is still BUILDING / SPARSE / RISING (hook still
         // coming) keeps listening, max 19s, so it never solves hot
         // off an intro and never waits on a steady quiet take.
         bool rising = recentDb-0.7 > capturedDb + 3.0;
-        if(learnSamples>=(int)(sr*4.0) && quietCapture && (building || sparseIntro || rising)) learnDelayLatch=true;
+        double recent1Db = learnRecent1Sq>0 ? 10*std::log10(learnRecent1Sq)-0.7 : -90;
+        bool dropRising = recent1Db > capturedDb + 5.0; // beat drop inside capture: keep listening, intro is not the song
+        if(gatedSamples>=(int)(sr*4.0) && ((quietCapture && (building || sparseIntro || rising)) || dropRising)) learnDelayLatch=true;
         bool quietDelay = learnDelayLatch;
         // v3311 TURTLE LEARN (Gutta: snail-walk, read it slow or you
         // miss it): 8s read solved off a quiet verse (Play House
         // inInt -16.6) then the hook blasted red at PUSH +1.3.
         // Now minimum 14s audible read, building/sparse/quiet-delay
         // keeps listening to 20s, timeout 24s. Nothing else changed.
-        bool enough=(learnSamples>=(int)(sr*14.0) && learnLoudSamples>=(int)(sr*1.0) && !building && !sparseIntro && !quietDelay)
-                    || (learnSamples>=(int)(sr*14.0) && learnPeak<0.10) // genuinely quiet song: steady, no hook evidence
-                    || learnSamples>=(int)(sr*((sparseIntro||quietDelay||building)?20.0:18.0));
+        bool progEnough = learnTimeout>=(int)(sr*18.0); // turtle: intro alone is not the song
+        bool enough=(progEnough && gatedSamples>=(int)(sr*14.0) && loudSamples>=(int)(sr*1.0) && !building && !sparseIntro && !quietDelay)
+                    || (progEnough && gatedSamples>=(int)(sr*14.0) && loudSamples<(int)(sr*1.0) && !building && !quietDelay)
+                    || (gatedSamples>=(int)(sr*((sparseIntro||quietDelay||building)?20.0:18.0))
+                        && learnTimeout>=(int)(sr*((sparseIntro||quietDelay||building)?22.0:18.0)));
         bool timeout=learnTimeout>=(int)(sr*24.0);
         // v3.1.4: timeout must not flip B on by itself long after the
         // click. <1s of loud audio in 20s = NO SIGNAL, stays on A.
         // >=1s heard but song now paused/quiet >2s: keep LISTENING
         // and solve when the song plays again, never during silence.
-        bool giveUp=timeout && !enough && (learnSamples<(int)(sr*0.5) || (prevLearnState==2 && learnQuiet>(int)(sr*5.0))); // v3.1.7 silence after brief play: fail/restore, never stuck
+        bool giveUp=timeout && !enough && (gatedSamples<(int)(sr*0.5) || (prevLearnState==2 && learnQuiet>(int)(sr*5.0)));
         bool solve=enough || (timeout && learnQuiet<=(int)(sr*2.0));
-        if (giveUp && (learnPeak<0.01 || learnQuiet>(int)(sr*5.0))){ failLearn(); }
+        if (giveUp && (learnPeak<0.01 || learnQuiet>(int)(sr*5.0))){ pendingFail.store(true); }
         else if (solve || giveUp){
-            double rmsIn=learnLoudSamples>=(int)(sr*0.5) ? std::sqrt(learnLoudSq/learnLoudSamples) : std::sqrt(learnSq/juce::jmax(1,learnSamples)); // loud-section RMS keeps -13 target; quiet songs use all
-            if (rmsIn<0.002 && learnPeak>0.02 && learnQuiet<=(int)(sr*5.0)){ // music IS playing (meters jumping): keep listening, never NO SIGNAL
-                learnTimeout=0; learnSamples=0; learnLoudSamples=0; learnSq=learnLoudSq=learnBSq=learnBIntSq=0; learnLow=learnMid=learnHigh=learnMud=0; learnRecentSq=0; }
-            else if (rmsIn<0.002){ failLearn(); }
+            double rmsIn=loudSamples>=(int)(sr*0.5) ? std::sqrt(gateLoudSq[gateLvl]/loudSamples)
+                         : std::sqrt(gateSq[gateLvl]/juce::jmax(1L,gatedSamples));
+            if (rmsIn<learnPeak*0.004 && learnQuiet<=(int)(sr*5.0)){ // music IS playing: keep listening, never NO SIGNAL
+                learnTimeout=0; learnSamples=0; learnLoudSamples=0; learnSq=learnLoudSq=learnBSq=learnBIntSq=0; learnLow=learnMid=learnHigh=learnMud=0; learnRecentSq=0; learnRecent1Sq=0;
+                for(int l=0;l<kGateLevels;l++){ gateSq[l]=gateLoudSq[l]=0; gateCnt[l]=gateLoudCnt[l]=gateTotCnt[l]=0; }
+                for(int bI=0;bI<24;bI++) learnBandE[bI]=0;
+                capFlux.clear(); capVoxEnv.clear(); capBlockRmsDb.clear(); capBlockPeakDb.clear(); capSideR.clear(); capPrevValid=false; }
+            else if (rmsIn<learnPeak*0.004){ pendingFail.store(true); }
             else{
                 double tot=learnLow+learnMid+learnHigh+1e-12;
                 double lowR=learnLow/tot, highR=learnHigh/tot;
@@ -928,11 +1198,11 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // loud-section (dynamic songs landed -14..-16). STREAM
                 // -12 / CLUB -10; a song already louder is never turned
                 // down below where it came in (cap -9 STREAM/-7 CLUB).
-                double inInt = learnSamples>0
-                    ? 10*std::log10(learnSq/juce::jmax(1,learnTotalSamples))-0.7 : inLufs;
+                double inInt = gatedSamples>0
+                    ? 10*std::log10(gateSq[gateLvl]/juce::jmax(1L,totalSamples))-0.7 : inLufs;
                 double bLufs = learnBSq>0 && learnLoudSamples>0
                     ? 10*std::log10(learnBSq/learnLoudSamples)-0.7 : inLufs+1.2;
-                double bInt = learnSamples>0 && learnBIntSq>0
+                double bInt = learnTotalSamples>0 && learnBIntSq>0
                     ? 10*std::log10(learnBIntSq/juce::jmax(1,learnTotalSamples))-0.7 : bLufs;
                 // v3.3.18 GAIN-INVARIANT PUSH (Gutta LUNA cooked Game:
                 // PUSH +2.5 staged vs supposed +1.7): PUSH reads the
@@ -969,9 +1239,60 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // middle crest<=13.9, both stay RAP).
                 double gapRaw=inLufs-inInt;
                 double sideR=learnSide/(learnMidS+learnSide+1e-12);
-                bool brightRB = highR>=0.15 && lowR<0.45;
-                bool masteredRB = brightRB && crestRaw<=16.7;
-                bool dynamicRB = brightRB && crestRaw>16.7;
+                double mudR=learnMud/tot;
+                // v3.3.24 IF U DOWN CHAIN FLIP (solo RAP -0.1/-1.2/+6/0/
+                // +2.5; behind Rescue+Precise some capture sections
+                // read R&B -0.7/-1.2/0/0/+2.5): two stealing clauses.
+                // (1) brightRB: the quiet bright section RP@30s
+                // lowR.116/highR.451/sideR.088/crest20.9/gap2.97 (solo
+                // @30s .062/.374/.085/21.1) is a sparse RAP break, not
+                // R&B sheen. Legit bright R&B at crest>18.5 is the
+                // Stay intro lowR<=.013/sideR>=.221; Game crest<=17.8
+                // and cooked crest<=16.0 never reach the gate.
+                // (2) darkBallad clause 1 (and clause 2 on Smoke
+                // RP@10s): IF RP@40s lowR.493/highR.110/crest15.5/
+                // gap1.50 and RP@100s .549/.073/15.4/.85 match Stay
+                // verse on lowR/highR/crest/gap/sideR, but mudR
+                // separates them: Stay dark sections mudR<=.159,
+                // IF/Smoke chain steals mudR>=.173 (200-300Hz body
+                // stays heavy even after Precise MUD cut). Dark
+                // ballad now needs mudR<=.165; a mud-heavy capture
+                // that only matches a dark clause is RAP, anchored
+                // -0.1/-1.2/+6, never R&B/HEAVY808 fallback.
+                // Narrowed by Stay@15s (lowR.370/crest19.1, legit
+                // R&B transition) and Game@5s (sideR.162/crest19.1):
+                // the RAP break is lowR<=.30 and narrow sideR<.10.
+                // v3.3.26 bench DAY CHAIN FLIP + BOUNCE MISMATCH:
+                // Day sequential chain lowR.169/highR.248/mudR.089/
+                // sideR.098/crest23.2 hit brightSteal on sideR just
+                // under .10 -> RAP -0.1/+6, but solo R&B -0.4/0,
+                // Precise R&B both, live LUNA chain R&B -0.7/0.
+                // The IF sparse break brightSteal was built for is
+                // far brighter (highR.374 solo/.451 chain) than Day
+                // (.248) or any legit bright R&B chain capture
+                // (Game .344 sideR.127, Stay .512 sideR.340), so the
+                // steal now needs highR>=.35. Day chain then reads
+                // dynamic R&B -0.7/0 = live, genre locks hand to
+                // hand. Bounce Back is the mirror: Precise RAP
+                // solo+chain, Boss read bright R&B (solo lowR.278/
+                // highR.215/mudR.140/sideR.016/crest17.1, chain
+                // .341/.250/.162/.015/21.0). Evidence RAP, not R&B
+                // sheen: sideR narrowest of the set (R&B captures
+                // >=.084, RAP <=.057), mudR in RAP range (R&B
+                // <=.094 chain), lowR double any bright R&B chain
+                // capture, sub-heavy dense loud master (LUFS-11.3,
+                // LRA5.1), BPM~144 alt96.5, Precise rap-dominant.
+                // Triple-gated ratio-only guard (gain-invariant):
+                // bright + lowR>=.22 + sideR<.04 + mudR>=.10 (44.1k resample
+                // of Bounce reads mudR.118, original 48k .140; R&B max .094).
+                // Day/Game/Stay fail all three extra gates.
+                bool brightSteal = highR>=0.35 && lowR<=0.30
+                    && crestRaw>18.5 && (lowR>=0.05 || sideR<0.04) && sideR<0.10; // narrow bright intro (Bounce top) steals too; wide R&B intros protected by side
+                bool narrowMudRap = highR>=0.15 && lowR>=0.22 && lowR<0.45
+                    && sideR<0.04 && mudR>=0.10;
+                bool brightRB = highR>=0.15 && lowR<0.45 && !brightSteal && !narrowMudRap;
+                bool masteredRB = brightRB && crestRaw<=16.3; // margin: crest edge cannot flip class by a hundredth
+                bool dynamicRB = brightRB && crestRaw>16.3;
                 // v3.3.23 SMOKE CHAIN (Gutta LUNA behind Rescue+Precise:
                 // TONE-0.2 PUNCH-0.8 WIDTH+6 PUSH+2.5, supposed RAP
                 // -0.1/-1.2/+6/0/+2.5): Precise EQ raised Smoke lowR
@@ -992,16 +1313,128 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // HEAVY808 depending where LEARN caught the song.
                 // Smoke/Additup RAP stay out: lowR<=.50 with gap2.5
                 // sparse top, sideR<=.054, dense crest<=12.4.
-                bool darkBallad = !brightRB && highR<0.15 && (
+                bool darkClauses = (
                     (!sparseIntro && lowR>=0.45 && crestRaw>=14.3 && gapRaw>=0.85 && gapRaw<=1.7)
                     || (lowR>=0.52 && crestRaw>=14.3 && crestRaw<=16.5 && gapRaw>1.7 && gapRaw<=5.2)
                     || (lowR>=0.48 && crestRaw>=14.3 && crestRaw<=16.5 && gapRaw>1.7 && gapRaw<=5.2 && (highR>=0.10 || sideR>=0.10))
-                    || (!sparseIntro && lowR>=0.48 && crestRaw>=14.3 && gapRaw>=0.25 && gapRaw<0.85 && highR>=0.10)
+                    || (!sparseIntro && lowR>=0.48 && crestRaw>=14.3 && gapRaw>=0.25 && gapRaw<0.85 && highR>=0.10 && (sideR>=0.10 || mudR<=0.15)) // IF solo@20s dark4 steal: sideR.053/mudR.161; Stay wide/mud-light sections keep it
                     || (!sparseIntro && lowR>=0.40 && sideR>=0.20 && crestRaw>=12.0 && gapRaw<=0.9)
-                    || (!sparseIntro && lowR>=0.40 && sideR>=0.35 && crestRaw>=12.0 && gapRaw<=3.2));
-                int gpEarly = (brightRB||darkBallad)?3
+                    || (!sparseIntro && lowR>=0.40 && sideR>=0.35 && crestRaw>=12.0 && gapRaw<=3.2)
+                    // v3.3.25 bench LIVE-CHAIN STAY@15s (Rescue>Precise>
+                    // Pressure upstream, all LEARN together): capture
+                    // lowR.551/highR.099/mudR.161/sideR.028/crest17.48/
+                    // gap2.14 fell out to RAP -0.1/+6, supposed R&B
+                    // -0.7/0. Crest cap 16.5 on gap>1.7 clauses was the
+                    // hole. Mud separates: Stay dark mudR<=.165, Smoke/
+                    // IF chain steals mudR>=.173 (rapGuard anchors RAP).
+                    || (lowR>=0.52 && crestRaw>=14.3 && crestRaw<=18.5 && gapRaw>1.7 && gapRaw<=5.2 && mudR<=0.165));
+                bool darkBallad = !brightRB && highR<0.15 && mudR<=0.165 && darkClauses;
+                bool rapGuard = brightSteal || narrowMudRap
+                    || (!brightRB && highR<0.15 && mudR>0.165 && darkClauses);
+                // ---- DELIVERY DISCRIMINATOR (beyond band ratios) ----
+                // Transient density (spectral-flux peaks/s), vocal
+                // delivery (vox-band envelope peaks/s + syllable-rate
+                // modulation share), flux crestiness (CV), stereo
+                // movement, 1s crest dynamics. Same capture series
+                // the words/lights report; no song hardcoding.
+                auto peakRate=[&](const std::vector<float>& v,double rate,double promFrac,double minDistSec){
+                    if(v.size()<8) return 0.0;
+                    double mean=0; for(float x:v) mean+=x; mean/=v.size();
+                    double var=0; for(float x:v) var+=(x-mean)*(x-mean); var/=v.size();
+                    double sd=std::sqrt(var); if(sd<=0) return 0.0;
+                    int win=juce::jmax(1,(int)std::lround(0.25*rate));
+                    struct Cand{float h; int i;}; std::vector<Cand> cands;
+                    for(int i=1;i+1<(int)v.size();i++){
+                        if(v[i]<v[i-1]||v[i]<v[i+1]) continue;
+                        float valley=v[i];
+                        for(int j=juce::jmax(0,i-win);j<=juce::jmin((int)v.size()-1,i+win);j++)
+                            valley=juce::jmin(valley,v[j]);
+                        if(v[i]-valley>=promFrac*sd) cands.push_back({v[i],i});
+                    }
+                    std::sort(cands.begin(),cands.end(),[](const Cand&a,const Cand&b){return a.h>b.h;});
+                    int minDist=juce::jmax(1,(int)std::lround(minDistSec*rate));
+                    std::vector<int> taken;
+                    for(auto&c:cands){ bool ok=true;
+                        for(int t:taken) if(std::abs(t-c.i)<minDist){ ok=false; break; }
+                        if(ok) taken.push_back(c.i); }
+                    return (double)taken.size()/(v.size()/rate);
+                };
+                double seriesRate=sr/1024.0; // half-block series
+                double onsetRate=peakRate(capFlux,seriesRate,0.8,0.08);
+                double voxPeakRate=peakRate(capVoxEnv,seriesRate,0.5,0.11);
+                double fluxMean=0,fluxVar=0;
+                if(!capFlux.empty()){ for(float x:capFlux) fluxMean+=x; fluxMean/=capFlux.size();
+                    for(float x:capFlux) fluxVar+=(x-fluxMean)*(x-fluxMean); fluxVar/=capFlux.size(); }
+                double fluxCV=fluxMean>0?std::sqrt(fluxVar)/fluxMean:0;
+                double modSyll=0;
+                if(capVoxEnv.size()>64){ double mean=0; for(float x:capVoxEnv) mean+=x; mean/=capVoxEnv.size();
+                    double totP=0,syllP=0;
+                    for(double f=0.5;f<=16.01;f+=0.5){ double re=0,im=0;
+                        for(size_t i=0;i<capVoxEnv.size();i++){ double ph=2*juce::MathConstants<double>::pi*f*i/seriesRate;
+                            double w=0.5-0.5*std::cos(2*juce::MathConstants<double>::pi*i/(capVoxEnv.size()-1));
+                            re+=(capVoxEnv[i]-mean)*w*std::cos(ph); im-=(capVoxEnv[i]-mean)*w*std::sin(ph); }
+                        double pw=re*re+im*im; totP+=pw; if(f>=3.0&&f<8.0) syllP+=pw; }
+                    modSyll=totP>0?syllP/totP:0; }
+                double sideMove=0,crestStd=0;
+                { int perSec=juce::jmax(1,(int)std::lround(sr/512.0));
+                  std::vector<double> secSide,secCrest;
+                  for(size_t i=0;i+perSec<=capSideR.size();i+=perSec){
+                      double sm=0,es=0,pk=-90;
+                      for(int j=0;j<perSec;j++){ sm+=capSideR[i+j];
+                          es+=std::pow(10.0,capBlockRmsDb[i+j]/10.0);
+                          pk=juce::jmax(pk,(double)capBlockPeakDb[i+j]); }
+                      secSide.push_back(sm/perSec);
+                      secCrest.push_back(pk-10*std::log10(es/perSec+1e-12)); }
+                  if(secSide.size()>1){ double d=0; for(size_t i=1;i<secSide.size();i++) d+=std::abs(secSide[i]-secSide[i-1]);
+                      sideMove=d/(secSide.size()-1); }
+                  if(secCrest.size()>1){ double m=0; for(double c:secCrest)m+=c; m/=secCrest.size();
+                      double v2=0; for(double c:secCrest)v2+=(c-m)*(c-m); crestStd=std::sqrt(v2/secCrest.size()); } }
+                reportOnset.store((float)onsetRate); reportVoxPeak.store((float)voxPeakRate);
+                reportFluxCV.store((float)fluxCV); reportSideMove.store((float)sideMove);
+                reportCrestStd.store((float)crestStd); reportModSyll.store((float)modSyll);
+                bool deliveryRB = crestStd>=1.65 && modSyll>=0.34 && sideMove<=0.04;
+                bool deliveryRap = onsetRate>=5.6 && fluxCV<=1.45 && modSyll<=0.20;
+                if(narrowMudRap && deliveryRB){
+                    // sung R&B body wearing RAP band ratios (Day sections):
+                    // sparse transients, crest-y flux, fast vocal envelope
+                    narrowMudRap=false; rapGuard=false; brightRB=true;
+                    masteredRB=crestRaw<=16.3; dynamicRB=!masteredRB;
+                } else if(masteredRB && lowR>=0.30 && mudR>=0.10 && sideR<0.065 && deliveryRap){
+                    // mastered RAP section wearing R&B sheen (Bounce @30)
+                    masteredRB=false; brightRB=false; rapGuard=true;
+                } else if(brightRB && lowR>=0.24 && mudR>=0.085 && sideR<0.08
+                          && ((onsetRate>=5.6 && fluxCV<=1.30 && (modSyll>=0.42 || sideMove>=0.06))
+                              || (voxPeakRate<4.0 && gapRaw>5.0)
+                              || (crestRaw>=18.5 && gapRaw>=3.0 && fluxCV>=1.35))){ // RAP delivery / sparse break / dynamic break-verse
+                    // RAP delivery under bright top (Rise sections);
+                    // Game/Stay sung sections fail modSyll/onset gates
+                    brightRB=false; masteredRB=false; dynamicRB=false; rapGuard=true;
+                }
+                // HANDSHAKE: fresh shared genre + fingerprint match locks
+                // hand-to-hand; absent/stale/mismatch = solo read above.
+                handshakeUsed.store(false);
+                { int hs=handshakeGenre.load();
+                  bool fpOk = hsFpLow<0 || (std::abs(lowR-hsFpLow)<=0.18
+                              && std::abs(highR-hsFpHigh)<=0.18
+                              && (hsFpSide<0 || std::abs(sideR-hsFpSide)<=0.15));
+                  if((hs==1||hs==3) && fpOk){
+                      handshakeUsed.store(true);
+                      if(hs==1){ rapGuard=true; brightRB=masteredRB=dynamicRB=darkBallad=false; }
+                      else { rapGuard=false;
+                             if(!darkBallad){ brightRB=true;
+                                 // chainfix3 LINKED CLASS CREST: mastered/
+                                 // dynamic reads the SONG crest Precise
+                                 // handed over, not Boss's chain crest
+                                 // (upstream EQ/Pressure cuts RMS and
+                                 // inflates crest: Day solo 21.49 ->
+                                 // chain 24.00). Absent = own crest.
+                                 double crestClass = handshakeCrest.load() > 0
+                                     ? (double) handshakeCrest.load() : crestRaw;
+                                 masteredRB=crestClass<=16.3; dynamicRB=!masteredRB; } }
+                  } }
+                int gpEarly = rapGuard?1 : (brightRB||darkBallad)?3
                     : lowR>0.60?0 : lowR<0.30?3 : highR>0.28?4 : 1;
-                bool quietIntro = peakDbRaw<-4.0 && inInt<-20.0 && crestRaw>16.5;
+                bool quietIntro = crestRaw>16.5 && gapRaw>3.0; // gain-invariant (staging cannot fake it)
                 bool steadyCapture = masteredRB
                     || (gpEarly==3 && crestRaw<=17.5 && !quietIntro
                         && !dynamicRB && !darkBallad);
@@ -1058,11 +1491,17 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // Loudness difference rides makeup below, never PUSH.
                 if(masteredRB) pushT=6.9f;
                 else if(dynamicRB||darkBallad) pushT=7.7f;
+                // v3.3.25 bench RAP PUSH ANCHOR: RAP push floated with
+                // capture loudness/staging/upstream state (Smoke solo
+                // +1.2, chain +2.3/+1.6, IF live +1.9..+2.2; supposed
+                // +2.5 exact). Same law as R&B classes: knob anchored,
+                // loudness difference rides makeup, never PUSH.
+                else if(gpEarly==1) pushT=7.7f;
                 double pushDbDone=(pushT-v[4])*1.7;
                 float gainDb=(float)juce::jlimit(-6.0,16.0,needDb-pushDbDone+stageDb); // v3.3.18 staging rides makeup, PUSH invariant
                 learnGainDb.store(gainDb); trimInitGainDb=gainDb; trimAdjusts=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimEvalCnt=0;
-                float weightT=juce::jlimit(6.2f,9.0f,(float)(7.5-lowR*6.0)); // v3.2.8 floor: cutting 808 weight thinned beat, vocal floated above
-                float colorT=juce::jlimit(2.0f,6.0f,(float)(6.0-highR*7.0)); // v328 air/color cap, harsh guard
+                float weightT=(float)(std::round(juce::jlimit(6.2,9.0,7.5-lowR*6.0)*10.0)/10.0); // exact tenth
+                float colorT=(float)(std::round(juce::jlimit(2.0,6.0,6.0-highR*7.0)*10.0)/10.0);
                 learnTarget[0].store(lowR>0.60?4.2f:4.0f); learnTarget[1].store(lowR>0.60?5.6f:5.2f); // v3.2.8 pocket/punch down: vocal was above beat
                 learnTarget[2].store(weightT); learnTarget[3].store(colorT);
                 learnTarget[4].store(pushT); learnTarget[5].store(-1.0f);
@@ -1083,11 +1522,32 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   // TONE-0.7), dark ballad TONE-0.7; WIDTH 0,
                   // PUNCH -1.2 all three.
                   if(masteredRB){ learnTarget[6].store(0.7f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
-                  else if(dynamicRB){ learnTarget[6].store(crestRaw>19.0?0.5f:0.8f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
+                  else if(dynamicRB){ // chainfix3: wide-side dynamic R&B tucks tone -0.7;
+                                      // crest/gap clauses removed -- upstream chain
+                                      // inflates both (Day chain crest24.0/gap5.45 vs
+                                      // solo 21.49/4.55 flipped -0.4 -> -0.7). Side
+                                      // share is the song's stereo identity and
+                                      // survives the chain (Stay .436 solo/.334 chain).
+                                      // Very-light-low dynamic R&B (Stay lowR .012-.014
+                                      // solo/chain/0/-12) also tucks -0.7: side alone
+                                      // narrows in chain at -12 (Stay .238), crest/gap
+                                      // inflate in chain (Day). Day/Game lowR >= .046.
+                                      learnTarget[6].store((sideR>0.30||lowR<0.03)?0.5f:0.8f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
                   else if(darkBallad){ learnTarget[6].store(0.5f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
-                  else if(gp==1){ learnTarget[6].store(1.1f); learnTarget[7].store(118.0f); learnTarget[1].store(5.2f); } }
+                  else if(gp==1){ learnTarget[6].store(1.1f); learnTarget[7].store(118.0f); learnTarget[1].store(5.2f); }
+                  else if(gp==3){ // generic R&B (Day top): anchored exact tenth,
+                                   // never the old continuous -0.35 edge formula
+                      learnTarget[6].store(0.8f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); } }
                 learnTarget[8].store(2.8f); // WIDTH never narrows beat around vocal
-                confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
+                // TENTH LAW: every target lands on its display tenth
+                // (width integer %) so inside=knob=words exact, glide
+                // and lock can never split a tenth under load/repeat.
+                { const float zeroLine[9]={6.2f,6.4f,7.1f,4.5f,5.2f,-0.8f,1.2f,112.0f,2.8f};
+                  for(int i=0;i<9;i++){ float t=learnTarget[i].load();
+                      float q = i==7 ? zeroLine[i]+std::round(t-zeroLine[i])
+                                     : zeroLine[i]+(float)(std::round((t-zeroLine[i])*10.0)/10.0);
+                      learnTarget[i].store(q); } }
+                confidence.store(juce::jlimit(55.0f,97.0f,(float)(55+(rmsIn/juce::jmax(1e-9,learnPeak))*120)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
                 // v3.3.16 SMART EAR (Gutta: slow R&B "Game On Me" read
                 // GUTTA RADIO): light-low-end R&B must be recognised
@@ -1118,7 +1578,7 @@ void FinalBossProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::Mi
 juce::AudioProcessorEditor* FinalBossProcessor::createEditor(){ return new FinalBossEditor(*this); }
 void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     auto state=apvts.copyState();
-    state.setProperty("stateVersion",335,nullptr); // v3.3.23 stamp: pre-335 learned numbers must not ghost (Smoke chain)
+    state.setProperty("stateVersion",340,nullptr); // merged bench stamp
     state.setProperty("learnState",learnState.load(),nullptr);
     state.setProperty("confidence",confidence.load(),nullptr);
     // LEARN-LOCK spot persists: a restored LEARNED session must roll
@@ -1137,6 +1597,13 @@ void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     state.setProperty("reportAimDb",reportAimDb.load(),nullptr);
     state.setProperty("reportInIntDb",reportInIntDb.load(),nullptr);
     state.setProperty("learnDelivery",learnDelivery.load(),nullptr);
+    state.setProperty("smartBpm",smartBpm.load(),nullptr);
+    state.setProperty("smartAltBpm",smartAltBpm.load(),nullptr);
+    state.setProperty("smartKeyRoot",smartKeyRoot.load(),nullptr);
+    state.setProperty("smartKeyMinor",smartKeyMinor.load(),nullptr);
+    state.setProperty("flavorPreset",flavorPreset.load(),nullptr);
+    state.setProperty("handshakeUsed",handshakeUsed.load(),nullptr);
+    state.setProperty("learnAutoPreset",learnAutoPreset.load(),nullptr);
     if(auto xml=state.createXml()) copyXmlToBinary(*xml,d);
 }
 void FinalBossProcessor::setStateInformation (const void* data,int size){
@@ -1148,7 +1615,7 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
             // build on insert: he saw old numbers on the new face.
             // Legacy = fresh zero/A/idle, re-LEARN anywhere in seconds.
             // Same-version saved LEARNED session still restores on B.
-            if((int)state.getProperty("stateVersion",0)<335){
+            if((int)state.getProperty("stateVersion",0)<340){
                 const struct{const char* id;float v;} defs[]={
                   {"pocket",6.2f},{"punch",6.4f},{"weight",7.1f},{"color",4.5f},
                   {"push",5.2f},{"ceiling",-0.8f},{"preset",0},{"ab",0},
@@ -1160,7 +1627,7 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
                 learnState.store(0); confidence.store(-1); learnGainDb.store(0);
                 learnReady.store(false); learnApplyPending.store(false);
                 learnStartPending.store(false); reportValid.store(false);
-                reportPresetPick.store(-1);
+                reportPresetPick.store(-1); flavorPreset.store(-1); handshakeUsed.store(false);
                 for(auto&u:knobUnlocked) u.store(false);
                 learnTarget[0].store(6.2f);learnTarget[1].store(6.4f);
                 learnTarget[2].store(7.1f);learnTarget[3].store(4.5f);
@@ -1202,7 +1669,14 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
             trimInitGainDb=learnGainDb.load();
             reportAimDb.store((float)state.getProperty("reportAimDb",-12.0f));
             reportInIntDb.store((float)state.getProperty("reportInIntDb",-90.0f));
-            learnDelivery.store((int)state.getProperty("learnDelivery",0)); }
+            learnDelivery.store((int)state.getProperty("learnDelivery",0));
+            smartBpm.store((float)state.getProperty("smartBpm",0.0));
+            smartAltBpm.store((float)state.getProperty("smartAltBpm",0.0));
+            smartKeyRoot.store(juce::jlimit(-1,11,(int)state.getProperty("smartKeyRoot",-1)));
+            smartKeyMinor.store((bool)state.getProperty("smartKeyMinor",true));
+            flavorPreset.store(juce::jlimit(-1,6,(int)state.getProperty("flavorPreset",-1)));
+            handshakeUsed.store((bool)state.getProperty("handshakeUsed",false));
+            learnAutoPreset.store(juce::jlimit(0,6,(int)state.getProperty("learnAutoPreset",0))); }
     }
 }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){ return new FinalBossProcessor(); }

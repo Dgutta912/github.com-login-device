@@ -2,6 +2,9 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <array>
 #include <atomic>
+#include "SmartEarTempoKey.h"
+#include "SmartAnalyzeWorker.h"
+#include "BundleHandshake.h"
 
 // GUTTA FINAL BOSS v2 — GOD MODE blueprint engine:
 // 1 MASTER ENGINEER  2 MIXING ENGINEER  3 PRODUCER  4 FINAL MASTER
@@ -9,6 +12,7 @@
 class FinalBossProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
+    static constexpr const char* version = "3.3.28-bench";
     FinalBossProcessor();
     ~FinalBossProcessor() override;
     // Message-thread service: applies LEARN result + knob glide.
@@ -37,6 +41,28 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     void applyPreset (int idx);
+    // v3.3.27 bench PRESET LAW: manual preset = FLAVOR ONLY. Picking
+    // one zeroes A/red/all knobs and waits; LEARN then sets the same
+    // song numbers as auto, flavor only colours internal pocket/
+    // weight/color on the learned B side. -1 = no flavor held.
+    std::atomic<int> flavorPreset{-1};
+    // v3.3.27 bench LINKED-FUNCTION bundle handshake: shared song
+    // read in temp/gutta-bundle-handshake.json {v,ts,origRel[7],
+    // postRel[7]} (Precise schema, preserved) extended with genre/
+    // bpm/key/fingerprint. Tolerant-absent, stale/fingerprint
+    // guards, solo-safe: no file = Boss reads the song itself.
+    static juce::File bundleHandshakeFile();
+    void pollBundleHandshake();   // message thread only
+    void publishBundleHandshake();// message thread only, at flip
+    std::atomic<int> handshakeGenre{-1}; // 1=RAP 3=R&B, -1 none/stale
+    std::atomic<float> handshakeCrest{-1}; // song crest hand-to-hand (preciseCrest/origCrest)
+    std::atomic<float> handshakeBpm{0};
+    std::atomic<int> handshakeKeyRoot{-1};
+    std::atomic<bool> handshakeKeyMinor{true};
+    std::atomic<bool> handshakeUsed{false}; // genre came hand-to-hand
+    // capture delivery features (same read as genre/words/lights)
+    std::atomic<float> reportOnset{0}, reportVoxPeak{0}, reportFluxCV{0},
+                       reportSideMove{0}, reportCrestStd{0}, reportModSyll{0};
     // TAKE CONTROL (goal pictures 2026-12-12): quick twist after LEARN
     // rolls home (LEARN-LOCK), but double-clicking a face knob keeps
     // THAT knob at the spot he put it. faceKnob 0..4 = TONE..PUSH.
@@ -62,6 +88,16 @@ public:
     // v3.3.5 VOLUME ONLY: internal learned makeup (dB) after limiter,
     // auto-trimmed to integrated aim. No new knob, face untouched.
     std::atomic<float> learnGainDb{0}, trimMeasDb{-90}; std::atomic<int> learnDelivery{0};
+    // Smart ear tempo/key (bench): fed while LISTENING, analyzed on
+    // message thread in serviceLearn (never audio thread).
+    std::atomic<float> smartBpm{0}, smartAltBpm{0}, smartBpmConf{0};
+    std::atomic<int> smartKeyRoot{-1}; std::atomic<bool> smartKeyMinor{true};
+    std::atomic<float> smartKeyCorr{0}, smartKeyMargin{0};
+    std::atomic<int> smartDisplayBpm{0};
+    std::atomic<bool> smartBpmUnsure{true}, smartMemberUnsure{true}, smartKeyUnsure{true};
+    std::atomic<bool> smartReady{false};
+    gutta::SmartAnalyzeWorker smartWorker;
+    juce::String smartEarLine() const;
     // live state for editor
     std::atomic<float> outLevel{-90}, grDb{0}, lufs{-90}; // inLevel removed: dead, never read
     std::atomic<int> learnState{0}; //0 idle 1 listening 2 learned 3 no-signal
@@ -86,9 +122,10 @@ public:
     std::atomic<bool> learnMeasuring{false}; int measWallTicks=0; // measWallTicks message thread only
     std::atomic<int> learnAutoPreset{0}, learnAutoProfile{0};
 
-    // GUTTA sound presets (goal row: competition No, GUTTA vision Yes).
-    // Every preset is GUTTA-named and sets the whole sound, face knobs
-    // included. Picking one is OPTIONAL: LEARN auto-detects by itself.
+    // GUTTA sound presets: FLAVOR ONLY (preset law 2026-12-18).
+    // Picking one zeroes and waits for LEARN; it never sets numbers.
+    // presetVals below now only derive the small internal flavor
+    // offsets (pocket/weight/color) heard on learned B.
     static constexpr const char* presetNames[7] = {
         "GUTTA HEAVY 808","GUTTA RAP","GUTTA TRAP","GUTTA R&B",
         "GUTTA RADIO","GUTTA CLUB","GUTTA SWEET SPOT" };
@@ -123,6 +160,15 @@ private:
     static void highpass (Biquad&, double sr,double f,double q=0.707);
     static void bandpass (Biquad&, double sr,double f,double q);
     double sr=44100;
+    gutta::SmartEarTempoKey tempoEar;
+    std::atomic<int> smartGen{0};
+    std::atomic<bool> smartFeedStarted{false};
+    std::atomic<bool> learnProgrammeSeen{false};
+    std::atomic<bool> pendingFail{false};
+    gutta::TempoKey lastTk; juce::String smartWords;
+    bool smartFingerprintOk=false;
+    int64_t lastPlayPos=INT64_MIN; bool wasStopped=false;
+    void clearSmart(); void postSmartAnalyze(); bool pollSmart(); void applySmartTk(gutta::TempoKey tk);
     // per-channel filters [2]
     Biquad hpf[2], mud[2], harsh[2], presence[2], weightF[2], air[2];
     Biquad lowLP[2], midBP[2], voxBP[2], toneLP[2]; // phoneBP removed: dead, never ticked (monPhoneBP is the monitor one)
@@ -142,8 +188,22 @@ private:
     void updateFilters (const float v[6]);
     // learn capture
     int learnSamples=0, learnLoudSamples=0, learnTotalSamples=0; double learnSq=0, learnLoudSq=0, learnBSq=0, learnBIntSq=0, learnLow=0, learnMid=0, learnHigh=0, learnMud=0, learnPeak=0, learnSide=0, learnMidS=0;
+    // v3.3.27 gain-invariant gates: programme/loud/total accumulators
+    // at 7 octave gate levels; solve picks the level scaled to the
+    // capture peak, so a -12dB staging picks gates 4x lower and the
+    // exact same samples count (crest/gap/timing cannot drift).
+    static constexpr int kGateLevels=7;
+    double gateSq[kGateLevels]={}, gateLoudSq[kGateLevels]={};
+    long gateCnt[kGateLevels]={}, gateLoudCnt[kGateLevels]={}, gateTotCnt[kGateLevels]={};
+    double learnBandE[24]={}; // capture band energies, handshake origRel
+    // delivery series (block rate): flux/vox at half-block rate
+    std::vector<float> capFlux, capVoxEnv, capBlockRmsDb, capBlockPeakDb, capSideR;
+    float prevBandAmp[24]={}; bool capPrevValid=false;
+    int hsPollTicks=0; juce::int64 hsSeenTs=0; juce::int64 lastAudioWallMs=0;
+    float hsFpLow=-1, hsFpHigh=-1, hsFpMud=-1, hsFpSide=-1; // fingerprint guard
     int learnTimeout=0; int learnQuiet=0; // samples since last gated (loud) learn sample
     double learnRecentSq=0; // ~3s EMA mean-square: is the song still building?
+    double learnRecent1Sq=0; // ~1s EMA: beat-drop/building detector
     bool learnDelayLatch=false; // v335 quiet building/sparse/rising delay, latched
     float smoothPush=1, smoothCeil=0.912f, limGainSm=1; float abMatchDb=0;
     float limTrimDb=0; float learnGainSm=1, prevLearnGainDb=0;

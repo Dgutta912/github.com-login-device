@@ -152,6 +152,7 @@ GuttaKitchenTimerEditor::GuttaKitchenTimerEditor (GuttaKitchenTimerProcessor& p)
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (840.0 / 525.0);
     setResizeLimits (672, 420, 1050, 656); // shrink to see DAW, grow but still fit 1280x800 + host chrome
     setSize (840, 525); // default leaves DAW visible, no dragging owed
+    setOpaque (true);
     startTimerHz (20);
 }
 GuttaKitchenTimerEditor::~GuttaKitchenTimerEditor() { setLookAndFeel (nullptr); }
@@ -183,7 +184,14 @@ void GuttaKitchenTimerEditor::timerCallback()
     }
     else if (ls == 2) snapbackTick();
     quizTick();
-    repaint();
+    // Dirty-rect poll: repaint only when quantized face state moves.
+    long long h = ls * 1000003LL + (int)(proc.learnProgress.load() * 100)
+        + (int)(proc.inLevelDb.load() * 4) * 131 + (int)(proc.outLevelDb.load() * 4) * 137
+        + (int)(proc.wetLevelDb.load() * 4) * 139 + preset * 149
+        + (covered ? 151 : 0) + quizIdx * 157 + quizAnswered * 163;
+    for (int k = 0; k < GuttaKitchenTimerProcessor::NumKnobs; ++k)
+        h += (long long)(knobs[k].getValue() * 10) * (167 + k);
+    if (h != lastFaceHash) { lastFaceHash = h; repaint(); }
 }
 void GuttaKitchenTimerEditor::snapbackTick()
 {

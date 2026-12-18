@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.23)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.28)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -15,9 +15,12 @@ auto-detects the GUTTA sound your song needs.
 
 - Home workflow: 2-TRACK+VOX (beat + vocal, pocket carves room for the
   voice). Tap the top pill only if you want FULL MIX / STEMS, or to
-  pick a GUTTA sound preset yourself: GUTTA HEAVY 808, GUTTA RAP,
+  pick a GUTTA flavor yourself: GUTTA HEAVY 808, GUTTA RAP,
   GUTTA TRAP, GUTTA R&B, GUTTA RADIO, GUTTA CLUB, GUTTA SWEET SPOT.
-  LEARN never moves you off your workflow.
+  Flavor only colours the sound. Picking one puts you back on
+  A/red/all zero waiting — mash LEARN and it sets the same correct
+  numbers from the song as auto, every time. LEARN never moves you
+  off your workflow.
 - Five controls: TONE dark to bright. PUNCH hit and snap. WIDTH narrow
   to wide. CLIP shaves peaks. PUSH loudness. TASTE (by PUSH, little
 spoon in it, TESTER under it): YOUR space knob for a dry song —
@@ -90,7 +93,7 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.23.
+Version check: this manual and the plugin face are v3.3.24.
 
 ## v3.3.23 fix
 Smoke That Drink That behind Rescue + Precise reads RAP again:
@@ -148,3 +151,20 @@ Numbers, LEARN timer, and sound are unchanged — recognition only.
 Game On Me should read: 2-TRACK+VOX - GUTTA R&B, TONE -0.4,
 PUNCH -1.2, WIDTH 0%, CLIP 0.0, PUSH +2.5, TESTER 0.0.
 Smoke That still reads GUTTA RAP.
+
+## v3.3.24 fix (bench only, not shipped)
+IF U DOWN chain genre flip: behind Rescue + Precise Cut some capture
+sections read GUTTA R&B (-0.7/-1.2/0) instead of GUTTA RAP
+(-0.1/-1.2/+6). Smart-ear genre guard only; timer, face and DSP
+unchanged. Not passed until Gutta grades it in LUNA.
+
+
+## Plugin windows in LUNA (host-controlled)
+
+LUNA owns every floating plugin window — no plugin can close or hide
+its own host window, and these plugins do not fake it. Before switching
+songs press **Shift+W** to hide all floating windows (Shift+W again
+brings them back; opening a new plugin window brings hidden ones back
+too), or press **Command+W** repeatedly to close the topmost floating
+window. **Command+Shift+W** closes the session. A yellow outline on an
+insert plate means LUNA still has that plugin window open.

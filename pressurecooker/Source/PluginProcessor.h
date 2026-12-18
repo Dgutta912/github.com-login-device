@@ -2,8 +2,21 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
+#include "SmartEarTempoKey.h"
+#include "SmartAnalyzeWorker.h"
+#include "BundleHandshake.h"
 
-// GUTTA DA PRESSURE COOKER v1.0.6 - compression teacher, Class Is In Session.
+// GUTTA DA PRESSURE COOKER v1.0.11 bench - compression teacher, Class Is In Session.
+// v1.0.11 bench MAKEUP CHAIN/GAIN LAW: crest-floor + detP95 read the
+// post-Rescue/Precise waveform, so makeup/thr moved in chain and with
+// gain (Smoke +0.8 vs solo +1.2, Christmas chain -12 +0.3 vs +0.9).
+// Same song = same numbers: (1) bundle handshake pressureOrig - the
+// ORIGINAL song dynamics hand-to-hand (Rescue/integrator publishes, or
+// Pressure itself when it hears the song solo/first), fingerprint +
+// freshness guarded, solo-safe fallback; (2) signature repeat fingerprint
+// is gain/chain-invariant (crest/low/zcr/bpm, no peak term) so solo->chain
+// and gain changes in one instance hold exact; (3) detP95 percentile
+// interpolated inside its histogram bin (bin hop was a 0.2 makeup hop).
 // v1.0.5: deeper WHY per move (tied to the learned numbers), SOLO each
 // function alone (crossfaded, no pop), quiz answer fades out while
 // pending and pops back right/wrong with the why. No answers front page.
@@ -21,6 +34,7 @@ class GuttaPressureCookerProcessor : public juce::AudioProcessor,
                                      private juce::AsyncUpdater, private juce::Timer
 {
 public:
+    static constexpr const char* version = "1.0.12-bench";
     GuttaPressureCookerProcessor();
     ~GuttaPressureCookerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -63,6 +77,31 @@ public:
     // landed. The hand/needle returns with live GR; the red mark
     // stays put, never disappears. Clears only on ZERO/preset/LEARN.
     std::atomic<float> pressureMarkFrac { 0.0f };
+    // v1.0.8 bench: mark LOCKS where it settled (glide + 2s settle),
+    // hand/needle keeps moving, tick never creeps after.
+    std::atomic<bool> pressureMarkLocked { false };
+    // v1.0.8 bench: gauge state for SIMMER/SQUEEZE/COOK pop.
+    // 0 SERVE (no squeeze) 1 SIMMER 0.3-3dB 2 SQUEEZE 3-8 3 COOK >8
+    std::atomic<int> pressureState { 0 };
+    // v1.0.8 bench: exact learned targets (editor snapback home).
+    // Glide-follow race landed Attack 44.9 vs taught 45: editor now
+    // homes to THESE, never to a mid-glide knob reading.
+    std::atomic<float> learnedTarget[8] {};
+    float learnedTargetFor (int k) const { return learnedTarget[k].load(); }
+    std::atomic<bool> learnedTargetValid { false };
+    // Smart-ear diagnostics + tempo/key (bench): what LEARN heard.
+    std::atomic<float> learnCrestDb { 0 }, learnLowRatio { 0 };
+    std::atomic<float> learnZcr { 0 }, learnTransPerSec { 0 };
+    std::atomic<float> learnDetP95Staged { 0 }; // staged det p95 the lesson used
+    std::atomic<bool> handshakeUsed { false };  // numbers from original-song hand-to-hand
+    std::atomic<float> smartBpm { 0 }, smartAltBpm { 0 }, smartBpmConf { 0 };
+    std::atomic<int> smartKeyRoot { -1 }; std::atomic<bool> smartKeyMinor { true };
+    std::atomic<float> smartKeyCorr { 0 }, smartKeyMargin { 0 };
+    std::atomic<int> smartDisplayBpm { 0 };
+    std::atomic<bool> smartBpmUnsure { true }, smartMemberUnsure { true }, smartKeyUnsure { true };
+    std::atomic<bool> smartReady { false };
+    gutta::SmartAnalyzeWorker smartWorker;
+    juce::String smartEarLine(); // message thread
     std::atomic<int> detectedSource { 1 };          // 1 VOCAL 2 BEAT 3 BASS 4 MIX BUS
     std::atomic<float> stageDb { 0.0f };            // GAIN STAGE first: peak to about -12
     std::atomic<float> learnPeakDb { -60.0f };
@@ -80,7 +119,17 @@ private:
     void handleAsyncUpdate() override;
     void timerCallback() override;
     std::atomic<bool> gliding { false };
-    float glideFrom[8] {}, glideTo[8] {}; int glideStep = 0;
+    std::atomic<long> markSettleSamples { 0 };
+    std::atomic<float> learnedEstGr { 0 };
+    gutta::SmartEarTempoKey tempoEar;
+    std::atomic<int> smartGen { 0 };
+    std::atomic<bool> smartFeedStarted { false };
+    std::atomic<bool> learnFrozen { false };
+    gutta::TempoKey lastTk; juce::String smartWords;
+    bool smartFingerprintOk = false;
+    int64_t lastPlayPos = INT64_MIN; bool wasStopped = false;
+    void clearSmart(); void postSmartAnalyze(); bool pollSmart(); void applySmartTk (gutta::TempoKey tk);
+    float glideFrom[8] {}, glideTo[8] {}; int glideStep = 0; double glideStartMs = 0;
     static constexpr int glideSteps = 40; // 40 x 40ms = 1.6s gradual numbers
     void finishLearn();
     void resetLearnCounters(); // audio thread only
@@ -112,8 +161,16 @@ private:
     std::atomic<bool> pendingNoSignal { false };
     std::atomic<bool> pendingTeacherStart { false };
     // LEARN TRUTH: song+preset signature, repeat = exact same numbers.
+    // v1.0.11: fingerprint crest/low/zcr/bpm (gain/chain-invariant);
+    // peakDb kept for teacher words only, never a match term.
     struct LearnSig { bool valid=false; float peakDb=-60, stage=0, crest=0, lowRatio=0, transPerSec=0;
+                      float zcr=0, bpm=0;
                       int src=1; float set[8] {}; juce::String teacher; };
+    // Bundle hand-to-hand original-song dynamics (message thread only).
+    struct OrigDyn { bool valid=false; float crest=0, lowRatio=0, zcr=0, transPerSec=0;
+                     float detP95Staged=0, peakDb=-60, rmsDb=-60, bpm=0; int src=1; };
+    OrigDyn consumePressureOrig (float crest, float lowRatio, float zcr, float bpm);
+    void publishPressureOrig (const OrigDyn& o);
     LearnSig sigs[5];
     double learnSignal = 0, learnTotal = 0, learnSumSq = 0, learnLowSq = 0;
     float learnPeak = 0, prevEnv = 0;

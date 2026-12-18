@@ -23,7 +23,8 @@ public:
     // Compression quiz (LEVELS click after LEARN): red start, answer
     // A/B, wrong stays red + OPEN checks, right turns green + OPEN.
     void toggleQuiz(); void answerQuiz (int picked);
-    void toggleProducerForTest() { if (! openLocked() && proc.learnState.load() == 2) { covered = ! covered; repaint(); } }
+    void toggleProducerForTest() { if (! openLocked() && proc.learnState.load() == 2) { covered = ! covered; refreshFace(); } }
+    void refreshFace(); // sync child state + full repaint (clicks only)
     bool quizActive() const { return quizFace; }
     int quizAnswerState() const { return quizAnswered; }
     bool openLocked() const { return quizIdx >= 0 && quizAnswered < 0 && covered; }
@@ -49,8 +50,29 @@ public:
     void knobDragStartForTest (int k) { if (knobs[k].onDragStart) knobs[k].onDragStart(); }
     void knobDragEndForTest (int k) { if (knobs[k].onDragEnd) knobs[k].onDragEnd(); }
     void knobDoubleTapForTest (int k) { unlockKnob (k); }
+    long long paintCountForTest() const { return paintCount; }
+    long long paintClipAreaForTest() const { return paintClipArea; }
+    long long repaintReqCountForTest() const { return repaintReqCount; }
+    long long repaintReqAreaForTest() const { return repaintReqArea; }
+    void resetRepaintCountersForTest() { paintCount = paintClipArea = repaintReqCount = repaintReqArea = 0; }
 private:
     void timerCallback() override;
+    void syncChildState();   // ALL child mutation lives here, never paint()
+    struct FaceState {
+        int ab = -1, ls = -1, progressPct = -1, solo = -1;
+        bool covered = true, quizFace = false, gainmatch = false, delta = false;
+        int quizIdx = -2, quizAnswered = -2, quizPicked = -2, quizFadeQ = -1;
+        int grQ = 0, markQ = 0, pressureState = -1, inQ = 0, outQ = 0;
+        size_t smartAnalyzed = 0;
+        float params[9] = {};
+    };
+    FaceState makeFaceState() const;
+    FaceState lastFace; bool faceValid = false; int lastWidth = 0;
+    int lastLearnTextState = -1, lastLearnTextPct = -1;
+    juce::Rectangle<int> rect840 (int x, int y, int w, int h) const;
+    long long paintCount = 0, paintClipArea = 0, repaintReqCount = 0, repaintReqArea = 0;
+    void requestRepaint (juce::Rectangle<int> r) { ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
+    void requestFullRepaint() { requestRepaint (getLocalBounds()); }
     GuttaPressureCookerProcessor& proc;
     juce::Slider knobs[GuttaPressureCookerProcessor::NumKnobs];
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>

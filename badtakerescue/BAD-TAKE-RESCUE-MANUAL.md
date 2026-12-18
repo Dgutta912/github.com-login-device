@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.40 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.44 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -149,3 +149,14 @@ SCNet (MIT licence, weights author-confirmed MIT), checkpoint
 via Music-Source-Separation-Training, ONNX export by audiojs.
 Trained on MUSDB18-HQ (educational use) — sale gate stays open
 until that is settled or the model is swapped.
+
+
+## Plugin windows in LUNA (host-controlled)
+
+LUNA owns every floating plugin window — no plugin can close or hide
+its own host window, and these plugins do not fake it. Before switching
+songs press **Shift+W** to hide all floating windows (Shift+W again
+brings them back; opening a new plugin window brings hidden ones back
+too), or press **Command+W** repeatedly to close the topmost floating
+window. **Command+Shift+W** closes the session. A yellow outline on an
+insert plate means LUNA still has that plugin window open.
