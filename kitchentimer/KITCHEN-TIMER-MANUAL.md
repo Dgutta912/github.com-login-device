@@ -49,3 +49,14 @@ Owner copy, no lock. Verdict is Gutta's LUNA ear - bench is not passed.
 
 ## Sizing
 Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.
+
+
+## Plugin windows in LUNA (host-controlled)
+
+LUNA owns every floating plugin window — no plugin can close or hide
+its own host window, and these plugins do not fake it. Before switching
+songs press **Shift+W** to hide all floating windows (Shift+W again
+brings them back; opening a new plugin window brings hidden ones back
+too), or press **Command+W** repeatedly to close the topmost floating
+window. **Command+Shift+W** closes the session. A yellow outline on an
+insert plate means LUNA still has that plugin window open.
