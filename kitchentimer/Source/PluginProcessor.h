@@ -3,6 +3,9 @@
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
 #include <vector>
+#include "SmartEarTempoKey.h"
+#include "SmartAnalyzeWorker.h"
+#include "BundleHandshake.h"
 
 // GUTTA KITCHEN TIMER v1.0.1 - Gutta's idea, Muse design (2026-12-16).
 // v1.0.1: WHY teaching tied to the learned numbers (tap OPEN, tap the
@@ -27,6 +30,7 @@ class GuttaKitchenTimerProcessor : public juce::AudioProcessor,
                                    private juce::AsyncUpdater, private juce::Timer
 {
 public:
+    static constexpr const char* version = "1.0.4-bench";
     GuttaKitchenTimerProcessor();
     ~GuttaKitchenTimerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -67,6 +71,7 @@ public:
     bool whyReady() const { return whyValid; }
     static float timeBeats (int idx);               // in quarter notes
     void applyPreset (int index);
+    void zeroAll(); // ZERO law: zero/A/red, memory cleared
     static const char* presetName (int i);
     static constexpr int numPresets = 5; // AUTO VOCAL HOOK BEAT HALL
     static constexpr double learnSeconds = 25.0; // TIMER LAW: at least 25s signal, not half song
@@ -80,7 +85,13 @@ public:
     std::atomic<float> duckDb { 5.0f };            // sweet-spot duck under hood
     std::atomic<float> stageDb { 0.0f };            // GAIN STAGE first: peak to about -12
     std::atomic<float> learnPeakDb { -60.0f };
-    std::atomic<float> bpm { 90.0f };               // host tempo or LEARN estimate
+    std::atomic<float> bpm { 90.0f };               // shared V2 smart-ear read (host only if ears unsure)
+    std::atomic<int> keyRoot { -1 }; std::atomic<bool> keyMinor { false };
+    std::atomic<bool> bpmUnsure { true }, memberUnsure { true }, keyUnsure { true };
+    std::atomic<int> smartDisplayBpm { 0 };
+    std::atomic<bool> smartReady { false };
+    gutta::SmartAnalyzeWorker smartWorker;
+    juce::String smartEarWords; // message-thread V2 words, same read as words/knob/handshake
     std::atomic<float> predelayMs { 30.0f };        // under hood, shown in teacher box
     std::atomic<float> decaySec { 1.2f };           // under hood from SPACE
     juce::String teacherLine();
@@ -141,12 +152,33 @@ private:
     std::atomic<bool> pendingTeacherStart { false };
     struct LearnSig { bool valid=false; float peakDb=-60, stage=0, crest=0, lowRatio=0,
                       transPerSec=0, bpmEst=90, predelay=30;
-                      int src=1; float set[NumKnobs] {}; juce::String teacher; };
+                      int src=1; float set[NumKnobs] {}; juce::String teacher;
+                      juce::String smart; int keyRoot=-1; bool keyMinor=false;
+                      bool bpmUnsure=true, memberUnsure=true, keyUnsure=true; };
     LearnSig sigs[numPresets];
     double learnSignal = 0, learnTotal = 0, learnSumSq = 0, learnLowSq = 0;
-    float learnPeak = 0, prevEnv = 0;
-    long learnTransients = 0; bool learnArmed = true;
-    long long onsetAt[96] {}; int onsetCount = 0; long long learnSamplePos = 0;
+    float learnPeak = 0;
+    long learnTransients = 0;
+    // Fixed-duration LEARN frames (512/44100 s), mono, relative
+    // thresholds: numbers identical at any buffer/SR/staging.
+    int frameLen = 512, frameFill = 0;
+    double frPow = 0, frLowSq = 0; float frPeak = 0;
+    float prevFrRms = 0, runMaxFrRms = 0; int framesSinceTrans = 99;
+    gutta::SmartEarTempoKey tempoEar; // shared V3 ears, whole set
+    std::atomic<int> smartGen { 0 };
+    std::atomic<bool> smartFeedStarted { false };
+    std::atomic<bool> learnFrozen { false };
+    gutta::TempoKey lastTk;
+    bool finishWaitingWorker = false;
+    struct FinishSnap { double signal=0,sumSq=0,lowSq=0; float peak=0; long trans=0; int flavor=0; };
+    FinishSnap finishSnap;
+    int64_t lastPlayPos = INT64_MIN; bool wasStopped = false;
+    void clearSmart(); bool pollSmart(); void finishLearnWithTk (gutta::TempoKey tk);
+    juce::String buildTeacher (float peakDb, float stage, float bpmEst, int src,
+        const float set[NumKnobs], float decay, float predelay, float delayMs,
+        float duck, const juce::String& smart, int flavor) const;
+    void publishHandshake (int src, float bpmEst);
+    bool consumeHandshake (float& bpmEst, juce::String& note);
     mutable juce::CriticalSection teacherLock;
     juce::String teacher { "GAIN STAGE first: peak sits about -12 before any space. Hit LEARN from the start or the middle hard part, I clock a full 25 seconds." };
     std::atomic<float>* pSpace=nullptr; std::atomic<float>* pTime=nullptr;
