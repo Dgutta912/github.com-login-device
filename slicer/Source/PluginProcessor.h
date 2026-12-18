@@ -3,7 +3,7 @@
 #include <atomic>
 #include <vector>
 
-// GUTTA SLICER v1.0.0 - Gutta's idea: chop/stutter that READS the
+// GUTTA SLICER v1.0.1 - Gutta's idea: chop/stutter that READS the
 // vocal or beat. Waveform across the screen, click/drag the exact
 // word, CHOP / DOUBLE CHOP / REVERSE it right there. Kitchen-set
 // face (v7 blender-blade knobs). Own code, no other plugin's code.
@@ -56,10 +56,24 @@ public:
 
     static constexpr double captureSeconds = 16.0;
     static constexpr int numBins = 512;
-    float peakBin (int i) const { return bins[(size_t) juce::jlimit (0, numBins-1, i)].load(); }
+    float peakBin (int i) const
+    { int b = juce::jlimit (0, numBins-1, i);
+      return wordLocked.load() ? frozenBins[(size_t) b].load()
+                               : bins[(size_t) b].load(); }
     bool isFrozen() const { return frozen.load(); }
+    bool isWordLocked() const { return wordLocked.load(); }
+    float lockedWordStart() const { return lockedStartFrac.load(); }
+    float lockedWordLengthMs() const { return lockedLengthMs.load(); }
     void freezeAndSelect (float startFrac, float lengthMs);
+    // One capture at mouse-down; drag only moves the highlight
+    // inside that frozen capture, mouse-up locks that exact word.
+    void beginWordSelect (float startFrac, float lengthMs);
+    void updateWordSelect (float startFrac, float lengthMs);
+    void endWordSelect();
     void unfreeze();
+    bool transportStopped() const { return transportKnown.load() && ! transportPlaying.load(); }
+    void setTransportForTest (bool playing)
+    { transportOverride.store (playing ? 1 : 0); }
     void triggerChop (int repeatMultiplier = 1);
     void triggerDoubleChop();
     bool chopActive() const { return playing.load(); }
@@ -88,9 +102,12 @@ public:
     double songHeardSeconds() const { return songSignal / sr; }
 
     struct Suggestion { juce::String title, why; int action = 0; };
-    enum SuggestionAction { AddReverse=0, AddDouble, AddReverb, AddWatery };
+    enum SuggestionAction { AddReverse=0, AddDouble, AddReverb, AddWatery, AddLockWord };
     std::vector<Suggestion> suggestions() const;
     juce::String applySuggestion (int index);
+    juce::String smartEarStatus() const;
+    juce::String lastSmartEarAction() const;
+    int smartEarActionCount() const { return smartActionCount.load(); }
     juce::String applyAutoReverbTrick();
     juce::String applyWateryTrick();
     juce::String producerLine() const;
@@ -116,14 +133,25 @@ public:
 private:
     void timerCallback() override;
     void finishLearn();
+    void captureFrozen();
+    void selectFromFrozen (float startFrac, float lengthMs);
+    void clearChopAndTails();
+    juce::String wordReadout() const;
     void setParam (const char* id, float v);
     void setProducer (const juce::String& s);
     double sr = 44100.0;
     std::vector<float> ring[2];
     int ringSize = 0, writePos = 0;
     std::atomic<float> bins[numBins];
+    std::atomic<float> frozenBins[numBins];
     std::vector<float> frozenBuf[2];
     std::atomic<bool> frozen { false };
+    std::atomic<bool> wordLocked { false };
+    std::atomic<float> lockedStartFrac { 0.5f }, lockedLengthMs { 0.0f };
+    bool selectingWord = false;
+    std::atomic<bool> transportKnown { false }, transportPlaying { false };
+    std::atomic<int> transportOverride { -1 };
+    bool wasTransportPlaying = false;
     juce::CriticalSection sliceLock;
     std::vector<float> slice[2];
     float sliceLenMs = 0.0f;
@@ -131,7 +159,8 @@ private:
     std::atomic<bool> playing { false };
     std::atomic<int> lastRepeats { 0 };
     std::atomic<bool> lastReversed { false };
-    long long playPos = 0, playTotal = 0; int chunkLen = 0, repeatCount = 0;
+    long long playPos = 0, playTotal = 0;
+    int chunkLen = 0, playWordLen = 0, repeatCount = 0;
     float playMix = 0.0f, playDecay = 1.0f, playWatery = 0.0f, mixSmooth = 0.0f;
     struct Comb { std::vector<float> buf; int idx = 0; float lp = 0; };
     struct Allpass { std::vector<float> buf; int idx = 0; };
@@ -154,13 +183,17 @@ private:
     std::atomic<float>* pPreset=nullptr; std::atomic<float>* pTextSize=nullptr;
     std::atomic<float>* pSnap=nullptr; std::atomic<float>* pMode=nullptr;
     struct ChopState { float rate,repeats,mix,length,decay,output,reverb,watery,start,preset;
-                       bool reverse,solo,ab,frozen; int lastRepeats; bool lastReversed;
-                       std::vector<float> slice[2]; float sliceLenMs; };
+                       bool reverse,solo,ab,frozen,wordLocked; int lastRepeats; bool lastReversed;
+                       std::vector<float> slice[2], frozenBuf[2]; float sliceLenMs;
+                       float frozenBin[numBins]; };
     std::vector<ChopState> chopHistory;
     ChopState captureChopState() const;
     void restoreChopState (const ChopState& s);
     double songSignal = 0; long songTransients = 0; bool songArmed = true;
     float songPeak = 0;
+    mutable juce::CriticalSection smartLock;
+    juce::String smartLastAction;
+    std::atomic<int> smartActionCount { 0 };
     // LEARN-lock state + A/B loudness match
     float learnedVals[NumKnobs] = {0,1,0,25,0,0};
     bool hasLearned = false;

@@ -147,9 +147,10 @@ GuttaSlicerEditor::GuttaSlicerEditor (P& p) : AudioProcessorEditor (&p), proc (p
         proc.zeroAll(); refreshButtons(); };
     learnBtn.onClick = [this] { quizState = 0; proc.startLearn(); };
     freezeBtn.onClick = [this]
-    { if (proc.isFrozen()) proc.unfreeze();
+    { if (proc.isWordLocked()) proc.unfreeze();
       else proc.freezeAndSelect (proc.apvts.getRawParameterValue ("start")->load(),
-                                 juce::jmax (25.0f, proc.apvts.getRawParameterValue ("length")->load())); };
+                                 juce::jmax (25.0f, proc.apvts.getRawParameterValue ("length")->load()));
+      refreshButtons(); };
     doubleBtn.onClick = [this] { proc.triggerDoubleChop(); };
     chopBtn.onClick = [this] { proc.triggerChop(); };
     reverseBtn.onClick = [this] { proc.setReverse (! proc.reverseOn()); refreshButtons(); };
@@ -215,14 +216,17 @@ float GuttaSlicerEditor::xToFrac (int x) const
 { auto w = waveArea(); return juce::jlimit (0.0f, 1.0f, (float) (x - w.getX()) / (float) juce::jmax (1, w.getWidth())); }
 void GuttaSlicerEditor::mouseDown (const juce::MouseEvent& e)
 { if (waveArea().contains (e.getPosition())) { dragging = true; dragStartFrac = xToFrac (e.x);
-    proc.freezeAndSelect (dragStartFrac,
-        juce::jmax (25.0f, proc.apvts.getRawParameterValue ("length")->load())); } }
+    proc.beginWordSelect (dragStartFrac,
+        juce::jmax (25.0f, proc.apvts.getRawParameterValue ("length")->load()));
+    refreshButtons(); repaint(); } }
 void GuttaSlicerEditor::mouseDrag (const juce::MouseEvent& e)
 { if (! dragging) return;
   float end = xToFrac (e.x);
   float lenMs = juce::jlimit (25.0f, 1000.0f,
       std::abs (end - dragStartFrac) * (float) P::captureSeconds * 1000.0f);
-  proc.freezeAndSelect (juce::jmin (dragStartFrac, end), lenMs); }
+  proc.updateWordSelect (juce::jmin (dragStartFrac, end), lenMs); repaint(); }
+void GuttaSlicerEditor::mouseUp (const juce::MouseEvent&)
+{ if (! dragging) return; dragging = false; proc.endWordSelect(); refreshButtons(); repaint(); }
 
 void GuttaSlicerEditor::resized()
 {
@@ -284,20 +288,20 @@ void GuttaSlicerEditor::resized()
     wateryBtn.setBounds (reverbBtn.getRight() + 8, chipY, (int) (W * 0.125f), chipH);
     textMinusBtn.setBounds (wateryBtn.getRight() + 8, chipY, (int) (W * 0.070f), chipH);
     textPlusBtn.setBounds (textMinusBtn.getRight() + 6, chipY, (int) (W * 0.070f), chipH);
-    quizA.setBounds (producerRect.getX() + 14, chipY, (int) (W * 0.240f), chipH);
-    quizB.setBounds (quizA.getRight() + 8, chipY, (int) (W * 0.240f), chipH);
-    teacher.setFont (juce::Font (juce::FontOptions ((open ? 10.5f : 13.5f) * s)));
+    quizA.setBounds (addBtn.getRight() + 8, chipY, (int) (W * 0.170f), chipH);
+    quizB.setBounds (quizA.getRight() + 8, chipY, (int) (W * 0.170f), chipH);
+    teacher.setFont (juce::Font (juce::FontOptions ((open ? 9.5f : 11.5f) * s)));
     if (open)
     {
-        teacher.setBounds (m + 14, (int) (H * 0.486f), r.getWidth() - 2 * m - 28, (int) (H * 0.278f));
+        teacher.setBounds (m + 14, (int) (H * 0.482f), r.getWidth() - 2 * m - 28, (int) (H * 0.292f));
         int aw = (int) (W * 0.300f);
         for (int i = 0; i < 3; ++i)
-            addBtns[i].setBounds (m + 14 + i * (aw + 10), (int) (H * 0.772f), aw, (int) (H * 0.052f));
+            addBtns[i].setBounds (m + 14 + i * (aw + 10), (int) (H * 0.782f), aw, (int) (H * 0.044f));
     }
     else
     {
-        teacher.setBounds (producerRect.getX() + 14, producerRect.getY() + (int) (H * 0.040f),
-                           (int) (W * 0.440f), (int) (H * 0.056f));
+        teacher.setBounds (producerRect.getX() + 14, producerRect.getY() + (int) (H * 0.038f),
+                           (int) (W * 0.440f), (int) (H * 0.072f));
         for (int i = 0; i < 3; ++i)
             addBtns[i].setBounds (m + 14, chipY, (int) (W * 0.200f), chipH);
     }
@@ -320,7 +324,10 @@ void GuttaSlicerEditor::refreshButtons()
         ? "LEARNING " + juce::String ((int) (proc.learnProgress.load() * 100)) + "%"
         : ls == (int) P::LearnState::Learned ? "LEARNED"
         : ls == (int) P::LearnState::NoSignal ? "NO SIGNAL - LEARN" : "LEARN");
-    freezeBtn.setButtonText (proc.isFrozen() ? "FROZEN" : "FREEZE");
+    freezeBtn.setButtonText (proc.isWordLocked()
+        ? "WORD LOCKED " + juce::String ((int) std::round (proc.lockedWordLengthMs())) + "ms"
+        : "FREEZE WORD");
+    styleBtn (freezeBtn, proc.isWordLocked() ? green : header, white);
     bool rev = proc.reverseOn();
     reverseBtn.setButtonText (rev ? "REVERSE ON" : "REVERSE OFF");
     styleBtn (reverseBtn, rev ? amber : header, rev ? juce::Colours::black : gray);
@@ -336,7 +343,10 @@ void GuttaSlicerEditor::refreshButtons()
         juce::String t = "ADD: " + sug[0].title;
         if (t != lastAddText) { lastAddText = t; addBtn.setButtonText (t); }
         for (int i = 0; i < 3 && i < (int) sug.size(); ++i)
-            addBtns[i].setButtonText ("ADD: " + sug[(size_t) i].title);
+            addBtns[i].setButtonText ("ADD " + juce::String (i + 1) + ": "
+                + sug[(size_t) i].title + " - " + sug[(size_t) i].why);
+        styleBtn (addBtn, proc.isWordLocked() ? gold : header,
+                  proc.isWordLocked() ? juce::Colours::black : gray);
     }
     snapBtn.setButtonText (proc.snapOn() ? "SNAP ON" : "SNAP OFF");
     styleBtn (snapBtn, proc.snapOn() ? gold : header,
@@ -361,10 +371,11 @@ void GuttaSlicerEditor::timerCallback()
     if (learned && quizState == 0 && ! open)
     {
         quizState = 1; knobValues[P::Rate].setAlpha (0.12f);
-        teacher.setText ("TEACHER QUIZ: why RATE 1/8, 1/4? Pick one.",
+        teacher.setText (proc.smartEarStatus().upToFirstOccurrenceOf (" - ADD", false, false)
+                         + "\nTEACHER QUIZ: why RATE 1/8, 1/4? Pick one. ADD still plays proof.",
                          juce::dontSendNotification);
-        quizA.setVisible (true); quizB.setVisible (true);
-        for (auto* b : { &addBtn, &undoBtn, &snapBtn, &reverbBtn, &wateryBtn, &textMinusBtn, &textPlusBtn })
+        quizA.setVisible (true); quizB.setVisible (true); addBtn.setVisible (true);
+        for (auto* b : { &undoBtn, &snapBtn, &reverbBtn, &wateryBtn, &textMinusBtn, &textPlusBtn })
             b->setVisible (false);
     }
     if (open && quizState == 1)
@@ -378,16 +389,22 @@ void GuttaSlicerEditor::timerCallback()
         if (quizState != 1)
             for (auto* b : { &addBtn, &undoBtn, &snapBtn, &reverbBtn, &wateryBtn, &textMinusBtn, &textPlusBtn })
                 b->setVisible (true);
+            quizA.setVisible (false); quizB.setVisible (false);
         juce::String text;
         if (open)
         {
-            text = proc.whySteps().joinIntoString ("\n");
+            text = proc.smartEarStatus() + "\n" + proc.whySteps().joinIntoString ("\n");
             auto sug = proc.suggestions();
-            text += "\nPRODUCER SUGGESTS:";
-            for (auto& sg : sug) text += "  " + sg.title + " - why: " + sg.why + ".";
+            text += "\nSMART EAR SUGGESTS (ADD plays proof):";
+            for (int i = 0; i < (int) sug.size(); ++i)
+                text += "\n" + juce::String (i + 1) + ". " + sug[(size_t) i].title
+                      + " - why: " + sug[(size_t) i].why + ".";
         }
         else
-            text = proc.producerLine();
+        { auto sug = proc.suggestions();
+          text = proc.smartEarStatus() + "\n" + proc.producerLine();
+          if (! sug.empty())
+              text += "\nADD 1: " + sug[0].title + " - why: " + sug[0].why + "."; }
         if (teacher.getText() != text) teacher.setText (text, juce::dontSendNotification);
     }
     repaint();
@@ -435,14 +452,18 @@ void GuttaSlicerEditor::paint (juce::Graphics& g)
               g.setColour (gray.withAlpha (proc.snapOn() ? 0.30f : 0.14f));
               g.fillRect (x, w.getY() + 4, 1.0f, w.getHeight() - 8); }
     }
-    float startFrac = proc.apvts.getRawParameterValue ("start")->load();
-    float lenFrac = proc.apvts.getRawParameterValue ("length")->load()
+    float startFrac = proc.isWordLocked() ? proc.lockedWordStart()
+                    : proc.apvts.getRawParameterValue ("start")->load();
+    float lenFrac = (proc.isWordLocked() ? proc.lockedWordLengthMs()
+                    : proc.apvts.getRawParameterValue ("length")->load())
                     / ((float) P::captureSeconds * 1000.0f);
     juce::Rectangle<float> sel;
     if (proc.isFrozen())
     {
-        sel = { w.getX() + startFrac * w.getWidth(), w.getY() + 6,
-                juce::jmax (5.0f, lenFrac * w.getWidth()), w.getHeight() - 12 };
+        float selW = juce::jmax (26.0f, lenFrac * w.getWidth());
+        float selX = juce::jlimit (w.getX(), w.getRight() - selW,
+                                   w.getX() + startFrac * w.getWidth() - (selW - lenFrac * w.getWidth()) * 0.5f);
+        sel = { selX, w.getY() + 6, selW, w.getHeight() - 12 };
         g.setColour (juce::Colour (0xff6d0d18)); g.fillRect (sel);
     }
     float mid = w.getCentreY();
@@ -455,7 +476,7 @@ void GuttaSlicerEditor::paint (juce::Graphics& g)
         g.setColour (inSel ? white : red.withAlpha (0.92f));
         g.drawVerticalLine ((int) x, mid - h, mid + h);
     }
-    if (proc.isFrozen()) { g.setColour (red); g.drawRect (sel, 2.0f); }
+    if (proc.isWordLocked()) { g.setColour (gold); g.drawRect (sel, 2.5f); }
     if (proc.chopActive())
     { g.setColour (white); float x = w.getX() + proc.chopProgress() * w.getWidth();
       g.fillRect (x - 1.5f, w.getY() + 4, 3.0f, w.getHeight() - 8); }
@@ -473,7 +494,10 @@ void GuttaSlicerEditor::paint (juce::Graphics& g)
     g.drawText ("flip it back", waveRect.getRight() - (int) (W * 0.16f), waveRect.getY() + 6 + (int) (H * 0.032f),
                 (int) (W * 0.14f), (int) (H * 0.028f), juce::Justification::centred);
     g.setColour (gray); g.setFont (juce::Font (juce::FontOptions (11.5f * s)));
-    g.drawText ("click / drag the exact word - push CHOP, DOUBLE CHOP, or REVERSE",
+    g.drawText (proc.isWordLocked()
+                    ? "WORD LOCKED " + juce::String ((int) std::round (proc.lockedWordLengthMs()))
+                      + "ms - CHOP does just this word"
+                    : "click / drag the exact word - let go to lock it, then CHOP",
                 waveRect.getX() + 10, waveRect.getBottom() - (int) (H * 0.034f),
                 waveRect.getWidth() - 20, (int) (H * 0.030f), juce::Justification::centredLeft);
     // levels

@@ -1,4 +1,4 @@
-# GUTTA SLICER v1.0.0 — plain-English manual
+# GUTTA SLICER v1.0.1 — plain-English manual
 
 Chop the exact word. Slicer reads your vocal or your beat, you
 click/drag the exact word on the waveform, and it chops,
@@ -21,9 +21,11 @@ double-chops, or flips that word backwards — on the beat.
    **25 seconds**, turtle pace. LEARN sets the knobs from YOUR
    song and flips you to B. It never touches REVERSE, OUTPUT,
    or TEXT SIZE.
-4. **Click/drag the exact word** on the waveform. Red block =
-   your word, white wave inside it. LENGTH is the word size.
-5. Push **CHOP**. That exact word stutters on the beat.
+4. **Click/drag the exact word** on the waveform, then let go.
+   **WORD LOCKED** + milliseconds shows. Red block and waveform
+   stay put while the song moves. LENGTH/LEARN cannot recut it.
+5. Push **CHOP**. Just that locked word repeats, once per repeat,
+   with a clean gap after it — no wrap, no keep-going.
 
 ## The buttons
 - **CHOP** — repeats the frozen word. RATE = chop speed
@@ -39,7 +41,10 @@ double-chops, or flips that word backwards — on the beat.
   saves with your session.
 - **SOLO CHOP** — hear the chop alone, full mix.
 - **AUTO** — OFF / every 1 bar / every 2 bars, on tempo.
-- **FREEZE / FROZEN** — lock the waveform so your word stays put.
+  Stop the song and AUTO, chop, reverb, and watery tails stop
+  immediately. No tap-tap over silence.
+- **FREEZE WORD / WORD LOCKED** — lock waveform + exact word.
+  Push again to unlock and pick a new word.
 - **A / B** — A = dry original exact, B = chopped, loudness-matched
   to A so you compare the chop, not a volume jump.
 - **ZERO** — back to A dry, LEARN red, every knob zero, word
@@ -48,10 +53,11 @@ double-chops, or flips that word backwards — on the beat.
 - **Knob lock** — after LEARN the learned knobs hold their spots
   (dragging snaps back). **Double-tap a knob** to take it over;
   then it sticks where you put it. OUTPUT is always yours.
-- **ADD: ...** — the Producer in the room suggests a trick and
-  tells you why. One push adds it (reverse, double, reverb,
-  watery). **OPEN** shows the full numbered why 1–8 and all
-  three suggestions with their own ADD buttons.
+- **ADD: ...** — Smart Ear suggests a trick and tells you why
+  right in the Producer box. One push adds it AND plays proof
+  on your locked word right then (reverse, double, reverb,
+  watery). No locked word = it tells you to lock one, no fake
+  proof. **OPEN** shows numbered why + all three ADD whys.
 - **REVERB** — auto reverb trick: it picks the room size for
   your chop speed (SLAP ROOM / TAIL THROW / BIG KITCHEN).
 - **WATERY** — the word swims and rises each repeat. Works on
@@ -68,15 +74,12 @@ double-chops, or flips that word backwards — on the beat.
   (672x420 up to 1050x656).
 
 ## Smart Ear modes (top row, next to presets)
-- **FREESTYLE** — you drive manual. Best presets up top
-  (10 vocal + 10 beat), Producer still suggests tricks.
-  This is where it opens, zero-safe.
-- **SMART EAR: SONG** — run the whole song through it. Smart
-  Ear listens to all of it (how busy, how long) and the
-  Producer suggestions come from what it heard in your record.
-- **SMART EAR: WORDS** — put it on specific words. Drag the
-  exact word and Smart Ear reads that word (length, bright or
-  dark) and suggests for that word only.
+- **SMART EAR: FREESTYLE** — you drive manual. Status line
+  shows your locked word; ADD plays proof on it.
+- **SMART EAR: SONG** — play the song. Status counts seconds
+  heard + hits/sec live; suggestions come from that count.
+- **SMART EAR: WORDS** — lock one exact word. Status reads
+  that word only (milliseconds, bright/mid/dark, peak).
 The Producer always tells you why each mode and each
 suggestion. Mode saves with your session.
 

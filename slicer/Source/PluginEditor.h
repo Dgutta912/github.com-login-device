@@ -17,6 +17,7 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     float textScaleForTest() const;              // resize x text-size
     void setProducerOpen (bool open);
     bool producerOpen() const { return open; }

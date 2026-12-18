@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuttaSlicer VERSION 1.0.0)
+project(GuttaSlicer VERSION 1.0.1)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(APPLE)
@@ -15,7 +15,7 @@ else()
   set(FMTS VST3)
 endif()
 juce_add_plugin(GuttaSlicer
-    VERSION 1.0.0 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.guttaslicer"
+    VERSION 1.0.1 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.guttaslicer"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gsl1
     FORMATS ${FMTS}
     PRODUCT_NAME "GUTTA SLICER"

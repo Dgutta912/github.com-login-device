@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.0 harness: start-zero/A/red, capture/waveform,
+// GUTTA SLICER v1.0.1 harness: start-zero/A/red, capture/waveform,
 // exact-word freeze, CHOP/DOUBLE (x2 cap16 knob untouched)/REVERSE
 // (backwards measurable, A dry exact, state saved, LEARN untouched),
 // AUTO reverse, SOLO, gain-stage -12, 20 presets distinct (10 vocal
@@ -88,16 +88,19 @@ int main (int argc, char** argv)
     double e2=energy(2,2,100,0), e8=energy(8,2,100,0);
     check(e8>e2*1.3, "REPEATS distinct (8 > 2 energy)", e8-e2);
     check(std::abs(energy(4,4,100,0)-energy(4,0,100,0))>0.005, "RATE distinct 1/32 vs 1/2");
-    check(energy(4,2,100,0)>energy(4,2,0,0)+0.01, "MIX distinct");
+    p.unfreeze(); check(energy(4,2,100,0)>energy(4,2,0,0)+0.01, "MIX distinct unlocked");
+    render(p,vox); p.freezeAndSelect(0.90f,250.0f);
     check(energy(8,2,100,0)>energy(8,2,100,100)*1.15, "DECAY distinct");
-    // word sizing: LENGTH knob re-cuts frozen word (timer) + shorter word chops different
+    // word sizing: locked word never recut by LENGTH; reselect sizes it
     setP(p,"length",100); pump(400);
+    check(std::abs(p.lockedWordLengthMs()-250)<1,"LENGTH knob does not recut locked word",p.lockedWordLengthMs());
+    render(p,vox); p.freezeAndSelect(0.90f,100.0f);
     setP(p,"repeats",4); setP(p,"rate",2); setP(p,"mix",100); setP(p,"decay",0);
     p.triggerChop(); double eShort=render(p,silence).rms;
-    setP(p,"length",600); pump(400);
+    render(p,vox); p.freezeAndSelect(0.85f,600.0f);
     p.triggerChop(); double eLong=render(p,silence).rms;
     check(std::abs(eLong-eShort)>0.003, "LENGTH word size distinct", eLong-eShort);
-    setP(p,"length",250); pump(300);
+    render(p,vox); p.freezeAndSelect(0.90f,250.0f);
     // SOLO
     p.setSoloChop(true); setP(p,"mix",0); p.triggerChop();
     check(render(p,silence).rms>0.01, "SOLO CHOP full mix at MIX 0"); p.setSoloChop(false);
@@ -174,18 +177,28 @@ int main (int argc, char** argv)
     pv.applyWateryTrick(); check(getP(pv,"watery")==0, "WATERY trick toggles off");
 
     // ---- Producer suggestions + ADD ----
-    GuttaSlicerProcessor ps; ps.prepareToPlay(sr,512);
+    GuttaSlicerProcessor ps; ps.prepareToPlay(sr,512); ps.setSnap(false);
+    check(ps.applySuggestion(0).isEmpty() && ps.smartEarActionCount()==0,
+          "Smart Ear ADD honest no-word, no fake proof");
+    render(ps,vox); ps.freezeAndSelect(0.90f,250.0f);
+    setP(ps,"rate",2); setP(ps,"repeats",4); setP(ps,"mix",0);
     auto sug=ps.suggestions();
     check(sug.size()==3, "Producer gives 3 suggestions", (double)sug.size());
     bool sugWhy=true; for(auto& s:sug) sugWhy &= s.title.isNotEmpty() && s.why.isNotEmpty();
     check(sugWhy, "every suggestion has title + why");
     auto added=ps.applySuggestion(0);
-    check(added.isNotEmpty() && ps.reverseOn(), "ADD suggestion 1 turns REVERSE on");
+    check(added.isNotEmpty() && ps.reverseOn() && ps.chopActive()
+          && ps.producerLine().contains("SMART EAR ADDED")
+          && ps.producerLine().contains("Why:"),
+          "ADD 1 REVERSE audible proof + why");
+    check(render(ps,silence).rms>0.005,"ADD 1 proof audible over silence");
     ps.applySuggestion(1);
-    check(getP(ps,"reverb")>=15, "ADD suggestion 2 adds reverb trick", getP(ps,"reverb"));
+    check(getP(ps,"reverb")>=15 && ps.chopActive(), "ADD 2 reverb audible proof", getP(ps,"reverb"));
+    render(ps,silence);
     ps.applySuggestion(2);
-    check(getP(ps,"watery")==65, "ADD suggestion 3 adds watery rise", getP(ps,"watery"));
-    check(ps.producerLine().isNotEmpty(), "Producer line speaks");
+    check(getP(ps,"watery")==65 && ps.chopActive(), "ADD 3 watery audible proof", getP(ps,"watery"));
+    check(ps.smartEarActionCount()==3 && ps.smartEarStatus().contains("ADDED"),
+          "Smart Ear status shows added proof",ps.smartEarActionCount());
 
     // ---- 20 presets: 10 vocal + 10 beat, mash zero/A/red, LEARN distinct ----
     int vocalCount=0, beatCount=0;
@@ -271,21 +284,21 @@ int main (int argc, char** argv)
     { GuttaSlicerProcessor pm; pm.prepareToPlay(sr,512); pm.setSnap(false);
       check(pm.currentMode()==0, "mode starts FREESTYLE zero-safe");
       auto sFree=pm.suggestions();
-      check(sFree[0].why.contains("freestyle"), "freestyle suggestions manual");
+      check(sFree[0].why.contains("Freestyle") && pm.smartEarStatus().contains("FREESTYLE"), "freestyle status obvious");
       pm.applyPreset(12); check(pm.currentPreset()==12 && getP(pm,"mix")==0,
             "freestyle best presets up top (20) still mash zero/A/red");
       pm.setMode(1);
-      check(pm.producerLine().contains("whole song") && pm.producerLine().contains("Why:"),
+      check(pm.producerLine().contains("SMART EAR SONG") && pm.producerLine().contains("Why:"),
             "Producer explains SONG mode why");
-      render(pm,vocal(sr,6));
+      render(pm,vocal(sr,9));
       check(pm.songHeardSeconds()>5.0, "Smart Ear listened to song run-through", pm.songHeardSeconds());
       auto sSong=pm.suggestions();
-      check(sSong[0].why.contains("whole song heard"), "song suggestions from what it heard");
+      check(sSong[0].why.contains("Smart Ear heard") && pm.smartEarStatus().contains("heard"), "song suggestions/status from what it heard");
       pm.setMode(2);
-      check(pm.producerLine().contains("specific words"), "Producer explains WORDS mode why");
+      check(pm.producerLine().contains("SMART EAR WORDS"), "Producer explains WORDS mode why");
       render(pm,vox); pm.freezeAndSelect(0.90f,250.0f);
       auto sWords=pm.suggestions();
-      check(sWords[0].why.contains("this word is 250ms"), "words suggestions read exact word");
+      check(sWords[0].why.contains("locked word 250ms") && pm.smartEarStatus().contains("locked word 250ms"), "words suggestions/status read exact locked word");
       std::set<std::string> modeTitles;
       for(auto& s:sFree) modeTitles.insert(s.title.toStdString());
       int songNew=0, wordNew=0;
@@ -293,7 +306,8 @@ int main (int argc, char** argv)
       for(auto& s:sWords) if(!modeTitles.count(s.title.toStdString())) ++wordNew;
       check(songNew>0 && wordNew>0, "each mode suggestions distinct", songNew+wordNew);
       auto addedW=pm.applySuggestion(0);
-      check(addedW.isNotEmpty(), "ADD works in WORDS mode");
+      check(addedW.isNotEmpty() && pm.chopActive() && render(pm,silence).rms>0.005,
+            "ADD audible proof in WORDS mode");
       pm.setMode(0); check(pm.currentMode()==0, "back to FREESTYLE manual"); }
 
     // ---- editor: size, resize, text-size, render vs v7 ----
@@ -321,7 +335,7 @@ int main (int argc, char** argv)
       render(p,vox); p.freezeAndSelect(0.88f,250.0f);
       p.applyPreset(0); p.completeLearnForTest(2.0); pump(200);
       juce::Image img=ed->createComponentSnapshot(ed->getLocalBounds());
-      juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("editor-render-v100.png"));
+      juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("editor-render-v101.png"));
       f.deleteFile(); { juce::FileOutputStream os(f); juce::PNGImageFormat png; png.writeImageToStream(img,os); }
       check(f.existsAsFile() && f.getSize()>8000, "v7 editor render written", (double)f.getSize());
       // no blue/cyan/magenta face: sample corners + header are gray/black/red family
@@ -492,6 +506,72 @@ int main (int argc, char** argv)
         check(getP(pf,"mix")==0 && getP(pf,"ab")==0,"real programme ZERO after chop");
     }
 
+    // ---- v1.0.1 live faults: word lock, transport stop, Smart Ear ----
+    { // Highlight locks one capture while song keeps moving underneath.
+      GuttaSlicerProcessor pw; pw.prepareToPlay(sr,512); pw.bpm.store(120); pw.setSnap(false);
+      render(pw,vox);
+      pw.beginWordSelect(0.90f,250.0f);
+      float binBefore=pw.peakBin(470);
+      render(pw,vocal(sr,2,0.2f));                 // song moves during drag
+      pw.updateWordSelect(0.90f,250.0f);           // same frozen capture
+      pw.endWordSelect();
+      check(pw.isWordLocked() && std::abs(pw.lockedWordLengthMs()-250)<1
+            && std::abs(pw.peakBin(470)-binBefore)<0.0001,
+            "highlighted word + waveform lock while song moves",pw.lockedWordLengthMs());
+      setP(pw,"rate",4); setP(pw,"repeats",1); setP(pw,"mix",0); setP(pw,"decay",0);
+      pw.triggerChop();
+      auto exact=render(pw,std::vector<float>((size_t)(sr*1.2),0.5f)); // loud dry under it
+      double wordRms=windowRms(exact.out,sr,0.02,0.22);
+      double gapRms=windowRms(exact.out,sr,0.35,0.95);
+      check(wordRms>0.01 && gapRms<0.001,
+            "CHOP just locked word once, no wrap/keep-going/dry song",gapRms);
+      pw.completeLearnForTest(2.0);
+      check(std::abs(pw.lockedWordLengthMs()-250)<1 && std::abs(getP(pw,"length")-250)<1,
+            "LEARN does not move locked word",getP(pw,"length"));
+    }
+    { // Transport stop kills AUTO/chop/reverb/watery tap-tap.
+      GuttaSlicerProcessor pt; pt.prepareToPlay(sr,512); pt.bpm.store(120); pt.setSnap(false);
+      pt.setTransportForTest(true);
+      render(pt,vox); pt.freezeAndSelect(0.90f,250.0f);
+      setP(pt,"rate",2); setP(pt,"repeats",16); setP(pt,"mix",100);
+      setP(pt,"reverb",80); setP(pt,"watery",65); setP(pt,"auto",1);
+      pt.triggerChop(); render(pt,std::vector<float>((size_t)(sr*0.2),0.0f));
+      check(pt.chopActive(),"chop active before transport stop");
+      pt.setTransportForTest(false);
+      auto stopped=render(pt,std::vector<float>((size_t)(sr*5),0.0f));
+      check(!pt.chopActive() && stopped.rms<0.000001 && stopped.peak<0.000001,
+            "transport stop silence: no AUTO/chop/tail tap-tap",stopped.rms);
+      pt.triggerChop();
+      check(!pt.chopActive() && pt.producerLine().contains("TRANSPORT STOPPED"),
+            "manual CHOP while stopped honest, no tap");
+      pt.setTransportForTest(true);
+      auto restarted=render(pt,std::vector<float>((size_t)(sr*2.6),0.0f));
+      check(restarted.rms>0.002,"AUTO resumes only after transport play",restarted.rms);
+      // ZERO clears tails to exact silence too.
+      pt.triggerChop(); render(pt,std::vector<float>((size_t)(sr*0.2),0.0f));
+      pt.zeroAll();
+      auto zeroed=render(pt,std::vector<float>((size_t)(sr*2),0.0f));
+      check(zeroed.rms<0.000001 && !pt.isWordLocked(),"ZERO clears chop/reverb/watery tails",zeroed.rms);
+    }
+    { // Smart Ear three modes obvious + ADD proof each mode.
+      GuttaSlicerProcessor pe2; pe2.prepareToPlay(sr,512); pe2.setSnap(false);
+      render(pe2,vox); pe2.freezeAndSelect(0.90f,250.0f);
+      setP(pe2,"rate",2); setP(pe2,"repeats",4);
+      for(int mode=0;mode<3;++mode){
+          pe2.setMode(mode);
+          if(mode==1) render(pe2,vocal(sr,4));
+          auto st=pe2.smartEarStatus();
+          auto sg=pe2.suggestions();
+          bool why=true; for(auto& x:sg) why&=x.why.isNotEmpty();
+          auto added=pe2.applySuggestion(0);
+          double rms=render(pe2,silence).rms;
+          char nm[96]; std::snprintf(nm,sizeof nm,"Smart Ear mode %d status/why/ADD audible",mode);
+          check(st.contains("SMART EAR") && why && added.isNotEmpty() && rms>0.003
+                && pe2.producerLine().contains("Why:"),nm,rms);
+      }
+      check(pe2.smartEarActionCount()==3,"Smart Ear ADD count proof",pe2.smartEarActionCount());
+    }
+
     // ---- renders min/default/max + open drawer ----
     { GuttaSlicerProcessor pe; pe.prepareToPlay(sr,512);
       render(pe,vox); pe.freezeAndSelect(0.88f,250.0f);
@@ -500,7 +580,7 @@ int main (int argc, char** argv)
       auto* sed=dynamic_cast<GuttaSlicerEditor*>(ed.get());
       pump(200);
       struct Sz{int w,h; const char* name;};
-      for(auto sz:{Sz{672,420,"editor-render-min.png"},Sz{840,525,"editor-render-v100.png"},
+      for(auto sz:{Sz{672,420,"editor-render-min.png"},Sz{840,525,"editor-render-v101.png"},
                    Sz{1050,656,"editor-render-max.png"}}){
           ed->setSize(sz.w,sz.h); pump(120);
           bool inside=true;
