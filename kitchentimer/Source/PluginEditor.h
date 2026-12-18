@@ -1,3 +1,4 @@
+#include <climits>
 #pragma once
 #include "PluginProcessor.h"
 
@@ -39,6 +40,7 @@ public:
     void knobDoubleTapForTest (int k) { unlockKnob (k); }
 private:
     void timerCallback() override;
+    long long lastFaceHash = LLONG_MIN;
     void quizTick(); void cycleWhyPage(); void resetQuizFace();
     void applyQuizButtonBounds();
     GuttaKitchenTimerProcessor& proc;
