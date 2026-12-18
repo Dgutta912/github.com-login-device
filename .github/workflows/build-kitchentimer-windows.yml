@@ -31,7 +31,7 @@ jobs:
           Compression=lzma
           SolidCompression=yes
           [Files]
-          Source: "dist-win\GUTTA-KITCHEN-TIMER-v1.0.4-Windows-Setup.exe\*"; DestDir: "{app}\{code:GetBundleName}"; Flags: recursesubdirs createallsubdirs
+          Source: "dist-win\GUTTA KITCHEN TIMER.vst3\*"; DestDir: "{app}\{code:GetBundleName}"; Flags: recursesubdirs createallsubdirs
           [Code]
           function GetBundleName(Param: string): string;
           begin Result := 'GUTTA KITCHEN TIMER.vst3'; end;
