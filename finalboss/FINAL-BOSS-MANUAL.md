@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.22)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.23)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -90,7 +90,12 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.22.
+Version check: this manual and the plugin face are v3.3.23.
+
+## v3.3.23 fix
+Smoke That Drink That behind Rescue + Precise reads RAP again:
+Tone -0.1 / Punch -1.2 / Width +6 / Clip 0. Push is a staging
+solve (+2.5 staged). Stay/Game R&B unchanged. Timer untouched.
 
 ## ZERO restart button (v3.3.22)
 ZERO pill in the top row, between LEARN and A/B. One tap: back to A

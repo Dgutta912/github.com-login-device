@@ -972,6 +972,16 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 bool brightRB = highR>=0.15 && lowR<0.45;
                 bool masteredRB = brightRB && crestRaw<=16.7;
                 bool dynamicRB = brightRB && crestRaw>16.7;
+                // v3.3.23 SMOKE CHAIN (Gutta LUNA behind Rescue+Precise:
+                // TONE-0.2 PUNCH-0.8 WIDTH+6 PUSH+2.5, supposed RAP
+                // -0.1/-1.2/+6/0/+2.5): Precise EQ raised Smoke lowR
+                // .50->.58 and crest to 17.7/gap4.1, so the v3.3.22
+                // staged-verse clause stole it to R&B at unity, and
+                // at -6 staging gap>5.2 fell out to HEAVY808 -0.2/-0.8.
+                // Stay staged-verse crest<=15.54, so gap>1.7 clauses
+                // cap crest<=16.5; RAP/HEAVY split lowR .55->.60
+                // (King HEAVY lowR>=.617 preserved) and RAP anchors
+                // TONE-0.1/PUNCH-1.2/WIDTH+6 any start/staging.
                 // v3.3.22 STAY REPEAT INSTABILITY (Gutta LUNA: Stay
                 // R&B -> RAP -0.1/+6 -> R&B exact): the v3.3.21 dark
                 // ballad gate was too narrow for Stay's own sections.
@@ -984,13 +994,13 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 // sparse top, sideR<=.054, dense crest<=12.4.
                 bool darkBallad = !brightRB && highR<0.15 && (
                     (!sparseIntro && lowR>=0.45 && crestRaw>=14.3 && gapRaw>=0.85 && gapRaw<=1.7)
-                    || (lowR>=0.52 && crestRaw>=14.3 && gapRaw>1.7 && gapRaw<=5.2)
-                    || (lowR>=0.48 && crestRaw>=14.3 && gapRaw>1.7 && gapRaw<=5.2 && (highR>=0.10 || sideR>=0.10))
+                    || (lowR>=0.52 && crestRaw>=14.3 && crestRaw<=16.5 && gapRaw>1.7 && gapRaw<=5.2)
+                    || (lowR>=0.48 && crestRaw>=14.3 && crestRaw<=16.5 && gapRaw>1.7 && gapRaw<=5.2 && (highR>=0.10 || sideR>=0.10))
                     || (!sparseIntro && lowR>=0.48 && crestRaw>=14.3 && gapRaw>=0.25 && gapRaw<0.85 && highR>=0.10)
                     || (!sparseIntro && lowR>=0.40 && sideR>=0.20 && crestRaw>=12.0 && gapRaw<=0.9)
                     || (!sparseIntro && lowR>=0.40 && sideR>=0.35 && crestRaw>=12.0 && gapRaw<=3.2));
                 int gpEarly = (brightRB||darkBallad)?3
-                    : lowR>0.55?0 : lowR<0.30?3 : highR>0.28?4 : 1;
+                    : lowR>0.60?0 : lowR<0.30?3 : highR>0.28?4 : 1;
                 bool quietIntro = peakDbRaw<-4.0 && inInt<-20.0 && crestRaw>16.5;
                 bool steadyCapture = masteredRB
                     || (gpEarly==3 && crestRaw<=17.5 && !quietIntro
@@ -1053,7 +1063,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                 learnGainDb.store(gainDb); trimInitGainDb=gainDb; trimAdjusts=0; trimSq=0; trimRecentSq=0; trimCnt=0; trimEvalCnt=0; trimEvalCnt=0;
                 float weightT=juce::jlimit(6.2f,9.0f,(float)(7.5-lowR*6.0)); // v3.2.8 floor: cutting 808 weight thinned beat, vocal floated above
                 float colorT=juce::jlimit(2.0f,6.0f,(float)(6.0-highR*7.0)); // v328 air/color cap, harsh guard
-                learnTarget[0].store(lowR>0.55?4.2f:4.0f); learnTarget[1].store(lowR>0.55?5.6f:5.2f); // v3.2.8 pocket/punch down: vocal was above beat
+                learnTarget[0].store(lowR>0.60?4.2f:4.0f); learnTarget[1].store(lowR>0.60?5.6f:5.2f); // v3.2.8 pocket/punch down: vocal was above beat
                 learnTarget[2].store(weightT); learnTarget[3].store(colorT);
                 learnTarget[4].store(pushT); learnTarget[5].store(-1.0f);
                 // v3.3.19 REPEAT STABILITY (Gutta repeat LEARN cooked:
@@ -1074,7 +1084,8 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                   // PUNCH -1.2 all three.
                   if(masteredRB){ learnTarget[6].store(0.7f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
                   else if(dynamicRB){ learnTarget[6].store(crestRaw>19.0?0.5f:0.8f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
-                  else if(darkBallad){ learnTarget[6].store(0.5f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); } }
+                  else if(darkBallad){ learnTarget[6].store(0.5f); learnTarget[7].store(112.0f); learnTarget[1].store(5.2f); }
+                  else if(gp==1){ learnTarget[6].store(1.1f); learnTarget[7].store(118.0f); learnTarget[1].store(5.2f); } }
                 learnTarget[8].store(2.8f); // WIDTH never narrows beat around vocal
                 confidence.store(juce::jlimit(55.0f,97.0f,(float)(60+rmsIn*90)));
                 // AUTO-DETECT: no preset picking. Song tells FINAL BOSS what it needs.
@@ -1107,7 +1118,7 @@ void FinalBossProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::Mi
 juce::AudioProcessorEditor* FinalBossProcessor::createEditor(){ return new FinalBossEditor(*this); }
 void FinalBossProcessor::getStateInformation (juce::MemoryBlock& d){
     auto state=apvts.copyState();
-    state.setProperty("stateVersion",334,nullptr); // v3.3.22 stamp: pre-334 learned numbers must not ghost (Stay RAP flip)
+    state.setProperty("stateVersion",335,nullptr); // v3.3.23 stamp: pre-335 learned numbers must not ghost (Smoke chain)
     state.setProperty("learnState",learnState.load(),nullptr);
     state.setProperty("confidence",confidence.load(),nullptr);
     // LEARN-LOCK spot persists: a restored LEARNED session must roll
@@ -1137,7 +1148,7 @@ void FinalBossProcessor::setStateInformation (const void* data,int size){
             // build on insert: he saw old numbers on the new face.
             // Legacy = fresh zero/A/idle, re-LEARN anywhere in seconds.
             // Same-version saved LEARNED session still restores on B.
-            if((int)state.getProperty("stateVersion",0)<334){
+            if((int)state.getProperty("stateVersion",0)<335){
                 const struct{const char* id;float v;} defs[]={
                   {"pocket",6.2f},{"punch",6.4f},{"weight",7.1f},{"color",4.5f},
                   {"push",5.2f},{"ceiling",-0.8f},{"preset",0},{"ab",0},
