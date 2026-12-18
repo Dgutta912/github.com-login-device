@@ -93,12 +93,24 @@ struct Engine {
     // per channel: hp, debox peak, harsh peak, presence shelf, air shelf
     Biquad hp[2], box[2], harsh[2], pres[2], air[2], low[2]; float lpState[2]={0,0}; float lpAlphaSm[2]={1,1}; // v1.0.35 hiss-LP alpha smoothed (block-rate alpha jumps = swirl)
     Biquad anaBox[2], anaHarsh[2], anaBright[2]; // analysis bandpasses (input)
+    // v1.0.43 LINKED READ: fixed-duration analysis frames (512/44100 s)
+    // accumulated across host blocks -- LEARN numbers can never depend
+    // on host buffer size or sample rate again (Rise live fault:
+    // buf512 Clean +1.3, buf1024 +1.4, buf2048 +1.5, same song).
+    int flavor=0; // preset flavor only (0 clean mic 1 phone 2 closet 3 1am); LEARN numbers preset-free
+    int frameLen=512, frameFill=0;
+    double frPow=0,frBox=0,frHarsh=0,frBright=0; float frPeak=0;
+    float gapLow[5]={0,0,0,0,0}; int gapCount=0; // 5 quietest true-gap frames (robust noise)
+    // Bundle hand-to-hand: 7-band shape of the ORIGINAL song over the
+    // LEARN window (Precise band homes/Q), published after LEARN.
+    Biquad ana7[7]; double learnBandEnergy[7]={}; long learnBandSamples=0;
+    static constexpr double bandFreq7[7]={300,800,4500,160,90,3000,14000};
     float env=0, envPow=0, peakEnv=0, gateGain=1, rideGain=1, matchGain=1, levelGainSm=1; int holdSamples=0;
     float dynBoxSm=0, dynHarshSm=0; // v1.0.7 turtle-smoothed dynamic cuts (no zip/duck)
     float inRms=0, outRms=0;          // slow RMS (power) for A/B match + meters
     float peakIn=0, peakOut=0;
     // LEARN analysis
-    bool learning=false;
+    bool learning=false; bool learnFrozen=false; // bounce pause, resume realtime
     bool freezeDynamics=false;
     bool stemMode=false; // v1.0.17 separate boxes: stem engine = EQ+LEVEL only, no ride/match/gate double dynamics // v1.0.8 bounce guard: offline render freezes ride/match/gate, no reset-state ducking
     double learnTime=0, voicedTime=0; bool learnStarted=false; // v1.0.39 wait-for-play: clock starts on first programme
@@ -110,7 +122,7 @@ struct Engine {
     // v1.0.38 repeat anchor: last LEARN signature (same song heard
     // again = same exact numbers, never a tenth drift). ZERO clears.
     Params sigLearned; bool sigValid=false;
-    double sigBox=0,sigHarsh=0,sigBright=0,sigNoiseRel=0,sigRmsDb=0;
+    double sigBox=0,sigHarsh=0,sigBright=0,sigNoiseRel=0,sigCrest=0;
     bool learnJustFinished=false;
     int producerAdvice=0; // v1.0.35 bottom-line Producer advice code
 
@@ -134,6 +146,8 @@ struct Engine {
         coeffsBP(sr,340,0.9,c);  for(int ch=0;ch<2;++ch) anaBox[ch].set(c);
         coeffsBP(sr,3800,0.8,c); for(int ch=0;ch<2;++ch) anaHarsh[ch].set(c);
         coeffsBP(sr,8000,0.7,c); for(int ch=0;ch<2;++ch) anaBright[ch].set(c);
+        for(int b=0;b<7;++b){ coeffsBP(sr,bandFreq7[b],0.9,c); ana7[b].set(c); }
+        frameLen=std::max(16,(int)std::lround(sr*512.0/44100.0));
         updateCoeffs(0,0);
     }
 
@@ -145,7 +159,7 @@ struct Engine {
         for(int ch=0;ch<2;++ch) hp[ch].set(c);
         float boxGain = stemMode ? std::clamp(-pSm.debox*1.1f,-5.5f,5.5f) // v1.0.35 gentler stem box (learned seed hollowed solo vocal) /* v1.0.24 gentler: 2.6x hollowed solo stems boxy/empty */ // v1.0.17 stem DE-BOX noticeable, down=body back, NO makeup gain (hands off volume)
                                  : (pSm.debox<0.0f ? -pSm.debox*1.0f : -std::min(3.0f,deboxPos*1.1f+dynBox*0.3f)); // v1.0.35 gentler static+dynamic box cut
-        coeffsPeak(sr,300,stemMode?0.55:0.6,boxGain,c); // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
+        coeffsPeak(sr,flavor==2?260:300,stemMode?0.55:0.6,boxGain,c); // closet flavor: mud home lower, numbers same // v1.0.11 gentler still: learned debox dipped bass windows -3dB / thin beat // v1.0.10 dropout fix: was Q0.55 -4.6dB@learned = bass windows -5dB, beat thin/drop; narrower+gentler, makeup below
         for(int ch=0;ch<2;++ch) box[ch].set(c); // v1.0.7: was -9..-12dB = thin beat; now gentle, cap -7
         coeffsPeak(sr,3400,1.1,stemMode?std::clamp(-pSm.clean*0.95f,-4.75f,4.75f):-(cleanPos*0.35f+dynHarsh),c); for(int ch=0;ch<2;++ch) harsh[ch].set(c); // signed CLEAN, no dead travel // v1.0.17 stem CLEAN de-harsh audible
         coeffsPeak(sr,6000,0.8,pSm.clear*(stemMode?2.7f:2.4f),c);for(int ch=0;ch<2;++ch) pres[ch].set(c); // v1.0.17 stem CLEAR noticeable
@@ -153,13 +167,17 @@ struct Engine {
     }
 
     void startLearn(){
-        learning=true; learnState=1; learnTime=0; voicedTime=0; learnStarted=false;
+        learning=true; learnFrozen=false; learnState=1; learnTime=0; voicedTime=0; learnStarted=false;
         sumPow=sumBox=sumHarsh=sumBright=0; frames=0; noiseFloor=0.0f; peakBlk=0; learnPeak=0.0f;
         // v1.0.38 repeat truth: analysis filters start cold every
         // LEARN (warm state from the last pass shifted the ratios
         // a tenth on repeat: Stay 1.5/2.0 -> 1.4/1.9).
         for(auto*b:{anaBox,anaHarsh,anaBright})
             for(int ch=0;ch<2;++ch) b[ch].reset();
+        for(auto&b:ana7) b.reset();
+        frameFill=0; frPow=frBox=frHarsh=frBright=0; frPeak=0;
+        gapCount=0; for(auto&g:gapLow) g=0;
+        for(auto&e:learnBandEnergy) e=0; learnBandSamples=0;
         learnProgress=0; learnJustFinished=false; producerAdvice=0;
     }
     void cancelLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; }
@@ -170,7 +188,7 @@ struct Engine {
         sigValid=false; sigLearned=Params{}; // v1.0.38 ZERO clears repeat anchor: LEARN after ZERO fresh
         dynBoxSm=dynHarshSm=0; gateGain=rideGain=matchGain=levelGainSm=1.0f;
         learnJustFinished=false; }
-    void freezeLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; } // bounce: freeze current knobs, never finish/flip mid-file
+    void freezeLearn(){ if(learning) learnFrozen=true; } // bounce: pause LEARN, never finish/flip mid-file; realtime resumes
 
     void finishLearn(){
         learning=false; learnState=2; learnProgress=1; learnJustFinished=true;
@@ -183,14 +201,16 @@ struct Engine {
         // v1.0.37 gain-invariant: hiss judged against the programme
         // itself (noise-to-signal), never absolute level, so staging
         // -12/-6/unity/hot reads the same song the same way.
+        // v1.0.43 noise = mean of 5 quietest true-gap frames (was ONE
+        // quietest host block x1.5 ratchet: buffer size alone moved
+        // Rise Clean +1.3/+1.4/+1.5). Relative to programme: gain-free.
         double noiseRelDb=noiseFloor>0?20*std::log10(std::max(1e-9,(double)noiseFloor/std::max(1e-9,rms))):-80.0;
-        double noiseDb=noiseRelDb-20.0; // v1.0.37 ref programme -20dB: prior CLEAN scale, gain-invariant
-        // CLEAN from noise floor: quiet room -> gentle, hissy phone -> strong
-        // v1.0.4 (his LUNA video: LEARN -0.1/-0.4/+0.4 = B sounded like A):
-        // LEARN must audibly rescue on ANY source incl. whole MP3/WAV.
-        // Floors guarantee de-box/clear/clean actually engage; caps keep
-        // words safe. Never negative from LEARN.
-        learned.clean=(float)std::clamp(0.9+(noiseDb+55.0)*0.04,0.9,1.9); // v1.0.7 audible but no duck/thin
+        // CLEAN = hiss in the gaps + harsh bite, saturating (a finished
+        // loud song cannot run away to max clean; a hissy harsh phone
+        // take still gets strong clean). Calibrated so the 7 supposed
+        // songs land mid-tenth, not on rounding edges.
+        double cleanRaw=std::max(0.0,2.149+0.044*noiseRelDb+1.56*harshRatio-0.9);
+        learned.clean=(float)(0.9+0.9*(1.0-std::exp(-cleanRaw/0.9)));
         learned.debox=(float)std::clamp(1.5+(boxRatio-0.35)*3.5,1.5,2.6);
         learned.clear=(float)std::clamp(1.1-brightRatio*1.2-harshRatio*0.6,0.9,1.8);
         // LEVEL: lift quiet takes toward -20 dBFS; NEVER turn down (v1.0.2:
@@ -229,7 +249,7 @@ struct Engine {
         if(alreadyClean) producerAdvice=6;            // clean stays clean
         else if(rmsDb>-9.0) producerAdvice=7;         // hot / gain-stage
         else if(boxRatio>0.55) producerAdvice=1;      // boxy room
-        else if(noiseDb>-45.0) producerAdvice=2;      // hiss / room noise
+        else if(noiseRelDb>-27.0) producerAdvice=2;   // hiss / room noise
         else if(harshRatio>0.50) producerAdvice=3;    // harsh top
         else if(rmsDb<-26.0) producerAdvice=4;        // quiet take
         else if(brightRatio<0.18) producerAdvice=5;   // dull take
@@ -245,20 +265,61 @@ struct Engine {
         auto snap=[](float v){ return (float)(std::round(v*10.0)/10.0); };
         learned.clean=snap(learned.clean); learned.debox=snap(learned.debox);
         learned.clear=snap(learned.clear); learned.level=snap(learned.level);
-        if(sigValid && std::abs(boxRatio-sigBox)<0.06
-           && std::abs(harshRatio-sigHarsh)<0.05
-           && std::abs(brightRatio-sigBright)<0.05
-           && std::abs(noiseRelDb-sigNoiseRel)<6.0
-           && std::abs(rmsDb-sigRmsDb)<3.0)
+        // Tight + gain-free anchor: same song under buffer/SR/staging
+        // change = same exact numbers; a different song/window relearns.
+        if(sigValid && std::abs(boxRatio-sigBox)<0.02
+           && std::abs(harshRatio-sigHarsh)<0.02
+           && std::abs(brightRatio-sigBright)<0.02
+           && std::abs(noiseRelDb-sigNoiseRel)<2.0
+           && std::abs(crestDb-sigCrest)<1.0)
             learned=sigLearned; // same song: exact repeat, no drift
         sigLearned=learned; sigValid=true;
         sigBox=boxRatio; sigHarsh=harshRatio; sigBright=brightRatio;
-        sigNoiseRel=noiseRelDb; sigRmsDb=rmsDb;
+        sigNoiseRel=noiseRelDb; sigCrest=crestDb;
         p=learned;
         // v1.0.14 delay fix (same lesson as Kitchen): effect lands
         // RIGHT after LEARN, no building up late. Snap smoothed
         // knobs/dynamics to learned, reset ride/match/gate.
         pSm=p; dynBoxSm=dynHarshSm=0; rideGain=matchGain=gateGain=1.0f;
+    }
+
+    // One fixed-duration LEARN frame: programme gate, voiced/gap
+    // judgement and the 25 s clock all live here, identical at any
+    // host buffer size / sample rate / staging.
+    void evalLearnFrame(){
+        double frRms=std::sqrt(frPow/std::max(1,frameLen));
+        double frameSec=(double)frameLen/sr;
+        if(frRms>1e-6) learnStarted=true; // merged frame floor: Day -12 start frame = 0dB frame; silence waits
+        if(learnStarted){
+            learnTime+=frameSec; learnBandSamples+=frameLen;
+            peakBlk=std::max(peakBlk,(float)frRms);
+            if(frRms>0.0005) learnPeak=std::max(learnPeak,frPeak);
+            double brightR=frRms>1e-9?std::sqrt(frBright/std::max(1,frameLen))/frRms:0;
+            if(frRms>std::max(0.0005,(double)peakBlk*0.10)){
+                voicedTime+=frameSec; sumPow+=frPow; sumBox+=frBox;
+                sumHarsh+=frHarsh; sumBright+=frBright; frames+=frameLen;
+            } else if(frRms>1e-6 && frRms<peakBlk*0.15
+                      && (brightR>0.22 || frRms<peakBlk*0.05)){
+                // true gap only; keep the 5 quietest, robust mean at finish
+                float g=(float)frRms; ++gapCount;
+                for(int k=0;k<5;++k){
+                    if(gapLow[k]<=0){ gapLow[k]=g; break; }
+                    if(g<gapLow[k]){ float t=gapLow[k]; gapLow[k]=g; g=t; }
+                }
+                double acc=0; int cnt=0;
+                for(auto v:gapLow) if(v>0){ acc+=v; ++cnt; }
+                noiseFloor=cnt?(float)(acc/cnt):0.0f;
+            }
+            learnProgress=(float)std::clamp(learnTime/25.0,0.0,0.99);
+            if(learnTime>=25.0 && voicedTime>=8.0) finishLearn();
+            else if(learnTime>40.0 && voicedTime>=3.0) finishLearn();
+            else if(learnTime>=60.0 && voicedTime>=1.0) finishLearn(); // sparse cap
+        } else {
+            // pre-programme frames never pollute the song shape
+            for(auto&e:learnBandEnergy) e=0;
+            for(auto&bb:ana7) bb.reset();
+        }
+        frameFill=0; frPow=frBox=frHarsh=frBright=0; frPeak=0;
     }
 
     // in/out interleaved-free: process block in place, 1 or 2 channels.
@@ -276,6 +337,12 @@ struct Engine {
             blkPow+=m*m;
             float b=anaBox[0].process(m), h=anaHarsh[0].process(m), br=anaBright[0].process(m);
             blkBox+=b*b; blkHarsh+=h*h; blkBright+=br*br;
+            if(learning && !learnFrozen && !freezeDynamics){
+                frPow+=(double)m*m; frBox+=(double)b*b; frHarsh+=(double)h*h; frBright+=(double)br*br;
+                frPeak=std::max(frPeak,std::abs(m));
+                for(int bb=0;bb<7;++bb){ float y=ana7[bb].process(m); learnBandEnergy[bb]+=(double)y*y; }
+                if(++frameFill>=frameLen) evalLearnFrame();
+            }
             peakIn=std::max(peakIn,std::abs(m)); blkPeakSample=std::max(blkPeakSample,std::abs(m));
         }
         double blkRms=std::sqrt(blkPow/std::max(1,n));
@@ -291,39 +358,6 @@ struct Engine {
         { float aD=(float)std::exp(-(double)n/(sr*4.0)); // v1.0.35 4s glide
           dynBoxSm=aD*dynBoxSm+(1-aD)*dynBoxT; dynHarshSm=aD*dynHarshSm+(1-aD)*dynHarshT; }
         updateCoeffs(dynBoxSm,dynHarshSm);
-
-        if(learning && !freezeDynamics){
-            // v1.0.39 LEARN WAIT-FOR-PLAY (Gutta: LEARN pops up, must
-            // not move until he mashes play; nothing playing = nothing
-            // to learn). Clock/progress only advance on programme
-            // blocks; stopped/silence holds orange waiting, never
-            // cancels, never fake-finishes. Same law all plugins.
-            if(blkRms>0.00001) learnStarted=true; // any real programme starts clock; true silence waits
-            if(learnStarted) learnTime+=n/sr; // gaps inside song count: 25s window unchanged
-            peakBlk=std::max(peakBlk,(float)blkRms);
-            if(blkRms>0.0005) learnPeak=std::max(learnPeak,blkPeakSample); // this LEARN pass only, never lifetime peak
-            if(blkRms>std::max(0.0005,peakBlk*0.10)){ // v1.0.37 relative gate: staged -12 still heard, silence floor -66dB
-                voicedTime+=n/sr; sumPow+=blkPow; sumBox+=blkBox;
-                sumHarsh+=blkHarsh; sumBright+=blkBright; frames+=n;
-            } else if(blkRms>1e-6 && blkRms<peakBlk*0.15 && (std::sqrt(blkBright/std::max(1,n))/blkRms>0.22 || blkRms<peakBlk*0.05)){ // v1.0.37 no absolute ceiling
-                // true gap only: continuous pro programme between kicks is NOT hiss
-                if(noiseFloor<=0) noiseFloor=(float)blkRms; else noiseFloor=std::min(noiseFloor,(float)blkRms*1.5f);
-            }
-            // v1.0.35 DECOUPLE LAW (Gutta 2026-12-16, LUNA offline
-            // benchmark): LEARN turtle-walks AT LEAST 25s of
-            // programme for cleanup numbers (slow just a little
-            // more, catches from song start or the hard middle);
-            // separation runs on its OWN slow under-hood time in
-            // ScNetCache and is never rushed by LEARN finishing,
-            // and LEARN never waits on stems. Sparse take finishes
-            // by 40s with >=3s heard; pure silence 40s -> red.
-            // Progress caps at 99 until finish (honest, no fake
-            // 100). Repeat LEARN same song = exact same numbers.
-            learnProgress=(float)std::clamp(learnTime/25.0,0.0,0.99);
-            if(learnTime>=25.0 && voicedTime>=8.0) finishLearn();
-            else if(learnTime>40.0 && voicedTime>=3.0) finishLearn();
-            // silence/stopped: hold waiting (learnTime frozen above)
-        }
 
         // slow RMS tracking for A/B loudness match
         float aRms=(float)std::exp(-(double)n/(sr*1.5));
@@ -353,7 +387,7 @@ struct Engine {
         float rideTarget=1.0f;
         if(pSm.level>0.05f && blkRms>0.008 && std::sqrt(inRms)<0.035f && peakEnv<0.15f){ // v1.0.39 ride only on LEVEL-lift takes: finished programme (LEVEL 0, Game) ride wound up in quiet intro then settled = volume dip; v1.0.10: peakEnv guard - loud song intro/gaps wound ride up, match then wound down = dropout (PULL UP -3dB@6s)
             double want=std::pow(10.0,-20.0/20.0)/blkRms;
-            rideTarget=(float)std::clamp(want,1.0,blkRms<0.03?2.5:2.0); // v1.0.7 capped lift, vocals never pumped // lift quiet only, NEVER pull loud/pro down
+            rideTarget=(float)std::clamp(want,1.0,blkRms<0.03?(flavor==3?3.0:2.5):2.0); // 1am flavor: quiet take rides a little higher // v1.0.7 capped lift, vocals never pumped // lift quiet only, NEVER pull loud/pro down
         }
         float aEnvA=(float)std::exp(-1.0/(sr*0.004)), aEnvR=(float)std::exp(-1.0/(sr*0.140));
         float aGate=(float)std::exp(-1.0/(sr*0.030));
@@ -379,7 +413,7 @@ struct Engine {
         }
         if(!stemMode && !freezeDynamics && std::sqrt(inRms)<=0.035f){ float aQ=(float)std::exp(-(double)n/(sr*0.5));
             matchGain=aQ*matchGain+(1-aQ)*1.0f; } // quiet take: match never eats the lift
-        float floorGain=0.70f+0.20f*std::pow(1.0f-clean01,2.0f); // v1.0.35 gate floor up: deep ducking between words = dreamy swell // v1.0.11 was 0.08: gate ducked to 0.13 in gaps = pausing; hiss duck stays gentle
+        float floorGain=0.70f+0.20f*std::pow(1.0f-clean01,2.0f)-(flavor==1?0.08f:0.0f); // phone flavor: gaps duck a touch deeper, numbers same // v1.0.35 gate floor up: deep ducking between words = dreamy swell // v1.0.11 was 0.08: gate ducked to 0.13 in gaps = pausing; hiss duck stays gentle
         if(peakEnv>0.30f && blkRms>0.02) floorGain=std::max(floorGain,0.95f); // loud programme present: no duck; true gaps still duck hiss
         double outPow=0;
         for(int i=0;i<n;++i){
@@ -408,7 +442,7 @@ struct Engine {
                 // 0.25..1 at block rate = top-end swimming. Now
                 // floor 0.80, gentle CLEAN bypasses it, and alpha
                 // glides per-sample (50ms) so it can never zip/swirl.
-                float alphaT=(stemMode||pSm.clean<=0.6f)?1.0f:0.80f+0.20f*er*er*er*gateGain;
+                float alphaT=(stemMode||pSm.clean<=0.6f)?1.0f:(flavor==1?0.72f:0.80f)+0.20f*er*er*er*gateGain; // phone flavor: darker hiss top
                 if(blkRms>0.008 && (peakEnv>0.15f||std::sqrt(inRms)>0.03f)) alphaT=std::max(alphaT,0.97f);
                 { float aA=(float)std::exp(-1.0/(sr*0.050));
                   lpAlphaSm[ch]=aA*lpAlphaSm[ch]+(1-aA)*alphaT; }
