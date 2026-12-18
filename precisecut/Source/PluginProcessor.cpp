@@ -373,7 +373,7 @@ void GuttaPreciseCutProcessor::provisionalLearn()
     int key = learnPresetAtStart.load();
     float set[NumBands], breatheTgt = 0.0f;
     float peakDb = juce::Decibels::gainToDecibels (finiteOr (snapPeak.load(), 0.0f), -60.0f);
-    double rms = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapEnergySamples.load()));
+    double rms = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapSignalSamples.load())); // v1.0.14 signal-only crest
     float crestDb = peakDb - juce::Decibels::gainToDecibels ((float) rms, -60.0f);
     computeSet (db, key == 0 ? detectedGenre.load() : key, crestDb, set, breatheTgt);
     const float glide = 0.35f; // turtle steps, B live: no audible step/pop
@@ -515,7 +515,7 @@ void GuttaPreciseCutProcessor::finishLearn()
             if (auto* par = apvts.getParameter ("preset")) par->setValueNotifyingHost (par->convertTo0to1 ((float) genre));
     }
     float set[NumBands], breatheSet = 0.0f;
-    double rmsF = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapEnergySamples.load()));
+    double rmsF = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapSignalSamples.load())); // v1.0.14 crest over signal only: silence-before-play must not un-hot a hot master
     float crestDbF = peakDbNow - juce::Decibels::gainToDecibels ((float) rmsF, -60.0f);
     computeSet (db, key == 0 ? genre : key, crestDbF, set, breatheSet);
     if (auto* par = apvts.getParameter ("breathe"))
@@ -727,7 +727,10 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
 
     if (learning)
     {
-        learnTotalSamples += n;
+        // v1.0.14 LEARN WAIT-FOR-PLAY: clock only on programme
+        // blocks; stopped/silence holds LEARNING waiting, never
+        // times out, never dilutes crest. Same law all plugins.
+        if (learnSignalSamples > 0 || blockPeak > 0.00003f) learnTotalSamples += n; // clock starts on first programme, gaps count
         learnPeak = juce::jmax (learnPeak, rawPeak);
         // Energy accumulates on EVERY block (gain/block-size invariant);
         // only the signal clock is gated. Gating energy made numbers

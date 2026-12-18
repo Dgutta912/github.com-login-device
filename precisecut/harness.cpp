@@ -485,7 +485,7 @@ int main(int argc,char**argv){
  }
 
  // ---- v1.0.6: every function 10x per genre (RAP/R&B/ALL/GOSPEL) ----
- CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.13","VERSION 1.0.13");
+ CHECK(juce::String(GuttaPreciseCutProcessor::version)=="1.0.14","VERSION 1.0.14");
  {
    struct GP{const char*name;int preset;float f[5];float a[5];};
    GP gps[4]={{"RAP",1,{90,300,600,3000,12000},{0.65f,0.55f,0.25f,0.35f,0.15f}},
