@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.6 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.7 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -81,12 +81,15 @@ Right or wrong it pops back up, then OPEN shows the answer + why.
 ## Sizing
 Opens 840x525 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x420 or up to 1050x656; the whole face scales together, nothing gets cut off.
 
-## v1.0.6 - hot full-mix law, ZERO, knob hold, red line repeat
+## v1.0.7 - hot full-mix law, ZERO, knob hold, red line repeat
 A hot finished song (like Smoke That) now reads MIX BUS, never BASS:
 gentle glue only — threshold 7 dB under the staged peak, ratio 2,
 attack 45, release 200, knee 18, small makeup, MIX 100. Bass-only
 still reads BASS. Ears hear both channels now.
 ZERO button added (see above). Dragging a knob after LEARN holds your
 spot, no roll-back. The red line ticks around the pressure gauge
-while LEARN cooks, every time, then settles at the right pressure.
-Old saved LEARN numbers from before v1.0.6 are dropped — LEARN fresh.
+while LEARN cooks, every time. After, the red mark stays where it
+landed - only the hand goes back down, the red never disappears
+(ZERO or a fresh LEARN clears it). Even mad squeeze (threshold all
+the way down, ratio all the way up) stays audible, never cuts out.
+Old saved LEARN numbers from before v1.0.7 are dropped — LEARN fresh.

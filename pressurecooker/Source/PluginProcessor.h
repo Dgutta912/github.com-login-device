@@ -59,6 +59,10 @@ public:
     std::atomic<float> learnProgress { 0.0f };
     std::atomic<float> inLevelDb { -60.0f }, outLevelDb { -60.0f };
     std::atomic<float> grDb { 0.0f };              // gain reduction, <= 0
+    // RED PRESSURE MARK (Gutta law): peak-hold of where the red arc
+    // landed. The hand/needle returns with live GR; the red mark
+    // stays put, never disappears. Clears only on ZERO/preset/LEARN.
+    std::atomic<float> pressureMarkFrac { 0.0f };
     std::atomic<int> detectedSource { 1 };          // 1 VOCAL 2 BEAT 3 BASS 4 MIX BUS
     std::atomic<float> stageDb { 0.0f };            // GAIN STAGE first: peak to about -12
     std::atomic<float> learnPeakDb { -60.0f };

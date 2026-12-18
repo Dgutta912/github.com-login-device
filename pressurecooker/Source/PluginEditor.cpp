@@ -86,7 +86,7 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
         s.onDragEnd = [this, k]
         {
             dragging[k] = false; snapCountdown[k] = 0;
-            // v1.0.6: a deliberate drag IS the takeover - his spot
+            // v1.0.7: a deliberate drag IS the takeover - his spot
             // holds, no roll-back (rolled-back knobs = can't use it).
             // Double-tap still unlocks without moving. Click no-jump.
             if (proc.learnState.load() == 2 && ! proc.numbersGliding())
@@ -415,7 +415,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.drawText ("TEACHES COMPRESSION", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText ("stop all the guessing - v1.0.6", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText ("stop all the guessing - v1.0.7", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B cooked", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     bool cooked = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f;
@@ -514,13 +514,25 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
         // red arc ticks around the gauge with progress, every LEARN;
         // learned, it settles at the right pressure (squeeze amount).
         bool learningNow = proc.learnState.load() == 1;
-        float frac = learningNow
+        // RED MARK LAW: red arc stays where it landed (peak-hold),
+        // only the hand/needle goes back down with live pressure.
+        // While LEARN cooks the red ticks around with progress.
+        float needleFrac = learningNow
             ? juce::jlimit (0.0f, 1.0f, proc.learnProgress.load())
             : juce::jlimit (0.0f, 1.0f, -gr / 12.0f);
+        float frac = learningNow ? needleFrac
+            : juce::jmax (needleFrac, proc.pressureMarkFrac.load());
         juce::Path arc;
         arc.addCentredArc (cx, cy, r - 7, r - 7, 0, -2.35f, -2.35f + 4.7f * frac, true);
         g.setColour (red);
         g.strokePath (arc, juce::PathStrokeType (5.0f));
+        if (! learningNow && frac > 0.001f) // landed mark tick, stays
+        {
+            float ma = -2.35f + 4.7f * frac;
+            g.setColour (red.brighter (0.45f));
+            g.drawLine (cx + std::sin (ma) * (r - 13), cy - std::cos (ma) * (r - 13),
+                        cx + std::sin (ma) * (r - 2),  cy - std::cos (ma) * (r - 2), 3.4f);
+        }
         for (int i = 0; i <= 10; ++i)
         {
             float a = -2.35f + 4.7f * i / 10.0f;
@@ -528,7 +540,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
             g.drawLine (cx + std::sin (a) * (r - 14), cy - std::cos (a) * (r - 14),
                         cx + std::sin (a) * (r - 9), cy - std::cos (a) * (r - 9), 1.4f);
         }
-        float na = -2.35f + 4.7f * frac;
+        float na = -2.35f + 4.7f * needleFrac; // hand returns, red stays
         g.setColour (red.brighter (0.25f));
         g.drawLine (cx, cy, cx + std::sin (na) * (r - 18), cy - std::cos (na) * (r - 18), 3.2f);
         g.setColour (cream); g.fillEllipse (cx - 5, cy - 5, 10, 10);

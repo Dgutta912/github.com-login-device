@@ -176,6 +176,7 @@ void GuttaPressureCookerProcessor::applyPreset (int index)
     stopTimer(); gliding = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
+    pressureMarkFrac = 0.0f;
     const juce::ScopedLock sl (teacherLock);
     teacher = juce::String ("GAIN STAGE first: peak sits about -12 (stage ")
             + juce::String (stageDb.load(), 1) + ") before any squeeze | "
@@ -198,6 +199,7 @@ void GuttaPressureCookerProcessor::zeroAll()
     stopTimer(); gliding = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
+    pressureMarkFrac = 0.0f;
     const juce::ScopedLock sl (teacherLock);
     teacher = "ZERO: A original, LEARN red, every knob zero including TASTE, learned memory cleared. Hit LEARN to slow-cook fresh.";
 }
@@ -223,6 +225,7 @@ void GuttaPressureCookerProcessor::startLearn()
     stopTimer(); gliding = false;
     learnResetRequest = true;
     learnProgress = 0.0f;
+    pressureMarkFrac = 0.0f; // new cook, new mark
     learnState = (int) LearnState::Learning;
     const juce::ScopedLock sl (teacherLock);
     teacher = "GAIN STAGE first, then SLOW COOKING... play at least 25 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
@@ -312,7 +315,17 @@ void GuttaPressureCookerProcessor::finishLearn()
     // low-heavy finished song (Smoke That: peak 0, crest 15, low 0.61)
     // is a MIX BUS, never BASS - bass-only is quieter-crest/low alone.
     int src = 1; // VOCAL
-    if (peakDb >= -6.0f && crest >= 7.0f && crest <= 17.0f && lowRatio > 0.40f) src = 4; // MIX BUS (bass-only crest ~3 stays BASS)
+    // v1.0.7 DYNAMIC FULL-MIX LAW: cooked chain (Rescue+Precise in
+    // front) Stay intro crest ~21, low ~0.30, broadband vocal
+    // (zero-cross rate high), few transients - a full mix breathing,
+    // NOT a beat. Beat alone is low/narrowband (low zcr). Anchor
+    // before BEAT so chain order never throws the read off.
+    float zcr = (float) (learnZeroCross / juce::jmax (1.0, n));
+    bool dynamicFullMix = crest > 17.0f && crest <= 24.0f
+                       && lowRatio >= 0.15f && lowRatio <= 0.55f
+                       && zcr > 0.03f && transPerSec < 4.0f;
+    if (dynamicFullMix) src = 4; // MIX BUS
+    else if (peakDb >= -6.0f && crest >= 7.0f && crest <= 17.0f && lowRatio > 0.40f) src = 4; // MIX BUS (bass-only crest ~3 stays BASS)
     else if (lowRatio > 0.55f) src = 3;                              // BASS
     else if (crest > 12.0f || transPerSec > 4.0f) src = 2;      // BEAT
     else if (rmsDb > -13.0f && crest < 7.0f) src = 4;          // MIX BUS
@@ -363,7 +376,9 @@ void GuttaPressureCookerProcessor::finishLearn()
     // 2 threshold where it grabs: MIX BUS line sits 7 dB under the
     // staged peak (only the loudest glue gets caught, Smoke -19);
     // others at the staged body, not buried under it.
-    float thr = src == 4 ? juce::jlimit (-32.0f, -8.0f, peakDb + stage - 7.0f)
+    // Dynamic full mix (crest>17) sits 1dB deeper: Stay -20, Smoke -19.
+    float mixDrop = 7.0f + juce::jlimit (0.0f, 1.0f, (crest - 17.0f) / 4.0f);
+    float thr = src == 4 ? juce::jlimit (-32.0f, -8.0f, peakDb + stage - mixDrop)
                          : juce::jlimit (-32.0f, -8.0f, rmsDb + stage + 1.0f);
     // 3 ratio how hard, by how wild the peaks are.
     float ratio = src == 4 ? 2.0f : src == 3 ? 3.0f : crest > 14.0f ? 3.5f : 2.5f;
@@ -380,7 +395,11 @@ void GuttaPressureCookerProcessor::finishLearn()
     // 7 makeup brings back about what the squeeze took. MIX BUS from
     // the measured detector: half the p95 overshoot (Smoke +1.2),
     // capped +2 so a finished master never gets cooked twice.
-    float estGr = src == 4 ? juce::jlimit (0.0f, 2.0f, 0.40f * juce::jmax (0.0f, detP95 - thr))
+    // Dynamic mix detector sits under thr (quiet intro) yet glue
+    // still takes ~1.5: crest floor, det law wins when hotter (Smoke).
+    float estGr = src == 4 ? juce::jlimit (0.0f, 2.0f, juce::jmax (
+                        0.40f * juce::jmax (0.0f, detP95 - thr),
+                        0.215f * juce::jmax (0.0f, crest - 14.0f)))
                   : juce::jlimit (0.0f, 5.0f,
                         (peakDb + stage - thr) * (1.0f - 1.0f / ratio) * 0.45f);
     float makeup = std::round (juce::jmin (estGr, src == 4 ? 2.0f : 4.5f) * 10.0f) / 10.0f;
@@ -706,7 +725,14 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         {
             float dryS = c.stageOnly ? orig[ch] * stageGainLin : dry[ch];
             float gr = mode == 0 ? grSmoothDb : soloGrDb[mode];
-            float compGain = c.noComp ? 1.0f : juce::Decibels::decibelsToGain (-gr);
+            // MAX-SQUEEZE CUTOUT FIX: raw GR caps at 30 dB, which at
+            // thr -40 / ratio 20 buried the track = audio cut out.
+            // Applied squeeze soft-caps: exact under 10 dB (learned
+            // numbers/sound untouched), eases to a 15 dB ceiling so
+            // even mad squeeze stays audible, never silent.
+            float grApplied = gr <= 10.0f ? gr
+                : 10.0f + 5.0f * (1.0f - std::exp (-(gr - 10.0f) / 5.0f));
+            float compGain = c.noComp ? 1.0f : juce::Decibels::decibelsToGain (-grApplied);
             if (c.useMakeup) compGain *= makeupGainLin;
             float wet = dryS * compGain;
             if (c.tasteAmt > 0.001f) // warm seasoning, gentle saturation
@@ -792,11 +818,17 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
     float rel = 1.0f - std::exp (-(float) n / (0.180f * (float) sr));
     inEnv += (blockPeakIn > inEnv ? atk : rel) * (blockPeakIn - inEnv);
     outEnv += (blockPeakOut > outEnv ? atk : rel) * (blockPeakOut - outEnv);
-    float grShown = soloCur != 0 ? soloGrDb[soloCur] : grSmoothDb; // gauge shows solo squeeze too
+    float grRaw = soloCur != 0 ? soloGrDb[soloCur] : grSmoothDb; // gauge shows solo squeeze too
+    float grShown = grRaw <= 10.0f ? grRaw
+        : 10.0f + 5.0f * (1.0f - std::exp (-(grRaw - 10.0f) / 5.0f)); // applied, matches ears
     grEnv += (grShown > grEnv ? atk : rel) * (grShown - grEnv);
     inLevelDb = juce::Decibels::gainToDecibels (inEnv, -60.0f);
     outLevelDb = juce::Decibels::gainToDecibels (outEnv, -60.0f);
     grDb = -grEnv;
+    // Red mark peak-holds where it landed; needle (grDb) returns.
+    if (! learning)
+        pressureMarkFrac = juce::jmax (pressureMarkFrac.load(),
+            juce::jlimit (0.0f, 1.0f, grEnv / 12.0f));
 }
 
 void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -811,7 +843,8 @@ void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destD
     state.setProperty ("detectedSource", detectedSource.load(), nullptr);
     state.setProperty ("stageDb", stageDb.load(), nullptr);
     state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
-    state.setProperty ("sigVer", 6, nullptr); // v1.0.6 hot full-mix law; older sig numbers dropped
+    state.setProperty ("pressureMark", pressureMarkFrac.load(), nullptr); // red mark survives reopen
+    state.setProperty ("sigVer", 7, nullptr); // v1.0.6 hot full-mix law; older sig numbers dropped
     for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
     {
         juce::String s = juce::String (sigs[k].peakDb,3)+","+juce::String (sigs[k].stage,3)
@@ -837,10 +870,11 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
             stageDb = juce::jlimit (-18.0f, 6.0f, sane ((float) state.getProperty ("stageDb", 0.0)));
             stageSmoothDb = stageDb.load();
             learnPeakDb = juce::jlimit (-60.0f, 0.0f, sane ((float) state.getProperty ("learnPeakDb", -60.0)));
+            pressureMarkFrac = juce::jlimit (0.0f, 1.0f, sane ((float) state.getProperty ("pressureMark", 0.0)));
             // Old signatures carry old numbers/timer (v1.0.3: 12s; v1.0.2: 8s, RELEASE 340, MIX 90):
             // drop them so the next LEARN turtle-cooks fresh, never holds stale.
             int sigVer = (int) state.getProperty ("sigVer", 0);
-            bool sigOk = sigVer == 6; // v1.0.5 sigs held wrong BASS numbers - drop, relearn fresh
+            bool sigOk = sigVer == 7; // v1.0.5 sigs held wrong BASS numbers - drop, relearn fresh
             for (int k = 0; k < numPresets; ++k)
             {
                 sigs[k] = LearnSig {};

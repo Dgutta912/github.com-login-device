@@ -629,6 +629,63 @@ int main(int argc,char**argv){
    char m[160];snprintf(m,160,"RED LINE progress mid %.2f done %.2f re-LEARN mid %.2f cooking %d",mid,done,mid2,(int)cooking);
    CHECK(cooking&&mid>0.3f&&mid<0.7f&&done>=0.99f&&mid2>0.3f&&mid2<0.7f,m);
  }
+ // ===== v1.0.7 DYNAMIC FULL-MIX LAW (cooked Stay chain) =====
+ { // quiet broadband intro, crest ~21, low ~0.3 -> MIX BUS exact
+   auto fillDynMix=[](juce::AudioBuffer<float>&b,int start){
+     for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i){int n=start+i;
+       float env=((n%176400)<4940)?0.90f:0.055f; // brief loud hit, quiet body: crest ~21
+       float x=env*(0.55f*std::sin(2*3.14159*65*n/44100)+0.35f*std::sin(2*3.14159*330*n/44100)
+                   +0.30f*std::sin(2*3.14159*1760*n/44100)+0.25f*std::sin(2*3.14159*5230*n/44100));
+       b.setSample(c,i,juce::jlimit(-0.99f,0.99f,x));}};
+   for(int rep=0;rep<3;++rep){ GuttaPressureCookerProcessor g;
+     g.setPlayConfigDetails(2,2,44100,512);g.prepareToPlay(44100,512);setP(g,"taste",0);
+     setP(g,"learn",1);
+     for(int blk=0;blk<2200;++blk){juce::AudioBuffer<float> x(2,512);fillDynMix(x,blk*512);g.processBlock(x,midi);}
+     pump();
+     char m[192];snprintf(m,192,"DYN MIX x%d src %s in %.1f thr %.1f ratio %.1f atk %.0f rel %.0f knee %.0f makeup %.1f mix %.0f taste %.1f",
+       rep,GuttaPressureCookerProcessor::presetName(g.detectedSource.load()),getP(g,"input"),getP(g,"threshold"),
+       getP(g,"ratio"),getP(g,"attack"),getP(g,"release"),getP(g,"knee"),getP(g,"makeup"),getP(g,"mix"),getP(g,"taste"));
+     CHECK(g.detectedSource.load()==4&&getP(g,"input")==0&&std::abs(getP(g,"threshold")+20)<0.15f
+       &&getP(g,"ratio")==2&&getP(g,"attack")==45&&getP(g,"release")==200&&getP(g,"knee")==18
+       &&std::abs(getP(g,"makeup")-1.5f)<0.15f&&getP(g,"mix")==100&&getP(g,"taste")==0,m); }
+ }
+
+ // ===== RED MARK stays + MAX SQUEEZE no cutout (Gutta 2026-12-17) =====
+ { GuttaPressureCookerProcessor g; base(g);
+   setP(g,"threshold",-20);setP(g,"ratio",3);setP(g,"attack",10);setP(g,"release",120);setP(g,"knee",12);
+   for(int blk=0;blk<200;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100);g.processBlock(x,midi);}
+   float markHot=g.pressureMarkFrac.load(), grHot=g.grDb.load();
+   for(int blk=0;blk<400;++blk){juce::AudioBuffer<float> x(2,512);x.clear();g.processBlock(x,midi);}
+   float markAfter=g.pressureMarkFrac.load(), grAfter=g.grDb.load();
+   char m[160];snprintf(m,160,"RED MARK stays %.2f->%.2f needle returns gr %.1f->%.1f",markHot,markAfter,grHot,grAfter);
+   CHECK(markHot>0.15f&&markHot<0.95f&&markAfter>=markHot-0.001f&&grAfter>-1.0f,m);
+   g.zeroAll(); snprintf(m,160,"RED MARK clears only on ZERO %.2f",g.pressureMarkFrac.load());
+   CHECK(g.pressureMarkFrac.load()==0.0f,m);
+   // state round-trip: mark survives reopen
+   setP(g,"ab",1);setP(g,"threshold",-20);setP(g,"ratio",3);setP(g,"attack",10);setP(g,"release",120);setP(g,"knee",12);setP(g,"mix",100);
+   for(int blk=0;blk<200;++blk){juce::AudioBuffer<float> x(2,512);fillDyn(x,blk*512,44100);g.processBlock(x,midi);}
+   juce::MemoryBlock mb; g.getStateInformation(mb);
+   GuttaPressureCookerProcessor g2; g2.setPlayConfigDetails(2,2,44100,512);g2.prepareToPlay(44100,512);
+   g2.setStateInformation(mb.getData(),(int)mb.getSize());
+   snprintf(m,160,"RED MARK survives reopen %.2f->%.2f",g.pressureMarkFrac.load(),g2.pressureMarkFrac.load());
+   CHECK(g2.pressureMarkFrac.load()>=g.pressureMarkFrac.load()-0.001f&&g2.pressureMarkFrac.load()>0.15f,m);
+ }
+ { // mad squeeze: thr -40 ratio 20 input +12 fast atk - must stay audible, no cutout/gaps
+   GuttaPressureCookerProcessor g; base(g);
+   setP(g,"input",12);setP(g,"threshold",-40);setP(g,"ratio",20);setP(g,"attack",0.1f);
+   setP(g,"release",10);setP(g,"knee",0);setP(g,"makeup",0);setP(g,"mix",100);
+   double s=0; long cnt=0; float maxJump=0, prev=0; long zeroRun=0, maxZeroRun=0;
+   for(int blk=0;blk<300;++blk){juce::AudioBuffer<float> x(2,512);
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){int n=blk*512+i;
+       x.setSample(c,i,0.5f*std::sin(2*3.14159265*220*n/44100));}
+     g.processBlock(x,midi);
+     if(blk>100)for(int i=0;i<512;++i){float v=x.getSample(0,i);s+=v*v;cnt++;
+       maxJump=juce::jmax(maxJump,std::abs(v-prev));prev=v;
+       if(std::abs(v)<1e-5f){if(++zeroRun>maxZeroRun)maxZeroRun=zeroRun;}else zeroRun=0;}}
+   float outRms=(float)std::sqrt(s/juce::jmax(1L,cnt));
+   char m[192];snprintf(m,192,"MAX SQUEEZE no cutout outRMS %.3f gr %.1f maxJump %.3f zeroRun %ld",outRms,g.grDb.load(),maxJump,maxZeroRun);
+   CHECK(outRms>0.05f&&g.grDb.load()>=-15.5f&&maxJump<0.25f&&maxZeroRun<40,m);
+ }
  // editor
  std::unique_ptr<juce::AudioProcessorEditor> ed(p.createEditor());
  CHECK(ed&&ed->getWidth()==840&&ed->getHeight()==525,"editor 840x525 v7 right-sized");
