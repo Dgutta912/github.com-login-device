@@ -65,7 +65,7 @@ juce::String GuttaKitchenTimerProcessor::whyLine (int knob) const
                "numbers, not a preset speech.";
     auto num = [] (float v, int dp = 0) { return juce::String (v, dp); };
     juce::String heard = juce::String (presetName (whySrc)) + ", "
-        + (whyTrans > 3.5f ? "busy" : whyTrans < 1.2f ? "sparse" : "steady")
+        + (whyTrans > 1.2f ? "busy" : whyTrans < 0.7f ? "sparse" : "steady")
         + " (" + num (whyTrans, 1) + " hits/sec)";
     if (knob == Space)
         return "STEP " + juce::String (Space + 2) + "/7 WHY SPACE " + num (whySet[Space]) + "% (" + knobRangeText (Space)
@@ -165,8 +165,9 @@ GuttaKitchenTimerProcessor::GuttaKitchenTimerProcessor()
     pLearn = apvts.getRawParameterValue ("learn");
     pSolo = apvts.getRawParameterValue ("solo");
     snapSmoothToParams();
+    smartWorker.start ([this] { triggerAsyncUpdate(); });
 }
-GuttaKitchenTimerProcessor::~GuttaKitchenTimerProcessor() { cancelPendingUpdate(); stopTimer(); }
+GuttaKitchenTimerProcessor::~GuttaKitchenTimerProcessor() { smartWorker.stop(); cancelPendingUpdate(); stopTimer(); }
 
 void GuttaKitchenTimerProcessor::snapSmoothToParams()
 {
@@ -225,6 +226,8 @@ void GuttaKitchenTimerProcessor::prepareToPlay (double sampleRate, int)
         int dlyLen = (int) (4.0 * sr) + 8; // 1/2 note even at 40 BPM fits
         if ((int) dlyBuf[c].size() != dlyLen) { dlyBuf[c].assign ((size_t) dlyLen, 0.0f); }
     }
+    frameLen = std::max (16, (int) std::lround (sr * 512.0 / 44100.0));
+    tempoEar.prepare (sr);
     if (! preparedOnce)
     {
         snapSmoothToParams();
@@ -239,6 +242,40 @@ void GuttaKitchenTimerProcessor::prepareToPlay (double sampleRate, int)
 }
 void GuttaKitchenTimerProcessor::releaseResources() { learnWasOn = false; }
 
+void GuttaKitchenTimerProcessor::clearSmart()
+{
+    smartGen.fetch_add (1); smartWorker.cancel();
+    finishWaitingWorker = false;
+    smartDisplayBpm = 0; smartReady = false; lastTk = {};
+    bpmUnsure = memberUnsure = keyUnsure = true; keyRoot = -1;
+    smartEarWords.clear(); smartFeedStarted = false;
+}
+bool GuttaKitchenTimerProcessor::pollSmart()
+{
+    gutta::TempoKey tk; int gen = 0, tag = 0;
+    if (! smartWorker.takeResult (tk, gen, tag)) return false;
+    if (gen != smartGen.load() || ! finishWaitingWorker) return false;
+    finishWaitingWorker = false;
+    finishLearnWithTk (tk);
+    return true;
+}
+void GuttaKitchenTimerProcessor::zeroAll()
+{
+    for (int k = 0; k < NumKnobs; ++k)
+        if (auto* par = apvts.getParameter (knobId (k)))
+            par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
+    for (const char* id : {"ab","learn","solo"})
+        if (auto* par = apvts.getParameter (id)) par->setValueNotifyingHost (0.0f);
+    for (auto& s : sigs) s = LearnSig {};
+    { const juce::ScopedLock sl (teacherLock); whyValid = false; }
+    learnWasOn = false;
+    pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
+    clearSmart();
+    stopTimer(); gliding = false;
+    learnState = (int) LearnState::Idle; learnProgress = 0.0f;
+    const juce::ScopedLock sl (teacherLock);
+    teacher = "ZERO: A original, LEARN red, every knob zero, learned memory cleared. Hit LEARN to clock fresh.";
+}
 void GuttaKitchenTimerProcessor::applyPreset (int index)
 {
     index = juce::jlimit (0, 4, index);
@@ -255,6 +292,7 @@ void GuttaKitchenTimerProcessor::applyPreset (int index)
     { const juce::ScopedLock sl (teacherLock); whyValid = false; }
     learnWasOn = false;
     pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
+    clearSmart();
     stopTimer(); gliding = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
@@ -267,8 +305,10 @@ void GuttaKitchenTimerProcessor::applyPreset (int index)
 void GuttaKitchenTimerProcessor::resetLearnCounters()
 {
     learnSignal = learnTotal = learnSumSq = learnLowSq = 0;
-    learnPeak = 0; prevEnv = 0; learnTransients = 0; learnArmed = true;
-    onsetCount = 0; learnSamplePos = 0; lowState = 0;
+    learnPeak = 0; learnTransients = 0; lowState = 0;
+    frameFill = 0; frPow = frLowSq = 0; frPeak = 0;
+    prevFrRms = 0; runMaxFrRms = 0; framesSinceTrans = 99;
+    tempoEar.resetForLearn(); smartFeedStarted = false; learnFrozen = false;
     learnPresetAtStart = juce::jlimit (0, 4, (int) pPreset->load());
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
@@ -277,6 +317,7 @@ void GuttaKitchenTimerProcessor::startLearn()
 {
     if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f);
     pendingFinish = false; pendingNoSignal = false;
+    clearSmart();
     stopTimer(); gliding = false;
     learnResetRequest = true;
     learnProgress = 0.0f;
@@ -287,6 +328,7 @@ void GuttaKitchenTimerProcessor::startLearn()
 void GuttaKitchenTimerProcessor::handleAsyncUpdate()
 {
     if (isNonRealtime()) return; // bounce freeze
+    pollSmart();
     if (pendingFinish.exchange (false)) { finishLearn(); return; }
     if (pendingNoSignal.exchange (false))
     {
@@ -305,109 +347,26 @@ void GuttaKitchenTimerProcessor::handleAsyncUpdate()
     }
 }
 
-void GuttaKitchenTimerProcessor::finishLearn()
+static float flavorDuck (int flavor)
+{ static const float d[] = {0.0f, 0.0f, -1.0f, 1.0f, -1.5f};
+  return d[juce::jlimit (0, 4, flavor)]; }
+
+juce::String GuttaKitchenTimerProcessor::buildTeacher (float peakDb, float stage,
+    float bpmEst, int src, const float set[NumKnobs], float decay, float predelay,
+    float delayMs, float duck, const juce::String& smart, int flavor) const
 {
-    double n = juce::jmax (1.0, learnSignal);
-    float rmsDb  = (float) (10.0 * std::log10 (learnSumSq / n + 1e-12));
-    float peakDb = juce::Decibels::gainToDecibels (learnPeak, -60.0f);
-    float crest  = peakDb - rmsDb;
-    float lowRatio = (float) (learnLowSq / juce::jmax (1e-12, learnSumSq));
-    float transPerSec = (float) (learnTransients / juce::jmax (0.1, n / sr));
-
-    // Tempo: host clock wins; else median onset gap folded into 70-160.
-    float bpmEst = hostBpm > 20.0f ? hostBpm : 90.0f;
-    if (hostBpm <= 20.0f && onsetCount >= 4)
-    {
-        double gaps[95]; int g = 0;
-        for (int i = 1; i < onsetCount; ++i)
-        {
-            double gapSec = (double) (onsetAt[i] - onsetAt[i-1]) / sr;
-            if (gapSec > 0.18 && gapSec < 2.0) gaps[g++] = gapSec;
-        }
-        if (g >= 3)
-        {
-            std::sort (gaps, gaps + g);
-            double med = gaps[g / 2];
-            double b = 60.0 / med;
-            while (b < 70.0) b *= 2.0;
-            while (b > 160.0) b /= 2.0;
-            bpmEst = (float) b;
-        }
-    }
-    bpmEst = std::round (juce::jlimit (60.0f, 180.0f, bpmEst));
-
-    // Smart ears: what kind of song is this?
-    int src = 1; // VOCAL: words upfront, classic dotted echo
-    if (lowRatio > 0.55f && crest > 10.0f) src = 3;                    // BEAT
-    else if (transPerSec < 1.2f && crest < 9.0f) src = 4;              // HALL: space to breathe
-    else if (rmsDb > -13.0f && crest < 7.5f) src = 2;                  // HOOK: full + loud
-    if (learnPresetAtStart != 0) src = learnPresetAtStart;
-    detectedSource = src;
-
-    // Repeat LEARN same song+preset: exact same numbers, no restage.
-    {
-        auto& s = sigs[learnPresetAtStart];
-        if (s.valid && std::abs (crest - s.crest) <= 6.0f
-            && std::abs (lowRatio - s.lowRatio) <= 0.30f
-            && std::abs (transPerSec - s.transPerSec) <= 8.0f
-            && std::abs (peakDb - s.peakDb) <= 6.0f)
-        {
-            startNumberGlide (s.set);
-            storeWhy (s.set, s.src, s.transPerSec, s.crest, s.bpmEst, s.predelay,
-                      0.35f * std::pow (10.0f, s.set[Space] / 100.0f),
-                      s.src == 3 ? 6.0f : s.src == 4 ? 4.0f : 5.0f, s.stage, s.peakDb);
-            stageDb = s.stage; learnPeakDb = s.peakDb; detectedSource = s.src;
-            bpm = s.bpmEst; predelayMs = s.predelay; duckDb = s.src == 3 ? 6.0f : s.src == 4 ? 4.0f : 5.0f;
-            if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
-            if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
-            learnWasOn = false; learnProgress = 1.0f;
-            learnState = (int) LearnState::Learned;
-            const juce::ScopedLock sl (teacherLock);
-            teacher = s.teacher + " | LEARN AGAIN: same song, same numbers held.";
-            return;
-        }
-    }
-
-    // 1 GAIN STAGE first (top lesson): peak to about -12 under the hood.
-    float stage = std::round (juce::jlimit (-18.0f, 6.0f, -12.0f - peakDb) * 10.0f) / 10.0f;
-    stageDb = stage; learnPeakDb = peakDb; bpm = bpmEst;
-
-    // Pro recipe, timed to the song (research 2026-12-16):
-    // pre-delay = a 1/64 note (20-80ms) keeps words upfront; decay ends
-    // before the next line (rap 0.6-1.2s, plate 1.2-2s, R&B longer);
-    // echo dotted-1/8 classic, feedback 15-30% = 2-3 repeats; wet
-    // high-passed ~350Hz + low-passed ~7k so space never muddies;
-    // duck 4-6dB so the voice stays in front, space blooms in gaps.
-    float beatMs = 60000.0f / bpmEst;
-    float predelay = juce::jlimit (20.0f, 80.0f, beatMs / 16.0f);
-    predelayMs = std::round (predelay);
-    float space, echo, duck, wet; int timeIdx;
-    if (src == 1)      { space = 35; timeIdx = 2; echo = 28; duck = 5.0f; wet = 18; } // VOCAL v6 sweet spot
-    else if (src == 2) { space = 46; timeIdx = 1; echo = 30; duck = 5.0f; wet = 22; } // HOOK
-    else if (src == 3) { space = 26; timeIdx = 1; echo = 20; duck = 6.0f; wet = 14; } // BEAT
-    else               { space = 62; timeIdx = 2; echo = 26; duck = 4.0f; wet = 26; } // HALL
-    // Busy songs get a shorter room so tails never smear the next line.
-    if (transPerSec > 3.5f) space = juce::jmax (18.0f, space - 8.0f); // sweet-spot finder: busy = shorter room
-    if (transPerSec < 1.2f) space = juce::jmin (70.0f, space + 8.0f);
-    float decay = 0.35f * std::pow (10.0f, space / 100.0f); // SPACE map, see DSP
-    decaySec = decay;
-    float delayMs = timeBeats (timeIdx) * beatMs;
-
-    duckDb = duck; // sweet-spot duck under hood, creative control stays his
-    float set[NumKnobs] = { space, (float) timeIdx, echo, wet, pOutput->load() }; // OUTPUT his, untouched
-    storeWhy (set, src, transPerSec, crest, bpmEst, predelayMs.load(), decay,
-              duck, stage, peakDb);
-    startNumberGlide (set);
     auto fmt = [] (float v) { return (v >= 0 ? "+" : "") + juce::String (v, 1); };
-    juce::String line =
-        "GAIN STAGED: peak " + juce::String (peakDb, 1) + " pulled " + fmt (stage)
+    return "GAIN STAGED: peak " + juce::String (peakDb, 1) + " pulled " + fmt (stage)
         + " to about -12 first | TIMED 25 seconds at " + juce::String (bpmEst, 0)
         + " BPM, I HEARD " + juce::String (presetName (src)) + ": SPACE "
         + juce::String (set[0], 0) + "% (decay " + juce::String (decay, 1)
-        + "s, pre-delay " + juce::String (predelayMs.load(), 0) + "ms) TIME "
-        + juce::String (timeName (timeIdx)) + " (" + juce::String (delayMs, 0)
+        + "s, pre-delay " + juce::String (predelay, 0) + "ms) TIME "
+        + juce::String (timeName ((int) set[1])) + " (" + juce::String ((int) std::round (delayMs))
         + "ms) ECHO " + juce::String (set[2], 0) + "% WET "
         + juce::String (set[3], 0) + "% DUCK " + juce::String (duck, 1) + "dB under hood. "
+        + smart + " PRESET " + presetName (flavor)
+        + " is flavor only (duck " + fmt (flavorDuck (flavor))
+        + "dB character): LEARN numbers are the song's numbers on every preset. "
         "RULES: 1 GAIN STAGE first, peak about -12 2 pre-delay = gap before the room, keeps words upfront "
         "3 decay/size = how long the room rings, done before the next line "
         "4 damping + filters keep the tail dark and clean, no mud, no hiss "
@@ -419,6 +378,223 @@ void GuttaKitchenTimerProcessor::finishLearn()
         "Double-tap any slider to take control. WHY: tap OPEN, then tap "
         "this box to walk SPACE/TIME/ECHO/WET/OUTPUT + reverb-vs-delay. "
         "Tap a knob NAME to SOLO that one job, tap again off.";
+}
+
+// Bundle hand-to-hand: consume the shared song read Rescue published
+// (fresh <10 min). Linked, never separate: if our own ears are unsure
+// or only member-unsure inside the same family, the bundle read wins;
+// a confident conflict keeps our own ears and says so. Absent/stale
+// handshake = solo-safe, audio-only exactly as before.
+bool GuttaKitchenTimerProcessor::consumeHandshake (float& bpmEst, juce::String& note)
+{
+    auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                 .getChildFile ("gutta-bundle-handshake.json");
+    if (! f.existsAsFile()) return false;
+    auto v = juce::JSON::parse (f.loadFileAsString());
+    if (! v.isObject()) return false;
+    double ts = (double) v.getProperty ("ts", 0.0);
+    double now = juce::Time::currentTimeMillis() / 1000.0;
+    if (ts <= 0 || now - ts > 600.0 || now - ts < -60.0) return false;
+    float handBpm = (float) v.getProperty ("bpm", 0.0);
+    int handKey = (int) v.getProperty ("keyRoot", -1);
+    bool handMinor = (bool) v.getProperty ("minor", false);
+    auto genre = v.getProperty ("genre", "").toString();
+    bool used = false;
+    bool handBpmUnsure = (bool) v.getProperty ("bpmUnsure", false);
+    bool handKeyUnsure = (bool) v.getProperty ("keyUnsure", false);
+    if (handBpm > 20.0f && ! handBpmUnsure)
+    {
+        double ratio = handBpm / std::max (1.0f, bpmEst);
+        bool family = false;
+        for (double t : {0.5, 2.0/3, 0.75, 1.0, 4.0/3, 1.5, 2.0})
+            if (std::abs (ratio - t) / t < 0.03) family = true;
+        if (bpmUnsure.load() || (memberUnsure.load() && family))
+        { bpmEst = std::round (handBpm); bpmUnsure = false; memberUnsure = false; used = true; }
+        else if (! family)
+            note += " Bundle read " + juce::String (handBpm, 0)
+                  + " BPM conflicts with my ears; keeping my read.";
+    }
+    if (keyUnsure.load() && ! handKeyUnsure && handKey >= 0 && handKey < 12)
+    { keyRoot = handKey; keyMinor = handMinor; keyUnsure = false; used = true; }
+    if (used) note += " Linked hand-to-hand with the bundle song read"
+        + (genre.isNotEmpty() && genre != "UNKNOWN" ? " (genre " + genre + ")" : juce::String()) + ".";
+    return used;
+}
+
+void GuttaKitchenTimerProcessor::publishHandshake (int src, float bpmEst)
+{
+    juce::DynamicObject* obj = nullptr;
+    auto v = gutta_hs::loadForPublish (obj); // merge, preserve brothers
+    double now = juce::Time::currentTimeMillis() / 1000.0;
+    double ts = (double) obj->getProperty ("ts");
+    bool fresh = ts > 0 && now - ts <= 600.0 && now - ts >= -60.0;
+    if (! fresh || ! obj->hasProperty ("origRel"))
+    {   // solo Timer: publish our read alone (Precise stays tolerant-absent)
+        obj->setProperty ("v", 1); obj->setProperty ("ts", now);
+        obj->setProperty ("bpm", bpmEst);
+        obj->setProperty ("keyRoot", keyRoot.load());
+        if (keyRoot.load() >= 0) obj->setProperty ("minor", keyMinor.load());
+        obj->setProperty ("genre", presetName (src));
+        obj->setProperty ("src", "TIMER");
+    }
+    // merge Timer's read without touching Rescue's fingerprint/ts
+    obj->setProperty ("timerBpm", bpmEst);
+    obj->setProperty ("timerKeyRoot", keyRoot.load());
+    obj->setProperty ("timerMinor", keyMinor.load());
+    obj->setProperty ("timerGenre", presetName (src));
+    obj->setProperty ("timerTs", now);
+    obj->setProperty ("timerBpmUnsure", bpmUnsure.load());
+    obj->setProperty ("timerMemberUnsure", memberUnsure.load());
+    if (lastTk.valid) gutta_hs::setTempo (obj, lastTk, "TIMER");
+    gutta_hs::save (v);
+}
+
+void GuttaKitchenTimerProcessor::finishLearn()
+{
+    // Numbers depend on BPM: freeze stats + capture prefix, worker
+    // analyzes off-thread, flip lands in finishLearnWithTk.
+    finishSnap = { learnSignal, learnSumSq, learnLowSq, learnPeak,
+                   learnTransients, learnPresetAtStart };
+    finishWaitingWorker = true;
+    smartWorker.post (tempoEar.snapshot(), tempoEar.decimatedRate(),
+                      smartGen.load(), 0);
+}
+void GuttaKitchenTimerProcessor::finishLearnWithTk (gutta::TempoKey tkIn)
+{
+    double n = juce::jmax (1.0, finishSnap.signal);
+    float rmsDb  = (float) (10.0 * std::log10 (finishSnap.sumSq / n + 1e-12));
+    float peakDb = juce::Decibels::gainToDecibels (finishSnap.peak, -60.0f);
+    float crest  = peakDb - rmsDb;
+    float lowRatio = (float) (finishSnap.lowSq / juce::jmax (1e-12, finishSnap.sumSq));
+    float transPerSec = (float) (finishSnap.trans / juce::jmax (0.1, n / sr));
+    int flavor = finishSnap.flavor;
+
+    // Shared V2 smart ears: family folding + UNSURE, never fake exact.
+    // Day fault was 90 (dotted-family member of ~120) from a crude
+    // onset-gap median; V2 reads the family and flags member doubt.
+    // Hand-to-hand reconcile (shared law): fingerprint = orig crest
+    // proximity when the set published it; else no adoption.
+    bool fpOk = false;
+    {
+        juce::DynamicObject* obj = nullptr;
+        auto v = gutta_hs::loadForPublish (obj);
+        float oc = (float) obj->getProperty ("origCrest");
+        float oLow = -1.0f, oTrans = -1.0f;
+        if (obj->hasProperty ("pressureOrig"))
+            if (auto* po = obj->getProperty ("pressureOrig").getDynamicObject())
+            {
+                if (oc <= 0) oc = (float) po->getProperty ("crest");
+                oLow = (float) po->getProperty ("lowRatio");
+                oTrans = (float) po->getProperty ("transPerSec");
+            }
+        double pts = (double) obj->getProperty ("pressureTs");
+        fpOk = oc > 3.0f && std::abs (crest - oc) <= 6.0f
+            && gutta_hs::fresh (pts);
+        if (fpOk)
+        {
+            // Linked original-song stats: SPACE/src read the song
+            // Rescue heard, not chain EQ/dynamics (Smoke/Game/
+            // Bounce chain SPACE flips). Stage/peak stay local:
+            // gain staging must match the audio in front of Timer.
+            crest = oc;
+            if (oLow >= 0.0f) lowRatio = oLow;
+            if (oTrans >= 0.0f) transPerSec = oTrans;
+        }
+    }
+    auto hs = gutta_hs::readTempo (fpOk);
+    auto tk = gutta::reconcileTempoKey (tkIn, hs, gutta_hs::nowSec(), "TIMER");
+    if (tk.source == 0 && tk.valid)
+        tk.displayBpm = gutta::lockDisplayBpm (smartDisplayBpm.load(), tk.bpm);
+    lastTk = tk;
+    float bpmEst = 90.0f; juce::String smart;
+    if (tk.valid)
+    {
+        bpmEst = (float) tk.displayBpm;
+        bpmUnsure = tk.bpmUnsure; memberUnsure = tk.memberUnsure;
+        keyUnsure = tk.keyUnsure; keyRoot = tk.keyUnsure ? -1 : tk.keyRoot;
+        keyMinor = tk.minor; smartDisplayBpm = tk.displayBpm;
+        smart = tk.words();
+    }
+    else
+    {
+        bpmUnsure = memberUnsure = keyUnsure = true; keyRoot = -1;
+        bpmEst = hostBpm > 20.0f ? std::round (hostBpm) : 90.0f;
+        smart = "SMART EAR: BPM/key unsure (no clean read) - echo rides "
+              + juce::String (bpmEst, 0) + " BPM until LEARN hears the song; your ear is boss.";
+    }
+    smartEarWords = smart;
+    smartReady = true;
+    bpmEst = juce::jlimit (40.0f, 220.0f, bpmEst);
+
+    // Smart ears: what kind of song is this? (gain-free features only;
+    // preset is flavor and NEVER overrides the read or the numbers)
+    int src = 1; // VOCAL
+    if (lowRatio > 0.60f && crest > 10.0f) src = 3;       // BEAT
+    else if (crest < 9.0f) src = 4;                       // HALL
+    else if (crest < 7.5f) src = 2;                       // HOOK (unreachable after HALL; kept honest order below)
+    if (crest < 7.5f && lowRatio <= 0.60f) src = 2;       // HOOK: full + squashed
+    detectedSource = src;
+
+    // Repeat LEARN same song (any preset): exact same numbers.
+    {
+        auto& s = sigs[0];
+        if (s.valid && std::abs (crest - s.crest) <= 2.0f
+            && std::abs (lowRatio - s.lowRatio) <= 0.10f
+            && std::abs (transPerSec - s.transPerSec) <= 1.0f
+            && std::abs (peakDb - s.peakDb) <= 6.0f)
+        {
+            float duck = (s.src == 3 ? 6.0f : s.src == 4 ? 4.0f : 5.0f) + flavorDuck (flavor);
+            float decay = 0.35f * std::pow (10.0f, s.set[Space] / 100.0f);
+            float delayMs = timeBeats ((int) s.set[Time]) * 60000.0f / s.bpmEst;
+            startNumberGlide (s.set);
+            storeWhy (s.set, s.src, s.transPerSec, s.crest, s.bpmEst, s.predelay,
+                      decay, duck, s.stage, s.peakDb);
+            stageDb = s.stage; learnPeakDb = s.peakDb; detectedSource = s.src;
+            bpm = s.bpmEst; predelayMs = s.predelay; duckDb = duck;
+            keyRoot = s.keyRoot; keyMinor = s.keyMinor;
+            bpmUnsure = s.bpmUnsure; memberUnsure = s.memberUnsure; keyUnsure = s.keyUnsure;
+            smartEarWords = s.smart;
+            if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
+            if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
+            learnWasOn = false; learnProgress = 1.0f;
+            learnState = (int) LearnState::Learned;
+            const juce::ScopedLock sl (teacherLock);
+            teacher = buildTeacher (s.peakDb, s.stage, s.bpmEst, s.src, s.set, decay,
+                                    s.predelay, delayMs, duck, s.smart, flavor)
+                    + " | LEARN AGAIN: same song, same numbers held.";
+            publishHandshake (s.src, s.bpmEst);
+            return;
+        }
+    }
+
+    // 1 GAIN STAGE first: peak to about -12 (clamp +18: a -22 peak
+    // staged-down song must still reach -12, Day -12 fault).
+    float stage = std::round (juce::jlimit (-18.0f, 18.0f, -12.0f - peakDb) * 10.0f) / 10.0f;
+    stageDb = stage; learnPeakDb = peakDb; bpm = bpmEst;
+
+    float beatMs = 60000.0f / bpmEst;
+    float predelay = juce::jlimit (20.0f, 80.0f, beatMs / 16.0f);
+    predelayMs = std::round (predelay);
+    float space, echo, duckBase, wet; int timeIdx;
+    if (src == 1)      { space = 35; timeIdx = 2; echo = 28; duckBase = 5.0f; wet = 18; }
+    else if (src == 2) { space = 46; timeIdx = 1; echo = 30; duckBase = 5.0f; wet = 22; }
+    else if (src == 3) { space = 26; timeIdx = 1; echo = 20; duckBase = 6.0f; wet = 14; }
+    else               { space = 62; timeIdx = 2; echo = 26; duckBase = 4.0f; wet = 26; }
+    // Busy (squashed crest) = shorter room; sparse/dynamic = longer.
+    // Crest is staging/buffer/SR-free (absolute transient counts were not).
+    if (crest < 16.5f) space = juce::jmax (18.0f, space - 8.0f);
+    else if (crest > 17.5f && src != 3) space = juce::jmin (70.0f, space + 8.0f);
+    float decay = 0.35f * std::pow (10.0f, space / 100.0f);
+    decaySec = decay;
+    float delayMs = timeBeats (timeIdx) * beatMs;
+    float duck = duckBase + flavorDuck (flavor);
+    duckDb = duck;
+    float set[NumKnobs] = { space, (float) timeIdx, echo, wet, pOutput->load() };
+    storeWhy (set, src, transPerSec, crest, bpmEst, predelayMs.load(), decay,
+              duck, stage, peakDb);
+    startNumberGlide (set);
+    juce::String line = buildTeacher (peakDb, stage, bpmEst, src, set, decay,
+                                      predelayMs.load(), delayMs, duck, smart, flavor);
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false; learnProgress = 1.0f;
@@ -426,13 +602,16 @@ void GuttaKitchenTimerProcessor::finishLearn()
     {
         LearnSig s; s.valid = true; s.peakDb = peakDb; s.stage = stage;
         s.crest = crest; s.lowRatio = lowRatio; s.transPerSec = transPerSec;
-        s.bpmEst = bpmEst; s.predelay = predelayMs.load(); s.src = src; s.teacher = line;
+        s.bpmEst = bpmEst; s.predelay = predelayMs.load(); s.src = src;
+        s.smart = smart; s.keyRoot = keyRoot.load(); s.keyMinor = keyMinor.load();
+        s.bpmUnsure = bpmUnsure.load(); s.memberUnsure = memberUnsure.load();
+        s.keyUnsure = keyUnsure.load();
         for (int k = 0; k < NumKnobs; ++k) s.set[k] = set[k];
-        sigs[learnPresetAtStart] = s;
-        if (learnPresetAtStart == 0) sigs[src] = s;
+        s.teacher = line;
+        sigs[0] = s;
     }
-    const juce::ScopedLock sl (teacherLock);
-    teacher = line;
+    { const juce::ScopedLock sl (teacherLock); teacher = line; }
+    publishHandshake (src, bpmEst);
 }
 
 void GuttaKitchenTimerProcessor::startNumberGlide (const float target[NumKnobs])
@@ -472,10 +651,11 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (n == 0 || chs == 0) return;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
-            if (auto b = pos->getBpm()) { hostBpm = (float) *b; if (learnState.load() != (int) LearnState::Learning) bpm = hostBpm; }
+            if (auto b = pos->getBpm()) hostBpm = (float) *b; // fallback only: smart ears read the song, DAW tempo never overrides
 
-    bool learnOn = pLearn->load() > 0.5f && ! isNonRealtime(); // bounce freeze
-    if (learnResetRequest.exchange (false)) resetLearnCounters();
+    const bool offline = isNonRealtime();
+    bool learnOn = pLearn->load() > 0.5f && ! offline; // bounce freeze
+    if (! offline && learnResetRequest.exchange (false)) resetLearnCounters();
     else if (learnOn && ! learnWasOn)
     {
         resetLearnCounters();
@@ -485,8 +665,31 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     learnWasOn = learnOn;
     if ((pendingFinish.load() || pendingNoSignal.load()) && ! isNonRealtime())
         triggerAsyncUpdate();
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+        {
+            int64_t p = pos->getTimeInSamples().orFallback (INT64_MIN);
+            if (! pos->getIsPlaying()) wasStopped = true;
+            else {
+                if (wasStopped && learnState.load() == (int) LearnState::Learning
+                    && lastPlayPos != INT64_MIN && p < lastPlayPos - (int64_t) (2.0 * sr))
+                    learnResetRequest = true;
+                wasStopped = false;
+            }
+            if (p != INT64_MIN) lastPlayPos = p;
+        }
     bool learning = learnState.load() == (int) LearnState::Learning
-                    && ! pendingFinish.load() && ! pendingNoSignal.load();
+                    && ! pendingFinish.load() && ! pendingNoSignal.load()
+                    && ! learnFrozen.load() && ! offline;
+    if (learning)
+    {   // shared V3 capture: first programme block starts 25s window
+        float pk = 0;
+        for (int c = 0; c < chs; ++c) pk = juce::jmax (pk, buffer.getMagnitude (c, 0, n));
+        if (pk > 1.0e-6f) smartFeedStarted = true;
+        if (smartFeedStarted.load())
+            tempoEar.feedBlock (buffer.getReadPointer (0),
+                                chs > 1 ? buffer.getReadPointer (1) : nullptr, n);
+    }
 
     const float tgtSpace = sane (pSpace->load()), tgtTime = sane (pTime->load());
     const float tgtEcho = sane (pEcho->load()), tgtWet = sane (pWet->load());
@@ -509,7 +712,7 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         {
             float peakDb = juce::Decibels::gainToDecibels (rawPeak, -60.0f);
             autoPeakHoldDb = juce::jmax (peakDb, autoPeakHoldDb - 0.05f * (float) n / (float) sr);
-            float candidate = std::round (juce::jlimit (-18.0f, 6.0f, -12.0f - autoPeakHoldDb) * 10.0f) / 10.0f;
+            float candidate = std::round (juce::jlimit (-18.0f, 18.0f, -12.0f - autoPeakHoldDb) * 10.0f) / 10.0f;
             if (std::abs (candidate - stageDb.load()) > 0.5f) stageDb = candidate;
         }
     }
@@ -575,24 +778,31 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
         if (learning)
         {
-            float raw = orig[0];
-            ++learnSamplePos;
-            if (std::abs (raw) > 0.003f || learnSignal > 0)
+            // Fixed-duration mono frames: identical read at any host
+            // buffer / sample rate / staging (absolute thresholds and
+            // left-only samples made numbers jump tenths and more).
+            float raw = 0.5f * (orig[0] + orig[1]);
+            frPow += (double) raw * raw;
+            float a = onePole (200.0f);
+            lowState += a * (raw - lowState);
+            frLowSq += (double) lowState * lowState;
+            frPeak = juce::jmax (frPeak, std::abs (raw));
+            if (++frameFill >= frameLen)
             {
-                learnSignal += 1;
-                learnSumSq += (double) raw * raw;
-                float a = onePole (200.0f);
-                lowState += a * (raw - lowState);
-                learnLowSq += (double) lowState * lowState;
-                learnPeak = juce::jmax (learnPeak, std::abs (raw));
-                float env = std::abs (raw);
-                prevEnv += 0.02f * (env - prevEnv);
-                if (learnArmed && prevEnv > 0.25f)
+                float frRms = (float) std::sqrt (frPow / frameLen);
+                if (frPeak > 0.0001f) // programme frame: clock + features
                 {
-                    ++learnTransients; learnArmed = false;
-                    if (onsetCount < 96) onsetAt[onsetCount++] = learnSamplePos;
+                    learnSignal += frameLen;
+                    learnSumSq += frPow; learnLowSq += frLowSq;
+                    learnPeak = juce::jmax (learnPeak, frPeak);
+                    runMaxFrRms = juce::jmax (runMaxFrRms, frRms);
+                    ++framesSinceTrans;
+                    if (prevFrRms > 0 && frRms > 2.2f * prevFrRms
+                        && frRms > 0.25f * runMaxFrRms && framesSinceTrans >= 7)
+                    { ++learnTransients; framesSinceTrans = 0; }
+                    prevFrRms = frRms;
                 }
-                else if (! learnArmed && prevEnv < 0.12f) learnArmed = true;
+                frameFill = 0; frPow = frLowSq = 0; frPeak = 0;
             }
         }
 
@@ -692,11 +902,13 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     if (learning)
     {
-        learnTotal += n;
+        if (learnSignal > 0) learnTotal += n; // wait-for-play
         learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignal / (learnSeconds * sr));
-        if (learnSignal >= learnSeconds * sr) { pendingFinish = true; triggerAsyncUpdate(); }
-        else if ((learnSignal < 0.5 * sr && learnTotal >= 25.0 * sr) || learnTotal >= 60.0 * sr)
+        if (learnSignal >= learnSeconds * sr)
+        { learnFrozen = true; pendingFinish = true; triggerAsyncUpdate(); }
+        else if ((learnSignal < 0.5 * sr && learnTotal >= 75.0 * sr) || learnTotal >= 75.0 * sr)
         {
+            learnFrozen = true;
             if (learnSignal >= 5.0 * sr) pendingFinish = true; else pendingNoSignal = true;
             triggerAsyncUpdate();
         }
@@ -746,7 +958,7 @@ void GuttaKitchenTimerProcessor::getStateInformation (juce::MemoryBlock& destDat
     state.setProperty ("bpm", bpm.load(), nullptr);
     state.setProperty ("predelayMs", predelayMs.load(), nullptr);
     state.setProperty ("duckDb", duckDb.load(), nullptr);
-    state.setProperty ("sigVer", 1, nullptr);
+    state.setProperty ("sigVer", 2, nullptr); // merged V3
     {
         const juce::ScopedLock sl (teacherLock);
         if (whyValid)
@@ -783,13 +995,13 @@ void GuttaKitchenTimerProcessor::setStateInformation (const void* data, int size
             if (ls == (int) LearnState::Learning) ls = (int) LearnState::Idle;
             learnState = juce::jlimit (0, 3, ls);
             detectedSource = juce::jlimit (1, 4, (int) state.getProperty ("detectedSource", 1));
-            stageDb = juce::jlimit (-18.0f, 6.0f, sane ((float) state.getProperty ("stageDb", 0.0)));
+            stageDb = juce::jlimit (-18.0f, 18.0f, sane ((float) state.getProperty ("stageDb", 0.0)));
             stageSmoothDb = stageDb.load();
             learnPeakDb = juce::jlimit (-60.0f, 0.0f, sane ((float) state.getProperty ("learnPeakDb", -60.0)));
             bpm = juce::jlimit (40.0f, 240.0f, sane ((float) state.getProperty ("bpm", 90.0)));
             predelayMs = juce::jlimit (0.0f, 120.0f, sane ((float) state.getProperty ("predelayMs", 30.0)));
             duckDb = juce::jlimit (0.0f, 12.0f, sane ((float) state.getProperty ("duckDb", 5.0)));
-            bool sigOk = (int) state.getProperty ("sigVer", 0) == 1;
+            bool sigOk = (int) state.getProperty ("sigVer", 0) == 2;
             for (int k = 0; k < numPresets; ++k)
             {
                 sigs[k] = LearnSig {};
@@ -799,7 +1011,7 @@ void GuttaKitchenTimerProcessor::setStateInformation (const void* data, int size
                 auto parts = juce::StringArray::fromTokens (raw.upToFirstOccurrenceOf ("\n",false,false), ",", "");
                 if (parts.size() < 13) continue;
                 LearnSig s; s.valid=true; s.peakDb=parts[0].getFloatValue();
-                s.stage=juce::jlimit (-18.0f, 6.0f, parts[1].getFloatValue());
+                s.stage=juce::jlimit (-18.0f, 18.0f, parts[1].getFloatValue());
                 s.crest=parts[2].getFloatValue(); s.lowRatio=parts[3].getFloatValue();
                 s.transPerSec=parts[4].getFloatValue();
                 s.src=juce::jlimit (1, 4, parts[5].getIntValue());
