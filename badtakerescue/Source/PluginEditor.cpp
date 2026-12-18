@@ -368,7 +368,7 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
                 setP("sideB", 0.0f); setP("muteBeat", 0.0f); setP("muteWords", 0.0f);
                 for (int k = 0; k < 4; ++k) setP(knobIds[k], 0.0f);
                 proc.engineCombined.cancelLearn(); proc.engineCombined.learnState = 0; proc.engine.cancelLearn();
-                proc.learnState.store(0); proc.learnProgress.store(0); proc.producerAdvice.store(0);
+                proc.learnState.store(0); proc.learnProgress.store(0); proc.producerAdvice.store(0); proc.learnRearmed.store(true); // preset change rearms LEARN
                 repaint();
             });
     }
@@ -669,18 +669,25 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     bool soloing = proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f
                 || proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f
                 || proc.apvts.getRawParameterValue("stemSolo")->load() >= 0.0f;
-    if (soloing && !proc.stemSoloCleanUi.load() && stemState != 3) {
+    if (stemState == 2) {
+        status = "v1.0.39 STEMS READY - REPLAY + SOLO CLEAN";
+        statusColour = juce::Colour(0xff2ecc71);
+    } else if (soloing && !proc.stemSoloCleanUi.load() && stemState != 3) {
         // v1.0.34 truth: solo before cache covers playhead HOLDS
         // the clean combined mix. Never rough realtime stems.
         status = stemState == 0
-            ? "v1.0.37 MASH LEARN FIRST - CLEAN MIX HELD"
-            : "v1.0.37 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+            ? "v1.0.39 MASH LEARN FIRST - CLEAN MIX HELD"
+            : "v1.0.39 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+        statusColour = juce::Colour(0xffff8c1a);
+    } else if (stemState == 1 && !proc.transportPlayingUi.load()) {
+        // v1.0.39 stems never blank on stop: % holds, play continues it
+        status = "v1.0.39 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1) {
-        status = "v1.0.37 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
+        status = "v1.0.39 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.37 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.39 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 3) {
         status = "STEMS FAILED - MODEL DID NOT LOAD";

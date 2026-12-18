@@ -51,6 +51,8 @@ public:
     // 0 idle, 1 rendering, 2 ready at playhead, 3 failed (model load)
     std::atomic<int> stemStateUi{0};
     std::atomic<float> stemProgressUi{0};
+    std::atomic<bool> transportPlayingUi{true}; // v1.0.39 stems held on stop, never blank
+    std::atomic<bool> learnRearmed{true}; // v1.0.39 duplicate LEARN never restarts stems
     std::atomic<bool> stemSoloCleanUi{false}; // v1.0.32 solo is on rendered cache right now
     std::atomic<int> producerAdvice{0}; // v1.0.35 bottom-line Producer advice code
     std::array<std::atomic<float>, 160> waveIn{}, waveOut{};

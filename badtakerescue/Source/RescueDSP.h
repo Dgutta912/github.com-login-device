@@ -101,12 +101,16 @@ struct Engine {
     bool learning=false;
     bool freezeDynamics=false;
     bool stemMode=false; // v1.0.17 separate boxes: stem engine = EQ+LEVEL only, no ride/match/gate double dynamics // v1.0.8 bounce guard: offline render freezes ride/match/gate, no reset-state ducking
-    double learnTime=0, voicedTime=0;
+    double learnTime=0, voicedTime=0; bool learnStarted=false; // v1.0.39 wait-for-play: clock starts on first programme
     double sumPow=0,sumBox=0,sumHarsh=0,sumBright=0; long frames=0;
-    float noiseFloor=0.0f; float peakBlk=0; // 0 = no true gap heard
+    float noiseFloor=0.0f; float peakBlk=0; float learnPeak=0.0f; // v1.0.39 sample peak for crest LEVEL // 0 = no true gap heard
     int learnState=0; // 0 red waiting, 1 orange learning, 2 green rescued
     float learnProgress=0;
     Params learned;
+    // v1.0.38 repeat anchor: last LEARN signature (same song heard
+    // again = same exact numbers, never a tenth drift). ZERO clears.
+    Params sigLearned; bool sigValid=false;
+    double sigBox=0,sigHarsh=0,sigBright=0,sigNoiseRel=0,sigRmsDb=0;
     bool learnJustFinished=false;
     int producerAdvice=0; // v1.0.35 bottom-line Producer advice code
 
@@ -149,8 +153,13 @@ struct Engine {
     }
 
     void startLearn(){
-        learning=true; learnState=1; learnTime=0; voicedTime=0;
-        sumPow=sumBox=sumHarsh=sumBright=0; frames=0; noiseFloor=0.0f; peakBlk=0;
+        learning=true; learnState=1; learnTime=0; voicedTime=0; learnStarted=false;
+        sumPow=sumBox=sumHarsh=sumBright=0; frames=0; noiseFloor=0.0f; peakBlk=0; learnPeak=0.0f;
+        // v1.0.38 repeat truth: analysis filters start cold every
+        // LEARN (warm state from the last pass shifted the ratios
+        // a tenth on repeat: Stay 1.5/2.0 -> 1.4/1.9).
+        for(auto*b:{anaBox,anaHarsh,anaBright})
+            for(int ch=0;ch<2;++ch) b[ch].reset();
         learnProgress=0; learnJustFinished=false; producerAdvice=0;
     }
     void cancelLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; }
@@ -158,6 +167,7 @@ struct Engine {
     // stays zero; LEARN after ZERO relearns fresh (no instant B).
     void zeroAll(){ cancelLearn(); learnState=0; learnProgress=0;
         p=Params{}; pSm=Params{}; learned=Params{}; producerAdvice=0;
+        sigValid=false; sigLearned=Params{}; // v1.0.38 ZERO clears repeat anchor: LEARN after ZERO fresh
         dynBoxSm=dynHarshSm=0; gateGain=rideGain=matchGain=levelGainSm=1.0f;
         learnJustFinished=false; }
     void freezeLearn(){ learning=false; if(learnState==1) learnState=0; learnProgress=0; } // bounce: freeze current knobs, never finish/flip mid-file
@@ -186,12 +196,16 @@ struct Engine {
         // LEVEL: lift quiet takes toward -20 dBFS; NEVER turn down (v1.0.2:
         // LEARN level -1 made finished-song B -1.1dB quieter than A).
         double rmsDb=rmsDb0;
-        learned.level=(float)std::clamp((-20.0-rmsDb)/2.2,0.0,0.5); // lift, but B stays loudness-matched
-        // PRO-LIKE: loud finished programme + quiet gaps (no hiss floor) =
-        // already rescued by somebody. Stay near-untouched, gentle knobs only.
-        // Loud finished programme: rescue stays audible (floors above) but
-        // LEVEL stays 0 and A/B match holds loudness — better, not louder.
-        if(rmsDb>-18.0) learned.level=0.0f;
+        // v1.0.39 LEVEL staging-invariant (Game live fault: bench
+        // unity LEVEL 0, staged-down LUNA LEVEL +0.5, same song).
+        // Absolute RMS made LEVEL depend on track staging, breaking
+        // same-song/same-numbers. Crest (peak-RMS) is staging-free:
+        // Stay intro crest ~21.5dB = quiet/dynamic take, lift +0.5;
+        // Game crest ~17.8 / Smoke hot = finished programme, LEVEL 0
+        // at ANY staging. B stays loudness-matched either way.
+        double peakDb=20*std::log10(std::max(1e-9,(double)learnPeak));
+        double crestDb=peakDb-rmsDb;
+        learned.level=(float)std::clamp((crestDb-19.5)/3.0,0.0,0.5);
         // v1.0.35 PRODUCER advice (bottom line only, no quiz/box):
         // what was wrong, what Rescue fixed, mic distance next take.
         // Measured from this LEARN pass only, never invented.
@@ -220,6 +234,26 @@ struct Engine {
         else if(rmsDb<-26.0) producerAdvice=4;        // quiet take
         else if(brightRatio<0.18) producerAdvice=5;   // dull take
         else producerAdvice=6;                        // clean take
+        // v1.0.38 TENTH TRUTH + REPEAT ANCHOR (Stay live fault:
+        // first LEARN 1.5/2.0/0.9/0.5, repeat 1.4/1.9/0.9/0.5).
+        // Raw Stay sits on the rounding edge (clean 1.452, debox
+        // 1.976 from the top), so any start/chain-state wobble
+        // flipped the displayed tenth. Learned numbers now land
+        // ON the tenth the face shows, and hearing the same song
+        // again (signature ratios close) returns the same exact
+        // numbers every time. Different song = fresh numbers.
+        auto snap=[](float v){ return (float)(std::round(v*10.0)/10.0); };
+        learned.clean=snap(learned.clean); learned.debox=snap(learned.debox);
+        learned.clear=snap(learned.clear); learned.level=snap(learned.level);
+        if(sigValid && std::abs(boxRatio-sigBox)<0.06
+           && std::abs(harshRatio-sigHarsh)<0.05
+           && std::abs(brightRatio-sigBright)<0.05
+           && std::abs(noiseRelDb-sigNoiseRel)<6.0
+           && std::abs(rmsDb-sigRmsDb)<3.0)
+            learned=sigLearned; // same song: exact repeat, no drift
+        sigLearned=learned; sigValid=true;
+        sigBox=boxRatio; sigHarsh=harshRatio; sigBright=brightRatio;
+        sigNoiseRel=noiseRelDb; sigRmsDb=rmsDb;
         p=learned;
         // v1.0.14 delay fix (same lesson as Kitchen): effect lands
         // RIGHT after LEARN, no building up late. Snap smoothed
@@ -235,14 +269,14 @@ struct Engine {
           pSm.clear=aK*pSm.clear+(1-aK)*p.clear; pSm.level=aK*pSm.level+(1-aK)*p.level; }
         float clean01=(pSm.clean+5)/10.0f;
         // analysis for dynamic cuts (block rate, from input)
-        double blkPow=0,blkPowCh=0,blkBox=0,blkHarsh=0,blkBright=0;
+        double blkPow=0,blkPowCh=0,blkBox=0,blkHarsh=0,blkBright=0; float blkPeakSample=0;
         for(int i=0;i<n;++i){
             float m=0; for(int ch=0;ch<numCh;++ch){ m+=chans[ch][i]; blkPowCh+=(double)chans[ch][i]*chans[ch][i]; }
             m/=numCh;
             blkPow+=m*m;
             float b=anaBox[0].process(m), h=anaHarsh[0].process(m), br=anaBright[0].process(m);
             blkBox+=b*b; blkHarsh+=h*h; blkBright+=br*br;
-            peakIn=std::max(peakIn,std::abs(m));
+            peakIn=std::max(peakIn,std::abs(m)); blkPeakSample=std::max(blkPeakSample,std::abs(m));
         }
         double blkRms=std::sqrt(blkPow/std::max(1,n));
         double boxR=blkRms>1e-6?std::sqrt(blkBox/n)/blkRms:0;
@@ -259,8 +293,15 @@ struct Engine {
         updateCoeffs(dynBoxSm,dynHarshSm);
 
         if(learning && !freezeDynamics){
-            learnTime+=n/sr;
+            // v1.0.39 LEARN WAIT-FOR-PLAY (Gutta: LEARN pops up, must
+            // not move until he mashes play; nothing playing = nothing
+            // to learn). Clock/progress only advance on programme
+            // blocks; stopped/silence holds orange waiting, never
+            // cancels, never fake-finishes. Same law all plugins.
+            if(blkRms>0.00001) learnStarted=true; // any real programme starts clock; true silence waits
+            if(learnStarted) learnTime+=n/sr; // gaps inside song count: 25s window unchanged
             peakBlk=std::max(peakBlk,(float)blkRms);
+            if(blkRms>0.0005) learnPeak=std::max(learnPeak,blkPeakSample); // this LEARN pass only, never lifetime peak
             if(blkRms>std::max(0.0005,peakBlk*0.10)){ // v1.0.37 relative gate: staged -12 still heard, silence floor -66dB
                 voicedTime+=n/sr; sumPow+=blkPow; sumBox+=blkBox;
                 sumHarsh+=blkHarsh; sumBright+=blkBright; frames+=n;
@@ -281,7 +322,7 @@ struct Engine {
             learnProgress=(float)std::clamp(learnTime/25.0,0.0,0.99);
             if(learnTime>=25.0 && voicedTime>=8.0) finishLearn();
             else if(learnTime>40.0 && voicedTime>=3.0) finishLearn();
-            else if(learnTime>40.0) cancelLearn();
+            // silence/stopped: hold waiting (learnTime frozen above)
         }
 
         // slow RMS tracking for A/B loudness match
@@ -310,7 +351,7 @@ struct Engine {
         float thresh=std::clamp(peakEnv*0.05f,0.0008f,threshStatic);
         float levelGain=std::pow(10.0f,(pSm.level*1.6f)/20.0f);
         float rideTarget=1.0f;
-        if(blkRms>0.008 && std::sqrt(inRms)<0.035f && peakEnv<0.15f){ // v1.0.10: peakEnv guard - loud song intro/gaps wound ride up, match then wound down = dropout (PULL UP -3dB@6s)
+        if(pSm.level>0.05f && blkRms>0.008 && std::sqrt(inRms)<0.035f && peakEnv<0.15f){ // v1.0.39 ride only on LEVEL-lift takes: finished programme (LEVEL 0, Game) ride wound up in quiet intro then settled = volume dip; v1.0.10: peakEnv guard - loud song intro/gaps wound ride up, match then wound down = dropout (PULL UP -3dB@6s)
             double want=std::pow(10.0,-20.0/20.0)/blkRms;
             rideTarget=(float)std::clamp(want,1.0,blkRms<0.03?2.5:2.0); // v1.0.7 capped lift, vocals never pumped // lift quiet only, NEVER pull loud/pro down
         }
@@ -348,7 +389,7 @@ struct Engine {
             envPow=aP*envPow+(1-aP)*m*m; env=std::sqrt(envPow);
             peakEnv=std::max(am,peakEnv*(float)std::exp(-1.0/(sr*4.0)));
             if(env>=thresh*1.6f) holdSamples=(int)(sr*0.250); else if(holdSamples>0) --holdSamples; // v1.0.11 longer hold, tails survive
-            float gTarget=(pSm.clean<=0.6f||env>=thresh||holdSamples>0||(std::sqrt(inRms)>0.03f&&blkRms>0.008))?1.0f:std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f)); // v1.0.10: CLEAN 0/-5 = gate OFF (knob truth), loud programme never ducked
+            float gTarget=(pSm.clean<=0.6f||env>=thresh||holdSamples>0||peakEnv>0.15f||(std::sqrt(inRms)>0.03f&&blkRms>0.008))?1.0f: /* v1.0.39 programme recently present = gate never ducks phrase gaps (dip) */std::max(floorGain,std::pow(env/thresh,2.2f+clean01*1.3f)); // v1.0.10: CLEAN 0/-5 = gate OFF (knob truth), loud programme never ducked
             float aG=gTarget>gateGain?(float)std::exp(-1.0/(sr*0.005)):(float)std::exp(-1.0/(sr*(env<thresh*0.35f?0.150:0.350))); // v1.0.11 slow close, no pause // fast open, slow close on tails, quicker in true gaps
             gateGain=(stemMode||freezeDynamics||pSm.clean<=0.6f)?1.0f:aG*gateGain+(1-aG)*gTarget; // v1.0.35 gentle CLEAN = gate fully off
             { float aL=(float)std::exp(-1.0/(sr*0.030)); levelGainSm=aL*levelGainSm+(1-aL)*levelGain; } // v1.0.23 balance glide per-sample, no zipper static

@@ -140,6 +140,11 @@ struct StemCache {
     int64_t startPosHost = 0;            // host sample pos at LEARN
     double hostSr = 44100;
     std::string modelPath;
+    // v1.0.38 speed: segment workspace reused every render (was
+    // ~19MB of vector alloc/free per 11s segment: gtrMask + segW
+    // + 5 stem buffers + frame). Same math, same quality/bleed.
+    std::vector<std::complex<float>> wsFrame;
+    std::vector<float> wsGtrMask, wsSegW, wsSegV, wsSegExtra[4];
     std::thread worker;
     std::atomic<bool> stopWorker{false};
 
@@ -416,7 +421,7 @@ private:
         OrtSessionOptions* opts = nullptr;
         if (ort->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "rescue", &env) ||
             ort->CreateSessionOptions(&opts)) { failed.store(true); return; }
-        ort->SetIntraOpNumThreads(opts, 1); // v1.0.36 drag fix: separation own slow time, ONE background thread so playback/chain never slows (was 2, fought LUNA+3 plugins)
+        ort->SetIntraOpNumThreads(opts, 2); // v1.0.38 Gutta speed order (almost play song twice): 2 inference threads, utility QoS above keeps audio/chain first; same model/math, no quality/bleed change
         ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
         ort->SetInterOpNumThreads(opts, 1);
         ort->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
@@ -436,7 +441,7 @@ private:
         while (!stopWorker.load() && nextStart < 0) {
             int64_t fc = firstCapIdx.load();
             if (fc >= 0) nextStart = (fc / step) * step;
-            else std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            else std::this_thread::sleep_for(std::chrono::milliseconds(25)); // v1.0.38 counter starts sooner
         }
         if (nextStart < 0) { rendering.store(false); return; }
         int64_t lastHave = -1; int64_t tailRenderedHave = -1;
@@ -463,7 +468,7 @@ private:
             if (have != lastHave) { lastHave = have;
                 lastGrow = std::chrono::steady_clock::now(); }
             bool idle = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - lastGrow).count() > 2000;
+                            std::chrono::steady_clock::now() - lastGrow).count() > 800; // v1.0.38 tail READY sooner after stop (was 2s)
             bool stopped = !transportPlaying.load();
             if (have < nextStart + kSeg) {
                 // v1.0.31 tail: ANY partial tail (even <=1s) renders
@@ -485,7 +490,7 @@ private:
                 }
                 if (have > kSr && rendered.load() >= have - 1024) latchReady();
                 updateStreamingReady();
-                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                std::this_thread::sleep_for(std::chrono::milliseconds(30)); // v1.0.38 segment pickup sooner (was 120ms)
                 continue;
             }
             if (tailRenderedHave >= 0) {
@@ -543,7 +548,8 @@ private:
         stdv = DGUTTA_FIXED_STD;
 #endif
         // STFT both channels, no window, 1/sqrt(N) (bench identity)
-        std::vector<std::complex<float>> frame(kNfft);
+        if((int)wsFrame.size()!=kNfft) wsFrame.assign(kNfft,{});
+        auto& frame = wsFrame;
         for (int ch = 0; ch < 2; ++ch)
             for (int t = 0; t < kFrames; ++t) {
                 for (int i = 0; i < kNfft; ++i) {
@@ -597,7 +603,8 @@ private:
                      out[((size_t)(src*4 + ch*2 + 1) * kBins + b) * kFrames + tt] };
         };
         // sustained mask from OTHER (mean magnitude per bin/ch)
-        std::vector<float> gtrMask((size_t)2*kFrames*kBins, 0.0f);
+        if(wsGtrMask.size()!=(size_t)2*kFrames*kBins) wsGtrMask.assign((size_t)2*kFrames*kBins,0.0f);
+        auto& gtrMask = wsGtrMask;
         for (int ch = 0; ch < 2; ++ch)
             for (int b = 0; b < kBins; ++b) {
                 double mean = 0;
@@ -613,11 +620,12 @@ private:
                         band * sustain * sustain;
                 }
             }
-        std::vector<float> segW(kSeg, 0);
+        if((int)wsSegW.size()!=kSeg) wsSegW.assign(kSeg,0.0f); else std::fill(wsSegW.begin(),wsSegW.end(),0.0f);
+        auto& segW = wsSegW;
         // ISTFT one stem into seg[2*kSeg]; kind: 0 drums 1 bass
         // 2 other-rest 3 gtr-class 4 vocal (LF bleed cut)
         auto istftStem = [&](int kind, std::vector<float>& seg){
-            seg.assign((size_t)2*kSeg, 0.0f);
+            if(seg.size()!=(size_t)2*kSeg) seg.assign((size_t)2*kSeg,0.0f); else std::fill(seg.begin(),seg.end(),0.0f);
             for (int ch = 0; ch < 2; ++ch)
                 for (int tt = 0; tt < kFrames; ++tt) {
                     for (int b = 0; b < kBins; ++b) {
@@ -645,7 +653,7 @@ private:
                     }
                 }
         };
-        std::vector<float> segV, segExtra[4];
+        auto& segV = wsSegV; auto& segExtra = wsSegExtra;
         istftStem(4, segV);
         for (int s = 0; s < 4; ++s) istftStem(s, segExtra[s]);
         // kill-pop vocal only (as v1.0.32, measured)

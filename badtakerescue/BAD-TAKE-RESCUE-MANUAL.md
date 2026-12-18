@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.37 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.39 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -29,7 +29,7 @@ masters it. Works on a live vocal and whole MP3/WAV files.
 - Separate boxes period: mute beat, knobs work vocals only and the
   DE-BOX knob reads MUD (mud out of vocals). Mute vocals, knobs work
   beat only, knob reads DE-BOX. Each side remembers its own numbers.
-- NOT in v1.0.37: selecting vocal words / cutting spaces out,
+- NOT in v1.0.39: selecting vocal words / cutting spaces out,
   and beat-side producer-tag removal. No timeline editor in
   this build; face stays frozen v1.0.11+BEAT/VOCAL. Solo vocal
   is the rendered stem as-is (no word-space cutting claimed).
@@ -51,7 +51,7 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   have not covered yet = back to SOLO WAITING clean hold until
   they cover it. Honest bench on rendered stems: beat-only intro
   bleed about -52 dB PULL UP / -44 dB Made For This (prior
-  bench, not re-measured in v1.0.37 harness), NOT silent,
+  bench, not re-measured in v1.0.39 harness), NOT silent,
   your LUNA ear judges. Vocal solo zoned up +2.5 dB with mud/kick
   bleed cut under the voice. Stem knobs answer quicker now.
 - INSERT / CHAIN LAW (v1.0.35): zero latency always, insert
@@ -69,7 +69,7 @@ masters it. Works on a live vocal and whole MP3/WAV files.
   vocal stem through Rescue stays solid, no dreamy/swirl. LEARN
   hears clean and only polishes gentle; zero knobs on B is near
   untouched. Rough phone/closet takes still get full rescue.
-- PRODUCER WORD + WHY (v1.0.37): after LEARN, the bottom line
+- PRODUCER WORD + WHY (v1.0.39): after LEARN, the bottom line
   tells you plain what was wrong and the mic move for the next
   take (boxy room / hiss / harsh / quiet / dull / hot / clean),
   and the second bottom line says WHY: what was wrong and why
@@ -115,7 +115,7 @@ De-pop polish: peaceful crossfades, soft ceiling, no hard clipping, no idle buzz
 ## Sizing
 Opens 840x521 so the DAW stays visible on a 1280x800 screen. Drag the corner down to 672x417 or up to 1050x651; the whole face scales together, nothing gets cut off.
 
-## v1.0.37 fixes
+## v1.0.39 fixes
 - ZERO button (beside A/B): A/red/all knobs zero including both
   stem boxes, learned memory cleared, stays zero. LEARN after
   ZERO relearns fresh — B and new numbers only when LEARN

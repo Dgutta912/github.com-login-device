@@ -125,7 +125,7 @@ void BadTakeRescueProcessor::zeroAll() {
     set("stemSolo", -1.0f);
     producerAdvice.store(0); learnState.store(0); learnProgress.store(0);
     stemStateUi.store(0); stemProgressUi.store(0); stemSoloCleanUi.store(false);
-    stemUiSuppressed.store(true);
+    stemUiSuppressed.store(true); learnRearmed.store(true); // ZERO rearms LEARN
     zeroApply.store(true); // audio thread resets engines next block
     postStarter(true, learnGen.load()); // cache stop/join in background
 }
@@ -219,7 +219,17 @@ void BadTakeRescueProcessor::timerCallback() {
         updateReportedLatency(stems);
     }
     if (zeroRequest.exchange(false)) zeroAll();
+    transportPlayingUi.store(stemCache.transportPlaying.load());
     if (learnRequest.exchange(false)) {
+        // v1.0.39 click-restart fault: LEARN clicked while learning/
+        // separating/ready restarted separation from 0. Duplicate
+        // LEARN holds numbers+stems exactly; ZERO/preset rearm it.
+        if (!learnRearmed.load() && !stemUiSuppressed.load()
+            && (learnState.load() == 1 || stemStateUi.load() == 1
+                || stemStateUi.load() == 2)) {
+            // hold: same song, same numbers, stems keep cooking
+        } else {
+        learnRearmed.store(false);
         // v1.0.37 message thread posts only (pinwheel fix): analysis
         // starts now, separation start (model/join/alloc) in background.
         int gen = learnGen.fetch_add(1) + 1;
@@ -228,6 +238,7 @@ void BadTakeRescueProcessor::timerCallback() {
         engineCombined.startLearn(); engine.cancelLearn();
         producerAdvice.store(0); // fresh LEARN, fresh Producer word
         postStarter(false, gen);
+        }
     }
 }
 
@@ -505,7 +516,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         float* combChans[2] = {altBuf.getWritePointer(0), altBuf.getWritePointer(1)};
         engineCombined.process(combChans, 2, n, false);
         const bool cacheArrived = target > 0.5f && cacheMix > 0.98f;
-        stemSoloCleanUi.store(cacheArrived && transportLive);
+        stemSoloCleanUi.store(cacheArrived); // v1.0.39 hold on stop: stems ready stays ready, never blanks
         // Vocal-solo de-mud HP75 on the CACHE vocal only, state
         // runs always so engage has no step. HP copy in altBuf 4/5.
         {
