@@ -1,0 +1,46 @@
+name: Build GUTTA PRO MIC (Mac)
+on:
+  push:
+    paths:
+      - ".github/workflows/build-promic.yml"
+      - "promic/**"
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (universal)
+        run: cmake -S promic -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+      - name: Build AU + VST3
+        run: cmake --build build --config Release --target GuttaProMic_AU GuttaProMic_VST3
+      - name: Ad-hoc sign
+        run: |
+          codesign --force --deep -s - "build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC.component"
+          codesign --force --deep -s - "build/GuttaProMic_artefacts/Release/VST3/GUTTA PRO MIC.vst3"
+      - name: auval Gpm1 Dgt9
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -v aufx Gpm1 Dgt9 2>&1 | tee auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log
+          echo "auval Gpm1 Dgt9 PASS"
+      - name: Build installer pkg
+        run: cmake --build build --config Release --target GuttaProMicPkg
+      - name: Stage artifact
+        run: |
+          mkdir -p dist
+          cp "build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC Installer.pkg" dist/
+          cp promic/GUTTA-PRO-MIC-MANUAL.md dist/
+          cp auval.log dist/
+          find dist -maxdepth 2 -print
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-PRO-MIC-Mac
+          path: dist/
+          if-no-files-found: error
