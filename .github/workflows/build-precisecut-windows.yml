@@ -44,7 +44,7 @@ jobs:
           Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\GUTTA PRECISE CUT.vst3"
           Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\*PRECISE*CUT*.vst3"
           [Files]
-          Source: "dist-win\GUTTA-PRECISE-CUT-v1.0.19-Windows-Setup.exe\*"; DestDir: "{app}\GUTTA PRECISE CUT.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist-win\GUTTA PRECISE CUT.vst3\*"; DestDir: "{app}\GUTTA PRECISE CUT.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
           Source: "dist-win\PRECISE-CUT-MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
           "@ | Set-Content installer.iss
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
