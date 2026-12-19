@@ -1,0 +1,41 @@
+name: Smart P0 Inspect
+on:
+  workflow_dispatch:
+  push:
+    branches: [smart-p0-20261219]
+    paths: ['.github/workflows/smart-p0-inspect.yml', 'smart.zip']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect smart.zip
+        run: |
+          set -eu
+          rm -rf /tmp/smart && mkdir -p /tmp/smart
+          unzip -q smart.zip -d /tmp/smart
+          {
+            echo '# Smart P0 inspect'
+            echo '## Zip listing'
+            echo '```'
+            unzip -l smart.zip
+            echo '```'
+            echo '## Extracted files'
+            echo '```'
+            find /tmp/smart -type f | sort
+            echo '```'
+            echo '## REPORT / SPEC / README files'
+            find /tmp/smart -type f \( -iname 'REPORT*.md' -o -iname 'SPEC*.md' -o -iname 'README*.md' \) | sort | while read -r f; do
+              echo "### $f"
+              echo '```'
+              head -c 30000 "$f"
+              echo
+              echo '```'
+            done
+            echo '## Version strings'
+            echo '```'
+            grep -RInE '1\.0\.49|1\.0\.16|3\.3\.31|1\.0\.7' /tmp/smart --exclude-dir=.git | head -n 300 || true
+            echo '```'
+          } | tee /tmp/inspect.md >> "$GITHUB_STEP_SUMMARY"
