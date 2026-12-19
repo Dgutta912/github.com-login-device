@@ -64,7 +64,19 @@ void ProMicProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuff
         learnProgress.store(float(analyzer.progress()));
         if (analyzer.progress() > 0.0f && state == 1) learnState.store(2);
         if (done) {
-            corr = analyzer.finish();
+            auto fresh = analyzer.finish();
+            if (corr.learned) { // memory under hood: each use locks better
+                auto blend = [](float oldV, float newV) { return oldV * 0.25f + newV * 0.75f; };
+                fresh.mudDb = blend(corr.mudDb, fresh.mudDb);
+                fresh.boxDb = blend(corr.boxDb, fresh.boxDb);
+                fresh.harshDb = blend(corr.harshDb, fresh.harshDb);
+                fresh.presenceDb = blend(corr.presenceDb, fresh.presenceDb);
+                fresh.airDb = blend(corr.airDb, fresh.airDb);
+                fresh.bodyDb = blend(corr.bodyDb, fresh.bodyDb);
+                fresh.deEssDb = blend(corr.deEssDb, fresh.deEssDb);
+                fresh.makeupDb = blend(corr.makeupDb, fresh.makeupDb);
+            }
+            corr = fresh;
             dsp.setCorrection(corr);
             learnState.store(3);
             if (auto* pro = apvts.getParameter("pro"))
@@ -101,6 +113,7 @@ void ProMicProcessor::getStateInformation(juce::MemoryBlock& dest) {
     auto state = apvts.copyState();
     state.setProperty("mud", corr.mudDb, nullptr);
     state.setProperty("box", corr.boxDb, nullptr);
+    state.setProperty("harsh", corr.harshDb, nullptr);
     state.setProperty("presence", corr.presenceDb, nullptr);
     state.setProperty("air", corr.airDb, nullptr);
     state.setProperty("body", corr.bodyDb, nullptr);
@@ -119,6 +132,7 @@ void ProMicProcessor::setStateInformation(const void* data, int size) {
     apvts.replaceState(state);
     corr.mudDb = float(state.getProperty("mud", corr.mudDb));
     corr.boxDb = float(state.getProperty("box", corr.boxDb));
+    corr.harshDb = float(state.getProperty("harsh", corr.harshDb));
     corr.presenceDb = float(state.getProperty("presence", corr.presenceDb));
     corr.airDb = float(state.getProperty("air", corr.airDb));
     corr.bodyDb = float(state.getProperty("body", corr.bodyDb));
