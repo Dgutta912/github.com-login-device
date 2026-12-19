@@ -109,6 +109,9 @@ void FinalBossProcessor::applySmartTk(gutta::TempoKey tk){
     smartReady.store(true);
     if(learnState.load()==2 && tk.valid) publishBundleHandshake();
 }
+std::array<size_t,5> FinalBossProcessor::capCapacitiesForTest() const
+{ return { capFlux.capacity(), capVoxEnv.capacity(), capBlockRmsDb.capacity(),
+           capBlockPeakDb.capacity(), capSideR.capacity() }; }
 void FinalBossProcessor::serviceLearn()
 {
     if (isNonRealtime()) return; // SHOP bounce guard: message-thread glide/flip must never land mid-bounce (Move On intro eaten)
@@ -595,8 +598,13 @@ void FinalBossProcessor::bandpass (Biquad& b,double s,double f,double q){
 void FinalBossProcessor::prepareToPlay (double s,int)
 {
     sr=s; setLatencySamples(0); glueEnv=limEnv=transEnv=voxEnv=mudEnv=harshEnv=0; limTrimDb=0;
-    capFlux.reserve(8192); capVoxEnv.reserve(8192); capBlockRmsDb.reserve(8192);
-    capBlockPeakDb.reserve(8192); capSideR.reserve(8192); // no audio-thread allocation in capture
+    // v3.3.29: reserve to the exact capture caps (flux/vox stop at
+    // 8192, block series at 16384) so capture never reallocates on
+    // the audio thread at any buffer size; solve scratch likewise.
+    capFlux.reserve(8192); capVoxEnv.reserve(8192); capBlockRmsDb.reserve(16384);
+    capBlockPeakDb.reserve(16384); capSideR.reserve(16384);
+    solveCands.reserve(4096); solveTaken.reserve(4096);
+    solveSecSide.reserve(256); solveSecCrest.reserve(256);
     for (int c=0;c<2;c++){
         highpass (hpf[c],sr,25); // pro: sub-rumble HPF 25Hz
         lowpass (monoLP[c],sr,90); lowpass (monoLP2[c],sr,90);
@@ -1343,7 +1351,7 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                     double var=0; for(float x:v) var+=(x-mean)*(x-mean); var/=v.size();
                     double sd=std::sqrt(var); if(sd<=0) return 0.0;
                     int win=juce::jmax(1,(int)std::lround(0.25*rate));
-                    struct Cand{float h; int i;}; std::vector<Cand> cands;
+                    auto& cands=solveCands; cands.clear(); // v3.3.29 preallocated scratch
                     for(int i=1;i+1<(int)v.size();i++){
                         if(v[i]<v[i-1]||v[i]<v[i+1]) continue;
                         float valley=v[i];
@@ -1351,9 +1359,9 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                             valley=juce::jmin(valley,v[j]);
                         if(v[i]-valley>=promFrac*sd) cands.push_back({v[i],i});
                     }
-                    std::sort(cands.begin(),cands.end(),[](const Cand&a,const Cand&b){return a.h>b.h;});
+                    std::sort(cands.begin(),cands.end(),[](const SolveCand&a,const SolveCand&b){return a.h>b.h;});
                     int minDist=juce::jmax(1,(int)std::lround(minDistSec*rate));
-                    std::vector<int> taken;
+                    auto& taken=solveTaken; taken.clear(); // v3.3.29 preallocated scratch
                     for(auto&c:cands){ bool ok=true;
                         for(int t:taken) if(std::abs(t-c.i)<minDist){ ok=false; break; }
                         if(ok) taken.push_back(c.i); }
@@ -1377,7 +1385,8 @@ ringEnv[r]=std::abs(rb)>ringEnv[r]? rAtk*ringEnv[r]+(1-rAtk)*std::abs(rb) : rRel
                     modSyll=totP>0?syllP/totP:0; }
                 double sideMove=0,crestStd=0;
                 { int perSec=juce::jmax(1,(int)std::lround(sr/512.0));
-                  std::vector<double> secSide,secCrest;
+                  auto& secSide=solveSecSide; auto& secCrest=solveSecCrest;
+                  secSide.clear(); secCrest.clear(); // v3.3.29 preallocated scratch
                   for(size_t i=0;i+perSec<=capSideR.size();i+=perSec){
                       double sm=0,es=0,pk=-90;
                       for(int j=0;j<perSec;j++){ sm+=capSideR[i+j];

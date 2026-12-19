@@ -12,13 +12,14 @@
 class FinalBossProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
-    static constexpr const char* version = "3.3.28-bench";
+    static constexpr const char* version = "3.3.29";
     FinalBossProcessor();
     ~FinalBossProcessor() override;
     // Message-thread service: applies LEARN result + knob glide.
     // Audio thread NEVER calls setValueNotifyingHost (host automation
     // flood / LUNA freeze in v3.1.0). Timer calls this; tests call it.
     void serviceLearn();
+    std::array<size_t,5> capCapacitiesForTest() const;
     void prepareToPlay (double, int) override;
     void releaseResources() override;
     void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -198,6 +199,19 @@ private:
     double learnBandE[24]={}; // capture band energies, handshake origRel
     // delivery series (block rate): flux/vox at half-block rate
     std::vector<float> capFlux, capVoxEnv, capBlockRmsDb, capBlockPeakDb, capSideR;
+    // v3.3.29 CPU: LEARN solve scratch, reserved in prepareToPlay and
+    // reused every solve (was fresh vectors + growth allocs inside
+    // processBlock at LEARN finish: 45 allocs in the solve block on
+    // bench). Same math, same order, identical numbers. Solve stays
+    // on the audio thread on purpose: deferring it would let capture
+    // keep accumulating past the solve point (numbers could move a
+    // tenth), race the plain trim members the audio trim servo owns,
+    // and break the quiet-capture reset + bounce-freeze paths.
+    // Preallocation removes every audio-thread allocation instead.
+    struct SolveCand { float h; int i; };
+    std::vector<SolveCand> solveCands;
+    std::vector<int> solveTaken;
+    std::vector<double> solveSecSide, solveSecCrest;
     float prevBandAmp[24]={}; bool capPrevValid=false;
     int hsPollTicks=0; juce::int64 hsSeenTs=0; juce::int64 lastAudioWallMs=0;
     float hsFpLow=-1, hsFpHigh=-1, hsFpMud=-1, hsFpSide=-1; // fingerprint guard

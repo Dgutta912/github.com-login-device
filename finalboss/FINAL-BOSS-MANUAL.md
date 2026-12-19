@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.28)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.29)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -93,7 +93,7 @@ restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual and the plugin face are v3.3.24.
+Version check: this manual is v3.3.29.
 
 ## v3.3.23 fix
 Smoke That Drink That behind Rescue + Precise reads RAP again:
@@ -158,6 +158,11 @@ sections read GUTTA R&B (-0.7/-1.2/0) instead of GUTTA RAP
 (-0.1/-1.2/+6). Smart-ear genre guard only; timer, face and DSP
 unchanged. Not passed until Gutta grades it in LUNA.
 
+
+## v3.3.29 CPU fix
+LEARN's listening memory is now set aside up front, so finishing
+LEARN never has to grab memory mid-song on the audio thread.
+Same face, same sound, same LEARN numbers, same timer.
 
 ## Plugin windows in LUNA (host-controlled)
 
