@@ -24,7 +24,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.21";
+    static constexpr const char* version = "1.0.22";
     // v1.0.15: LEARN signature stamp. Signatures saved before
     // v1.0.15 (no stamp) are invalid on restore - a stale stored
     // set (e.g. HARSH -6.3, which fresh LEARN can never produce)

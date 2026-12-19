@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.21 — plain English
+# GUTTA PRECISE CUT v1.0.22 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -60,7 +60,7 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.21 copy is yours only - no try copy in this delivery.
+This v1.0.22 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
 ## v1.0.11 new — PRODUCER BOX YOU CAN READ
@@ -153,3 +153,7 @@ insert plate means LUNA still has that plugin window open.
   numbers they land on - no wrong glide, no jump at the finish.
 - Old saved numbers from v1.0.20 relearn fresh instead of snapping
   back. Not passed until your LUNA ear calls it.
+
+## v1.0.22 - HANDSHAKE + SIGNATURE GUARDS
+- Bundle handshake now checks corr >= 0.90, rms <= 1.8 and maxDiff <= 3.2.
+- Signature match now checks maxDiff <= 2.2 and rms <= 1.2.

@@ -58,7 +58,7 @@ bool bundleOrigDb (float db[7], BundleHand* hand = nullptr)
     double now = juce::Time::currentTimeMillis() / 1000.0;
     // v1.0.21: 6hr freshness (was 600s - a ~19min gap between Rescue
     // LEARN and Precise LEARN silently dropped the handshake).
-    // Fingerprint guard below (maxDiff <= 1.5) is UNCHANGED: age alone
+    // v1.0.22 fingerprint guard: corr >= 0.90, rms <= 1.8, maxDiff <= 3.2. Age alone
     // never lets a wrong song in.
     if (ts <= 0 || now - ts > 21600.0 || now - ts < -60.0) return false;
     auto* orig = v.getProperty ("origRel", {}).getArray();
@@ -67,8 +67,21 @@ bool bundleOrigDb (float db[7], BundleHand* hand = nullptr)
     float sorted[7]; for (int b = 0; b < 7; ++b) sorted[b] = db[b];
     std::sort (sorted, sorted + 7); float mid = sorted[3];
     float maxDiff = 0;
+    double sumSqDiff = 0.0, sumMeas = 0.0, sumPost = 0.0;
+    for (int b = 0; b < 7; ++b) { sumMeas += db[b] - mid; sumPost += (double) (*post)[b]; }
+    const double meanMeas = sumMeas / 7.0, meanPost = sumPost / 7.0;
+    double cov = 0.0, varMeas = 0.0, varPost = 0.0;
     for (int b = 0; b < 7; ++b)
-        maxDiff = juce::jmax (maxDiff, std::abs ((db[b] - mid) - (float) (*post)[b]));
+    {
+        const double meas = db[b] - mid, postRel = (double) (*post)[b], diff = meas - postRel;
+        maxDiff = juce::jmax (maxDiff, (float) std::abs (diff));
+        sumSqDiff += diff * diff;
+        cov += (meas - meanMeas) * (postRel - meanPost);
+        varMeas += (meas - meanMeas) * (meas - meanMeas);
+        varPost += (postRel - meanPost) * (postRel - meanPost);
+    }
+    const double rms = std::sqrt (sumSqDiff / 7.0);
+    const double corr = (varMeas > 1.0e-9 && varPost > 1.0e-9) ? cov / std::sqrt (varMeas * varPost) : ((varMeas <= 1.0e-9 && varPost <= 1.0e-9) ? 1.0 : 0.0);
     if (hand != nullptr)
     {
         hand->maxDiff = maxDiff;
@@ -85,7 +98,7 @@ bool bundleOrigDb (float db[7], BundleHand* hand = nullptr)
             if (c > 3.0f && c < 40.0f) hand->origCrest = c;
         }
     }
-    if (maxDiff > 1.5f) return false;
+    if (corr < 0.90 || rms > 1.8 || maxDiff > 3.2f) return false;
     for (int b = 0; b < 7; ++b) db[b] = mid + (float) (*orig)[b];
     if (hand != nullptr) hand->ok = true;
     return true;
@@ -697,9 +710,15 @@ void GuttaPreciseCutProcessor::finishLearn()
             sigs[key].set[b] = clampLearnedSet (b, sigs[key].set[b]);
         sigs[key].breathe = clampLearnedBreathe (sigs[key].breathe);
         float maxDiff = 0;
+        double sumSqDiff = 0.0;
         for (int b = 0; b < NumBands; ++b)
-            maxDiff = juce::jmax (maxDiff, std::abs (rel[b] - sigs[key].rel[b]));
-        if (maxDiff <= 0.6f) // tight: a different capture window must relearn, not lock to first numbers
+        {
+            const double diff = (double) rel[b] - (double) sigs[key].rel[b];
+            maxDiff = juce::jmax (maxDiff, (float) std::abs (diff));
+            sumSqDiff += diff * diff;
+        }
+        const double rms = std::sqrt (sumSqDiff / (double) NumBands);
+        if (maxDiff <= 2.2f && rms <= 1.2) // v1.0.22 signature guard: maxDiff <= 2.2, rms <= 1.2
         {
             for (int b = 0; b < NumBands; ++b)
                 if (auto* par = apvts.getParameter (bandId (b)))
