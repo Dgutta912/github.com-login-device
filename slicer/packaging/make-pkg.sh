@@ -42,7 +42,7 @@ fi
 xattr -dr com.apple.quarantine "${STAGE}" 2>/dev/null || true
 
 mkdir -p "${OUT_DIR}"
-PKG="${OUT_DIR}/GUTTA-SLICER-${VERSION}.pkg"
+PKG="${OUT_DIR}/GUTTA SLICER Installer.pkg"
 rm -f "${PKG}"
 
 pkgbuild \
