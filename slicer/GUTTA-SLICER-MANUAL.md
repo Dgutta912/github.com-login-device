@@ -1,4 +1,4 @@
-# GUTTA SLICER v1.0.6 — Manual
+# GUTTA SLICER v1.0.7 — Manual
 
 **Mark a word. Push a preset. It fires on that word every play.**
 
@@ -15,23 +15,24 @@ Works in any DAW that takes AU or VST3.
 ## Install
 
 ### Mac
-1. Open **GUTTA-SLICER-1.0.6.pkg** (right-click → Open the first time if macOS asks,
+1. Open **GUTTA-SLICER-1.0.7.pkg** (right-click → Open the first time if macOS asks,
    then **System Settings → Privacy & Security → Open Anyway** if it still blocks it).
 2. Enter your password once and let it finish. The installer removes every older
    GUTTA SLICER by itself — you never drag files or delete anything by hand.
 3. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
 ### Windows
-1. Run **GUTTA-SLICER-Setup-1.0.6.exe** and click through. It removes the older
+1. Run **GUTTA-SLICER-Setup-1.0.7.exe** and click through. It removes the older
    GUTTA SLICER VST3 by itself before installing the new one.
 2. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
 One installer box, every time. Never loose plugin files, never folder dragging.
 
-v1.0.6 is a window fix only: when LUNA hides this plugin's window
-(song switch), the editor stops its timer, closes the preset drawer,
-and repaints nothing while hidden; showing it again redraws clean.
-Same face, same sound, same LEARN numbers.
+v1.0.7 fixes the demo-face fault: the whole-song strip always shows
+what to do, the BPM is read from your audio by LEARN (it shows
+**-- BPM** until LEARN has heard the song — your DAW tempo is never
+used), and a fresh insert or **ZERO** opens on **A** (your song
+untouched, lit red) with **B** dark. Same simple face, no redesign.
 
 ---
 
@@ -40,8 +41,11 @@ Same face, same sound, same LEARN numbers.
 ### 1. LEARN the song
 Put GUTTA SLICER on the track, press **LEARN**, then press play and let the
 whole song run once. The button shows LEARNING with a percentage, then turns
-**LEARNED**. Now the plugin knows the song, its tempo, and where the words sit.
-The whole song shows as one strip across the top.
+**LEARNED** and the real tempo shows next to it. The whole song paints
+into the strip across the top while it plays. If the strip is empty, it
+says so in big letters: press LEARN and play from the top. If you put
+the plugin on mid-song, go back to the top and play it once so the
+whole song is in the strip.
 
 ### 2. MARK WORD
 Drag on the song strip where the word is — or click a word box you already
@@ -73,10 +77,13 @@ right under it. Like the idea? Push **USE IT**. Don't like it? Ignore it
 and push your own — you drive.
 
 ### A / B, ZERO, UNDO
-- **A** is your song untouched. **B** is your song with the moves. Flip
-  between them any time to hear the difference fair and square.
-- **ZERO** wipes every move back to clean and relearns from the start.
-  No old numbers sneak back in.
+- **A** is your song untouched. **B** is your song with the moves. A
+  fresh insert opens on **A** lit red, B dark, nothing firing. Locking
+  a move or preset lights **B**; flip back to A any time to hear the
+  difference fair and square.
+- **ZERO** wipes every move, the captured song and the BPM back to
+  clean, back on **A**, and relearns from the start. No old numbers
+  sneak back in.
 - **UNDO** takes back the last chop/move you made. One push, one step back.
 
 The bottom line always tells you the truth: which word is selected, what
@@ -90,7 +97,10 @@ mode you're in, and the **OUT** level meter.
   Search **DGUTTA912**. On Mac, make sure you opened the .pkg with
   right-click → Open and approved it in Privacy & Security.
 - **Word not firing:** check the word box says **LOCKED — FIRES EVERY PLAY**
-  and that you're on **B**, not A.
+  and that **B** is lit red, not A.
+- **Strip empty / no words to cut:** press **LEARN**, go to the top of
+  the song, and play the whole song once. The waveform paints in as it
+  plays; then drag across a word.
 - **Wrong word marked:** click the right box in YOUR WORDS, or drag on the
   strip again. **UNDO** steps back if a move landed wrong.
 - **Starting over:** push **ZERO**, press **LEARN**, play the song once.
@@ -103,4 +113,4 @@ Other stutter plugins make you fight knobs and timelines. GUTTA SLICER is
 the simple one: mark the word, push the move, it does it — every play,
 locked in that spot. Smart ears suggest, you choose.
 
-**GUTTA SLICER v1.0.6 — DGUTTA912**
+**GUTTA SLICER v1.0.7 — DGUTTA912**

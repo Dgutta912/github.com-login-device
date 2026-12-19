@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.6 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.7 (simple) — fresh processor, written from spec 2026-12-18.
 // One job, kept simple: capture the whole song, drag-mark a word, lock ONE move
 // (or one preset) into that word, and it auto-fires on that exact word every
 // play / restart / loop. Smart Ear suggests, the user chooses. Nothing else.
@@ -49,6 +49,7 @@ public:
     int         rememberedCount() const;
     double      rememberedSongSeconds (int index) const;
     int         rememberedMove        (int index) const; // SlicerMove, or -1 = none locked yet
+    double      rememberedLengthMs    (int index) const; // word length, for drawing its box
     int         rememberedPreset      (int index) const; // 0..19, or -1 = none
     juce::String rememberedLabel      (int index) const;
     void        selectRemembered      (int index);       // make it the marked word
@@ -67,7 +68,7 @@ public:
     void   startLearn();
     int    learnState()    const;  // 0 = idle, 1 = listening, 2 = learned
     double learnProgress() const;  // 0..1
-    double bpm()           const;  // host bpm, else LEARN estimate, else 120
+    double bpm()           const;  // AUDIO only: LEARN estimate, 0 until LEARN reads it. Host BPM never used.
 
     float inLevelDb()  const;
     float outLevelDb() const;
@@ -206,7 +207,6 @@ private:
     double prevSongSec = -1.0;
     bool   wasPlaying = false;
     std::atomic<double> playheadSec { 0.0 };
-    std::atomic<double> hostBpm { 0.0 };
     // Fallback transport when the host gives no playhead (standalone/harness).
     bool   testTransportOn = false;
     double testSongSec = 0.0;
@@ -227,7 +227,9 @@ private:
 
     // --- levels / A-B ---
     std::atomic<float> inDb { -100.0f }, outDb { -100.0f };
-    std::atomic<bool>  listenB { true };
+    // ZERO/fresh law v1.0.7: A (original) lit, B dark, nothing fires.
+    // B lights only when the user pushes B or locks a move/preset.
+    std::atomic<bool>  listenB { false };
 
     // --- brain: move/preset use counts, in state + shared DGUTTA912 file ---
     std::array<int, 5>  brainMoves {};

@@ -1,4 +1,8 @@
-// GUTTA SLICER v1.0.6 (simple) — bench harness.
+// GUTTA SLICER v1.0.7 (simple) — bench harness.
+// v1.0.7 checks: fresh/ZERO = A lit, B dark, -- BPM (host tempo ignored,
+// even set wrong); audio-only BPM on real songs (file mode below);
+// several words, different presets, 10x replay exact, unmarked dry,
+// undo removes only the last; marking empty air creates no word.
 // Feeds synthetic songs through the real processor offline and checks the
 // whole spec: capture, drag-mark/commit, remembered slices, auto-fire on
 // play/restart/loop, queue, stop-silence, all five moves (riser swell into
@@ -90,7 +94,7 @@ namespace
     // Play [fromSec, toSec) of a generator through the processor in blocks.
     FeedResult feed (GuttaSlicerAudioProcessor& p, double fromSec, double toSec,
                      const std::function<float (double)>& gen = songSample,
-                     bool playing = true)
+                     bool playing = true, double hostBpm = 0.0)
     {
         FeedResult result;
         result.startSec = fromSec;
@@ -98,7 +102,7 @@ namespace
         juce::MidiBuffer midi;
         for (double t = fromSec; t < toSec; t += (double) BLOCK / SR)
         {
-            p.setTransportForTest (t, playing);
+            p.setTransportForTest (t, playing, hostBpm);
             for (int i = 0; i < BLOCK; ++i)
             {
                 float s = gen (t + (double) i / SR);
@@ -124,9 +128,62 @@ namespace
     }
 }
 
-int main()
+int main (int argc, char** argv)
 {
-    juce::ScopedJuceInitialiser_GUI juceInit;
+    juce::ScopedJuceInitialiser_GUI juceInitEarly;
+    // Real-song LEARN mode: harness <wav> <expectedBpm> <tolerance> [hostBpm]
+    // Feeds the file from the top with the host tempo unset or set wrong,
+    // presses LEARN, and checks the audio-only BPM read. Repeatable.
+    if (argc >= 4)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            formats.createReaderFor (juce::File (argv[1])));
+        if (reader == nullptr) { std::printf ("FAIL  cannot read %s\n", argv[1]); return 1; }
+        const double expected = std::atof (argv[2]);
+        const double tolerance = std::atof (argv[3]);
+        const double hostBpm = argc >= 5 ? std::atof (argv[4]) : 0.0;
+        auto brain = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile ("gutta-slicer-harness-brain.txt");
+        for (int run = 0; run < 3; ++run)
+        {
+            auto proc = makeProcessor (brain);
+            check (! proc->listeningB() && proc->bpm() == 0.0,
+                   "real song: fresh = A lit, -- BPM before LEARN");
+            proc->startLearn();
+            juce::AudioBuffer<float> fileBuf (2, BLOCK);
+            juce::AudioBuffer<float> readBuf (2, BLOCK);
+            juce::MidiBuffer midi;
+            const double fileSr = reader->sampleRate;
+            const juce::int64 total = std::min<juce::int64> (
+                reader->lengthInSamples, (juce::int64) (40.0 * fileSr));
+            for (juce::int64 pos = 0; pos + BLOCK <= total; pos += BLOCK)
+            {
+                reader->read (&readBuf, 0, BLOCK, pos, true, true);
+                // Bench files are 44.1 kHz; resample by nearest if not.
+                for (int i = 0; i < BLOCK; ++i)
+                {
+                    auto srcIdx = (int) std::min<double> (BLOCK - 1, i * fileSr / SR);
+                    fileBuf.setSample (0, i, readBuf.getSample (0, srcIdx));
+                    fileBuf.setSample (1, i, readBuf.getSample (1, srcIdx));
+                }
+                proc->setTransportForTest ((double) pos / fileSr, true, hostBpm);
+                proc->processBlock (fileBuf, midi);
+            }
+            for (int i = 0; i < 60 && proc->learnState() != 2; ++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+            std::printf ("INFO  run %d hostBpm=%.0f learned=%.1f expected=%.1f+-%.1f\n",
+                         run, hostBpm, proc->bpm(), expected, tolerance);
+            check (proc->learnState() == 2
+                   && std::abs (proc->bpm() - expected) <= tolerance,
+                   "real song: LEARN BPM from audio, host tempo ignored");
+            check (proc->timelineDurationSeconds() > 20.0,
+                   "real song: waveform capture painted while playing");
+        }
+        std::printf ("\n%d passed, %d failed\n", passed, failed);
+        return failed == 0 ? 0 : 1;
+    }
     auto brainFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
                          .getChildFile ("gutta-slicer-harness-brain.txt");
     brainFile.deleteFile();
@@ -135,7 +192,13 @@ int main()
     // Capture + drag-mark + commit
     //======================================================================
     auto p = makeProcessor (brainFile);
-    feed (*p, 0.0, 5.0);
+    check (! p->listeningB(), "fresh: A lit red, B dark, nothing fires");
+    check (p->bpm() == 0.0, "fresh: -- BPM until LEARN reads the audio");
+    p->selectWordAtSongTime (1.0, 400.0, true); // no capture yet
+    check (p->rememberedCount() == 0, "fresh: marking empty air creates no word");
+    feed (*p, 0.0, 5.0, songSample, true, 180.0); // host tempo set WRONG
+    check (p->bpm() == 0.0, "fresh: host BPM 180 ignored, still -- BPM");
+    check (! p->listeningB(), "fresh: still A after capture, B only when pushed");
     check (p->timelineStartSeconds() < 0.05, "capture: timeline starts at song start");
     check (p->timelineDurationSeconds() > 4.9, "capture: whole song captured (5 s)");
     check (p->peakAtSongTime (1.2) > 0.4f, "capture: timeline bin peak inside word1");
@@ -170,6 +233,7 @@ int main()
     int suggested = p->suggestedMove();
     p->applySuggestion();
     check (p->rememberedMove (0) == suggested, "smart ear: applySuggestion locks the predicted move");
+    check (p->listeningB(), "lock: pushing a move lights B so the word fires");
     feed (*p, 6.0, 7.0); // let the preview voice finish
 
     //======================================================================
@@ -337,6 +401,7 @@ int main()
                && p3->rememberedPreset (0) == 4,
                "state: song second + locked preset restored");
         check (p3->brainUses() >= brainBefore, "state: brain counts restored");
+        check (p3->listeningB(), "state: B restored with its locked words");
         // Restored audio auto-fires without recapturing the song first.
         auto restored = feed (*p3, 0.0, 2.5);
         check (restored.maxDiffFromDry (1.05, 1.35, songSample) > 0.05,
@@ -351,6 +416,12 @@ int main()
            "zero: every slice cleared, nothing marked");
     check (p->learnState() == 0 && p->brainUses() >= brainBefore,
            "zero: learn reset, brain counts kept");
+    check (! p->listeningB() && p->bpm() == 0.0
+           && p->timelineDurationSeconds() == 0.0,
+           "zero: back to A lit, -- BPM, capture cleared (clear path)");
+    auto zeroDry = feed (*p, 0.0, 2.5);
+    check (zeroDry.maxDiffFromDry (0.0, 2.4, songSample) < 0.001,
+           "zero: no moves firing after ZERO");
     p->undoLastChop();
     check (p->rememberedCount() == 2, "zero: undo restores the slices");
 
@@ -365,22 +436,75 @@ int main()
         feed (*lp, 6.0, 7.0, clickSongSample);
         lp->startLearn();
         check (lp->learnState() == 1, "learn: listening state");
-        feed (*lp, 0.0, 13.0, clickSongSample);
+        feed (*lp, 0.0, 13.0, clickSongSample, true, 180.0); // host wrong on purpose
         check (lp->learnState() == 1 && lp->learnProgress() > 0.4 && lp->learnProgress() < 0.6,
                "learn: progress tracks signal seconds (~13/25)");
-        feed (*lp, 13.0, 26.0, clickSongSample);
+        feed (*lp, 13.0, 26.0, clickSongSample, true, 180.0);
         // v1.0.5: LEARN finish (BPM + suggestion) runs on the message
         // thread, not the audio thread — pump it like a DAW would.
         for (int i = 0; i < 40 && lp->learnState() != 2; ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         check (lp->learnState() == 2 && lp->learnProgress() >= 0.99,
                "learn: learned after 25 s of signal");
-        check (std::abs (lp->bpm() - 120.0) <= 6.0, "learn: bpm read from the song (~120)");
+        check (std::abs (lp->bpm() - 120.0) <= 6.0, "learn: bpm read from the song (~120), host 180 ignored");
         check (lp->rememberedMove (0) == (int) SlicerMove::Double,
                "learn: user-locked move kept, never overwritten");
         check (lp->suggestedMove() >= 0 && lp->suggestionWhy().isNotEmpty(),
                "learn: predicts a move per word with a why");
         check (lp->producerLine().isNotEmpty(), "producer line: always says the next step");
+    }
+
+    //======================================================================
+    // Several words, different presets: 10x replay exact, unmarked dry,
+    // undo removes ONLY the last
+    //======================================================================
+    {
+        auto mp = makeProcessor (brainFile);
+        feed (*mp, 0.0, 8.0);
+        const double spots[4] = { 1.0, 3.0, 5.0, 6.5 };
+        const int presets[4] = { 4, 1, 3, 2 }; // watery, chop, reverse, double
+        for (int i = 0; i < 4; ++i)
+        {
+            mp->selectWordAtSongTime (spots[i], 400.0, true);
+            mp->applyPresetToMarkedWord (presets[i]);
+            feed (*mp, 10.0, 11.5); // drain preview
+        }
+        check (mp->rememberedCount() == 4 && mp->listeningB(),
+               "multi: four words locked with different presets, B lit");
+        int exactRuns = 0;
+        for (int run = 0; run < 10; ++run)
+        {
+            auto replay = feed (*mp, 0.0, 8.0); // stop/restart/replay
+            bool fired = replay.maxDiffFromDry (1.05, 1.35, songSample) > 0.05
+                      && replay.maxDiffFromDry (3.0, 3.6, songSample) > 0.02
+                      && replay.maxDiffFromDry (5.0, 5.4, songSample) > 0.02
+                      && replay.maxDiffFromDry (6.5, 7.1, songSample) > 0.02;
+            bool dryElsewhere = replay.maxDiffFromDry (0.1, 0.9, songSample) < 0.001
+                             && replay.maxDiffFromDry (1.6, 2.9, songSample) < 0.001
+                             && replay.maxDiffFromDry (4.25, 4.9, songSample) // past chop render+tail < 0.001
+                             && replay.maxDiffFromDry (7.6, 7.95, songSample) < 0.001;
+            if (fired && dryElsewhere) ++exactRuns;
+        }
+        check (exactRuns == 10, "multi: 10/10 replays fire exact regions only, unmarked dry");
+        mp->undoLastChop();
+        check (mp->rememberedCount() == 4 && mp->rememberedPreset (3) == -1
+               && mp->rememberedPreset (0) == 4 && mp->rememberedPreset (1) == 1
+               && mp->rememberedPreset (2) == 3,
+               "multi: undo removes only the last lock, earlier words keep theirs");
+        auto afterUndo = feed (*mp, 0.0, 8.0);
+        check (afterUndo.maxDiffFromDry (1.05, 1.35, songSample) > 0.05
+               && afterUndo.maxDiffFromDry (6.5, 7.1, songSample) < 0.001,
+               "multi: after undo, earlier word still fires, undone word dry");
+        // Reopen: state round-trip keeps every lock firing.
+        juce::MemoryBlock mpState;
+        mp->getStateInformation (mpState);
+        auto rp = makeProcessor (brainFile);
+        rp->setStateInformation (mpState.getData(), (int) mpState.getSize());
+        auto reopened = feed (*rp, 0.0, 8.0);
+        check (rp->rememberedCount() == 4 && rp->listeningB()
+               && reopened.maxDiffFromDry (1.05, 1.35, songSample) > 0.05
+               && reopened.maxDiffFromDry (3.0, 3.6, songSample) > 0.02,
+               "multi: reopened session auto-fires locked words, no extra press");
     }
 
     //======================================================================

@@ -1,7 +1,10 @@
 #include "PluginEditor.h"
 
 //==============================================================================
-// GUTTA SLICER v1.0.6 — simple editor, written fresh from spec.
+// GUTTA SLICER v1.0.7 — simple editor, written fresh from spec.
+// v1.0.7: same face; waveform strip always legible (big empty-state
+// instruction, live peaks, locked word boxes), BPM from audio only
+// (-- BPM until LEARN reads it), fresh/ZERO = A lit red.
 // CPU: change-only repaint, cached waveform/word-grid images, opaque.
 // Same face, same pixels, same DSP/presets/word-lock.
 // Kitchen set paint: gray-black body, #14161A panels, red / gold. NO knobs.
@@ -173,8 +176,14 @@ namespace
             k.dragging = dragging; k.dragStartX = dragStartX; k.dragNowX = dragNowX;
             juce::int64 hash = 146959;
             for (int i = 0; i < k.count; ++i)
+            {
                 hash = hash * 1099511628211LL
                      + (juce::int64) std::llround (processor.rememberedSongSeconds (i) * 1000.0);
+                hash = hash * 1099511628211LL + processor.rememberedMove (i) + 2;
+                hash = hash * 1099511628211LL + processor.rememberedPreset (i) + 2;
+                hash = hash * 1099511628211LL
+                     + (juce::int64) std::llround (processor.rememberedLengthMs (i));
+            }
             k.wordsHash = hash;
             return k;
         }
@@ -202,19 +211,38 @@ namespace
             const double end   = processor.timelineEndSeconds();
             const double dur   = processor.timelineDurationSeconds();
 
-            g.setColour (dimColour);
-            g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+            g.setColour (goldColour);
+            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
             g.drawText ("WHOLE SONG  -  DRAG TO MARK A WORD", inner.getX(), r.getY() + 4,
-                        inner.getWidth(), 14, juce::Justification::centredLeft);
+                        inner.getWidth(), 16, juce::Justification::centredLeft);
 
-            auto wave = inner.withTrimmedTop (16);
+            auto wave = inner.withTrimmedTop (18);
 
             if (dur <= 0.0 || end <= start)
             {
-                g.setColour (dimColour);
+                // Empty state must read as a timeline waiting for the
+                // song, never a blank panel (v1.0.6 live-photo fault).
+                const float midY = (float) wave.getCentreY();
+                g.setColour (panelEdge);
+                g.drawHorizontalLine ((int) midY, (float) wave.getX(), (float) wave.getRight());
+                for (int i = 0; i <= 20; ++i)
+                {
+                    const int x = wave.getX() + wave.getWidth() * i / 20;
+                    g.fillRect (x, (int) midY - (i % 5 == 0 ? 9 : 5), 1, i % 5 == 0 ? 18 : 10);
+                }
+                const float bigSize = juce::jlimit (16.0f, 30.0f,
+                    juce::jmin ((float) wave.getHeight() * 0.30f,
+                                (float) wave.getWidth() / 30.0f)); // never clipped
+                g.setColour (textColour);
+                g.setFont (juce::Font (juce::FontOptions (bigSize, juce::Font::bold)));
+                g.drawText ("PRESS LEARN, THEN PLAY THE WHOLE SONG ONCE",
+                            wave.withTrimmedBottom (wave.getHeight() / 3),
+                            juce::Justification::centred);
+                g.setColour (goldColour);
                 g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
-                g.drawText ("Press LEARN, then play the whole song once.",
-                            wave, juce::Justification::centred);
+                g.drawText ("From the top. The whole song shows here - then drag across a word.",
+                            wave.withTrimmedTop (wave.getHeight() / 2),
+                            juce::Justification::centred);
                 return;
             }
 
@@ -230,8 +258,8 @@ namespace
                 g.fillRect (x1, wave.getY(), juce::jmax (2, x2 - x1), wave.getHeight());
             }
 
-            // Peaks, whole song left to right
-            g.setColour (redColour.withAlpha (0.9f));
+            // Peaks, whole song left to right, painting live as capture grows
+            g.setColour (redColour);
             for (int x = 0; x < wave.getWidth(); x += 2)
             {
                 const double t = start + dur * (double) x / (double) juce::jmax (1, wave.getWidth());
@@ -248,25 +276,44 @@ namespace
                 return wave.getX() + (int) std::round ((t - start) / dur * wave.getWidth());
             };
 
-            // Remembered words as gold ticks
-            g.setColour (goldColour);
+            // Every marked word stays visible as a locked box on the
+            // song: gold outline, red once a move is locked in, with
+            // its number. The marked word's box is filled brighter.
+            const int marked = processor.markedIndex();
             for (int i = 0; i < processor.rememberedCount(); ++i)
             {
-                const int x = xForTime (processor.rememberedSongSeconds (i));
-                g.fillRect (x - 1, wave.getY(), 2, 10);
+                const double wordSec = processor.rememberedSongSeconds (i);
+                const int x1 = xForTime (wordSec);
+                const int x2 = xForTime (wordSec + processor.rememberedLengthMs (i) * 0.001);
+                auto box = juce::Rectangle<int> (x1, wave.getY() + 2,
+                                                 juce::jmax (10, x2 - x1),
+                                                 wave.getHeight() - 16);
+                const bool locked = processor.rememberedMove (i) >= 0;
+                const bool isMarked = (i == marked);
+                g.setColour ((locked ? redColour : goldColour)
+                                 .withAlpha (isMarked ? 0.38f : 0.18f));
+                g.fillRoundedRectangle (box.toFloat(), 4.0f);
+                g.setColour (locked ? redColour : goldColour);
+                g.drawRoundedRectangle (box.toFloat().reduced (0.5f), 4.0f,
+                                        isMarked ? 2.5f : 1.5f);
+                const int labelX = juce::jlimit (wave.getX(), wave.getRight() - 34, box.getX() + 3);
+                g.setColour (panelColour.withAlpha (0.85f));
+                g.fillRoundedRectangle ((float) labelX, (float) box.getY() + 2.0f, 30.0f, 16.0f, 3.0f);
+                g.setColour (textColour);
+                g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+                g.drawText ("#" + juce::String (i + 1), labelX + 3, box.getY() + 2,
+                            28, 15, juce::Justification::centredLeft);
             }
 
-            // Marked word flag
-            const int marked = processor.markedIndex();
-            if (marked >= 0 && marked < processor.rememberedCount())
+            // Mid-song capture note: the strip only holds a tail until
+            // the song is played from the top.
+            if (start > 2.0 && processor.rememberedCount() == 0)
             {
-                const int x = xForTime (processor.rememberedSongSeconds (marked));
-                g.setColour (goldColour);
-                g.fillRect (x - 1, wave.getY(), 3, wave.getHeight());
-                g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-                g.drawText ("WORD " + juce::String (marked + 1),
-                            juce::jlimit (wave.getX(), wave.getRight() - 64, x + 5),
-                            wave.getY(), 64, 14, juce::Justification::centredLeft);
+                g.setColour (textColour);
+                g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
+                g.drawText ("Started mid-song - go to the top, press LEARN, play the whole song once.",
+                            wave.withTrimmedTop (wave.getHeight() / 2),
+                            juce::Justification::centred);
             }
 
             // Time ruler
@@ -397,10 +444,10 @@ namespace
                 auto box = inner.withTrimmedTop (20);
                 g.setColour (goldColour);
                 g.drawRoundedRectangle (box.toFloat().reduced (0.5f), 8.0f, 2.0f);
-                g.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
-                g.drawText ("MARK WORD", box.withTrimmedBottom (22), juce::Justification::centred);
-                g.setColour (dimColour);
-                g.setFont (juce::Font (juce::FontOptions (12.0f)));
+                g.setFont (juce::Font (juce::FontOptions (28.0f, juce::Font::bold)));
+                g.drawText ("MARK WORD", box.withTrimmedBottom (26), juce::Justification::centred);
+                g.setColour (textColour);
+                g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
                 g.drawText ("Drag on the song above. The word lands here and stays.",
                             box.withTrimmedTop (box.getHeight() / 2), juce::Justification::centred);
                 return;
@@ -426,14 +473,18 @@ namespace
 
                 g.setColour (textColour);
                 g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-                const juce::String move = processor.rememberedLabel (i);
-                g.drawText (move.isNotEmpty() ? move : "NO MOVE YET",
-                            text.removeFromTop (16), juce::Justification::centredLeft);
+                static const char* moveNames[5] = { "RISER", "CHOP", "DOUBLE", "REVERSE", "WATERY" };
+                const int moveIdx = processor.rememberedMove (i);
+                const int presetIdx = processor.rememberedPreset (i);
+                juce::String move = moveIdx >= 0 ? moveNames[moveIdx] : "NO MOVE YET";
+                if (presetIdx >= 0)
+                    move = processor.presetName (presetIdx);
+                g.drawText (move, text.removeFromTop (16), juce::Justification::centredLeft);
 
                 g.setColour (isMarked ? goldColour : dimColour);
                 g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
-                g.drawText (isMarked && processor.isWordLocked() ? "LOCKED - FIRES EVERY PLAY"
-                                                                 : (isMarked ? "SELECTED" : "SAVED"),
+                g.drawText (moveIdx >= 0 ? "LOCKED - FIRES EVERY PLAY"
+                                         : (isMarked ? "SELECTED - PUSH A MOVE" : "SAVED"),
                             text, juce::Justification::centredLeft);
             }
 
@@ -682,15 +733,15 @@ GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (GuttaSlicerAud
 {
     setOpaque (true);
     setResizable (true, true);
-    setResizeLimits (672, 420, 1050, 656);
-    setSize (840, 525);
+    setResizeLimits (760, 500, 1400, 900);
+    setSize (1050, 656);
 
     // Header
     titleLabel.setText ("GUTTA SLICER", juce::dontSendNotification);
     styleLabel (titleLabel, 30.0f, textColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (titleLabel);
 
-    subtitleLabel.setText ("DGUTTA912  -  v1.0.6", juce::dontSendNotification);
+    subtitleLabel.setText ("DGUTTA912  -  v1.0.7", juce::dontSendNotification);
     styleLabel (subtitleLabel, 11.0f, goldColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (subtitleLabel);
 
@@ -743,7 +794,9 @@ GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (GuttaSlicerAud
     styleLabel (suggestionLabel, 17.0f, goldColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (suggestionLabel);
 
-    styleLabel (suggestionWhyLabel, 12.0f, dimColour);
+    styleLabel (suggestionWhyLabel, 12.0f, dimColour, juce::Justification::topLeft);
+    suggestionWhyLabel.setMinimumHorizontalScale (0.85f);
+    suggestionLabel.setMinimumHorizontalScale (0.8f);
     addAndMakeVisible (suggestionWhyLabel);
 
     styleButton (useItButton, goldColour, juce::Colour (0xff14161a));
@@ -857,8 +910,8 @@ void GuttaSlicerAudioProcessorEditor::resized()
 
     // Whole-song strip
     // v1.0.6: resized() fires from ctor setSize before these exist.
-    if (waveformStrip != nullptr) waveformStrip->setBounds (r.removeFromTop (juce::jmax (84, getHeight() / 5)));
-    else r.removeFromTop (juce::jmax (84, getHeight() / 5));
+    if (waveformStrip != nullptr) waveformStrip->setBounds (r.removeFromTop (juce::jmax (105, getHeight() * 26 / 100)));
+    else r.removeFromTop (juce::jmax (105, getHeight() * 26 / 100));
     r.removeFromTop (8);
 
     // Footer: selected / mode / out meter
@@ -888,11 +941,11 @@ void GuttaSlicerAudioProcessorEditor::resized()
 
     producerBoxBounds = producer;
     auto p = producer.reduced (12, 8);
-    producerTitleLabel.setBounds (p.removeFromTop (16));
-    producerLineLabel.setBounds (p.removeFromTop (34));
-    suggestionLabel.setBounds (p.removeFromTop (26));
-    useItButton.setBounds (p.removeFromBottom (38));
-    p.removeFromBottom (6);
+    producerTitleLabel.setBounds (p.removeFromTop (14));
+    producerLineLabel.setBounds (p.removeFromTop (30));
+    suggestionLabel.setBounds (p.removeFromTop (24));
+    useItButton.setBounds (p.removeFromBottom (34));
+    p.removeFromBottom (4);
     suggestionWhyLabel.setBounds (p);
 
     if (presetOverlay != nullptr)
@@ -928,7 +981,9 @@ void GuttaSlicerAudioProcessorEditor::refreshState()
     if (state == 1)
         status = "LEARNING  " + juce::String (juce::roundToInt (processor.learnProgress() * 100.0f)) + "%";
     else if (bpmValue > 0.0f)
-        status = juce::String (bpmValue, 1) + " BPM";
+        status = juce::String (bpmValue, 1) + " BPM"; // read from the audio by LEARN
+    else
+        status = "-- BPM"; // host tempo is never shown
     if (status != lastLearnStatus)
     {
         lastLearnStatus = status;
@@ -966,8 +1021,9 @@ void GuttaSlicerAudioProcessorEditor::refreshState()
         lastWhy = why;
         suggestionWhyLabel.setText (why, juce::dontSendNotification);
     }
-    if (useItButton.isEnabled() != suggestion.isNotEmpty())
-        useItButton.setEnabled (suggestion.isNotEmpty());
+    const bool canUse = processor.suggestedMove() >= 0;
+    if (useItButton.isEnabled() != canUse)
+        useItButton.setEnabled (canUse);
 
     // Selected word + mode
     const int marked = processor.markedIndex();
@@ -984,8 +1040,14 @@ void GuttaSlicerAudioProcessorEditor::refreshState()
         selected = "WORD #" + juce::String (marked + 1) + "  -  "
                  + formatTime (processor.rememberedSongSeconds (marked))
                  + (move.isNotEmpty() ? "  -  " + move : juce::String());
-        mode = processor.isWordLocked() ? "MODE: LOCKED - FIRES EVERY PLAY"
-                                        : "MODE: WORD MARKED - PUSH A MOVE";
+        mode = processor.rememberedMove (marked) >= 0
+                 ? "MODE: LOCKED - FIRES EVERY PLAY"
+                 : "MODE: WORD MARKED - PUSH A MOVE";
+    }
+    else if (processor.timelineDurationSeconds() <= 0.0)
+    {
+        selected = "NO SONG CAPTURED YET";
+        mode = "MODE: PRESS LEARN + PLAY";
     }
     else
     {

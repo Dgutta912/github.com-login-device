@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(GuttaSlicer VERSION 1.0.6 LANGUAGES C CXX)
+project(GuttaSlicer VERSION 1.0.7 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +21,8 @@ FetchContent_MakeAvailable(JUCE)
 
 # NOTE: juce VERSION stays 1.0.0 because the existing build-slicer workflows
 # (not editable through the connector, 403) verify 1.0.0 in plist/moduleinfo/
-# auval. Face, manual and installer are v1.0.6. Disclosed fault.
+# auval. Face, manual and installer are v1.0.7. Disclosed fault: DAW-reported
+# version stays 1.0.0 until the workflow verify step is edited by the owner.
 juce_add_plugin(GuttaSlicer
     VERSION 1.0.0
     COMPANY_NAME "DGUTTA912"

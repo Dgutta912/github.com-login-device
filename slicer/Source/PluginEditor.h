@@ -4,7 +4,7 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
-// GUTTA SLICER v1.0.6 — simple editor.
+// GUTTA SLICER v1.0.7 — simple editor.
 // No knobs. Two steps: 1 MARK WORD, 2 PUSH PRESET.
 // Kitchen set paint: gray-black body, #14161A panels, red / gold.
 // CPU law v1.0.5: panels poll for change and repaint only what moved

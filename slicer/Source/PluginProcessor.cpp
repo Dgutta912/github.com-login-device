@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.6 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.7 (simple) — fresh processor, written from spec 2026-12-18.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <algorithm>
@@ -215,6 +215,12 @@ int GuttaSlicerAudioProcessor::rememberedMove (int i) const
     return (i >= 0 && i < (int) remembered.size()) ? remembered[(size_t) i].move : -1;
 }
 
+double GuttaSlicerAudioProcessor::rememberedLengthMs (int i) const
+{
+    const juce::ScopedLock sl (lock);
+    return (i >= 0 && i < (int) remembered.size()) ? remembered[(size_t) i].lenMs : 0.0;
+}
+
 int GuttaSlicerAudioProcessor::rememberedPreset (int i) const
 {
     const juce::ScopedLock sl (lock);
@@ -280,9 +286,10 @@ bool   GuttaSlicerAudioProcessor::listeningB()    const { return listenB.load();
 
 double GuttaSlicerAudioProcessor::bpm() const
 {
-    if (hostBpm.load() > 0.0)    return hostBpm.load();
-    if (learnedBpm.load() > 0.0) return learnedBpm.load();
-    return 120.0;
+    // v1.0.7: BPM comes from the AUDIO only. The host tempo (LUNA's
+    // 120 default included) is never read, never shown. 0 = LEARN
+    // has not read the song yet; the face shows "-- BPM".
+    return learnedBpm.load();
 }
 
 int GuttaSlicerAudioProcessor::markedIndex() const
@@ -320,7 +327,7 @@ juce::String GuttaSlicerAudioProcessor::producerLine() const
         return "LEARN is listening to the song... "
              + juce::String (juce::roundToInt (learnProgressAtomic.load() * 100.0)) + "%";
     if (captureStartSec < 0.0 || capture.empty())
-        return "Play the song once so I can capture the whole thing.";
+        return "Press LEARN, then play the whole song once from the top.";
     if (marked < 0 || marked >= (int) remembered.size())
         return "Drag across one word on the timeline to mark it.";
     auto& r = remembered[(size_t) marked];
@@ -363,6 +370,15 @@ void GuttaSlicerAudioProcessor::zeroAll()
     learnStateAtomic.store (0);
     learnProgressAtomic.store (0.0);
     learnSignalSeconds = 0.0;
+    // ZERO = A lit red, B dark, no BPM, no capture: relearn from start.
+    // This is also the clear path when the plugin was inserted mid-song
+    // or at the end and the strip holds only a tail (or nothing).
+    listenB.store (false);
+    learnedBpm.store (0.0);
+    capture.clear();
+    bins.clear();
+    captureStartSec = -1.0;
+    nextCaptureSec = -1.0;
 }
 
 void GuttaSlicerAudioProcessor::setListenB (bool listenToB)
@@ -423,13 +439,28 @@ void GuttaSlicerAudioProcessor::commitWordSelection()
         }
     }
 
+    // No captured song under the drag = no word. Marking empty air
+    // (fresh insert, end of song) must never create a silent slice.
+    if (captureStartSec < 0.0 || capture.empty()
+        || pendingSec < captureStartSec - 0.05
+        || pendingSec > captureStartSec + (double) (capture.size() / 2) / sampleRate)
+    {
+        pendingSec = -1.0;
+        return;
+    }
+    std::vector<int16_t> wordAudio;
+    if (! extractWordAudio (pendingSec, pendingLenMs, wordAudio))
+    {
+        pendingSec = -1.0;
+        return;
+    }
     pushUndo();
     Remembered r;
     r.songSec = pendingSec;
     r.lenMs   = pendingLenMs;
     r.label   = "Word " + juce::String ((int) remembered.size() + 1)
               + " @ " + juce::String (r.songSec, 2) + "s";
-    extractWordAudio (r.songSec, r.lenMs, r.audio);
+    r.audio = std::move (wordAudio);
     remembered.push_back (std::move (r));
     if (remembered.size() > maxRemembered)
         remembered.erase (remembered.begin()); // oldest falls off, cap is 32
@@ -457,6 +488,7 @@ void GuttaSlicerAudioProcessor::applyMoveToMarkedWord (int move)
     r.move = move;
     r.preset = -1; // a plain move replaces any preset on THIS word only
     renderRemembered (r);
+    listenB.store (true); // user locked a move: B lights, word fires every play
     brainMoves[(size_t) move]++;
     brainDirty = true;
     queueVoice (marked, true); // preview it once, right now
@@ -472,6 +504,7 @@ void GuttaSlicerAudioProcessor::applyPresetToMarkedWord (int presetIndex)
     r.preset = presetIndex;                 // locks into THIS word only;
     r.move = (int) preset (presetIndex).move; // other words keep theirs
     renderRemembered (r);
+    listenB.store (true); // user locked a preset: B lights, word fires every play
     brainPresets[(size_t) presetIndex]++;
     brainDirty = true;
     queueVoice (marked, true);
@@ -559,7 +592,7 @@ void GuttaSlicerAudioProcessor::renderRemembered (Remembered& r) const
     }
     else if (move == SlicerMove::Chop)
     {
-        double beatFrames = 60.0 / bpm() * sampleRate;
+        double beatFrames = 60.0 / (bpm() > 0.0 ? bpm() : 120.0) * sampleRate; // slice math only; face shows -- BPM until LEARN reads audio
         int slice = juce::jlimit (64, frames, (int) std::llround (p.rateBeats * beatFrames));
         int repeats = juce::jlimit (1, 32, p.repeats);
         out.assign ((size_t) slice * (size_t) repeats * 2, 0.0f);
@@ -627,6 +660,7 @@ void GuttaSlicerAudioProcessor::renderRemembered (Remembered& r) const
 // LEARN + Smart Ear
 void GuttaSlicerAudioProcessor::startLearn()
 {
+    learnedBpm.store (0.0); // relearn from the audio; face shows -- BPM meanwhile
     learnFinishPending.store (false);
     learnSignalSeconds = 0.0;
     learnProgressAtomic.store (0.0);
@@ -635,43 +669,123 @@ void GuttaSlicerAudioProcessor::startLearn()
 
 double GuttaSlicerAudioProcessor::estimateBpmFromCapture() const
 {
-    if (bins.size() < 64) return 0.0;
-    const double binSec = (double) binFrames / sampleRate;
-    std::vector<double> onset (bins.size(), 0.0);
-    for (size_t i = 1; i < bins.size(); ++i)
-        onset[i] = std::max (0.0, (double) bins[i] - (double) bins[i - 1]);
+    // v1.0.7 tempo from the AUDIO itself: spectral-flux onset envelope
+    // over the captured song, autocorrelation scored 50..200 BPM with a
+    // mild tempo prior centred near 105. The old peak-bin read landed
+    // on harmonic family members (180 on a ~120 song, 148 on a ~99
+    // song) because peak height follows vocals, not the beat, and its
+    // octave-up rule pushed half-tempo reads too far. Flux follows
+    // every new hit; the prior settles the 74/99/148-type family on
+    // the member a listener taps. Deterministic: same capture, same
+    // read, locked until ZERO or a new LEARN.
+    const auto captureFrames = (juce::int64) (capture.size() / 2);
+    if (captureFrames < (juce::int64) (8.0 * sampleRate))
+        return 0.0;
+
+    // Start at the first real signal, analyse up to 90 s of it.
+    juce::int64 firstFrame = 0;
+    while (firstFrame < captureFrames
+           && std::abs ((int) capture[(size_t) firstFrame * 2]) < 160
+           && std::abs ((int) capture[(size_t) firstFrame * 2 + 1]) < 160)
+        ++firstFrame;
+    const auto analyseFrames = std::min<juce::int64> (
+        captureFrames - firstFrame, (juce::int64) (90.0 * sampleRate));
+    if (analyseFrames < (juce::int64) (8.0 * sampleRate))
+        return 0.0;
+
+    constexpr int fftOrder = 10;
+    constexpr int fftSize = 1 << fftOrder;   // 1024
+    constexpr int hop = fftSize / 2;         // 512
+    juce::dsp::FFT fft (fftOrder);
+    std::vector<float> window ((size_t) fftSize);
+    for (int i = 0; i < fftSize; ++i)
+        window[(size_t) i] = 0.5f - 0.5f * std::cos (
+            2.0f * juce::MathConstants<float>::pi * (float) i / (float) (fftSize - 1));
+
+    const int numFrames = (int) ((analyseFrames - fftSize) / hop);
+    if (numFrames < 128)
+        return 0.0;
+    const int minBin = juce::jmax (1, (int) std::ceil (40.0 * fftSize / sampleRate));
+    std::vector<float> prevMag ((size_t) (fftSize / 2), 0.0f);
+    std::vector<double> onset ((size_t) numFrames, 0.0);
+    std::vector<float> fftData ((size_t) fftSize * 2, 0.0f);
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const auto base = firstFrame + (juce::int64) f * hop;
+        for (int i = 0; i < fftSize; ++i)
+        {
+            const float mono = ((float) capture[(size_t) (base + i) * 2]
+                              + (float) capture[(size_t) (base + i) * 2 + 1])
+                             * 0.5f / 32768.0f;
+            fftData[(size_t) i] = mono * window[(size_t) i];
+            fftData[(size_t) fftSize + (size_t) i] = 0.0f;
+        }
+        fft.performRealOnlyForwardTransform (fftData.data());
+        double flux = 0.0;
+        for (int bin = minBin; bin < fftSize / 2; ++bin)
+        {
+            const float re = fftData[(size_t) bin * 2];
+            const float im = fftData[(size_t) bin * 2 + 1];
+            const float mag = std::sqrt (re * re + im * im);
+            flux += std::max (0.0f, mag - prevMag[(size_t) bin]);
+            prevMag[(size_t) bin] = mag;
+        }
+        onset[(size_t) f] = (f == 0 ? 0.0 : flux);
+    }
+
+    // Compress: sqrt against the 99th percentile, clamped, so one huge
+    // hit cannot outvote the beat grid.
+    std::vector<double> sorted = onset;
+    std::nth_element (sorted.begin(),
+                      sorted.begin() + (std::ptrdiff_t) (sorted.size() * 99 / 100),
+                      sorted.end());
+    const double p99 = sorted[sorted.size() * 99 / 100];
+    if (p99 <= 0.0)
+        return 0.0;
+    for (auto& v : onset)
+        v = std::min (2.0, std::sqrt (v / p99));
+
+    const double hopSec = (double) hop / sampleRate;
     auto onsetAt = [&onset] (double x)
     {
         if (x < 0.0 || x >= (double) onset.size()) return 0.0;
-        const auto i = (size_t) x; const double f = x - (double) i;
-        return onset[i] * (1.0 - f) + (i + 1 < onset.size() ? onset[i + 1] * f : 0.0);
+        const auto i = (size_t) x;
+        const double frac = x - (double) i;
+        return onset[i] * (1.0 - frac)
+             + (i + 1 < onset.size() ? onset[i + 1] * frac : 0.0);
     };
-    std::array<double, 121> scores {};
-    int best = 60;
-    for (int bpmTry = 60; bpmTry <= 180; ++bpmTry)
+
+    double bestBpm = 0.0, bestScore = 0.0;
+    const double weights[4] = { 1.0, 0.6, 0.4, 0.3 };
+    for (double bpmTry = 50.0; bpmTry <= 200.0; bpmTry += 0.5)
     {
-        const double lag = (60.0 / bpmTry) / binSec;
-        double score = 0.0;
-        const double weights[3] = { 1.0, 0.6, 0.4 };
-        for (int m = 1; m <= 3; ++m)
+        const double lag = (60.0 / bpmTry) / hopSec;
+        double score = 0.0, weightSum = 0.0;
+        for (int m = 1; m <= 4; ++m)
         {
             const double L = lag * m;
             const auto count = (size_t) std::max (0.0, (double) onset.size() - L - 1.0);
             if (count == 0) continue;
             double sum = 0.0;
-            for (size_t i = 0; i < count; ++i) sum += onset[i] * onsetAt ((double) i + L);
+            for (size_t i = 0; i < count; ++i)
+                sum += onset[i] * onsetAt ((double) i + L);
             score += weights[m - 1] * sum / (double) count;
+            weightSum += weights[m - 1];
         }
-        scores[(size_t) (bpmTry - 60)] = score;
-        if (score > scores[(size_t) (best - 60)]) best = bpmTry;
+        if (weightSum <= 0.0) continue;
+        score /= weightSum;
+        // Mild tempo prior: settles harmonic families, never overrides
+        // a clearly stronger beat grid.
+        const double octaves = std::log2 (bpmTry / 105.0) / 0.55;
+        score *= 0.5 + 0.5 * std::exp (-0.5 * octaves * octaves);
+        if (score > bestScore)
+        {
+            bestScore = score;
+            bestBpm = bpmTry;
+        }
     }
-    if (scores[(size_t) (best - 60)] <= 0.0) return 0.0;
-    // Octave-up: a half-tempo read scores high because every other beat
-    // aligns; if double tempo nearly ties, the faster read is the song.
-    while (best * 2 <= 180
-           && scores[(size_t) (best * 2 - 60)] >= 0.65 * scores[(size_t) (best - 60)])
-        best *= 2;
-    return (double) best;
+    return bestScore > 0.0 ? bestBpm : 0.0;
 }
 
 void GuttaSlicerAudioProcessor::refreshSuggestion()
@@ -732,7 +846,7 @@ void GuttaSlicerAudioProcessor::refreshSuggestion()
 juce::String GuttaSlicerAudioProcessor::suggestionText() const
 {
     const juce::ScopedLock sl (lock);
-    if (suggestionMove < 0) return "Mark a word and Smart Ear will suggest a move.";
+    if (suggestionMove < 0) return "Smart Ear: mark a word first.";
     return juce::String ("Smart Ear: try ") + moveName (suggestionMove) + " on this word.";
 }
 
@@ -817,7 +931,7 @@ void GuttaSlicerAudioProcessor::setTransportForTest (double songSeconds, bool pl
     testTransportOn = true;
     testSongSec = songSeconds;
     testPlaying = playing;
-    if (hostBpmValue > 0.0) hostBpm.store (hostBpmValue);
+    juce::ignoreUnused (hostBpmValue); // host BPM is never used (v1.0.7)
 }
 
 void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -839,7 +953,7 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
         {
             playing = pos->getIsPlaying();
             if (auto t = pos->getTimeInSeconds()) blockSec = *t;
-            if (auto b = pos->getBpm()) if (*b > 0.0) hostBpm.store (*b);
+            // Host BPM deliberately not read: tempo comes from audio only.
         }
     }
     else if (testTransportOn)
@@ -990,7 +1104,9 @@ void GuttaSlicerAudioProcessor::getStateInformation (juce::MemoryBlock& destData
 {
     const juce::ScopedLock sl (lock);
     juce::XmlElement xml ("GUTTASLICER");
-    xml.setAttribute ("version", "1.0.6");
+    xml.setAttribute ("version", "1.0.7");
+    xml.setAttribute ("listenB", listenB.load() ? 1 : 0);
+    xml.setAttribute ("learnedBpm", learnedBpm.load());
 
     juce::String moves, presets;
     for (int i = 0; i < 5; ++i)           moves   << brainMoves[(size_t) i]   << ",";
@@ -1051,6 +1167,16 @@ void GuttaSlicerAudioProcessor::setStateInformation (const void* data, int sizeI
         remembered.push_back (std::move (r));
     }
     marked = remembered.empty() ? -1 : (int) remembered.size() - 1;
+    learnedBpm.store (xml->getDoubleAttribute ("learnedBpm", 0.0));
+    if (xml->hasAttribute ("listenB"))
+        listenB.store (xml->getIntAttribute ("listenB", 0) != 0);
+    else
+    {
+        // Pre-v1.0.7 session: it always opened on B, keep its words firing.
+        bool anyMove = false;
+        for (auto& r : remembered) anyMove = anyMove || r.move >= 0;
+        listenB.store (anyMove);
+    }
     refreshSuggestion();
 }
 
