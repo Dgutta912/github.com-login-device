@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# GUTTA MIXTAPE v1.0.4 one-box Mac installer.
+# GUTTA MIXTAPE v1.0.5 one-box Mac installer.
 # Usage: make-pkg.sh [build-dir] [output-dir]
 set -euo pipefail
-VERSION="1.0.4"
+VERSION="1.0.5"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BUILD_DIR="${1:-${SRC_DIR}/build}"

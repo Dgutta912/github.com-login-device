@@ -1,5 +1,5 @@
 #!/bin/sh
-# GUTTA MIXTAPE v1.0.4: remove older copies before install.
+# GUTTA MIXTAPE v1.0.5: remove older copies before install.
 set -u
 for name in "GUTTA MIXTAPE" "GuttaMixtape" "GUTTA-MIXTAPE"; do
   rm -rf "/Library/Audio/Plug-Ins/Components/${name}.component"

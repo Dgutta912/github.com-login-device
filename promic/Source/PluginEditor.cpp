@@ -103,10 +103,43 @@ ProMicEditor::ProMicEditor(ProMicProcessor& p) : AudioProcessorEditor(&p), proc(
     }
     setOpaque(true); // faceplate covers every pixel
     setSize(980, 550);
-    startTimerHz(15); // meters ~15Hz; repaint only what changed
+    // Do not start the meter timer in the ctor: a host may
+    // create the editor hidden (song switch / session restore).
+    // visibilityChanged/parentHierarchyChanged start it on show.
+    wasShowing = isShowing();
+    if (wasShowing)
+        startTimerHz(15); // meters ~15Hz; repaint only what changed
 }
 
 ProMicEditor::~ProMicEditor() { stopTimer(); }
+
+void ProMicEditor::handleShowingChanged(bool showing) {
+    if (showing) {
+        wasShowing = true;
+        // Force one correct live repaint on (re-)show: hidden
+        // automation may have moved PRO/LEARN/A-B meanwhile.
+        lastPro = -999.0f; lastProg = -1.0f; lastLearn = -1;
+        lastInSegs = lastOutSegs = lastHover = -1; abKnown = false;
+        startTimerHz(15);
+        repaint();
+    } else {
+        // Hidden / song switched away: meter timer OFF,
+        // zero repaints while hidden. Unconditional: also
+        // covers created-hidden editors never shown.
+        wasShowing = false;
+        stopTimer();
+    }
+}
+void ProMicEditor::visibilityChanged() {
+    if (!showingForTest) handleShowingChanged(isShowing());
+}
+void ProMicEditor::parentHierarchyChanged() {
+    if (!showingForTest) handleShowingChanged(isShowing());
+}
+void ProMicEditor::setEditorShowingForTest(bool showing) {
+    showingForTest = showing;
+    handleShowingChanged(showing);
+}
 
 juce::Rectangle<float> ProMicEditor::rel(float x, float y, float w, float h) const {
     return {x * (float) getWidth(), y * (float) getHeight(),
@@ -157,6 +190,8 @@ juce::Rectangle<float> ProMicEditor::abRect() const {
     return rel(face::abX, face::btnY, face::abW, face::btnH).expanded(2.0f);
 }
 void ProMicEditor::repaintRect(juce::Rectangle<float> r) {
+    if (!wasShowing)
+        return; // single repaint gate: hidden = zero requests
     repaint(r.getSmallestIntegerContainer());
 }
 void ProMicEditor::repaintLive() {
@@ -175,6 +210,10 @@ int ProMicEditor::litSegments(float levelDb) const {
 }
 
 void ProMicEditor::timerCallback() {
+    if (!isShowing() && !showingForTest) {
+        handleShowingChanged(false);
+        return;
+    }
     // Dirty-rect only: idle/silent = zero repaint requests. Same pixels,
     // same meter fall speed (2.4 dB per 15Hz tick = 1.2 dB per 30Hz tick).
     inDispDb  = std::max(proc.inputPeakDb.load(),  inDispDb - 2.4f);
@@ -217,7 +256,7 @@ void ProMicEditor::timerCallback() {
     if (hover != lastHover) {
         for (int i = 0; i < 4; ++i)
             if (((hover ^ lastHover) >> i) & 0x11)
-                repaint(btns[i]->getBounds());
+                repaintRect(btns[i]->getBounds().toFloat());
         lastHover = hover;
     }
 }
@@ -242,6 +281,8 @@ void ProMicEditor::drawMeter(juce::Graphics& g, juce::Rectangle<float> r,
 }
 
 void ProMicEditor::paint(juce::Graphics& g) {
+    if (!wasShowing)
+        return; // paint gate: host has us hidden (song switch)
     auto clip = g.getClipBounds().toFloat();
     g.fillAll(juce::Colours::black);
     // The approved picture itself, pasted in whole. Nothing redrawn.

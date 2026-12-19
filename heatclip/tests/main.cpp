@@ -515,6 +515,9 @@ static void testAllocations()
 static juce::Image renderEditor (GuttaHeatClipProcessor& p, int w, int h)
 {
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    // Paint gate (v1.0.5 window fix): bench editor is showing.
+    if (auto* hed = dynamic_cast<GuttaHeatClipEditor*> (ed.get()))
+        hed->setEditorShowingForTest (true);
     ed->setSize (w, h);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
     juce::Image img (juce::Image::ARGB, w, h, true);
@@ -580,7 +583,7 @@ static void testEditor()
     // Crops for the record / his grading
     savePng (img.getClippedImage (juce::Rectangle<int> (330, 470, 600, 202)), dir + "crop-mixtape-knobs.png");
     savePng (img.getClippedImage (juce::Rectangle<int> (380, 250, 510, 270)), dir + "crop-mixtape-window.png");
-    savePng (img.getClippedImage (juce::Rectangle<int> (130, 120, 260, 230)), dir + "crop-mixtape-mascot.png");
+    savePng (img.getClippedImage (juce::Rectangle<int> (290, 480, 260, 192)), dir + "crop-mixtape-mascot.png");
     savePng (img.getClippedImage (juce::Rectangle<int> (0, 0, 1264, 200)), dir + "crop-mixtape-handle.png");
     savePng (img.getClippedImage (juce::Rectangle<int> (1040, 590, 224, 82)), dir + "crop-mixtape-bypass.png");
 
@@ -627,7 +630,7 @@ static void testEditor()
             const double dMasc = meanAbsDiff (imgF, designCrop, juce::Rectangle<int> (205, 195, 110, 90));
             std::printf ("    art match meanAbsDiff: header %.2f speaker %.2f mascot %.2f\n", dHead, dSpk, dMasc);
             check (dHead < 7.0 && dSpk < 7.0, "HEADER/SPEAKER pixels are Gutta's design artwork");
-            check (dMasc > 20.0, "OLD baked mascot DELETED from plate (seat is his panel art now)");
+            check (dMasc > 20.0, "OLD baked mascot DELETED from plate (man off speaker, knob row now)");
         }
 
         // No gibberish: former WEK/110/II zones carry no cream ink.
@@ -641,16 +644,50 @@ static void testEditor()
         }
     }
 
-    // Mascot present top-left (crown gold + cassette red).
+    // v1.0.4 walking man present on knob row left of DRIVE.
     {
-        juce::Rectangle<int> seat (185, 105, 150, 235);
+        juce::Rectangle<int> seat (300, 490, 120, 165);
         const int cassetteRed = countPixels (img, seat, [] (juce::Colour c)
             { return c.getRed() > 120 && (int) c.getRed() > (int) c.getGreen() + 50 && c.getBlue() < 120; });
-        const int crownGold = countPixels (img, juce::Rectangle<int> (220, 120, 85, 45), [] (juce::Colour c)
+        const int crownGold = countPixels (img, juce::Rectangle<int> (320, 495, 75, 40), [] (juce::Colour c)
             { return c.getRed() > 170 && c.getGreen() > 120 && c.getBlue() < 110; });
         std::printf ("    mascot seat: cassette-red %d crown-gold %d\n", cassetteRed, crownGold);
-        check (cassetteRed > 600, "crowned cassette mascot visible top-left");
+        check (cassetteRed > 300, "crowned cassette man visible on knob row, off speaker");
         std::printf ("    crown gold through cool dim: %d px (full colour when hot)\n", crownGold);
+    }
+
+    // v1.0.4 WALKING MAN proof: drag sends him knob to knob,
+    // he arrives, lights up, mood shows not-right, walks back.
+    {
+        auto pw = makeProc();
+        setParam (*pw, "drive", 16.0f); setParam (*pw, "warmth", -4.0f);
+        GuttaHeatClipEditor edw (*pw);
+        edw.setEditorShowingForTest (true); // paint gate: bench showing
+        edw.setSize (FW, FH);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (80);
+        check (std::abs (edw.getManX() - 356.0f) < 1.0f, "walking man: home left of DRIVE, off speaker");
+        edw.walkToKnobForTest (2, true);
+        edw.advanceManForTest (0.10f);
+        const float midX = edw.getManX();
+        check (midX > 356.0f && edw.isManWalking(), "walking man: walks toward dragged OUT knob");
+        juce::Image imgWalk (juce::Image::ARGB, FW, FH, true);
+        { juce::Graphics g (imgWalk); edw.paintEntireComponent (g, true); }
+        savePng (imgWalk, dir + "editor-mixtape-v104-walking.png");
+        for (int i = 0; i < 20; ++i) edw.advanceManForTest (0.10f);
+        check (std::abs (edw.getManX() - 712.0f) < 1.0f && ! edw.isManWalking(),
+               "walking man: arrives left of OUT knob");
+        check (edw.getActiveKnob() == 2 && edw.getManGlow() > 0.5f,
+               "walking man: turning OUT, lit up");
+        juce::Image imgOut (juce::Image::ARGB, FW, FH, true);
+        { juce::Graphics g (imgOut); edw.paintEntireComponent (g, true); }
+        savePng (imgOut, dir + "editor-mixtape-v104-at-out-hot.png");
+        edw.walkToKnobForTest (1, true);
+        for (int i = 0; i < 20; ++i) edw.advanceManForTest (0.10f);
+        check (std::abs (edw.getManX() - 534.0f) < 1.0f && edw.getActiveKnob() == 1,
+               "walking man: walks back to WARMTH knob");
+        juce::Image imgWarm (juce::Image::ARGB, FW, FH, true);
+        { juce::Graphics g (imgWarm); edw.paintEntireComponent (g, true); }
+        savePng (imgWarm, dir + "editor-mixtape-v104-at-warmth-hot.png");
     }
 
     // NO oval lights under knobs (Gutta 2026-12-11); numbers
@@ -690,7 +727,7 @@ static void testEditor()
     savePng (imgByp, dir + "editor-mixtape-bypassed.png");
     check (meanAbsDiff (img, imgByp, byp) < 2.0, "no bypass pill appears when host bypass engaged");
     // Mascot dims when bypassed (fire off).
-    juce::Rectangle<int> mascSeat (185, 105, 150, 235);
+    juce::Rectangle<int> mascSeat (300, 490, 120, 165);
     check (meanAbsDiff (img, imgByp, mascSeat) > 1.0, "mascot dims when bypassed (fire off)");
     setParam (*p, "bypass", 0.0f);
 
@@ -884,7 +921,10 @@ static void testEditor()
                         const double r = std::sqrt (dx * dx + dy * dy);
                         if (r >= capR + 2 && r <= capR + 20 && tickColour (midImg.getPixelAt (x, y))) ++tickPx;
                         if (r >= 52 && r <= 70 && y <= 626 && tickColour (faceRef.getPixelAt (x, y))) ++ghostPlate;
-                        if (r >= 65 && r <= 70 && y <= 626 && tickColour (midImg.getPixelAt (x, y))) ++ghostRender;
+                        // v1.0.4: man stands left of the knob; his
+                        // red panel in the left annulus is him, not
+                        // a ghost knob. Count the rest of the ring.
+                        if (r >= 65 && r <= 70 && y <= 626 && x >= cx - 40 && tickColour (midImg.getPixelAt (x, y))) ++ghostRender;
                     }
                 auto median = [] (std::vector<double> v)
                 {
@@ -1058,7 +1098,7 @@ static void testMascot()
         { return c.getRed() > 180 && c.getGreen() > 80 && c.getGreen() < 175 && c.getBlue() < 80; };
     auto redPred = [] (juce::Colour c)
         { return c.getRed() > 120 && (int) c.getRed() > (int) c.getGreen() + 60 && c.getBlue() < 110; };
-    juce::Rectangle<int> seat (185, 105, 150, 235);
+    juce::Rectangle<int> seat (300, 490, 120, 165);
 
     auto pHot = makeProc();
     setParam (*pHot, "drive", 12.0f); setParam (*pHot, "ceiling", -1.0f); setParam (*pHot, "output", 0.0f);
@@ -1066,14 +1106,14 @@ static void testMascot()
     check (pHot->getMascotState() == 7, "mascot render setup: hot processor at SLAMMED");
     auto imgHot = renderEditor (*pHot, 1264, 672);
     savePng (imgHot, dir + "editor-mixtape-mascot-fire.png");
-    savePng (imgHot.getClippedImage (juce::Rectangle<int> (130, 120, 260, 230)), dir + "crop-mixtape-mascot-fire.png");
+    savePng (imgHot.getClippedImage (juce::Rectangle<int> (290, 480, 260, 192)), dir + "crop-mixtape-mascot-fire.png");
 
     auto pClean = makeProc();
     setParam (*pClean, "drive", 0.0f); setParam (*pClean, "ceiling", -1.0f); setParam (*pClean, "output", 0.0f);
     renderInto (*pClean, sine, 512);
     auto imgClean = renderEditor (*pClean, 1264, 672);
     savePng (imgClean, dir + "editor-mixtape-mascot-cool.png");
-    savePng (imgClean.getClippedImage (juce::Rectangle<int> (130, 120, 260, 230)), dir + "crop-mixtape-mascot-cool.png");
+    savePng (imgClean.getClippedImage (juce::Rectangle<int> (290, 480, 260, 192)), dir + "crop-mixtape-mascot-cool.png");
 
     const int flamesHot = countPixels (imgHot, seat, flamePred);
     const int flamesClean = countPixels (imgClean, seat, flamePred);
@@ -1082,7 +1122,7 @@ static void testMascot()
     // Mascot is Gutta's panel art: cool panel1 has no flames,
     // fire panel4 is all flames.
     check (flamesHot > flamesClean + 150, "mascot render: FIRE panel flames vs cool panel");
-    check (countPixels (imgClean, seat, redPred) > 600, "mascot render: cassette present when cool");
+    check (countPixels (imgClean, seat, redPred) > 300, "mascot render: cassette present when cool");
 }
 
 //==============================================================================
@@ -1443,6 +1483,7 @@ static void testNumbersAudit()
         std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
         ed->setSize (1264, 672);
         auto* hed = dynamic_cast<GuttaHeatClipEditor*> (ed.get());
+        if (hed != nullptr) hed->setEditorShowingForTest (true);
         check (hed != nullptr, "numbers audit: editor created");
         const float cases[4][3] = { { 0.0f, -11.1f, 0.0f }, { -12.0f, -22.2f, -26.0f },
                                     { 12.0f, 0.0f, 6.0f }, { 5.2f, -7.7f, 0.0f } };
@@ -2385,19 +2426,21 @@ static void testMixtapeFaces()
         int flameStrip[6];
         for (int s = 1; s <= 6; ++s)
         {
-            auto p = makeProc(); // factory knobs
+            auto p = makeProc();
+            { const float drv[6] = { 0.0f, 3.0f, 7.0f, 11.0f, 16.0f, 0.0f };
+              setParam (*p, "drive", drv[s - 1]); setParam (*p, "warmth", -4.0f); }
             if (s == 6) setParam (*p, "warmth", -51.8f); // 2nd knob to end: burnt tape out
             p->faceState.store (s); p->signalPresent.store (true);
             auto img760 = renderEditor (*p, 760, 404);
             savePng (img760, dir + "editor-mixtape-" + names[s - 1] + ".png");
             // Mascot crop (plate 150,55,240,305 scaled to 760) at 2x.
-            auto crop = img760.getClippedImage (juce::Rectangle<int> (90, 33, 144, 183));
-            savePng (crop.rescaled (288, 366, juce::Graphics::highResamplingQuality),
+            auto crop = img760.getClippedImage (juce::Rectangle<int> (175, 288, 160, 116));
+            savePng (crop.rescaled (320, 232, juce::Graphics::highResamplingQuality),
                      dir + "crop-mixtape-" + names[s - 1] + ".png");
             native[s - 1] = renderEditor (*p, 1264, 672);
             // Flame pixels in the mascot seat (his panel aura):
             flameStrip[s - 1] =
-                countPixels (native[s - 1], juce::Rectangle<int> (190, 90, 140, 250), flamePred);
+                countPixels (native[s - 1], juce::Rectangle<int> (300, 490, 120, 165), flamePred);
             std::printf ("    %s: flame-strip px %d\n", names[s - 1], flameStrip[s - 1]);
         }
         // His panels: 1 cool + 2 smirk + 5 burnt carry no flame
@@ -2419,7 +2462,7 @@ static void testMixtapeFaces()
                    "no dancing: face " + juce::String (s)
                    + " shell rect == face 1 (same body/centre/feet)");
         // Every face visibly different on the label.
-        juce::Rectangle<int> label (228, 200, 68, 65);
+        juce::Rectangle<int> label (328, 540, 58, 55);
         for (int s = 1; s <= 5; ++s)
         {
             const double d = meanAbsDiff (native[s - 1], native[s], label);
@@ -2549,12 +2592,12 @@ static void testPepperFix()
         check (cBurn > cCool + 4000, "WARMTH at end: window tape burnt/charred vs cool");
         check (cMid > cCool + 1000 && cMid < cBurn, "burnt tape grows as 2nd knob goes back");
         // Contained: DRIVE/OUT knobs untouched by the burn.
-        const double dDrive = meanAbsDiff (imgCool, imgBurn, juce::Rectangle<int> (378, 502, 140, 140));
-        const double dOut   = meanAbsDiff (imgCool, imgBurn, juce::Rectangle<int> (734, 502, 140, 140));
+        const double dDrive = meanAbsDiff (imgCool, imgBurn, juce::Rectangle<int> (403, 527, 90, 90));
+        const double dOut   = meanAbsDiff (imgCool, imgBurn, juce::Rectangle<int> (759, 527, 90, 90));
         std::printf ("    burnt containment knob diffs: drive %.3f out %.3f\n", dDrive, dOut);
         check (dDrive < 0.5 && dOut < 0.5, "burnt tape contained: knobs not covered");
         // Mascot cassette tape out (below body, between feet).
-        const double dMasc = meanAbsDiff (imgCool, imgBurn, juce::Rectangle<int> (195, 270, 130, 70));
+        const double dMasc = meanAbsDiff (imgCool, imgBurn, juce::Rectangle<int> (305, 595, 105, 55));
         std::printf ("    mascot tape-out diff: %.2f\n", dMasc);
         check (dMasc > 4.0, "WARMTH at end: burnt panel5 tape-out at feet vs cool panel1");
         // Stills for Gutta's grade.
@@ -2682,6 +2725,68 @@ static void testPepperFix()
 }
 
 
+// [27] v1.0.1 BACKGROUND: all black, red screws, black/red
+// notes + mood lights in the handle band, face mood changes
+// the lights, faces themselves never blink (same face renders
+// pixel-identical), boombox/knobs untouched.
+static void testBackground101()
+{
+    std::printf ("[27] v1.0.1 BLACK BACKGROUND / NOTES / LIGHTS / SCREWS\n");
+    const juce::String dir = "/home/hatch/workspace/heat-clip-plugin/test-results/";
+    auto redPx = [] (juce::Colour c)
+        { return c.getRed() > 60 && (int) c.getRed() > (int) c.getGreen() + 30; };
+
+    auto p = makeProc(); // factory, idle cool
+    auto img = renderEditor (*p, 1264, 672);
+    savePng (img, dir + "proof-mixtape-1.0.3-cool-1264x672.png");
+    savePng (renderEditor (*p, 760, 404), dir + "proof-mixtape-1.0.3-cool-760x404.png");
+    for (auto pt : { juce::Point<int> (2, 2), { 1261, 2 }, { 2, 669 }, { 1242, 669 }, // 1242: clear of JUCE resize gripper
+                     { 40, 70 }, { 1225, 70 }, { 632, 666 } })
+    {
+        const auto c = img.getPixelAt (pt.x, pt.y);
+        check (c.getRed() == 0 && c.getGreen() == 0 && c.getBlue() == 0,
+               "background ALL BLACK at (" + juce::String (pt.x) + "," + juce::String (pt.y) + ")");
+    }
+    for (auto r : { juce::Rectangle<int> (55, 176, 32, 32), { 1177, 176, 32, 32 },
+                    { 55, 600, 32, 32 }, { 1177, 600, 32, 32 } })
+    {
+        const int n = countPixels (img, r, redPx);
+        std::printf ("    red screw px at (%d,%d): %d\n", r.getX(), r.getY(), n);
+        check (n > 120, "red screw present at shell corner");
+    }
+    const juce::Rectangle<int> band (344, 54, 792, 98);
+    const int bandRed = countPixels (img, band, redPx);
+    std::printf ("    notes/lights red px in handle band (idle cool): %d\n", bandRed);
+    check (bandRed > 600, "black/red notes + lights visible in black background band");
+    // Boombox/knobs untouched by the background work.
+    check (countPixels (img, juce::Rectangle<int> (386, 628, 124, 28), redPx) > 120,
+           "DRIVE name plate still reads (boombox unchanged)");
+
+    // Each face its own mood/tone: band changes face1 -> face5,
+    // and the same face rendered twice is pixel-identical in
+    // the mascot seat (faces change, they do not blink).
+    auto renderFace = [&] (int face)
+    {
+        auto pf = makeProc();
+        { const float drv[6] = { 0.0f, 3.0f, 7.0f, 11.0f, 16.0f, 0.0f };
+          setParam (*pf, "drive", drv[face - 1]); setParam (*pf, "warmth", -4.0f); }
+        pf->faceState.store (face); pf->signalPresent.store (true);
+        return renderEditor (*pf, 1264, 672);
+    };
+    auto imgF1 = renderFace (1);
+    auto imgF5 = renderFace (5);
+    auto imgF5b = renderFace (5);
+    savePng (imgF5.getClippedImage (juce::Rectangle<int> (0, 0, 1264, 200)),
+             dir + "proof-mixtape-1.0.1-angry-band-crop.png");
+    const double moodDiff = meanAbsDiff (imgF1, imgF5, band);
+    std::printf ("    mood band diff face1 vs face5: %.2f\n", moodDiff);
+    check (moodDiff > 1.0, "lights/notes react to face (own mood/tone per face)");
+    check (meanAbsDiff (imgF5, imgF5b, juce::Rectangle<int> (300, 490, 120, 165)) == 0.0,
+           "face does NOT blink (same face, identical mascot pixels)");
+    check (meanAbsDiff (imgF1, imgF5, juce::Rectangle<int> (328, 540, 58, 55)) > 3.0,
+           "emoji face still changes face1 -> face5");
+}
+
 // [26] PLAY WELL WITH OTHERS repaint budget (blueprint 19b).
 // Old build: 30 Hz unconditional full-face repaint, even in
 // silence - starved the shared GUI thread, Gutta's Chili
@@ -2700,6 +2805,7 @@ static void testRepaintBudget()
         && std::abs (GuttaHeatClipProcessor::warmthLinear (-4.0f) - 0.63f) < 0.01f,
         "19a factory exact: DRIVE 0.0 WARMTH -4.0/0.63 OUT +0.0");
     auto ed = std::make_unique<GuttaHeatClipEditor> (*p);
+    ed->setEditorShowingForTest (true); // paint/timer gate: bench showing
     ed->setSize (760, 404);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (700); // idle soak
     const int idleRepaints = ed->getRepaintRequestCount();
@@ -2824,6 +2930,83 @@ static void renderVideoFrames()
 }
 
 
+
+// [28] CPU GUARD (Gutta 2026-12-18: LUNA acting up, fan hard;
+// 2017 8GB Air): walking-man animation must not spike CPU/RAM,
+// no idle repaint loop, throttled, paused when hidden.
+static long rssKb()
+{
+    juce::File f ("/proc/self/status");
+    for (auto line : juce::StringArray::fromLines (f.loadFileAsString()))
+        if (line.startsWith ("VmRSS:"))
+            return line.retainCharacters ("0123456789").getLargeIntValue();
+    return -1;
+}
+static void testManCpu()
+{
+    std::printf ("[28] WALKING MAN CPU GUARD (2017 8GB Air)\n");
+    auto p = makeProc();
+    auto ed = std::make_unique<GuttaHeatClipEditor> (*p);
+    ed->setEditorShowingForTest (true); // paint/timer gate: bench showing
+    ed->setSize (760, 404);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    const long rss0 = rssKb();
+    // Idle: still knobs, silence -> repaint requests stop.
+    const int idle0 = ed->getRepaintRequestCount();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (1000);
+    const int idleRepaints = ed->getRepaintRequestCount() - idle0;
+    std::printf ("    idle 1s: %d repaint requests, RSS %ld KB\n", idleRepaints, rss0);
+    check (idleRepaints <= 1, "CPU: idle = no repaint loop");
+    check (GuttaHeatClipEditor::animationHz <= 20, "CPU: animation throttled <=20Hz");
+    const int dirtyArea = ed->getManDirtyAreaForTest();
+    std::printf ("    man dirty area %d px of %d face px (%.1f%%)\n",
+                 dirtyArea, 760 * 404, 100.0 * dirtyArea / (760 * 404));
+    check (dirtyArea < 760 * 404 / 4, "CPU: man dirty rect <25% of face");
+    // Drag walk: 1s of animation, count repaints + paint cost.
+    ed->walkToKnobForTest (2, true);
+    const int drag0 = ed->getRepaintRequestCount();
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (1000);
+    const double dragMs = juce::Time::getMillisecondCounterHiRes() - t0;
+    const int dragRepaints = ed->getRepaintRequestCount() - drag0;
+    std::printf ("    drag/walk 1s: %d repaint requests in %.0f ms, manX %.0f\n",
+                 dragRepaints, dragMs, (double) ed->getManX());
+    check (dragRepaints <= 30, "CPU: drag animation repaint rate throttled");
+    check (std::abs (ed->getManX() - 712.0f) < 2.0f, "CPU: man still arrives at OUT");
+    // Paint cost: man-lane clip vs full face.
+    juce::Image img (juce::Image::ARGB, 760, 404, true);
+    auto timePaint = [&] (juce::Rectangle<int> clip, int reps)
+    {
+        const auto a = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < reps; ++i)
+        {
+            juce::Graphics g (img);
+            g.reduceClipRegion (clip);
+            ed->paint (g);
+        }
+        return (juce::Time::getMillisecondCounterHiRes() - a) / reps;
+    };
+    const double laneMs = timePaint ({ 300, 290, 220, 114 }, 60);
+    const double fullMs = timePaint ({ 0, 0, 760, 404 }, 60);
+    std::printf ("    paint cost: man-lane %.3f ms, full %.3f ms, lane@20Hz = %.1f%% of one core\n",
+                 laneMs, fullMs, laneMs * 20.0 / 10.0);
+    check (laneMs < fullMs, "CPU: man-lane paint cheaper than full face");
+    check (laneMs * 20.0 < 100.0, "CPU: man animation <10% of one core at 20Hz");
+    // Hidden / song switch: timer stops dead, resumes on show.
+    ed->setEditorShowingForTest (true);
+    check (ed->isAnimationTimerRunningForTest(), "CPU: timer runs while showing");
+    ed->setEditorShowingForTest (false);
+    check (! ed->isAnimationTimerRunningForTest(), "CPU: hidden editor timer PAUSED");
+    const int hid0 = ed->getRepaintRequestCount();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (600);
+    check (ed->getRepaintRequestCount() == hid0, "CPU: hidden = zero repaints");
+    ed->setEditorShowingForTest (true);
+    check (ed->isAnimationTimerRunningForTest(), "CPU: timer resumes on show");
+    const long rss1 = rssKb();
+    std::printf ("    RSS before %ld KB after %ld KB (delta %ld KB)\n", rss0, rss1, rss1 - rss0);
+    check (rss1 - rss0 < 64 * 1024, "CPU/RAM: no memory growth over animation");
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -2867,6 +3050,8 @@ int main (int argc, char** argv)
         testMixtapeFaces();
         testPepperFix();
         testRepaintBudget();
+        testBackground101();
+        testManCpu();
     }
     else
     {
@@ -2895,6 +3080,8 @@ int main (int argc, char** argv)
         testMixtapeFaces();
         testPepperFix();
         testRepaintBudget();
+        testBackground101();
+        testManCpu();
     }
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);

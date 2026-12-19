@@ -16,8 +16,12 @@ public:
     ~ProMicEditor() override;
     void paint(juce::Graphics&) override;
     void resized() override;
+    void visibilityChanged() override;
+    void parentHierarchyChanged() override;
+    void setEditorShowingForTest(bool showing);
 private:
     void timerCallback() override;
+    void handleShowingChanged(bool showing);
     juce::Rectangle<float> rel(float x, float y, float w, float h) const;
     void drawMeter(juce::Graphics&, juce::Rectangle<float>, float levelDb) const;
     juce::Rectangle<float> meterRect(bool output) const;
@@ -45,5 +49,7 @@ private:
     float lastPro = -999.0f, lastProg = -1.0f;
     int lastLearn = -1, lastInSegs = -1, lastOutSegs = -1, lastHover = -1;
     bool lastB = false, abKnown = false;
+    bool wasShowing = false;
+    bool showingForTest = false; // bench only; host never sets it
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProMicEditor)
 };

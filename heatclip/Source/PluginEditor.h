@@ -145,7 +145,10 @@ private:
         GuttaHeatClipEditor& owner;
         explicit ManOverlay (GuttaHeatClipEditor& o) : owner (o)
         { setInterceptsMouseClicks (false, false); }
-        void paint (juce::Graphics& g) override { owner.drawManFigure (g); }
+        // Paint gate: never draw while the host has us hidden
+        // (song switch). Showing state is the editor's wasShowing.
+        void paint (juce::Graphics& g) override
+        { if (owner.wasShowing) owner.drawManFigure (g); }
     };
     // v1.0.1: all-black background, boombox plate clipped to
     // its own silhouette (same red/black boombox), red screws,
@@ -192,6 +195,7 @@ private:
     float paintedManX = 356.0f;
     int paintedManKnob = 0;
     bool wasShowing = false;
+    bool showingForTest = false; // bench only; host never sets it
     void rebuildScaledCache();
     juce::Rectangle<int> windowDirtyRect() const;
     juce::Rectangle<int> mascotDirtyRect() const;

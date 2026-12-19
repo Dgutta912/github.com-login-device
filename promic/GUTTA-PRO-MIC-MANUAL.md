@@ -1,4 +1,4 @@
-# GUTTA PRO MIC DA POLISHER v1.0.4 — Manual
+# GUTTA PRO MIC DA POLISHER v1.0.5 — Manual
 
 One knob. LEARN your voice. Sound pro at home.
 

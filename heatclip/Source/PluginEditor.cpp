@@ -354,7 +354,9 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     warmthKnob.addListener (this);
     outputKnob.addListener (this);
     addAndMakeVisible (manOverlay);
-    manOverlay.setAlwaysOnTop (true);
+    // Child z-order only (man in front of knobs). No
+    // always-on-top flag: the host owns the plugin window.
+    manOverlay.toFront (false);
 
     // No bypass button on the face (Gutta 2026-12-11: pepper
     // has none). Host bypass + the session parameter still work.
@@ -364,11 +366,17 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     outputAtt  = std::make_unique<SAttach> (proc.apvts, "output",  outputKnob);
 
     resized();
-    startTimerHz (animationHz);
+    // Do not start the animation timer in the ctor: a host may
+    // create the editor hidden (song switch / session restore).
+    // visibilityChanged/parentHierarchyChanged start it on show.
+    wasShowing = isShowing();
+    if (wasShowing)
+        startTimerHz (idlePollHz);
 }
 
 GuttaHeatClipEditor::~GuttaHeatClipEditor()
 {
+    stopTimer();
     driveKnob.removeListener (this);
     warmthKnob.removeListener (this);
     outputKnob.removeListener (this);
@@ -398,6 +406,8 @@ int GuttaHeatClipEditor::knobIndex (juce::Slider* slider) const
 
 void GuttaHeatClipEditor::repaintManLane()
 {
+    if (! wasShowing)
+        return; // hidden: zero repaint requests
     const auto dirty = mascotDirtyRect();
     repaint (dirty);
     manOverlay.repaint (dirty);
@@ -417,10 +427,12 @@ void GuttaHeatClipEditor::handleShowingChanged (bool showing)
         repaint();
         manOverlay.repaint();
     }
-    else if (wasShowing)
+    else
     {
         // Hidden / song switched away: animation timer OFF.
         // No idle repaint loop burning CPU/RAM in background.
+        // Unconditional: also covers created-hidden editors
+        // that were never shown (wasShowing already false).
         wasShowing = false;
         activeKnob = -1;
         manGlow = 0.0f;
@@ -431,6 +443,7 @@ void GuttaHeatClipEditor::handleShowingChanged (bool showing)
 
 void GuttaHeatClipEditor::setEditorShowingForTest (bool showing)
 {
+    showingForTest = showing;
     handleShowingChanged (showing);
 }
 
@@ -442,8 +455,11 @@ void GuttaHeatClipEditor::sendManToKnob (int knobIdx, bool dragging)
     manTargetX = manSeatX (knobIdx);
     activeKnob = dragging ? knobIdx : -1;
     manGlow = dragging ? 1.0f : 0.55f;
-    if (! timerFast) { timerFast = true; startTimerHz (animationHz); }
-    repaintManLane();
+    // State always updates (correct face on re-show, which
+    // repaints in full); timer/repaint only while showing.
+    if (wasShowing && ! timerFast) { timerFast = true; startTimerHz (animationHz); }
+    if (wasShowing)
+        repaintManLane();
 }
 
 void GuttaHeatClipEditor::sliderValueChanged (juce::Slider* slider)
@@ -580,7 +596,7 @@ juce::Rectangle<int> GuttaHeatClipEditor::backgroundDirtyRect() const
 
 void GuttaHeatClipEditor::timerCallback()
 {
-    if (wasShowing && ! isShowing())
+    if (! isShowing() && ! showingForTest)
     {
         handleShowingChanged (false);
         return;
@@ -1053,12 +1069,14 @@ void GuttaHeatClipEditor::clampOversizedOnOpen()
 void GuttaHeatClipEditor::visibilityChanged()
 {
     clampOversizedOnOpen();
-    handleShowingChanged (isShowing());
+    if (! showingForTest)
+        handleShowingChanged (isShowing());
 }
 void GuttaHeatClipEditor::parentHierarchyChanged()
 {
     clampOversizedOnOpen();
-    handleShowingChanged (isShowing());
+    if (! showingForTest)
+        handleShowingChanged (isShowing());
 }
 
 void GuttaHeatClipEditor::rebuildScaledCache()
@@ -1197,6 +1215,8 @@ void GuttaHeatClipEditor::drawBackgroundFX (juce::Graphics& g)
 
 void GuttaHeatClipEditor::paint (juce::Graphics& g)
 {
+    if (! wasShowing)
+        return; // paint gate: host has us hidden (song switch)
     ++paintCount;
     const auto clip = g.getClipBounds().getIntersection (getLocalBounds());
     paintedPixels += (long long) clip.getWidth() * (long long) clip.getHeight();

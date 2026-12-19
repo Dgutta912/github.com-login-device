@@ -1,6 +1,6 @@
 param([string]$BuildDir, [string]$SourceDir)
 $ErrorActionPreference = "Stop"
-$Version = "1.0.4"
+$Version = "1.0.5"
 $bundle = Get-ChildItem -Path $BuildDir -Recurse -Directory -Filter "GUTTA MIXTAPE.vst3" | Select-Object -First 1
 if (-not $bundle) { throw "GUTTA MIXTAPE.vst3 not found under $BuildDir" }
 $vst3 = $bundle.FullName
