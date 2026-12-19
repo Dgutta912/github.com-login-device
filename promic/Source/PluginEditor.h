@@ -5,10 +5,11 @@
 // Poster-face editor: Gutta's approved picture IS the faceplate, pasted in
 // exactly as designed. No redrawn/procedural face. Only invisible live hit
 // areas over the picture's own PRO knob / LEARN / ZERO / A-B, plus the
-// necessary live overlays seated on the picture's own controls: rotating
-// whole knob (cut from the picture, over a clean patch that erases the
-// printed knob so nothing shows underneath), readout value, meters,
-// LEARN state dot, and A/B active side.
+// necessary live overlays seated on the picture's own controls: short
+// tick, Polisher letters, readout value, meters, LEARN state dot, and
+// A/B active side. CPU law v1.0.4: faceplate pre-scaled once in
+// resized(), dirty-rect repaint only (idle = zero repaints), ~15Hz
+// meter poll, opaque. Same face, same pixels, same DSP.
 class ProMicEditor : public juce::AudioProcessorEditor, private juce::Timer {
 public:
     explicit ProMicEditor(ProMicProcessor&);
@@ -19,11 +20,19 @@ private:
     void timerCallback() override;
     juce::Rectangle<float> rel(float x, float y, float w, float h) const;
     void drawMeter(juce::Graphics&, juce::Rectangle<float>, float levelDb) const;
+    juce::Rectangle<float> meterRect(bool output) const;
+    juce::Rectangle<float> readoutRect() const;
+    juce::Rectangle<float> lettersRect() const;
+    juce::Rectangle<float> tickRect() const;
+    juce::Rectangle<float> dotRect() const;
+    juce::Rectangle<float> abRect() const;
+    void repaintRect(juce::Rectangle<float>);
+    void repaintLive();
+    int litSegments(float levelDb) const;
 
     ProMicProcessor& proc;
     juce::Image faceplate;   // approved picture, cropped to the panel
-    juce::Image knobWhole;   // whole knob cut from the same picture (alpha)
-    juce::Image knobClean;   // patch erasing the printed knob underneath
+    juce::Image scaledFace;  // faceplate pre-scaled to window size (resized)
     juce::Image polisherGlow; // neon mask: filled letters glow
     juce::Image polisherDim;  // neon mask: unfilled letters dim
     juce::Image polisherGlowLetters[8], polisherDimLetters[8];
@@ -31,5 +40,10 @@ private:
     juce::TextButton learnBtn, zeroBtn, aBtn, bBtn; // invisible hit areas
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> knobAtt;
     float inDispDb = -60.0f, outDispDb = -60.0f;
+    // Last-painted live state: timer repaints a rect only when its
+    // pixels would actually change.
+    float lastPro = -999.0f, lastProg = -1.0f;
+    int lastLearn = -1, lastInSegs = -1, lastOutSegs = -1, lastHover = -1;
+    bool lastB = false, abKnown = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProMicEditor)
 };
