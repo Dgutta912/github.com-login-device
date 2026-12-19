@@ -6,7 +6,8 @@
 // exactly as designed. No redrawn/procedural face. Only invisible live hit
 // areas over the picture's own PRO knob / LEARN / ZERO / A-B, plus the
 // necessary live overlays seated on the picture's own controls: rotating
-// knob disc (cut from the picture), readout value, input/output meters,
+// whole knob (cut from the picture, over a clean patch that erases the
+// printed knob so nothing shows underneath), readout value, meters,
 // LEARN state dot, and A/B active side.
 class ProMicEditor : public juce::AudioProcessorEditor, private juce::Timer {
 public:
@@ -21,7 +22,8 @@ private:
 
     ProMicProcessor& proc;
     juce::Image faceplate;   // approved picture, cropped to the panel
-    juce::Image knobDisc;    // knob disc cut from the same picture (alpha)
+    juce::Image knobWhole;   // whole knob cut from the same picture (alpha)
+    juce::Image knobClean;   // patch erasing the printed knob underneath
     juce::Slider knob;       // invisible, seated over the picture's knob
     juce::TextButton learnBtn, zeroBtn, aBtn, bBtn; // invisible hit areas
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> knobAtt;

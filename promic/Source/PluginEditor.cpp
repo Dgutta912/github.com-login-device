@@ -3,15 +3,18 @@
 #include "FaceplateData2.h"
 #include "FaceplateData3.h"
 #include "FaceplateData4.h"
-#include "KnobDiscData1.h"
+#include "KnobWholeData.h"
+#include "KnobCleanData.h"
 #include <cmath>
 
 // All coordinates are fractions of the pasted faceplate image
 // (1968x1104 crop of Gutta's approved picture), measured on the picture
 // itself so live controls sit exactly on the design's own controls.
 namespace face {
-constexpr float knobCx = 0.5000f, knobCy = 0.3678f;   // PRO knob centre
-constexpr float discR  = 0.0904f;                     // disc radius / width
+constexpr float knobCx = 984.0f / 1968.0f;            // PRO knob centre
+constexpr float knobCy = 438.0f / 1104.0f;            // true centre on picture
+constexpr float discR  = 208.0f / 1968.0f;            // whole-knob radius / width
+constexpr float cleanR = 226.0f / 1968.0f;            // clean-patch radius / width
 constexpr float hitR   = 0.1270f;                     // knob hit radius / width
 constexpr float inMeterX = 0.2570f, outMeterX = 0.7326f, meterW = 0.0104f;
 constexpr float meterY = 0.3246f, meterH = 0.3650f;
@@ -48,7 +51,8 @@ ProMicEditor::ProMicEditor(ProMicProcessor& p) : AudioProcessorEditor(&p), proc(
                               + BinaryData::faceplatePart2
                               + BinaryData::faceplatePart3
                               + BinaryData::faceplatePart4);
-    knobDisc = loadPngBase64(BinaryData::knobdiscPart1);
+    knobWhole = loadPngBase64(BinaryData::knobwholePart1);
+    knobClean = loadPngBase64(BinaryData::knobcleanPart1);
 
     knob.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     knob.setRotaryParameters(juce::degreesToRadians(-135.0f),
@@ -140,14 +144,20 @@ void ProMicEditor::paint(juce::Graphics& g) {
     bool bSide = proc.apvts.getRawParameterValue("ab")->load() > 0.5f;
     int learn = proc.learnState.load();
 
-    // Live knob: the picture's own disc, rotated to the PRO value.
+    // Live knob: clean patch erases the knob printed in the picture, then
+    // the picture's WHOLE knob (knurled ring + gold ring + disc + pointer,
+    // one piece) rotates on its true centre. No static knob underneath,
+    // so it stays whole at every value (ZERO spin included).
     {
         float cx = face::knobCx * (float) getWidth();
         float cy = face::knobCy * (float) getHeight();
+        float cr = face::cleanR * (float) getWidth();
+        g.drawImage(knobClean, juce::Rectangle<float>(cx - cr, cy - cr, 2 * cr, 2 * cr),
+                    juce::RectanglePlacement::stretchToFit);
         float r  = face::discR * (float) getWidth();
         juce::Graphics::ScopedSaveState save(g);
         g.addTransform(juce::AffineTransform::rotation(proToAngleRad(pro), cx, cy));
-        g.drawImage(knobDisc, juce::Rectangle<float>(cx - r, cy - r, 2 * r, 2 * r),
+        g.drawImage(knobWhole, juce::Rectangle<float>(cx - r, cy - r, 2 * r, 2 * r),
                     juce::RectanglePlacement::stretchToFit);
     }
 

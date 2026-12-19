@@ -1,4 +1,4 @@
-# GUTTA PRO MIC v1.0.1 — Manual
+# GUTTA PRO MIC DA POLISHER v1.0.2 — Manual
 
 One knob. LEARN your voice. Sound pro at home.
 
@@ -10,7 +10,7 @@ Original DSP. It does not model, copy, or claim to be any other company's
 microphone; LEARN measures *your* voice, mic, and room every time.
 
 ## Use it
-1. Put GUTTA PRO MIC first on your vocal track. Record clean, peaks
+1. Put GUTTA PRO MIC DA POLISHER first on your vocal track. Record clean, peaks
    around −12 dB. Leave the mic pad off and low-cut on if your room rumbles.
 2. Press **LEARN** (red → orange). Nothing moves until you press play /
    sing — it needs about 10 seconds of actual voice. Silence teaches it
