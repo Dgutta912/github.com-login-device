@@ -16,8 +16,8 @@ constexpr float knobCy = 438.0f / 1104.0f;            // true centre on picture
 constexpr float discR  = 208.0f / 1968.0f;            // whole-knob radius / width
 constexpr float cleanR = 226.0f / 1968.0f;            // clean-patch radius / width
 constexpr float hitR   = 0.1270f;                     // knob hit radius / width
-constexpr float inMeterX = 0.2570f, outMeterX = 0.7326f, meterW = 0.0104f;
-constexpr float meterY = 0.3246f, meterH = 0.3650f;
+constexpr float inMeterX = 0.2555f, outMeterX = 0.7311f, meterW = 0.0135f;
+constexpr float meterY = 0.3220f, meterH = 0.3800f;
 constexpr float readX = 0.3567f, readY = 0.6850f, readW = 0.2866f, readH = 0.0850f;
 constexpr float learnX = 0.2598f, zeroX = 0.4472f, abX = 0.6362f;
 constexpr float btnY = 0.8406f, btnH = 0.0598f;
@@ -161,16 +161,40 @@ void ProMicEditor::paint(juce::Graphics& g) {
                     juce::RectanglePlacement::stretchToFit);
     }
 
-    // POLISH inside the big knob: static/readable while knob stays whole.
+    // Polisher inside the big knob: connected neon cursive, dim at zero,
+    // fills letter-by-letter with LEARN progress, full neon when learned.
     {
         float cx = face::knobCx * (float) getWidth();
         float cy = face::knobCy * (float) getHeight();
         float r  = face::discR * (float) getWidth();
-        g.setColour(juce::Colour(0xffe01e2b));
-        g.setFont(juce::Font(juce::FontOptions(r * 0.22f)).boldened());
-        g.drawText("P O L I S H",
-                   juce::Rectangle<float>(cx - r, cy + r * 0.30f, 2 * r, r * 0.34f),
-                   juce::Justification::centred);
+        float prog = learn == 3 ? 1.0f : proc.learnProgress.load();
+        if (learn == 0) prog = 0.0f;
+        const char* word = "Polisher";
+        auto font = juce::Font(juce::FontOptions(r * 0.26f).withStyle("Bold Italic"));
+        g.setFont(font);
+        float totalW = juce::GlyphArrangement::getStringWidth(font, word);
+        float x = cx - totalW * 0.5f;
+        float y = cy + r * 0.28f;
+        for (int i = 0; i < 8; ++i) {
+            juce::String ch = juce::String::charToString(word[i]);
+            float w = juce::GlyphArrangement::getStringWidth(font, ch) * 0.92f; // letters touch closer
+            float lit = juce::jlimit(0.0f, 1.0f, prog * 8.0f - float(i));
+            // colour journey: dim red -> orange -> gold -> green when ready
+            auto col = juce::Colour(0xff3a2226)
+                .interpolatedWith(juce::Colour(0xffe01e2b), lit)
+                .interpolatedWith(juce::Colour(0xfff2b33d), lit * prog * 0.55f)
+                .interpolatedWith(juce::Colour(0xff2ee66b), prog >= 1.0f ? lit : 0.0f);
+            if (lit > 0.0f) { // neon glow
+                g.setColour(col.withAlpha(0.35f * lit));
+                for (auto off : { -2.0f, 2.0f })
+                    g.drawText(ch, juce::Rectangle<float>(x + off, y, w + 4, r * 0.36f),
+                               juce::Justification::centredLeft);
+            }
+            g.setColour(col);
+            g.drawText(ch, juce::Rectangle<float>(x, y, w + 4, r * 0.36f),
+                       juce::Justification::centredLeft);
+            x += w;
+        }
     }
 
     // Live meters inside the picture's meter housings.

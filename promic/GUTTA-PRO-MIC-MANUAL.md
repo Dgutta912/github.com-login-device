@@ -13,7 +13,7 @@ microphone; LEARN measures *your* voice, mic, and room every time.
 1. Put GUTTA PRO MIC DA POLISHER first on your vocal track. Record clean, peaks
    around −12 dB. Leave the mic pad off and low-cut on if your room rumbles.
 2. Press **LEARN** (red → orange). Nothing moves until you press play /
-   sing — it needs about 10 seconds of actual voice. Silence teaches it
+   sing — it needs about 16 seconds of actual voice (it listens smart, not rushed; silence does not count). Silence teaches it
    nothing.
 3. When the LEARN dot turns **green**, the PRO knob lands at the sweet
    spot and the readout shows **+6.0 dB**. Turn PRO up for more pro

@@ -127,7 +127,7 @@ struct Analyzer {
     void clear() { energy.fill(0); sumSq = 0; voiced = 0; for (auto& b : bank) b.reset(); }
 
     // Feed one mono sample. Returns true when enough voiced audio collected.
-    bool feed(float x, double needSeconds = 10.0) {
+    bool feed(float x, double needSeconds = 16.0) {
         std::array<float, kBands> y;
         for (int i = 0; i < kBands; ++i) y[i] = bank[i].process(x);
         if (std::abs(x) < gateLin) return false; // silence / between phrases: don't learn
@@ -135,7 +135,7 @@ struct Analyzer {
         sumSq += double(x) * x; ++voiced;
         return voiced >= (long long)(sr * needSeconds);
     }
-    double progress(double needSeconds = 10.0) const {
+    double progress(double needSeconds = 16.0) const {
         return clampf(float(voiced / std::max(1.0, sr * needSeconds)), 0.0f, 1.0f);
     }
 
