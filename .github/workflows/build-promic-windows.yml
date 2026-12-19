@@ -25,17 +25,17 @@ jobs:
           [Setup]
           AppId={{7b3f9a21-5c44-4e8d-9a12-3f6d8c1b5e90}}
           AppName=GUTTA PRO MIC
-          AppVersion=1.0.1
-          VersionInfoVersion=1.0.1
+          AppVersion=1.0.7
+          VersionInfoVersion=1.0.7
           AppPublisher=DGUTTA912
           DefaultDirName={commonpf64}\Common Files\VST3
           DisableDirPage=yes
           PrivilegesRequired=admin
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
-          UninstallDisplayName=GUTTA PRO MIC v1.0.1
+          UninstallDisplayName=GUTTA PRO MIC v1.0.7
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-PRO-MIC-v1.0.1-Windows-Setup
+          OutputBaseFilename=GUTTA-PRO-MIC-v1.0.7-Windows-Setup
           Compression=lzma
           SolidCompression=yes
           [InstallDelete]
@@ -50,10 +50,10 @@ jobs:
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           Get-ChildItem dist-win
-          Get-FileHash dist-win\GUTTA-PRO-MIC-v1.0.1-Windows-Setup.exe -Algorithm SHA256
+          Get-FileHash dist-win\GUTTA-PRO-MIC-v1.0.7-Windows-Setup.exe -Algorithm SHA256
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-PRO-MIC-Windows-v1.0.1
+          name: GUTTA-PRO-MIC-Windows-v1.0.7
           path: dist-win/**
           if-no-files-found: error
