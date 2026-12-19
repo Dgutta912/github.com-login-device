@@ -52,7 +52,18 @@ Set-Content -Path $issPath -Value $iss -Encoding UTF8
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 $setup = Join-Path $distFull "GUTTA-MIXTAPE-v$Version-Windows-Setup.exe"
 if (-not (Test-Path $setup)) { throw "Setup.exe not produced" }
-Get-FileHash $setup -Algorithm SHA256
+# Portable SHA256: Get-FileHash missing on some runners (broke v1.0.4 Windows run 50441266639).
+# .NET works in Windows PowerShell 5.1 and pwsh; certutil fallback; hash is log-only, never fatal.
+try {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $stream = [System.IO.File]::OpenRead($setup)
+  try { $hashBytes = $sha.ComputeHash($stream) } finally { $stream.Dispose(); $sha.Dispose() }
+  $hash = -join ($hashBytes | ForEach-Object { $_.ToString("x2") })
+  Write-Host "SHA256 $hash  $setup"
+} catch {
+  Write-Host "SHA256 via certutil fallback: $_"
+  & certutil -hashfile $setup SHA256
+}
 # Artifact transport: existing workflow uploads only the VST3
 # bundle, so ride Setup.exe inside its Resources. The Setup
 # payload was built BEFORE this copy, so the installed
