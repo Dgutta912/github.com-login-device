@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.5 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.6 (simple) — fresh processor, written from spec 2026-12-18.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <algorithm>
@@ -990,7 +990,7 @@ void GuttaSlicerAudioProcessor::getStateInformation (juce::MemoryBlock& destData
 {
     const juce::ScopedLock sl (lock);
     juce::XmlElement xml ("GUTTASLICER");
-    xml.setAttribute ("version", "1.0.5");
+    xml.setAttribute ("version", "1.0.6");
 
     juce::String moves, presets;
     for (int i = 0; i < 5; ++i)           moves   << brainMoves[(size_t) i]   << ",";

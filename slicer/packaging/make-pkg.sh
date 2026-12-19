@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# GUTTA SLICER v1.0.5 — build the one-box Mac installer (.pkg).
+# GUTTA SLICER v1.0.6 — build the one-box Mac installer (.pkg).
 # Usage: packaging/make-pkg.sh [build-dir] [output-dir]
 # Expects a finished CMake build containing "GUTTA SLICER.component" and
-# "GUTTA SLICER.vst3". Produces dist/GUTTA-SLICER-1.0.5.pkg
+# "GUTTA SLICER.vst3". Produces dist/GUTTA-SLICER-1.0.6.pkg
 set -euo pipefail
 
-VERSION="1.0.5"
+VERSION="1.0.6"
 IDENTIFIER="com.dgutta912.guttaslicer"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SLICER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"

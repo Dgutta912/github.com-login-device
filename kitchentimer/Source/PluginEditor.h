@@ -15,6 +15,9 @@ public:
     ~GuttaKitchenTimerEditor() override;
     void paint (juce::Graphics&) override;
     void resized() override;
+    // v1.0.6 window law: hidden editor = no timer, no repaint, no popup.
+    void visibilityChanged() override;
+    void parentHierarchyChanged() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void toggleQuiz(); void answerQuiz (int picked);
@@ -46,6 +49,7 @@ public:
     void knobDoubleTapForTest (int k) { unlockKnob (k); }
 private:
     void timerCallback() override;
+    void updateVisibility(); // stop timer + hide popup when not showing
     // v1.0.5 CPU dirty-rect hashes, split by what each rect shows:
     // levels (meters + wet-lit arcs/bars), learn (dial + LEARN pill),
     // knobs (main panel readouts), face (learnState/preset = full).

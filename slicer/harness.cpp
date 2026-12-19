@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.5 (simple) — bench harness.
+// GUTTA SLICER v1.0.6 (simple) — bench harness.
 // Feeds synthetic songs through the real processor offline and checks the
 // whole spec: capture, drag-mark/commit, remembered slices, auto-fire on
 // play/restart/loop, queue, stop-silence, all five moves (riser swell into

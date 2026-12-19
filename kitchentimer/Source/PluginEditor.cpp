@@ -48,6 +48,7 @@ const juce::Rectangle<float> kOpenPill { 712, 457, 110, 34 };
 
 void GuttaKitchenTimerEditor::requestRepaint (juce::Rectangle<float> logical)
 {
+    if (! isShowing()) return; // v1.0.6: never repaint a hidden face
     float sc = getWidth() / 840.0f;
     auto r = (logical * sc).toNearestInt();
     ++repaintReqCount;
@@ -56,6 +57,7 @@ void GuttaKitchenTimerEditor::requestRepaint (juce::Rectangle<float> logical)
 }
 void GuttaKitchenTimerEditor::requestRepaint()
 {
+    if (! isShowing()) return; // v1.0.6: never repaint a hidden face
     ++repaintReqCount;
     repaintReqArea += (long long) getWidth() * getHeight();
     repaint();
@@ -192,10 +194,26 @@ GuttaKitchenTimerEditor::GuttaKitchenTimerEditor (GuttaKitchenTimerProcessor& p)
     setOpaque (true);
     startTimerHz (20);
 }
-GuttaKitchenTimerEditor::~GuttaKitchenTimerEditor() { setLookAndFeel (nullptr); }
+GuttaKitchenTimerEditor::~GuttaKitchenTimerEditor()
+{
+    stopTimer(); presetBox.hidePopup(); setLookAndFeel (nullptr);
+}
+
+// v1.0.6 window law: LUNA owns the host window; our side leaves no
+// reason for it to stay - hidden = timer stopped, preset desktop
+// popup dismissed, zero repaint/state mutation. Re-show = full
+// repaint so no stale skin survives a song switch.
+void GuttaKitchenTimerEditor::updateVisibility()
+{
+    if (isShowing()) { startTimerHz (20); requestRepaint(); }
+    else { stopTimer(); presetBox.hidePopup(); }
+}
+void GuttaKitchenTimerEditor::visibilityChanged()      { updateVisibility(); }
+void GuttaKitchenTimerEditor::parentHierarchyChanged() { updateVisibility(); }
 
 void GuttaKitchenTimerEditor::timerCallback()
 {
+    if (! isShowing()) return; // belt-and-braces: host hid native view, no JUCE hook
     int preset = (int) proc.apvts.getRawParameterValue ("preset")->load();
     if (preset != lastPreset)
     {

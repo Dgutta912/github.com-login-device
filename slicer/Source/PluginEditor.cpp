@@ -1,7 +1,7 @@
 #include "PluginEditor.h"
 
 //==============================================================================
-// GUTTA SLICER v1.0.5 — simple editor, written fresh from spec.
+// GUTTA SLICER v1.0.6 — simple editor, written fresh from spec.
 // CPU: change-only repaint, cached waveform/word-grid images, opaque.
 // Same face, same pixels, same DSP/presets/word-lock.
 // Kitchen set paint: gray-black body, #14161A panels, red / gold. NO knobs.
@@ -690,7 +690,7 @@ GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (GuttaSlicerAud
     styleLabel (titleLabel, 30.0f, textColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (titleLabel);
 
-    subtitleLabel.setText ("DGUTTA912  -  v1.0.5", juce::dontSendNotification);
+    subtitleLabel.setText ("DGUTTA912  -  v1.0.6", juce::dontSendNotification);
     styleLabel (subtitleLabel, 11.0f, goldColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (subtitleLabel);
 
@@ -791,6 +791,18 @@ GuttaSlicerAudioProcessorEditor::~GuttaSlicerAudioProcessorEditor()
     stopTimer();
 }
 
+// v1.0.6 window law: LUNA owns the host window; our side leaves no
+// reason for it to stay - hidden = timer stopped, preset drawer
+// closed, zero poll/repaint. Re-show = refresh + full repaint so no
+// stale skin survives a song switch.
+void GuttaSlicerAudioProcessorEditor::updateVisibility()
+{
+    if (isShowing()) { startTimerHz (30); refreshState(); repaint(); }
+    else { stopTimer(); if (presetOverlay != nullptr) presetOverlay->setVisible (false); }
+}
+void GuttaSlicerAudioProcessorEditor::visibilityChanged()      { updateVisibility(); }
+void GuttaSlicerAudioProcessorEditor::parentHierarchyChanged() { updateVisibility(); }
+
 void GuttaSlicerAudioProcessorEditor::setAB (bool useB)
 {
     processor.setListenB (useB);
@@ -844,14 +856,16 @@ void GuttaSlicerAudioProcessorEditor::resized()
     r.removeFromTop (6);
 
     // Whole-song strip
-    waveformStrip->setBounds (r.removeFromTop (juce::jmax (84, getHeight() / 5)));
+    // v1.0.6: resized() fires from ctor setSize before these exist.
+    if (waveformStrip != nullptr) waveformStrip->setBounds (r.removeFromTop (juce::jmax (84, getHeight() / 5)));
+    else r.removeFromTop (juce::jmax (84, getHeight() / 5));
     r.removeFromTop (8);
 
     // Footer: selected / mode / out meter
     auto footer = r.removeFromBottom (34);
     selectedLabel.setBounds (footer.removeFromLeft (footer.getWidth() * 38 / 100));
     modeLabel.setBounds (footer.removeFromRight (footer.getWidth() * 34 / 100));
-    outMeter->setBounds (footer.reduced (8, 4));
+    if (outMeter != nullptr) outMeter->setBounds (footer.reduced (8, 4));
     r.removeFromBottom (8);
 
     // Five big moves + PRESETS drawer button
@@ -870,7 +884,7 @@ void GuttaSlicerAudioProcessorEditor::resized()
     // Middle: word boxes left, producer box right
     auto producer = r.removeFromRight (juce::jmax (240, getWidth() * 32 / 100));
     r.removeFromRight (8);
-    wordGrid->setBounds (r);
+    if (wordGrid != nullptr) wordGrid->setBounds (r);
 
     producerBoxBounds = producer;
     auto p = producer.reduced (12, 8);
@@ -887,6 +901,7 @@ void GuttaSlicerAudioProcessorEditor::resized()
 
 void GuttaSlicerAudioProcessorEditor::timerCallback()
 {
+    if (! isShowing()) return; // belt-and-braces: host hid native view, no JUCE hook
     // Change-only: idle/silent = zero repaint requests from this timer.
     refreshState();
     if (auto* w = dynamic_cast<SlicerPollable*> (waveformStrip.get())) w->pollRepaint();

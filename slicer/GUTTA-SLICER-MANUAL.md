@@ -1,4 +1,4 @@
-# GUTTA SLICER v1.0.5 — Manual
+# GUTTA SLICER v1.0.6 — Manual
 
 **Mark a word. Push a preset. It fires on that word every play.**
 
@@ -15,18 +15,23 @@ Works in any DAW that takes AU or VST3.
 ## Install
 
 ### Mac
-1. Open **GUTTA-SLICER-1.0.5.pkg** (right-click → Open the first time if macOS asks,
+1. Open **GUTTA-SLICER-1.0.6.pkg** (right-click → Open the first time if macOS asks,
    then **System Settings → Privacy & Security → Open Anyway** if it still blocks it).
 2. Enter your password once and let it finish. The installer removes every older
    GUTTA SLICER by itself — you never drag files or delete anything by hand.
 3. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
 ### Windows
-1. Run **GUTTA-SLICER-Setup-1.0.5.exe** and click through. It removes the older
+1. Run **GUTTA-SLICER-Setup-1.0.6.exe** and click through. It removes the older
    GUTTA SLICER VST3 by itself before installing the new one.
 2. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
 One installer box, every time. Never loose plugin files, never folder dragging.
+
+v1.0.6 is a window fix only: when LUNA hides this plugin's window
+(song switch), the editor stops its timer, closes the preset drawer,
+and repaints nothing while hidden; showing it again redraws clean.
+Same face, same sound, same LEARN numbers.
 
 ---
 
@@ -98,4 +103,4 @@ Other stutter plugins make you fight knobs and timelines. GUTTA SLICER is
 the simple one: mark the word, push the move, it does it — every play,
 locked in that spot. Smart ears suggest, you choose.
 
-**GUTTA SLICER v1.0.5 — DGUTTA912**
+**GUTTA SLICER v1.0.6 — DGUTTA912**

@@ -4,7 +4,7 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
-// GUTTA SLICER v1.0.5 — simple editor.
+// GUTTA SLICER v1.0.6 — simple editor.
 // No knobs. Two steps: 1 MARK WORD, 2 PUSH PRESET.
 // Kitchen set paint: gray-black body, #14161A panels, red / gold.
 // CPU law v1.0.5: panels poll for change and repaint only what moved
@@ -24,9 +24,13 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    // v1.0.6 window law: hidden editor = no timer, no repaint.
+    void visibilityChanged() override;
+    void parentHierarchyChanged() override;
 
 private:
     void timerCallback() override;
+    void updateVisibility(); // stop timer + close drawer when not showing
     void refreshState();
     void setAB (bool useB);
     void showPresetDrawer (bool shouldShow);
