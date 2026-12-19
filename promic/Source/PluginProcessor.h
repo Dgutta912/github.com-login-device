@@ -29,6 +29,9 @@ public:
     // LEARN state shared with editor (atomics only, no locks on audio thread)
     std::atomic<int> learnState{0}; // 0 idle/red, 1 armed-waiting, 2 learning, 3 learned/green
     std::atomic<float> learnProgress{0.0f};
+    // Meter taps for the picture's input/output meters (display only,
+    // audio path unchanged).
+    std::atomic<float> inputPeakDb{-60.0f}, outputPeakDb{-60.0f};
     void armLearn();
     void zeroAll();
     promic::Correction correction() const { return corr; }

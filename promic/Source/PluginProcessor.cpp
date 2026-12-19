@@ -75,7 +75,22 @@ void ProMicProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuff
     float pro = apvts.getRawParameterValue("pro")->load() / 100.0f;
     bool bSide = apvts.getRawParameterValue("ab")->load() > 0.5f;
     dsp.setAmount(bSide ? pro : 0.0f); // A = original, B = learned
+
+    // Meter taps (display only; audio unchanged).
+    float inPeak = 0.0f;
+    for (int i = 0; i < n; ++i)
+        inPeak = std::max(inPeak, std::max(std::abs(L[i]), ch > 1 ? std::abs(R[i]) : 0.0f));
     dsp.process(L, R, n, ch == 1);
+    float outPeak = 0.0f;
+    for (int i = 0; i < n; ++i)
+        outPeak = std::max(outPeak, std::max(std::abs(L[i]), ch > 1 ? std::abs(R[i]) : 0.0f));
+    auto tap = [](std::atomic<float>& slot, float peak) {
+        float db = promic::linToDb(peak);
+        float cur = slot.load();
+        slot.store(std::max(db, cur - 0.4f));
+    };
+    tap(inputPeakDb, inPeak);
+    tap(outputPeakDb, outPeak);
 }
 
 juce::AudioProcessorEditor* ProMicProcessor::createEditor() {

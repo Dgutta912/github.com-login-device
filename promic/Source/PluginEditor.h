@@ -2,17 +2,29 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 
+// Poster-face editor: Gutta's approved picture IS the faceplate, pasted in
+// exactly as designed. No redrawn/procedural face. Only invisible live hit
+// areas over the picture's own PRO knob / LEARN / ZERO / A-B, plus the
+// necessary live overlays seated on the picture's own controls: rotating
+// knob disc (cut from the picture), readout value, input/output meters,
+// LEARN state dot, and A/B active side.
 class ProMicEditor : public juce::AudioProcessorEditor, private juce::Timer {
 public:
     explicit ProMicEditor(ProMicProcessor&);
-    ~ProMicEditor() override = default;
+    ~ProMicEditor() override;
     void paint(juce::Graphics&) override;
     void resized() override;
 private:
-    void timerCallback() override { repaint(); }
+    void timerCallback() override;
+    juce::Rectangle<float> rel(float x, float y, float w, float h) const;
+    void drawMeter(juce::Graphics&, juce::Rectangle<float>, float levelDb) const;
+
     ProMicProcessor& proc;
-    juce::Slider knob;
-    juce::TextButton learnBtn{"LEARN"}, zeroBtn{"ZERO"}, abBtn{"B"};
+    juce::Image faceplate;   // approved picture, cropped to the panel
+    juce::Image knobDisc;    // knob disc cut from the same picture (alpha)
+    juce::Slider knob;       // invisible, seated over the picture's knob
+    juce::TextButton learnBtn, zeroBtn, aBtn, bBtn; // invisible hit areas
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> knobAtt;
+    float inDispDb = -60.0f, outDispDb = -60.0f;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProMicEditor)
 };

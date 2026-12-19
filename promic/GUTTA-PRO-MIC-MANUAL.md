@@ -1,4 +1,4 @@
-# GUTTA PRO MIC v1.0.0 — Manual
+# GUTTA PRO MIC v1.0.1 — Manual
 
 One knob. LEARN your voice. Sound pro at home.
 
@@ -15,12 +15,11 @@ microphone; LEARN measures *your* voice, mic, and room every time.
 2. Press **LEARN** (red → orange). Nothing moves until you press play /
    sing — it needs about 10 seconds of actual voice. Silence teaches it
    nothing.
-3. When it turns **green (LEARNED)**, the PRO knob lands at 65, the sweet
-   spot. Turn PRO up for more pro character, down for more raw you.
-   At 0 it is your dry take.
+3. When the LEARN dot turns **green**, the PRO knob lands at the sweet
+   spot and the readout shows **+6.0 dB**. Turn PRO up for more pro
+   character, down for more raw you. At ZERO it is your dry take.
 4. **A/B** flips original vs learned. **ZERO** resets everything.
-5. Read the numbers on the face — they tell you why: mud/box cut,
-   presence, air, de-ess, level. That is the lesson, every take.
+5. Watch the input/output meters — keep peaks out of the red.
 
 Works on any song: LEARN re-measures each take, so a soft R&B vocal and a
 loud rap vocal each get their own numbers. Re-LEARN when you change mic
