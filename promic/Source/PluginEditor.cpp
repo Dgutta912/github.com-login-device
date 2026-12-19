@@ -161,6 +161,18 @@ void ProMicEditor::paint(juce::Graphics& g) {
                     juce::RectanglePlacement::stretchToFit);
     }
 
+    // POLISH inside the big knob: static/readable while knob stays whole.
+    {
+        float cx = face::knobCx * (float) getWidth();
+        float cy = face::knobCy * (float) getHeight();
+        float r  = face::discR * (float) getWidth();
+        g.setColour(juce::Colour(0xffe01e2b));
+        g.setFont(juce::Font(juce::FontOptions(r * 0.22f)).boldened());
+        g.drawText("P O L I S H",
+                   juce::Rectangle<float>(cx - r, cy + r * 0.30f, 2 * r, r * 0.34f),
+                   juce::Justification::centred);
+    }
+
     // Live meters inside the picture's meter housings.
     drawMeter(g, rel(face::inMeterX,  face::meterY, face::meterW, face::meterH), inDispDb);
     drawMeter(g, rel(face::outMeterX, face::meterY, face::meterW, face::meterH), outDispDb);

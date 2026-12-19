@@ -179,7 +179,7 @@ struct Analyzer {
         c.inputRmsDb = linToDb(float(std::sqrt(sumSq / double(voiced))));
         c.compThreshDb = clampf(c.inputRmsDb + 4.0f, -30.0f, -8.0f);
         c.compRatio = 2.5f;
-        c.makeupDb = clampf(-14.0f - c.inputRmsDb, 0.0f, 8.0f) * 0.5f + 1.0f;
+        c.makeupDb = clampf(-11.0f - c.inputRmsDb, 0.0f, 9.0f) * 0.65f + 4.6f; // polished lift; user gain-stages fader down
         c.learned = true;
         return c;
     }
@@ -256,7 +256,7 @@ struct Processor {
             auto soft = [&](float v) {
                 float a = std::abs(v);
                 if (a <= ceilLin) return v;
-                return std::copysign(ceilLin + (a - ceilLin) * 0.1f, v);
+                return std::copysign(std::min(0.98f, ceilLin + (a - ceilLin) * 0.05f), v);
             };
             L[i] = clampf(soft(yL), -1.0f, 1.0f);
             if (!mono) R[i] = clampf(soft(yR), -1.0f, 1.0f);
