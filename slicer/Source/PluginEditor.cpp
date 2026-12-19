@@ -1,7 +1,9 @@
 #include "PluginEditor.h"
 
 //==============================================================================
-// GUTTA SLICER v1.0.4 — simple editor, written fresh from spec.
+// GUTTA SLICER v1.0.5 — simple editor, written fresh from spec.
+// CPU: change-only repaint, cached waveform/word-grid images, opaque.
+// Same face, same pixels, same DSP/presets/word-lock.
 // Kitchen set paint: gray-black body, #14161A panels, red / gold. NO knobs.
 //   1 MARK WORD   2 PUSH PRESET
 //==============================================================================
@@ -55,16 +57,143 @@ namespace
 
     //==========================================================================
     // Whole-song waveform strip. Drag on it to mark a word.
-    class WaveformStrip final : public juce::Component
+    class WaveformStrip final : public juce::Component, public SlicerPollable
     {
     public:
         explicit WaveformStrip (GuttaSlicerAudioProcessor& p) : processor (p)
         {
+            setOpaque (true);
             setMouseCursor (juce::MouseCursor::CrosshairCursor);
+        }
+
+        // Change-only repaint: full strip only when the static picture
+        // (timeline/words/drag/size) changed; otherwise just the old +
+        // new playhead strips. Idle (playhead still) = zero repaints.
+        void pollRepaint() override
+        {
+            const auto key = staticKey();
+            bool full = false;
+            if (key != cachedKey)
+            {
+                const bool onlyEndGrew = key.sameExceptEnd (cachedKey)
+                                      && key.end > cachedKey.end;
+                const auto now = juce::Time::getMillisecondCounter();
+                if (onlyEndGrew && now - lastFullRepaintMs < 250)
+                    pendingStatic = true; // capture still growing: 4 Hz max
+                else
+                {
+                    repaint();
+                    lastFullRepaintMs = now;
+                    pendingStatic = false;
+                    full = true;
+                }
+            }
+            else if (pendingStatic
+                     && juce::Time::getMillisecondCounter() - lastFullRepaintMs >= 250)
+            {
+                repaint();
+                lastFullRepaintMs = juce::Time::getMillisecondCounter();
+                pendingStatic = false;
+                full = true;
+            }
+
+            const int x = playheadX();
+            if (! full && x != lastPlayheadX)
+            {
+                auto wave = getLocalBounds().reduced (10, 8).withTrimmedTop (16);
+                if (lastPlayheadX >= 0)
+                    repaint (lastPlayheadX - 2, wave.getY(), 6, wave.getHeight());
+                if (x >= 0)
+                    repaint (x - 2, wave.getY(), 6, wave.getHeight());
+            }
+            lastPlayheadX = x;
         }
 
         void paint (juce::Graphics& g) override
         {
+            const auto key = staticKey();
+            // Rebuild the cached static picture on a full paint; a small
+            // playhead-strip paint blits the cache as-is (a throttled
+            // full repaint follows while capture is still growing).
+            const bool fullPaint = g.getClipBounds().getWidth() > getWidth() / 2;
+            if (! cachedImage.isValid() || (key != cachedKey && fullPaint))
+            {
+                cachedImage = juce::Image (juce::Image::ARGB,
+                                           juce::jmax (1, getWidth()),
+                                           juce::jmax (1, getHeight()), true);
+                juce::Graphics cg (cachedImage);
+                renderStatic (cg);
+                cachedKey = key;
+                pendingStatic = false;
+            }
+            g.drawImageAt (cachedImage, 0, 0);
+
+            // Playhead: the only live pixel on this strip.
+            const int x = playheadX();
+            if (x >= 0)
+            {
+                auto wave = getLocalBounds().reduced (10, 8).withTrimmedTop (16);
+                g.setColour (textColour);
+                g.fillRect (x, wave.getY(), 2, wave.getHeight());
+            }
+        }
+
+    private:
+        struct StaticKey
+        {
+            double start = -1.0, end = -1.0;
+            int count = -1, marked = -2, w = 0, h = 0;
+            bool dragging = false;
+            int dragStartX = 0, dragNowX = 0;
+            juce::int64 wordsHash = 0;
+            bool operator!= (const StaticKey& o) const
+            {
+                return start != o.start || end != o.end || count != o.count
+                    || marked != o.marked || w != o.w || h != o.h
+                    || dragging != o.dragging || dragStartX != o.dragStartX
+                    || dragNowX != o.dragNowX || wordsHash != o.wordsHash;
+            }
+            bool sameExceptEnd (const StaticKey& o) const
+            {
+                return start == o.start && count == o.count && marked == o.marked
+                    && w == o.w && h == o.h && dragging == o.dragging
+                    && dragStartX == o.dragStartX && dragNowX == o.dragNowX
+                    && wordsHash == o.wordsHash;
+            }
+        };
+
+        StaticKey staticKey() const
+        {
+            StaticKey k;
+            k.start = processor.timelineStartSeconds();
+            k.end = processor.timelineEndSeconds();
+            k.count = processor.rememberedCount();
+            k.marked = processor.markedIndex();
+            k.w = getWidth(); k.h = getHeight();
+            k.dragging = dragging; k.dragStartX = dragStartX; k.dragNowX = dragNowX;
+            juce::int64 hash = 146959;
+            for (int i = 0; i < k.count; ++i)
+                hash = hash * 1099511628211LL
+                     + (juce::int64) std::llround (processor.rememberedSongSeconds (i) * 1000.0);
+            k.wordsHash = hash;
+            return k;
+        }
+
+        int playheadX() const
+        {
+            const double start = processor.timelineStartSeconds();
+            const double end = processor.timelineEndSeconds();
+            const double dur = processor.timelineDurationSeconds();
+            const double playhead = processor.playheadSeconds();
+            if (dur <= 0.0 || playhead < start || playhead > end)
+                return -1;
+            auto wave = getLocalBounds().reduced (10, 8).withTrimmedTop (16);
+            return wave.getX() + (int) std::round ((playhead - start) / dur * wave.getWidth());
+        }
+
+        void renderStatic (juce::Graphics& g)
+        {
+            g.fillAll (bodyColour);
             auto r = getLocalBounds();
             drawPanel (g, r);
             auto inner = r.reduced (10, 8);
@@ -140,15 +269,6 @@ namespace
                             wave.getY(), 64, 14, juce::Justification::centredLeft);
             }
 
-            // Playhead
-            const double playhead = processor.playheadSeconds();
-            if (playhead >= start && playhead <= end)
-            {
-                const int x = xForTime (playhead);
-                g.setColour (textColour);
-                g.fillRect (x, wave.getY(), 2, wave.getHeight());
-            }
-
             // Time ruler
             g.setColour (dimColour);
             g.setFont (juce::Font (juce::FontOptions (10.0f)));
@@ -158,6 +278,7 @@ namespace
                         juce::Justification::centredRight);
         }
 
+    public:
         void mouseDown (const juce::MouseEvent& e) override
         {
             dragging = true;
@@ -202,17 +323,64 @@ namespace
         GuttaSlicerAudioProcessor& processor;
         bool dragging = false;
         int dragStartX = 0, dragNowX = 0;
+        juce::Image cachedImage;
+        StaticKey cachedKey;
+        int lastPlayheadX = -2;
+        bool pendingStatic = false;
+        juce::uint32 lastFullRepaintMs = 0;
     };
 
     //==========================================================================
     // Remembered word boxes: numbered, time + move + lock. Click to select.
-    class WordGrid final : public juce::Component
+    class WordGrid final : public juce::Component, public SlicerPollable
     {
     public:
-        explicit WordGrid (GuttaSlicerAudioProcessor& p) : processor (p) {}
+        explicit WordGrid (GuttaSlicerAudioProcessor& p) : processor (p)
+        {
+            setOpaque (true);
+        }
+
+        void pollRepaint() override
+        {
+            if (stateHash() != cachedHash)
+                repaint();
+        }
 
         void paint (juce::Graphics& g) override
         {
+            const auto hash = stateHash();
+            if (hash != cachedHash || ! cachedImage.isValid())
+            {
+                cachedImage = juce::Image (juce::Image::ARGB,
+                                           juce::jmax (1, getWidth()),
+                                           juce::jmax (1, getHeight()), true);
+                juce::Graphics cg (cachedImage);
+                renderStatic (cg);
+                cachedHash = hash;
+            }
+            g.drawImageAt (cachedImage, 0, 0);
+        }
+
+    private:
+        juce::int64 stateHash() const
+        {
+            juce::int64 hash = 146959;
+            auto mix = [&hash] (juce::int64 v) { hash = hash * 1099511628211LL + v; };
+            mix (getWidth()); mix (getHeight());
+            mix (processor.rememberedCount());
+            mix (processor.markedIndex());
+            mix (processor.isWordLocked() ? 1 : 0);
+            for (int i = 0; i < processor.rememberedCount(); ++i)
+            {
+                mix ((juce::int64) std::llround (processor.rememberedSongSeconds (i) * 1000.0));
+                mix (processor.rememberedLabel (i).hashCode64());
+            }
+            return hash;
+        }
+
+        void renderStatic (juce::Graphics& g)
+        {
+            g.fillAll (bodyColour);
             auto r = getLocalBounds();
             drawPanel (g, r);
             auto inner = r.reduced (10, 8);
@@ -279,6 +447,7 @@ namespace
             }
         }
 
+    public:
         void mouseDown (const juce::MouseEvent& e) override
         {
             const int count = juce::jmin (processor.rememberedCount(), maxCells());
@@ -320,20 +489,38 @@ namespace
         }
 
         GuttaSlicerAudioProcessor& processor;
+        juce::Image cachedImage;
+        juce::int64 cachedHash = 0;
     };
 
     //==========================================================================
     // OUT meter.
-    class OutMeter final : public juce::Component
+    class OutMeter final : public juce::Component, public SlicerPollable
     {
     public:
-        explicit OutMeter (GuttaSlicerAudioProcessor& p) : processor (p) {}
+        explicit OutMeter (GuttaSlicerAudioProcessor& p) : processor (p)
+        {
+            setOpaque (true);
+        }
+
+        // Peak decay lives in the poll (30 Hz, as the old paint tick did);
+        // repaint only when a displayed pixel/text would change.
+        void pollRepaint() override
+        {
+            const float db = processor.outLevelDb();
+            peakDb = juce::jmax (db, peakDb - 0.6f);
+            if (signature (db) != lastSignature)
+            {
+                lastSignature = signature (db);
+                repaint();
+            }
+        }
 
         void paint (juce::Graphics& g) override
         {
+            g.fillAll (bodyColour);
             auto r = getLocalBounds();
             const float db = processor.outLevelDb();
-            peakDb = juce::jmax (db, peakDb - 0.6f);
 
             g.setColour (dimColour);
             g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
@@ -364,8 +551,22 @@ namespace
         }
 
     private:
+        juce::int64 signature (float db) const
+        {
+            auto bar = getLocalBounds().withTrimmedLeft (38).withTrimmedRight (58).reduced (0, 5);
+            auto fracFor = [] (float v) { return juce::jlimit (0.0f, 1.0f, (v + 60.0f) / 60.0f); };
+            const int fillW = (int) (bar.getWidth() * fracFor (db));
+            const int peakX = bar.getX() + (int) (bar.getWidth() * fracFor (peakDb));
+            const int band = db > -3.0f ? 2 : (db > -12.0f ? 1 : 0);
+            const int textDb = db <= -59.0f ? -999 : juce::roundToInt (db * 10.0f);
+            return ((juce::int64) fillW << 42) ^ ((juce::int64) peakX << 24)
+                 ^ ((juce::int64) (textDb + 1000) << 4) ^ (juce::int64) band
+                 ^ ((juce::int64) getWidth() << 52) ^ (juce::int64) getHeight();
+        }
+
         GuttaSlicerAudioProcessor& processor;
         float peakDb = -60.0f;
+        juce::int64 lastSignature = -1;
     };
 
     //==========================================================================
@@ -479,6 +680,7 @@ namespace
 GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (GuttaSlicerAudioProcessor& p)
     : AudioProcessorEditor (&p), processor (p)
 {
+    setOpaque (true);
     setResizable (true, true);
     setResizeLimits (672, 420, 1050, 656);
     setSize (840, 525);
@@ -488,7 +690,7 @@ GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (GuttaSlicerAud
     styleLabel (titleLabel, 30.0f, textColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (titleLabel);
 
-    subtitleLabel.setText ("DGUTTA912  -  v1.0.4", juce::dontSendNotification);
+    subtitleLabel.setText ("DGUTTA912  -  v1.0.5", juce::dontSendNotification);
     styleLabel (subtitleLabel, 11.0f, goldColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (subtitleLabel);
 
@@ -615,7 +817,8 @@ void GuttaSlicerAudioProcessorEditor::paint (juce::Graphics& g)
     g.fillRect (0, getHeight() - 44, getWidth(), 2);
 
     // Producer panel behind its labels.
-    if (! producerBoxBounds.isEmpty())
+    if (! producerBoxBounds.isEmpty()
+        && g.getClipBounds().intersects (producerBoxBounds))
         drawPanel (g, producerBoxBounds);
 }
 
@@ -684,10 +887,11 @@ void GuttaSlicerAudioProcessorEditor::resized()
 
 void GuttaSlicerAudioProcessorEditor::timerCallback()
 {
+    // Change-only: idle/silent = zero repaint requests from this timer.
     refreshState();
-    waveformStrip->repaint();
-    wordGrid->repaint();
-    outMeter->repaint();
+    if (auto* w = dynamic_cast<SlicerPollable*> (waveformStrip.get())) w->pollRepaint();
+    if (auto* w = dynamic_cast<SlicerPollable*> (wordGrid.get()))      w->pollRepaint();
+    if (auto* w = dynamic_cast<SlicerPollable*> (outMeter.get()))      w->pollRepaint();
 }
 
 void GuttaSlicerAudioProcessorEditor::refreshState()
@@ -747,7 +951,8 @@ void GuttaSlicerAudioProcessorEditor::refreshState()
         lastWhy = why;
         suggestionWhyLabel.setText (why, juce::dontSendNotification);
     }
-    useItButton.setEnabled (suggestion.isNotEmpty());
+    if (useItButton.isEnabled() != suggestion.isNotEmpty())
+        useItButton.setEnabled (suggestion.isNotEmpty());
 
     // Selected word + mode
     const int marked = processor.markedIndex();

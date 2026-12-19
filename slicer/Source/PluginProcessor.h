@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.4 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.5 (simple) — fresh processor, written from spec 2026-12-18.
 // One job, kept simple: capture the whole song, drag-mark a word, lock ONE move
 // (or one preset) into that word, and it auto-fires on that exact word every
 // play / restart / loop. Smart Ear suggests, the user chooses. Nothing else.
@@ -177,6 +177,10 @@ private:
     };
 
     // --- capture (whole song, int16 stereo, 8-minute cap) ---
+    // CPU law v1.0.5: capacity reserved once in prepareToPlay, so the
+    // audio thread never allocates growing it; capture runs only when
+    // LEARN is listening or the block is new song a word can be marked
+    // from (already-captured loop/restart blocks skip capture entirely).
     static constexpr double maxCaptureSeconds = 8.0 * 60.0;
     static constexpr int    binFrames = 1024; // one timeline peak bin
     std::vector<int16_t> capture;             // interleaved stereo
@@ -211,6 +215,8 @@ private:
 
     // --- LEARN / Smart Ear ---
     std::atomic<int>    learnStateAtomic { 0 };
+    std::atomic<bool>   learnFinishPending { false }; // audio -> message thread
+    int brainTickCount = 0; // brain file sync stays ~2 s on the 100 ms timer
     std::atomic<double> learnProgressAtomic { 0.0 };
     double learnSignalSeconds = 0.0;
     std::atomic<double> learnedBpm { 0.0 };
@@ -229,7 +235,7 @@ private:
     bool brainDirty = false;
     juce::File brainFile;
     juce::int64 brainFileSeenMtime = 0;
-    void timerCallback() override; // message-thread brain load/save
+    void timerCallback() override; // message thread: LEARN finish + brain load/save
     void syncBrainFile();
 
     mutable juce::CriticalSection lock;

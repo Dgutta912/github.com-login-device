@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.4 (simple) — bench harness.
+// GUTTA SLICER v1.0.5 (simple) — bench harness.
 // Feeds synthetic songs through the real processor offline and checks the
 // whole spec: capture, drag-mark/commit, remembered slices, auto-fire on
 // play/restart/loop, queue, stop-silence, all five moves (riser swell into
@@ -369,6 +369,10 @@ int main()
         check (lp->learnState() == 1 && lp->learnProgress() > 0.4 && lp->learnProgress() < 0.6,
                "learn: progress tracks signal seconds (~13/25)");
         feed (*lp, 13.0, 26.0, clickSongSample);
+        // v1.0.5: LEARN finish (BPM + suggestion) runs on the message
+        // thread, not the audio thread — pump it like a DAW would.
+        for (int i = 0; i < 40 && lp->learnState() != 2; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         check (lp->learnState() == 2 && lp->learnProgress() >= 0.99,
                "learn: learned after 25 s of signal");
         check (std::abs (lp->bpm() - 120.0) <= 6.0, "learn: bpm read from the song (~120)");

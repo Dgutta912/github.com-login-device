@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.4 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.5 (simple) — fresh processor, written from spec 2026-12-18.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <algorithm>
@@ -73,7 +73,7 @@ GuttaSlicerAudioProcessor::GuttaSlicerAudioProcessor()
     brainFile = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                     .getChildFile ("DGUTTA912").getChildFile ("GuttaBrain.txt");
     syncBrainFile();          // merge whatever the shared brain already knows
-    startTimer (2000);        // message-thread brain load/save, never on audio thread
+    startTimer (100);         // message thread: LEARN finish (BPM/suggestion) + brain sync
 }
 
 GuttaSlicerAudioProcessor::~GuttaSlicerAudioProcessor()
@@ -91,6 +91,12 @@ void GuttaSlicerAudioProcessor::prepareToPlay (double newSampleRate, int)
         capture.clear(); bins.clear(); captureStartSec = -1.0; nextCaptureSec = -1.0;
         for (auto& r : remembered) renderRemembered (r);
     }
+    // Preallocate the whole 8-minute capture + peak bins + voices here,
+    // on the message thread, so processBlock never allocates growing
+    // them (no vector-doubling copies of up to ~92 MB on the audio thread).
+    capture.reserve ((size_t) (maxCaptureSeconds * sampleRate) * 2);
+    bins.reserve ((size_t) (maxCaptureSeconds * sampleRate) / (size_t) binFrames + 1);
+    voices.reserve (64);
     voices.clear();
     prevSongSec = -1.0;
     wasPlaying = false;
@@ -106,9 +112,26 @@ juce::AudioProcessorEditor* GuttaSlicerAudioProcessor::createEditor() { return n
 // instances/plugins. All file work happens on the message thread (timer).
 void GuttaSlicerAudioProcessor::timerCallback()
 {
-    if (brainDirty || (brainFile.existsAsFile()
-                        && brainFile.getLastModificationTime().toMilliseconds() != brainFileSeenMtime))
-        syncBrainFile();
+    // LEARN finish work (BPM estimate + suggestion refresh) runs here on
+    // the message thread, never on the audio thread.
+    if (learnFinishPending.exchange (false))
+    {
+        const juce::ScopedLock sl (lock);
+        if (learnStateAtomic.load() == 1)
+        {
+            const double est = estimateBpmFromCapture();
+            if (est > 0.0) learnedBpm.store (est);
+            learnStateAtomic.store (2);
+            refreshSuggestion();
+        }
+    }
+    if (++brainTickCount >= 20) // brain file sync ~every 2 s, as before
+    {
+        brainTickCount = 0;
+        if (brainDirty || (brainFile.existsAsFile()
+                            && brainFile.getLastModificationTime().toMilliseconds() != brainFileSeenMtime))
+            syncBrainFile();
+    }
 }
 
 void GuttaSlicerAudioProcessor::flushBrain() { syncBrainFile(); }
@@ -336,6 +359,7 @@ void GuttaSlicerAudioProcessor::zeroAll()
     pendingSec = -1.0; pendingLenMs = 0.0;
     voices.clear();
     suggestionMove = -1; suggestionWhyText.clear();
+    learnFinishPending.store (false);
     learnStateAtomic.store (0);
     learnProgressAtomic.store (0.0);
     learnSignalSeconds = 0.0;
@@ -603,6 +627,7 @@ void GuttaSlicerAudioProcessor::renderRemembered (Remembered& r) const
 // LEARN + Smart Ear
 void GuttaSlicerAudioProcessor::startLearn()
 {
+    learnFinishPending.store (false);
     learnSignalSeconds = 0.0;
     learnProgressAtomic.store (0.0);
     learnStateAtomic.store (1);
@@ -761,7 +786,7 @@ void GuttaSlicerAudioProcessor::captureBlock (const juce::AudioBuffer<float>& bu
         // Forward jump: pad the gap with silence so song time stays true.
         auto gapFrames = (juce::int64) std::llround ((blockStartSec - expectedSec) * sampleRate);
         gapFrames = std::min (gapFrames, std::max<juce::int64> (0, maxFrames - haveFrames));
-        capture.insert (capture.end(), (size_t) gapFrames * 2, 0);
+        capture.resize (capture.size() + (size_t) gapFrames * 2, 0); // within reserved capacity
         haveFrames += gapFrames;
     }
 
@@ -772,12 +797,14 @@ void GuttaSlicerAudioProcessor::captureBlock (const juce::AudioBuffer<float>& bu
     const float* inL = buffer.getReadPointer (0);
     const float* inR = buffer.getNumChannels() > 1 ? buffer.getReadPointer (1) : inL;
     auto baseFrame = (juce::int64) (capture.size() / 2);
+    capture.resize (capture.size() + (size_t) take * 2); // within reserved capacity
+    auto lastBin = (size_t) ((baseFrame + take - 1) / binFrames);
+    if (lastBin >= bins.size()) bins.resize (lastBin + 1, 0.0f); // reserved too
     for (int i = 0; i < take; ++i)
     {
-        capture.push_back (toInt16 (inL[i]));
-        capture.push_back (toInt16 (inR[i]));
+        capture[(size_t) (baseFrame + i) * 2]     = toInt16 (inL[i]);
+        capture[(size_t) (baseFrame + i) * 2 + 1] = toInt16 (inR[i]);
         auto bin = (size_t) ((baseFrame + i) / binFrames);
-        if (bin >= bins.size()) bins.resize (bin + 1, 0.0f);
         bins[bin] = std::max (bins[bin], std::max (std::abs (inL[i]), std::abs (inR[i])));
     }
     nextCaptureSec = captureStartSec + (double) (capture.size() / 2) / sampleRate;
@@ -847,20 +874,38 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
     }
     else
     {
-        captureBlock (buffer, blockSec);
+        // Capture only when needed: LEARN listening, or this block is
+        // new song material a word can be marked from. A loop/restart
+        // over already-captured song (or past the 8-minute cap) does
+        // no capture work at all. Same capture, same timeline.
+        {
+            const bool learnListening = learnStateAtomic.load() == 1;
+            bool newMaterial = true;
+            if (captureStartSec >= 0.0)
+            {
+                const double capturedEnd = captureStartSec
+                    + (double) (capture.size() / 2) / sampleRate;
+                newMaterial = blockSec < captureStartSec - 0.05
+                           || blockSec + blockDur > capturedEnd + 0.05;
+                if ((double) (capture.size() / 2) >= maxCaptureSeconds * sampleRate
+                    && blockSec >= captureStartSec - 0.05)
+                    newMaterial = false; // cap reached, nothing more to capture
+            }
+            if (learnListening || newMaterial)
+                captureBlock (buffer, blockSec);
+        }
 
-        // --- LEARN: ~25 s of real signal, then predict (never overwrite) ---
-        if (learnStateAtomic.load() == 1 && inPeak > 0.003f)
+        // --- LEARN: ~25 s of real signal, then predict (never overwrite).
+        // The finish work (BPM estimate + suggestion) is handed to the
+        // message thread via learnFinishPending; the audio thread only
+        // counts signal seconds here. ---
+        if (learnStateAtomic.load() == 1 && ! learnFinishPending.load()
+            && inPeak > 0.003f)
         {
             learnSignalSeconds += blockDur;
             learnProgressAtomic.store (std::min (1.0, learnSignalSeconds / 25.0));
             if (learnSignalSeconds >= 25.0)
-            {
-                double est = estimateBpmFromCapture();
-                if (est > 0.0) learnedBpm.store (est);
-                learnStateAtomic.store (2);
-                refreshSuggestion();
-            }
+                learnFinishPending.store (true);
         }
 
         // --- auto-fire: exact crossing of each locked word, every play,
@@ -945,7 +990,7 @@ void GuttaSlicerAudioProcessor::getStateInformation (juce::MemoryBlock& destData
 {
     const juce::ScopedLock sl (lock);
     juce::XmlElement xml ("GUTTASLICER");
-    xml.setAttribute ("version", "1.0.4");
+    xml.setAttribute ("version", "1.0.5");
 
     juce::String moves, presets;
     for (int i = 0; i < 5; ++i)           moves   << brainMoves[(size_t) i]   << ",";
