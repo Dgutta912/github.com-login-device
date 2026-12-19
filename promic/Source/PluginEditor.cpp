@@ -32,12 +32,8 @@ static float proToAngleRad(float pro) {
                              : (pro - 65.0f) / 35.0f * 135.0f;
     return juce::degreesToRadians(deg);
 }
-// Readout gain in the picture's own readout: +6.0 dB at PRO 65,
-// +0.0 at ZERO, +12.0 at full PRO.
-static float proToGainDb(float pro) {
-    return pro <= 65.0f ? pro / 65.0f * 6.0f
-                        : 6.0f + (pro - 65.0f) / 35.0f * 6.0f;
-}
+// v1.0.7: readout = MEASURED makeup actually applied (processor
+// atomic), never a fixed picture mapping. A/ZERO/fresh read +0.0.
 
 static juce::Image loadPngBase64(const juce::String& encoded) {
     juce::MemoryOutputStream decoded;
@@ -121,7 +117,7 @@ void ProMicEditor::handleShowingChanged(bool showing) {
         lastPro = -999.0f; lastProg = -1.0f; lastLearn = -1;
         lastInSegs = lastOutSegs = lastHover = -1; abKnown = false;
         startTimerHz(15);
-        repaint();
+        ++repaintReqCount; repaint(); // ONE full clean repaint
     } else {
         // Hidden / song switched away: meter timer OFF,
         // zero repaints while hidden. Unconditional: also
@@ -192,6 +188,7 @@ juce::Rectangle<float> ProMicEditor::abRect() const {
 void ProMicEditor::repaintRect(juce::Rectangle<float> r) {
     if (!wasShowing)
         return; // single repaint gate: hidden = zero requests
+    ++repaintReqCount;
     repaint(r.getSmallestIntegerContainer());
 }
 void ProMicEditor::repaintLive() {
@@ -210,6 +207,7 @@ int ProMicEditor::litSegments(float levelDb) const {
 }
 
 void ProMicEditor::timerCallback() {
+    ++timerTicks;
     if (!isShowing() && !showingForTest) {
         handleShowingChanged(false);
         return;
@@ -229,6 +227,7 @@ void ProMicEditor::timerCallback() {
         repaintRect(readoutRect());
     }
 
+    proc.servicePendingParams(); // LEARN finish B-green lands same tick
     int learn = proc.learnState.load();
     float prog = learn == 3 ? 1.0f : proc.learnProgress.load();
     if (learn == 0) prog = 0.0f;
@@ -237,6 +236,8 @@ void ProMicEditor::timerCallback() {
         lastLearn = learn; lastProg = prog;
         repaintRect(dotRect());
         repaintRect(lettersRect());
+        repaintRect(abRect());      // B green with the dot, same tick
+        repaintRect(readoutRect()); // measured makeup lands with it
     } else if (std::abs(prog - lastProg) > 0.002f) {
         lastProg = prog;
         repaintRect(lettersRect());
@@ -246,6 +247,12 @@ void ProMicEditor::timerCallback() {
     if (!abKnown || bSide != lastB) {
         abKnown = true; lastB = bSide;
         repaintRect(abRect());
+        repaintRect(readoutRect());
+    }
+    float readout = proc.measuredMakeupDb.load();
+    if (std::abs(readout - lastReadout) > 0.05f) {
+        lastReadout = readout;
+        repaintRect(readoutRect());
     }
 
     int hover = 0;
@@ -354,7 +361,7 @@ void ProMicEditor::paint(juce::Graphics& g) {
         g.setGradientFill(grad);
         g.fillRoundedRectangle(r, r.getHeight() * 0.18f);
         g.setColour(juce::Colour(0xfff5ead6));
-        auto main = juce::String::formatted("%+.1f", proToGainDb(pro));
+        auto main = juce::String::formatted("%+.1f", proc.measuredMakeupDb.load());
         g.setFont(juce::Font(juce::FontOptions(r.getHeight() * 0.72f)));
         float mainW = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), main);
         float x = r.getCentreX() - mainW * 0.5f - r.getHeight() * 0.22f;
@@ -381,7 +388,7 @@ void ProMicEditor::paint(juce::Graphics& g) {
         g.fillEllipse(cx - r, cy - r, r * 2, r * 2);
     }
 
-    // A/B active side. Picture shows A lit red (B dark); only overlay when B is active: A dark, B green. Clicking A/B flips.
+    // A/B active side. Picture shows A lit; only overlay when B is active.
     if (bSide && clip.intersects(abRect())) {
         auto ab = rel(face::abX, face::btnY, face::abW, face::btnH).reduced(1.5f);
         auto aHalf = ab.withWidth(ab.getWidth() * 0.5f);
@@ -394,9 +401,9 @@ void ProMicEditor::paint(juce::Graphics& g) {
                                   bHalf.getHeight(), rad, rad, false, true, false, true);
         g.setColour(juce::Colour(0xff17181a));
         g.fillPath(aPath);
-        juce::ColourGradient green(juce::Colour(0xff23b954), bHalf.getX(), bHalf.getY(),
-                                 juce::Colour(0xff0d6e2e), bHalf.getX(), bHalf.getBottom(), false);
-        g.setGradientFill(green);
+        juce::ColourGradient green(juce::Colour(0xff37e637), bHalf.getX(), bHalf.getY(),
+                                   juce::Colour(0xff1a7a2e), bHalf.getX(), bHalf.getBottom(), false);
+        g.setGradientFill(green); // B green, set-wide law (was red)
         g.fillPath(bPath);
         g.setFont(juce::Font(juce::FontOptions(ab.getHeight() * 0.42f)));
         g.setColour(juce::Colour(0xffd8c9a8));

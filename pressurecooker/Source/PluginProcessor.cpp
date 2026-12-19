@@ -5,6 +5,80 @@
 #include <cstdio>
 
 static float sane (float x) { return std::isfinite (x) ? x : 0.0f; }
+// SESSION SAME-SONG identity (100 NICCO fault, 2026-12-19): a sparse
+// intro section and the full body of the SAME song measure as far
+// apart as two different songs (rel RMS ~4.9, genre ALL->R&B, src
+// BEAT->MIXBUS), so spectral signature alone cannot hold start
+// numbers at the middle. Same instance + signature on file +
+// playhead moved FORWARD in the same timeline (a song switch
+// restarts/seeks back) + tempo family match within 1% (Nicco
+// 113.999->113.582; Made family flip 98.684->148.026 = x1.5 exact)
+// = same song, replay exact. ZERO/preset clears the session.
+static bool sessionTempoMatch (float a, float b)
+{
+    if (! (a > 0.0f) || ! (b > 0.0f)) return false;
+    double r = (double) b / (double) a;
+    for (double t : { 0.5, 2.0/3.0, 0.75, 1.0, 4.0/3.0, 1.5, 2.0 })
+        if (std::abs (r - t) / t <= 0.01) return true;
+    return false;
+}
+static bool sessionPosMatch (double prevStart, double prevEnd, double curStart)
+{
+    return prevStart >= 0.0 && curStart > prevStart + 1.0
+        && curStart >= prevEnd - 2.0 && curStart - prevEnd <= 1200.0;
+}
+
+// HANDSHAKE v2 + CANONICAL (SMART P0): identical canonical read solo
+// and chain; substitution only fingerprint present+match.
+static gutta_hs::Fingerprint fpOf (const gutta_canon::Read& r)
+{
+    gutta_hs::Fingerprint f;
+    f.low = r.fpLow; f.high = r.fpHigh; f.mud = r.fpMud;
+    f.side = r.fpSide; f.crest = r.fpCrest;
+    f.present = r.valid && f.low >= 0 && f.high >= 0 && f.mud >= 0 && f.side >= 0
+             && std::isfinite (f.crest);
+    return f;
+}
+static bool readFromGroup (const juce::var& g, gutta_canon::Read& out)
+{
+    if (! g.isObject()) return false;
+    auto fp = gutta_hs::fpFrom (g);
+    if (! fp.present) return false;
+    auto* rel = g.getProperty ("origRel", {}).getArray();
+    if (rel == nullptr) rel = g.getProperty ("rel", {}).getArray();
+    if (rel == nullptr || rel->size() != 7) return false;
+    gutta_canon::Read r;
+    for (int b = 0; b < 7; ++b) r.rel[b] = (float) (double) (*rel)[b];
+    r.crest = (float) (double) g.getProperty ("crestDyn", g.getProperty ("crest", 0.0));
+    r.origCrest = (float) (double) g.getProperty ("origCrest", g.getProperty ("crest", 0.0));
+    r.peakDb = (float) (double) g.getProperty ("peakDb", -60.0);
+    r.rmsDb = (float) (double) g.getProperty ("rmsDb", -60.0);
+    r.sideR = (float) (double) g.getProperty ("sideR", -1.0);
+    r.lowRatio = (float) (double) g.getProperty ("lowRatio", 0.0);
+    r.zcr = (float) (double) g.getProperty ("zcr", 0.0);
+    r.zcrPerSec = (float) (double) g.getProperty ("zcrPerSec", 0.0);
+    r.transPerSec = (float) (double) g.getProperty ("transPerSec", 0.0);
+    r.detP95Staged = (float) (double) g.getProperty ("detP95Staged", -40.0);
+    r.src = juce::jlimit (1, 4, (int) g.getProperty ("srcClass", 1));
+    r.signalSec = (double) g.getProperty ("signalSec", 25.0);
+    r.conf = (double) g.getProperty ("conf", 0.0);
+    r.fpLow = (float) fp.low; r.fpHigh = (float) fp.high; r.fpMud = (float) fp.mud;
+    r.fpSide = (float) fp.side; r.fpCrest = (float) fp.crest;
+    r.valid = true;
+    if (! gutta_canon::readFinite (r)) return false;
+    out = r; return true;
+}
+static bool consumeCanon (const gutta_canon::Read& meas, gutta_canon::Read& out)
+{
+    for (const char* owner : { "rescue", "precise" })
+    {
+        gutta_canon::Read r;
+        if (readFromGroup (gutta_hs::readGroup (owner), r)
+            && gutta_hs::fpMatch (fpOf (meas), fpOf (r)))
+        { out = r; return true; }
+    }
+    return false;
+}
 
 const char* GuttaPressureCookerProcessor::knobId (int k)
 { static const char* n[] = {"input","threshold","ratio","attack","release","knee","makeup","mix","taste"}; return n[k]; }
@@ -42,6 +116,7 @@ void GuttaPressureCookerProcessor::clearSmart()
     smartBpm = 0; smartAltBpm = 0; smartDisplayBpm = 0; smartKeyRoot = -1;
     smartBpmUnsure = smartMemberUnsure = smartKeyUnsure = true;
     smartReady = false; smartWords.clear(); lastTk = {};
+    tempoWaitPosted = false; tempoWaitDone = false;
     smartFeedStarted = false; smartFingerprintOk = false;
 }
 void GuttaPressureCookerProcessor::postSmartAnalyze()
@@ -74,22 +149,51 @@ void GuttaPressureCookerProcessor::applySmartTk (gutta::TempoKey tk)
     smartKeyUnsure = tk.keyUnsure;
     smartWords = juce::String (tk.words());
     smartReady = true;
+    if (tk.valid && sessionValid
+        && learnState.load() == (int) LearnState::Learned)
+        sessionTempoBpm = tk.bpm; // final tempo anchors the session
     if (learnState.load() == (int) LearnState::Learned && tk.valid)
     {
-        juce::DynamicObject* obj = nullptr;
-        auto v = gutta_hs::loadForPublish (obj);
-        gutta_hs::setTempo (obj, tk, "PRESSURE");
-        // If Pressure published pressureOrig solo, refresh its bpm.
-        if (obj->hasProperty ("pressureOrig"))
-            if (auto* po = obj->getProperty ("pressureOrig").getDynamicObject())
-                if (po->getProperty ("src").toString() == "PRESSURE")
-                    po->setProperty ("bpm", tk.bpm);
-        gutta_hs::save (v);
+        publishPressureHand();
         const juce::ScopedLock sl (teacherLock);
         int cut = teacher.indexOf (" | SMART EAR");
         juce::String base = cut >= 0 ? teacher.substring (0, cut) : teacher;
         teacher = base + smartEarLine();
     }
+}
+void GuttaPressureCookerProcessor::retractOwnHand()
+{
+    gutta_hs::retractGroup ("pressure");
+    auto t = gutta_hs::readGroup ("tempo");
+    if (t.isObject() && t.getProperty ("src", "").toString() == "PRESSURE")
+        gutta_hs::retractGroup ("tempo");
+}
+void GuttaPressureCookerProcessor::publishPressureHand()
+{
+    if (! lastFinishRead.valid) return;
+    auto* o = new juce::DynamicObject();
+    auto fp = fpOf (lastFinishRead);
+    if (fp.present) o->setProperty ("fp", gutta_hs::fpVar (fp));
+    o->setProperty ("conf", lastFinishRead.conf);
+    juce::Array<juce::var> rel; for (int b = 0; b < 7; ++b) rel.add (lastFinishRead.rel[b]);
+    o->setProperty ("origRel", rel);
+    o->setProperty ("crest", (double) lastFinishRead.crest);
+    o->setProperty ("origCrest", (double) lastFinishRead.origCrest);
+    o->setProperty ("crestDyn", (double) lastFinishRead.crest);
+    o->setProperty ("sideR", (double) lastFinishRead.sideR);
+    o->setProperty ("lowRatio", (double) lastFinishRead.lowRatio);
+    o->setProperty ("zcr", (double) lastFinishRead.zcr);
+    o->setProperty ("zcrPerSec", (double) lastFinishRead.zcrPerSec);
+    o->setProperty ("transPerSec", (double) lastFinishRead.transPerSec);
+    o->setProperty ("detP95Staged", (double) lastFinishRead.detP95Staged);
+    o->setProperty ("peakDb", (double) lastFinishRead.peakDb);
+    o->setProperty ("rmsDb", (double) lastFinishRead.rmsDb);
+    o->setProperty ("srcClass", lastFinishRead.src);
+    o->setProperty ("signalSec", lastFinishRead.signalSec);
+    juce::Array<juce::var> nums; for (int k = 0; k < 8; ++k) nums.add (lastSet[k]);
+    o->setProperty ("numbers", nums);
+    gutta_hs::publishGroup ("pressure", o);
+    if (lastTk.valid) gutta_hs::setTempo (lastTk, "PRESSURE", fp);
 }
 juce::AudioProcessorValueTreeState::ParameterLayout GuttaPressureCookerProcessor::createLayout()
 {
@@ -206,7 +310,7 @@ void GuttaPressureCookerProcessor::prepareToPlay (double sampleRate, int)
         soloAmt = soloCur != 0 ? 1.0f : 0.0f;
         preparedOnce = true;
     }
-    tempoEar.prepare (sr);
+    tempoEar.prepare (sr); canon.prepare (sr); lastBlockEnd = INT64_MIN;
     stageSmoothDb = stageDb.load(); // snap in the silence gap, no swell after restart
     inEnv = outEnv = grEnv = 0;     // meters only
     learnWasOn = false;             // LEARN param still on = clean re-listen
@@ -234,8 +338,10 @@ void GuttaPressureCookerProcessor::applyPreset (int index)
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     if (auto* par = apvts.getParameter ("delta")) par->setValueNotifyingHost (0.0f);
     if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f); // preset waits full, zero/A/red
+    sessionValid = false;
     learnWasOn = false;
     pendingFinish = false; pendingNoSignal = false; learnResetRequest = false; clearSmart();
+    finishWaiting = false; retractOwnHand(); handshakeUsed = false;
     stopTimer(); gliding = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
@@ -243,7 +349,7 @@ void GuttaPressureCookerProcessor::applyPreset (int index)
     const juce::ScopedLock sl (teacherLock);
     teacher = juce::String ("GAIN STAGE first: peak sits about -12 (stage ")
             + juce::String (stageDb.load(), 1) + ") before any squeeze | "
-            + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook at least 40 seconds.";
+            + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook 25 seconds of signal.";
 }
 
 void GuttaPressureCookerProcessor::zeroAll()
@@ -257,8 +363,10 @@ void GuttaPressureCookerProcessor::zeroAll()
     for (const char* id : {"ab","learn","delta","solo"})
         if (auto* par = apvts.getParameter (id)) par->setValueNotifyingHost (0.0f);
     for (auto& s : sigs) s = LearnSig {};
+    sessionValid = false;
     learnWasOn = false;
     pendingFinish = false; pendingNoSignal = false; learnResetRequest = false; clearSmart();
+    finishWaiting = false; retractOwnHand(); handshakeUsed = false;
     stopTimer(); gliding = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
@@ -269,6 +377,7 @@ void GuttaPressureCookerProcessor::zeroAll()
 
 void GuttaPressureCookerProcessor::resetLearnCounters()
 {
+    canon.reset();
     learnSignal = learnTotal = learnSumSq = learnLowSq = 0;
     learnPeak = 0; prevEnv = 0; prevSample = 0;
     learnTransients = 0; learnZeroCross = 0; learnArmed = true;
@@ -276,6 +385,7 @@ void GuttaPressureCookerProcessor::resetLearnCounters()
     for (auto& b : detHist) b = 0;
     lowState = 0; lowStateR = 0; // reset ears: leftover state was lying
     tempoEar.resetForLearn(); smartFeedStarted = false; learnFrozen = false;
+    learnStartPosSec = -1.0; smartEstimatePosted = false;
     learnPresetAtStart = juce::jlimit (0, 4, (int) pPreset->load());
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
@@ -287,13 +397,14 @@ void GuttaPressureCookerProcessor::startLearn()
     // next block so we never race the ears mid-sample.
     pendingFinish = false; pendingNoSignal = false;
     clearSmart();
+    finishWaiting = false; retractOwnHand(); handshakeUsed = false;
     stopTimer(); gliding = false;
     learnResetRequest = true;
     learnProgress = 0.0f;
     pressureMarkFrac = 0.0f; pressureMarkLocked = false; markSettleSamples = 0; // new cook, new mark
     learnState = (int) LearnState::Learning;
     const juce::ScopedLock sl (teacherLock);
-    teacher = "GAIN STAGE first, then SLOW COOKING... play at least 40 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
+    teacher = "GAIN STAGE first, then SLOW COOKING... play 25 seconds of signal, turtle pace, start or middle on the hard part, I'm reading the pressure.";
 }
 
 void GuttaPressureCookerProcessor::handleAsyncUpdate()
@@ -302,7 +413,8 @@ void GuttaPressureCookerProcessor::handleAsyncUpdate()
     // lives here, never on the audio thread (that was a dropout/cut).
     if (isNonRealtime()) return; // bounce freeze: pending stays, realtime retriggers
     pollSmart();
-    if (pendingFinish.exchange (false)) { finishLearn(); return; }
+    if (pendingSmartEstimate.exchange (false)) postSmartAnalyze();
+    if (pendingFinish.exchange (false)) { attemptFinish(); return; }
     if (pendingNoSignal.exchange (false))
     {
         learnState = (int) LearnState::NoSignal;
@@ -316,7 +428,7 @@ void GuttaPressureCookerProcessor::handleAsyncUpdate()
         && learnState.load() == (int) LearnState::Learning)
     {
         const juce::ScopedLock sl (teacherLock);
-        teacher = "GAIN STAGE first, then SLOW COOKING... play at least 40 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
+        teacher = "GAIN STAGE first, then SLOW COOKING... play 25 seconds of signal, turtle pace, start or middle on the hard part, I'm reading the pressure.";
     }
 }
 
@@ -331,7 +443,7 @@ static juce::String buildTeacherLine (const float set[8], float peakDb, float st
     { return (v >= 0 ? "+" : "") + juce::String (v, dec); };
     auto kneeWord = set[5] >= 10 ? "SOFT" : set[5] >= 3 ? "MED" : "HARD";
     juce::String line =
-        "SLOW COOKED 40 seconds, I HEARD "
+        "SLOW COOKED 25 seconds, I HEARD "
         + juce::String (GuttaPressureCookerProcessor::presetName (src))
         + " - gentle squeeze about " + juce::String (estGr, 1) + " dB. Step by step, what + why right then: "
         "STEP 1 GAIN STAGED: peak " + juce::String (peakDb, 1) + " dB pulled "
@@ -368,296 +480,174 @@ static juce::String buildTeacherLine (const float set[8], float peakDb, float st
     return line;
 }
 
-// BUNDLE HAND-TO-HAND pressureOrig (v1.0.11 bench, own plugins only,
-// local temp file, no audio leaves machine): the ORIGINAL song's
-// dynamics, published by whoever hears the song first (Rescue in the
-// chain - integrator publishes these same fields from its capture -
-// or Pressure itself solo/first). Pressure downstream, hearing the
-// Rescue/Precise-cooked waveform, computes the lesson from the
-// original dynamics so chain numbers = solo numbers honestly (same
-// law as Precise origRel, Boss genre). Fresh <6h (v1.0.14 session window) + fingerprint
-// (crest/low/zcr/bpm, all gain-invariant) guards wrong-song/stale use.
-// Absent/stale/mismatched = audio-only read exactly as before.
-static juce::File pressureHandshakeFile()
+void GuttaPressureCookerProcessor::attemptFinish()
 {
-    return juce::File::getSpecialLocation (juce::File::tempDirectory)
-               .getChildFile ("gutta-bundle-handshake.json");
-}
-static bool dynFingerprintMatch (float crestA, float lowA, float zcrA, float bpmA,
-                                 float crestB, float lowB, float zcrB, float bpmB)
-{
-    if (std::abs (crestA - crestB) > 3.5f) return false;
-    if (std::abs (lowA - lowB) > 0.20f) return false;
-    if (zcrA > 0.001f && zcrB > 0.001f
-        && std::abs (std::log (zcrA / zcrB)) > 0.45f) return false;
-    if (bpmA > 20.0f && bpmB > 20.0f && std::abs (bpmA - bpmB) > 3.0f
-        && std::abs (bpmA - 2.0f * bpmB) > 3.0f
-        && std::abs (2.0f * bpmA - bpmB) > 3.0f) return false;
-    return true;
-}
-GuttaPressureCookerProcessor::OrigDyn
-GuttaPressureCookerProcessor::consumePressureOrig (float crest, float lowRatio,
-                                                   float zcr, float bpm)
-{
-    OrigDyn o;
-    auto f = pressureHandshakeFile();
-    if (! f.existsAsFile()) return o;
-    auto v = juce::JSON::parse (f.loadFileAsString());
-    if (! v.isObject()) return o;
-    double now = juce::Time::currentTimeMillis() / 1000.0;
-    double ts = (double) v.getProperty ("pressureTs", 0.0);
-    if (ts <= 0 || now - ts > 21600.0 /* v1.0.14 6h */ || now - ts < -60.0) return o;
-    auto* po = v.getProperty ("pressureOrig", {}).getDynamicObject();
-    if (po == nullptr) return o;
-    o.crest = sane ((float) (double) po->getProperty ("crest"));
-    o.lowRatio = sane ((float) (double) po->getProperty ("lowRatio"));
-    o.zcr = sane ((float) (double) po->getProperty ("zcr"));
-    o.transPerSec = sane ((float) (double) po->getProperty ("transPerSec"));
-    o.detP95Staged = sane ((float) (double) po->getProperty ("detP95Staged"));
-    o.peakDb = sane ((float) (double) po->getProperty ("peakDb"));
-    o.rmsDb = sane ((float) (double) po->getProperty ("rmsDb"));
-    o.bpm = sane ((float) (double) po->getProperty ("bpm"));
-    o.src = juce::jlimit (1, 4, (int) po->getProperty ("src"));
-    if (o.crest < 1.0f || o.crest > 40.0f) return OrigDyn {};
-    if (! dynFingerprintMatch (crest, lowRatio, zcr, bpm,
-                               o.crest, o.lowRatio, o.zcr, o.bpm))
-        return OrigDyn {};
-    o.valid = true;
-    return o;
-}
-void GuttaPressureCookerProcessor::publishPressureOrig (const OrigDyn& o)
-{
-    // Only publish as ORIGINAL when no upstream cooked-song read is in
-    // the file: chain audio published as "original" would poison the
-    // set. Solo/first (absent/stale file, no origRel/preciseRel) only.
-    auto f = pressureHandshakeFile();
-    juce::var v;
-    if (f.existsAsFile()) v = juce::JSON::parse (f.loadFileAsString());
-    auto* obj = v.isObject() ? v.getDynamicObject() : nullptr;
-    double now = juce::Time::currentTimeMillis() / 1000.0;
-    if (obj != nullptr)
+    if (pollSmart() && tempoWaitPosted) tempoWaitDone = true;
+    gutta_canon::Read sub;
+    if (consumeCanon (canonSnap, sub))
     {
-        double ts = obj->hasProperty ("ts") ? (double) obj->getProperty ("ts") : 0.0;
-        bool fresh = ts > 0 && now - ts <= 21600.0 /* v1.0.14 6h */ && now - ts >= -60.0;
-        if (fresh && (obj->hasProperty ("origRel") || obj->hasProperty ("preciseRel")))
-            return; // upstream already cooked this song; not ours to call original
+        finishRead = sub; handshakeUsed = true; smartFingerprintOk = true;
+        finishWaiting = false; finishLearn(); return;
     }
-    else
+    if (sigs[0].valid)
     {
-        v = juce::var (new juce::DynamicObject());
-        obj = v.getDynamicObject();
-        obj->setProperty ("v", 1);
-        obj->setProperty ("ts", now);
-        obj->setProperty ("genre", "UNKNOWN"); // Pressure reads no genre; never fake one
-        obj->setProperty ("src", "PRESSURE");
+        gutta_canon::Read hr;
+        for (const char* owner : { "rescue", "precise" })
+            if (readFromGroup (gutta_hs::readGroup (owner), hr)
+                && std::abs (sigs[0].fpLow - hr.fpLow) <= 0.03f
+                && std::abs (sigs[0].crest - hr.crest) <= 1.0f)
+            {
+                finishRead = hr; handshakeUsed = true; smartFingerprintOk = true;
+                finishWaiting = false; stopTimer(); finishLearn(); return;
+            }
     }
-    auto* po = new juce::DynamicObject();
-    po->setProperty ("crest", (double) o.crest);
-    po->setProperty ("lowRatio", (double) o.lowRatio);
-    po->setProperty ("zcr", (double) o.zcr);
-    po->setProperty ("transPerSec", (double) o.transPerSec);
-    po->setProperty ("detP95Staged", (double) o.detP95Staged);
-    po->setProperty ("peakDb", (double) o.peakDb);
-    po->setProperty ("rmsDb", (double) o.rmsDb);
-    po->setProperty ("bpm", (double) o.bpm);
-    po->setProperty ("src", o.src);
-    obj->setProperty ("pressureOrig", juce::var (po));
-    obj->setProperty ("pressureTs", now);
-    f.replaceWithText (juce::JSON::toString (v));
+    // Session candidate with no SURE tempo yet: provisional tempo
+    // can family-match a wrong song (Daija provisional 76 unsure =
+    // Nicco 114 x 2/3). Wait for the final full-capture tempo
+    // (max 3 s) before identity decides.
+    if (! tempoWaitDone && sigs[0].valid && sessionValid
+        && sessionPosMatch (sessionStartSec, sessionEndSec,
+                            learnStartPosSec.load())
+        && (smartBpm.load() <= 0.0f || smartBpmUnsure.load()))
+    {
+        double tnow = juce::Time::getMillisecondCounterHiRes();
+        if (! tempoWaitPosted)
+        {
+            tempoWaitPosted = true;
+            tempoWaitDeadlineMs = tnow + 3000.0;
+            postSmartAnalyze();
+            finishWaiting = true; startTimer (50);
+            return;
+        }
+        if (tnow < tempoWaitDeadlineMs) return;
+        tempoWaitDone = true; // deadline: decide on best tempo held
+    }
+    double now = juce::Time::getMillisecondCounterHiRes();
+    if (! finishWaiting) { finishWaiting = true; finishDeadlineMs = now + 900.0; startTimer (50); return; }
+    if (now < finishDeadlineMs) return;
+    finishRead = canonSnap; handshakeUsed = false; smartFingerprintOk = false;
+    finishWaiting = false; stopTimer(); finishLearn();
 }
-
 void GuttaPressureCookerProcessor::finishLearn()
 {
-    double n = juce::jmax (1.0, learnSignal);
-    float rmsDb  = (float) (10.0 * std::log10 (learnSumSq / n + 1e-12));
-    float peakDb = juce::Decibels::gainToDecibels (learnPeak, -60.0f);
-    float crest  = peakDb - rmsDb;
-    float lowRatio = (float) (learnLowSq / juce::jmax (1e-12, learnSumSq));
-    float transPerSec = (float) (learnTransients / juce::jmax (0.1, n / sr));
-
-    // Smart ears: what is this? v1.0.6 HOT FULL-MIX LAW FIRST: a hot,
-    // low-heavy finished song (Smoke That: peak 0, crest 15, low 0.61)
-    // is a MIX BUS, never BASS - bass-only is quieter-crest/low alone.
-    int src = 1; // VOCAL
-    // v1.0.7 DYNAMIC FULL-MIX LAW: cooked chain (Rescue+Precise in
-    // front) Stay intro crest ~21, low ~0.30, broadband vocal
-    // (zero-cross rate high), few transients - a full mix breathing,
-    // NOT a beat. Beat alone is low/narrowband (low zcr). Anchor
-    // before BEAT so chain order never throws the read off.
-    float zcr = (float) (learnZeroCross / juce::jmax (1.0, n));
+    const gutta_canon::Read& rd = finishRead.valid ? finishRead : canonSnap;
+    float crest = rd.crest, lowRatio = rd.lowRatio, zcr = rd.zcr;
+    float transPerSec = rd.transPerSec, peakDb = rd.peakDb, rmsDb = rd.rmsDb;
+    int src = rd.src;
+    detectedSource = src;
     learnCrestDb = crest; learnLowRatio = lowRatio;
     learnZcr = zcr; learnTransPerSec = transPerSec;
-    // v1.0.8 bench GAIN-INVARIANT MIX BUS LAW: old gate needed
-    // peak>=-6, so Smoke at -6/-12 staging (or behind Precise,
-    // peak -2.7 crest>17 low>0.55) read BASS with BASS numbers.
-    // Song TYPE must not change with the fader: crest/low/zcr/
-    // transients only, all gain-invariant. Broadband (zcr) full
-    // mix vs narrowband bass-only (zcr near zero, crest ~3).
-    // v1.0.10 bench CHAIN BASS-FLIP LAW: behind Rescue>Precise the
-    // low share rises (Bounce .54->.72, Rise .75->.80) and crest
-    // crosses cliff gates, but zcr stays broadband (.045-.098).
-    // True bass-only zcr ~.002-.0045. Broadband+low-heavy = full
-    // mix, never BASS; transients don't separate mix from bass.
-    bool dynamicFullMix = crest > 16.0f && crest <= 26.0f
-                       && lowRatio >= 0.12f && lowRatio <= 0.88f
-                       && zcr > 0.006f;
-    bool steadyFullMix = crest >= 7.0f && crest <= 17.0f
-                       && lowRatio > 0.40f && zcr > 0.006f;
-    bool broadbandLowMix = zcr > 0.02f && crest >= 7.0f && lowRatio > 0.55f;
-    if (dynamicFullMix || steadyFullMix || broadbandLowMix) src = 4; // MIX BUS
-    else if (lowRatio > 0.55f) src = 3;                              // BASS
-    else if (crest > 12.0f || transPerSec > 4.0f) src = 2;      // BEAT
-    else if (crest < 7.0f && lowRatio > 0.25f && zcr > 0.006f) src = 4; // steady MIX BUS, gain-invariant
-    // PRESET LAW: flavor only; source/numbers always read from song, preset never overrides
-    detectedSource = src;
-    postSmartAnalyze(); // worker V3; bpm fingerprint term optional (0 = skip)
-    // Repeat LEARN same song: exact same numbers. v1.0.11 fingerprint
-    // is gain/chain-invariant (crest/low/zcr/bpm): solo->chain and
-    // 0/-12 staging hold the set; peak term dropped (peak moves with
-    // gain and upstream EQ - that was the makeup/thr variance).
-    // Stage always re-read from the audio actually in front of us.
+    postSmartAnalyze();
+    // Tight signature: fingerprint + dynamics close, else recompute.
     {
-        auto& s = sigs[0]; // one song signature, every flavor
-        if (s.valid && dynFingerprintMatch (crest, lowRatio, zcr, smartBpm.load(),
-                                            s.crest, s.lowRatio, s.zcr, s.bpm))
+        auto& sg = sigs[0];
+        gutta_hs::Fingerprint sf; sf.low = sg.fpLow; sf.high = sg.fpHigh;
+        sf.mud = sg.fpMud; sf.side = sg.fpSide; sf.crest = sg.fpCrest;
+        sf.present = sf.low >= 0 && sf.high >= 0 && sf.mud >= 0 && sf.side >= 0;
+        auto rf = fpOf (rd);
+        bool tight = sg.valid && sf.present && rf.present
+            && std::abs (sf.low - rf.low) <= 0.10 && std::abs (sf.high - rf.high) <= 0.04
+            && std::abs (sf.mud - rf.mud) <= 0.05 && std::abs (sf.side - rf.side) <= 0.03
+            && std::abs (sf.crest - rf.crest) <= 3.0
+            && std::abs (crest - sg.crest) <= 3.0f
+            && std::abs (lowRatio - sg.lowRatio) <= 0.06f
+            && (zcr <= 0.001f || sg.zcr <= 0.001f
+                || std::abs (std::log (zcr / sg.zcr)) <= 0.35f);
+        // Session identity: intro-vs-body sections of one song can
+        // fail every spectral term above (100 NICCO). Forward
+        // playhead + tempo family + signature on file = same song.
+        if (! tight && sg.valid && sessionValid
+            && sessionPosMatch (sessionStartSec, sessionEndSec,
+                                learnStartPosSec.load())
+            && sessionTempoMatch (sessionTempoBpm, smartBpm.load()))
+            tight = true;
+        if (tight)
         {
+            sessionValid = true;
+            if (sessionStartSec < 0.0) sessionStartSec = learnStartPosSec.load();
+            sessionEndSec = std::max (sessionEndSec,
+                lastBlockEnd == INT64_MIN ? sessionEndSec
+                                          : (double) lastBlockEnd / sr);
+            if (smartBpm.load() > 0.0f) sessionTempoBpm = smartBpm.load();
             float stageNow = std::round (juce::jlimit (-18.0f, 18.0f, -12.0f - peakDb) * 10.0f) / 10.0f;
-            learnedEstGr = juce::jmax (0.0f, s.set[6]);
-            handshakeUsed = false;
-            startNumberGlide (s.set); // numbers count gradual, land exact same
-            stageDb = stageNow; learnPeakDb = peakDb; detectedSource = s.src;
+            learnedEstGr = juce::jmax (0.0f, sg.set[6]);
+            lastFinishRead = sessionRead.valid ? sessionRead : rd;
+            for (int k = 0; k < 8; ++k) lastSet[k] = sg.set[k];
+            publishPressureHand();
+            startNumberGlide (sg.set);
+            stageDb = stageNow; learnPeakDb = peakDb; detectedSource = sg.src;
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
             if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
             learnWasOn = false; learnProgress = 1.0f;
             learnState = (int) LearnState::Learned;
             if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f);
             const juce::ScopedLock sl (teacherLock);
-            teacher = buildTeacherLine (s.set, peakDb, stageNow, s.src, s.crest,
-                                        juce::jmax (0.0f, s.set[6]))
+            teacher = buildTeacherLine (sg.set, peakDb, stageNow, sg.src, sg.crest,
+                                        juce::jmax (0.0f, sg.set[6]))
                     + smartEarLine()
                     + " | LEARN AGAIN: same song, same numbers held.";
             return;
         }
     }
-    // Hand-to-hand: original-song dynamics from the set, if fresh and
-    // fingerprint-matched. Lesson features (crest/det/trans/src) then
-    // read the ORIGINAL song; gain stage still reads the chain audio.
-    OrigDyn orig = consumePressureOrig (crest, lowRatio, zcr, smartBpm.load());
-    smartFingerprintOk = orig.valid;
-    handshakeUsed = orig.valid;
-    const float crestL = orig.valid ? orig.crest : crest;
-    const float transL = orig.valid ? orig.transPerSec : transPerSec;
-    if (orig.valid) { src = orig.src; detectedSource = src; }
-    // 1 GAIN STAGE first (top lesson): peak to about -12 under the hood.
     float stage = std::round (juce::jlimit (-18.0f, 18.0f, -12.0f - peakDb) * 10.0f) / 10.0f;
     stageDb = stage; learnPeakDb = peakDb;
-    float input = 0.0f; // INPUT knob = your trim after staging
-    // SLOW COOK numbers (v1.0.2): gentler than v1.0.1 everywhere it
-    // grabbed too fast - threshold sits higher, ratio lower, attack
-    // slower so the punch breathes, release longer so no pumping,
-    // knee softer, makeup capped so it never overcooks.
-    // Detector histogram -> staged percentiles (v1.0.6 truthful ears).
-    auto detPctl = [this, stage] (float q) -> float
-    {
-        // v1.0.11: interpolate inside the 0.5 dB bin. Bin-edge return
-        // made detP95 hop 0.5 dB on tiny upstream/gain shifts, and
-        // makeup (0.40 x det overshoot) hopped 0.2 with it.
-        long total = 0; for (auto b : detHist) total += b;
-        if (total == 0) return -40.0f;
-        double want = q * (double) total; long acc = 0;
-        for (int i = 0; i < 161; ++i)
-        {
-            if (acc + detHist[i] >= want)
-            {
-                double frac = detHist[i] > 0
-                    ? juce::jlimit (0.0, 1.0, (want - (double) acc) / (double) detHist[i])
-                    : 0.0;
-                return -80.0f + 0.5f * (float) i - 0.25f + 0.5f * (float) frac + stage;
-            }
-            acc += detHist[i];
-        }
-        return stage;
-    };
-    float detP95 = orig.valid ? orig.detP95Staged : detPctl (0.95f);
+    float input = 0.0f;
+    float detP95 = rd.detP95Staged;
     learnDetP95Staged = detP95;
-    // 2 threshold where it grabs: MIX BUS line sits 7 dB under the
-    // staged peak (only the loudest glue gets caught, Smoke -19);
-    // others at the staged body, not buried under it.
-    // Dynamic full mix (crest>17) sits 1dB deeper: Stay -20, Smoke -19.
-    float mixDrop = 7.0f + juce::jlimit (0.0f, 1.0f, (crestL - 17.0f) / 4.0f);
-    // With hand-to-hand original dynamics the line sits under the
-    // ORIGINAL staged peak (peak + rounded stage, exactly as solo
-    // computed it - Rise thr -19.7, not -19.6 from a nominal -12).
-    float origStage = std::round (juce::jlimit (-18.0f, 18.0f, -12.0f - orig.peakDb) * 10.0f) / 10.0f;
-    float stagedPeakL = orig.valid ? orig.peakDb + origStage : peakDb + stage;
-    float stagedRmsL = orig.valid ? orig.rmsDb + origStage
-                                  : rmsDb + stage;
+    float mixDrop = 7.0f + juce::jlimit (0.0f, 1.0f, (crest - 17.0f) / 4.0f);
+    float stagedPeakL = peakDb + stage;
+    float stagedRmsL = rmsDb + stage;
     float thr = src == 4 ? juce::jlimit (-32.0f, -8.0f, stagedPeakL - mixDrop)
                          : juce::jlimit (-32.0f, -8.0f, stagedRmsL + 1.0f);
-    // 3 ratio how hard, by how wild the peaks are.
-    float ratio = src == 4 ? 2.0f : src == 3 ? 3.0f : crestL > 14.0f ? 3.5f : 2.5f;
-    // 4/5 attack lets punch through, release in time with the song.
-    float attack  = src == 2 ? 50.0f : src == 3 ? 45.0f : src == 4 ? 45.0f : 35.0f; // MIX 45: punch breathes
-    // v1.0.3 TIMER FIX: learned RELEASE capped at 220ms for every source.
-    // 340ms (his LUNA bass read) held the squeeze too long / too slow to
-    // let go between words and hits; 220 lets go in time, no pumping.
-    // The RELEASE knob itself still goes to 1000ms by hand - cap is LEARN only.
-    float release = src == 4 ? 200.0f // MIX BUS deliberate 200, lets go between hits
+    float ratio = src == 4 ? 2.0f : src == 3 ? 3.0f : crest > 14.0f ? 3.5f : 2.5f;
+    float attack  = src == 2 ? 50.0f : src == 3 ? 45.0f : src == 4 ? 45.0f : 35.0f;
+    float release = src == 4 ? 200.0f
                   : juce::jmin (220.0f, src == 3 ? 340.0f
-                  : juce::jlimit (180.0f, 420.0f, 320.0f - transL * 14.0f));
+                  : juce::jlimit (180.0f, 420.0f, 320.0f - transPerSec * 14.0f));
     float knee = src == 2 ? 10.0f : src == 3 ? 14.0f : src == 4 ? 18.0f : 16.0f;
-    // 7 makeup brings back about what the squeeze took. MIX BUS from
-    // the measured detector: half the p95 overshoot (Smoke +1.2),
-    // capped +2 so a finished master never gets cooked twice.
-    // Dynamic mix detector sits under thr (quiet intro) yet glue
-    // still takes ~1.5: crest floor, det law wins when hotter (Smoke).
-    // 0.38 (was 0.40 on bin-edge detP95): recalibrated for the
-    // interpolated percentile so solo supposed sets hold exact
-    // (Smoke +1.2, Christmas +1.0) while bin hops are gone.
     float estGr = src == 4 ? juce::jlimit (0.0f, 2.0f, juce::jmax (
                         0.38f * juce::jmax (0.0f, detP95 - thr),
-                        0.215f * juce::jmax (0.0f, crestL - 14.0f)))
+                        0.215f * juce::jmax (0.0f, crest - 14.0f)))
                   : juce::jlimit (0.0f, 5.0f,
                         (stagedPeakL - thr) * (1.0f - 1.0f / ratio) * 0.45f);
     float makeup = std::round (juce::jmin (estGr, src == 4 ? 2.0f : 4.5f) * 10.0f) / 10.0f;
-    float mix = 100.0f; // v1.0.3: learned MIX always 100, never 90/80/65 - full cook, parallel is his hand
-
-    if (std::getenv ("GUTTA_TRACE")) fprintf (stderr, "TRACE PRESSURE src=%d crest=%.2f crestL=%.2f hs=%d peak=%.2f rms=%.2f low=%.3f zcr=%.4f trans=%.2f detP95=%.2f thr=%.3f estGr=%.4f makeup=%.2f\n", src, crest, crestL, (int) orig.valid, peakDb, rmsDb, lowRatio, zcr, transPerSec, detP95, thr, estGr, makeup);
-    float set[NumKnobs - 1] = { input, thr, ratio, attack, release, knee, makeup, mix }; // TASTE untouched by LEARN
+    float mix = 100.0f;
+    float set[NumKnobs - 1] = { input, thr, ratio, attack, release, knee, makeup, mix };
     for (int k = 0; k < NumKnobs - 1; ++k)
         set[k] = std::round (set[k] * 10.0f) / 10.0f;
     set[3] = std::round (set[3]); set[4] = std::round (set[4]);
-    set[7] = std::round (set[7]); // integer knobs: teacher numbers = knob numbers exact
-    startNumberGlide (set); // gradual numbers, turtle landing
+    set[7] = std::round (set[7]);
+    lastFinishRead = rd;
+    for (int k = 0; k < 8; ++k) lastSet[k] = set[k];
+    publishPressureHand();
+    startNumberGlide (set);
     learnedEstGr = estGr;
-    juce::String line = buildTeacherLine (set, peakDb, stage, src, crestL, estGr) + smartEarLine()
-        + (orig.valid ? " | HAND TO HAND: the set told me the original song dynamics, numbers sit solo-right in the chain." : "");
+    juce::String line = buildTeacherLine (set, peakDb, stage, src, crest, estGr) + smartEarLine()
+        + (handshakeUsed.load() ? " | HAND TO HAND: the set told me the original song dynamics, numbers sit solo-right in the chain." : "");
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
-    if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f); // lesson heard full
+    if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f);
     learnWasOn = false;
     learnProgress = 1.0f;
     learnState = (int) LearnState::Learned;
     {
-        // Signature stores the LESSON (original) dynamics so a repeat
-        // LEARN in chain/at another gain fingerprint-matches the set.
-        LearnSig s; s.valid = true; s.peakDb = peakDb; s.stage = stage;
-        s.crest = crestL; s.lowRatio = orig.valid ? orig.lowRatio : lowRatio;
-        s.transPerSec = transL; s.zcr = orig.valid ? orig.zcr : zcr;
-        s.bpm = orig.valid && orig.bpm > 20.0f ? orig.bpm : smartBpm.load();
-        s.src = src; s.teacher = line;
-        for (int k = 0; k < NumKnobs - 1; ++k) s.set[k] = set[k];
-        sigs[0] = s;
+        LearnSig sg; sg.valid = true; sg.peakDb = peakDb; sg.stage = stage;
+        sg.crest = crest; sg.lowRatio = lowRatio;
+        sg.transPerSec = transPerSec; sg.zcr = zcr;
+        sg.bpm = smartBpm.load();
+        sg.src = src; sg.teacher = line;
+        sg.fpLow = rd.fpLow; sg.fpHigh = rd.fpHigh; sg.fpMud = rd.fpMud;
+        sg.fpSide = rd.fpSide; sg.fpCrest = rd.fpCrest;
+        for (int k = 0; k < NumKnobs - 1; ++k) sg.set[k] = set[k];
+        sigs[0] = sg;
     }
-    if (! orig.valid)
-    {
-        // Heard the song ourselves: hand the original dynamics to the
-        // set (publish guards against calling chain audio original).
-        OrigDyn o; o.valid = true; o.crest = crest; o.lowRatio = lowRatio;
-        o.zcr = zcr; o.transPerSec = transPerSec; o.detP95Staged = detP95;
-        o.peakDb = peakDb; o.rmsDb = rmsDb; o.bpm = smartBpm.load(); o.src = src;
-        publishPressureOrig (o);
-    }
+    // Anchor the session: this learn's timeline + tempo.
+    sessionValid = true;
+    sessionStartSec = learnStartPosSec.load();
+    sessionEndSec = lastBlockEnd == INT64_MIN ? sessionStartSec
+                                              : (double) lastBlockEnd / sr;
+    sessionTempoBpm = smartBpm.load();
+    sessionRead = rd;
     const juce::ScopedLock sl (teacherLock);
     teacher = line;
 }
@@ -686,6 +676,7 @@ void GuttaPressureCookerProcessor::startNumberGlide (const float target[8])
 }
 void GuttaPressureCookerProcessor::timerCallback()
 {
+    if (finishWaiting) { attemptFinish(); return; }
     ++glideStep;
     // v1.0.10 bench EXACT LANDING under load: glide by elapsed
     // time, not callback count. Slow CPU/LUNA coalesced 40ms
@@ -731,7 +722,7 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
 
     // Bounce freeze: offline render never flips LEARN mid-bounce.
     const bool offline = isNonRealtime();
-    bool learnOn = pLearn->load() > 0.5f && ! offline;
+    bool learnOn = pLearn->load() > 0.5f; // offline bounce capture allowed
     if (! offline && learnResetRequest.exchange (false)) resetLearnCounters();
     else if (learnOn && ! learnWasOn)
     {
@@ -742,24 +733,40 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
     learnWasOn = learnOn;
     if ((pendingFinish.load() || pendingNoSignal.load()) && ! isNonRealtime())
         triggerAsyncUpdate();
-    if (auto* ph = getPlayHead())
-        if (auto pos = ph->getPosition())
-        {
-            int64_t p = pos->getTimeInSamples().orFallback (INT64_MIN);
-            if (! pos->getIsPlaying()) wasStopped = true;
-            else {
-                if (wasStopped && learnState.load() == (int) LearnState::Learning
-                    && lastPlayPos != INT64_MIN && p < lastPlayPos - (int64_t) (2.0 * sr))
-                    learnResetRequest = true;
-                wasStopped = false;
+    // TRANSPORT LEARN law (see Precise): capture only playing+
+    // advancing or offline; no playhead = not playing; discontinuity
+    // >0.5s either direction resets capture cleanly.
+    bool playing = offline, advancing = offline;
+    int64_t posSamp = INT64_MIN;
+    if (! offline)
+    {
+        playing = false; advancing = false;
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+            {
+                playing = pos->getIsPlaying();
+                if (pos->getTimeInSamples()) posSamp = *pos->getTimeInSamples();
+                else if (pos->getTimeInSeconds()) posSamp = (int64_t) (*pos->getTimeInSeconds() * sr);
             }
-            if (p != INT64_MIN) lastPlayPos = p;
+        if (playing && posSamp != INT64_MIN)
+        {
+            advancing = lastBlockEnd == INT64_MIN || posSamp != lastBlockEnd - n;
+            if (learnState.load() == (int) LearnState::Learning
+                && lastBlockEnd != INT64_MIN
+                && std::llabs (posSamp - lastBlockEnd) > (int64_t) (0.5 * sr))
+                learnResetRequest = true;
         }
+        if (posSamp != INT64_MIN) lastBlockEnd = posSamp + n;
+    }
+    if (learnResetRequest.exchange (false) && learnState.load() == (int) LearnState::Learning)
+        resetLearnCounters();
     bool learning = learnState.load() == (int) LearnState::Learning
                     && ! pendingFinish.load() && ! pendingNoSignal.load()
-                    && ! learnFrozen.load() && ! offline;
+                    && ! learnFrozen.load() && playing && advancing;
     if (learning)
     {
+        if (learnStartPosSec.load() < 0.0 && posSamp != INT64_MIN)
+            learnStartPosSec = (double) posSamp / sr;
         float pk = 0;
         for (int cc = 0; cc < chs; ++cc)
             pk = juce::jmax (pk, std::abs (sane (mainBus.getMagnitude (cc, 0, n))));
@@ -767,6 +774,25 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         if (smartFeedStarted.load())
             tempoEar.feedBlock (mainBus.getReadPointer (0),
                                 chs > 1 ? mainBus.getReadPointer (1) : nullptr, n);
+        bool canonDone = canon.feed (mainBus.getReadPointer (0),
+                                     chs > 1 ? mainBus.getReadPointer (1) : nullptr, n);
+        learnProgress = (float) canon.progress();
+        // Provisional tempo estimate (mirror Rescue): session
+        // identity at finish needs this capture's tempo.
+        if (canon.signalSec() >= 15.0 && ! smartEstimatePosted.exchange (true))
+        { pendingSmartEstimate = true; triggerAsyncUpdate(); }
+        if (canonDone)
+        {
+            canonSnap = canon.read();
+            learnFrozen = true;
+            pendingFinish = true;
+            triggerAsyncUpdate();
+        }
+        else if (canon.attemptSec() >= 90.0 && canon.signalSec() < 1.0)
+        {
+            pendingNoSignal = true;
+            triggerAsyncUpdate();
+        }
     }
 
     // Detector source: sidechain ear if hooked up, else the track itself.
@@ -879,40 +905,6 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         float mono = orig[0]; // gain-match vs A original
         blockPeakIn = juce::jmax (blockPeakIn, std::abs (orig[0]));
 
-        if (learning)
-        {
-            // v1.0.6 stereo ears: both channels, gain-invariant
-            // transients, raw detector histogram for truthful numbers.
-            float rawL = orig[0], rawR = chs > 1 ? orig[1] : orig[0];
-            float rawMax = juce::jmax (std::abs (rawL), std::abs (rawR));
-            if (rawMax > 0.003f || learnSignal > 0)
-            {
-                learnSignal += 1;
-                learnSumSq += 0.5 * ((double) rawL * rawL + (double) rawR * rawR);
-                float a = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi * 200.0f / (float) sr);
-                lowState += a * (rawL - lowState);
-                lowStateR += a * (rawR - lowStateR);
-                learnLowSq += 0.5 * ((double) lowState * lowState
-                                   + (double) lowStateR * lowStateR);
-                learnPeak = juce::jmax (learnPeak, rawMax);
-                float detSqL = rawMax * rawMax;
-                learnDetEnvSq += (detSqL > learnDetEnvSq ? detAtk : detRel)
-                               * (detSqL - learnDetEnvSq);
-                if (! std::isfinite (learnDetEnvSq) || learnDetEnvSq < 1e-12f) learnDetEnvSq = 0;
-                float detDbL = juce::Decibels::gainToDecibels (std::sqrt (learnDetEnvSq), -80.0f);
-                int bin = juce::jlimit (0, 160, (int) std::round ((detDbL + 80.0f) * 2.0f));
-                ++detHist[bin];
-                // Transient count relative to running peak: same count
-                // loud or quiet (absolute thresholds lied with gain).
-                prevEnv += 0.02f * (rawMax - prevEnv);
-                float armHi = 0.45f * learnPeak, armLo = 0.22f * learnPeak;
-                if (learnArmed && prevEnv > armHi) { ++learnTransients; learnArmed = false; }
-                else if (! learnArmed && prevEnv < armLo) learnArmed = true;
-                if ((rawL >= 0) != (prevSample >= 0)) ++learnZeroCross;
-                prevSample = rawL;
-            }
-        }
-
         // Smoothed detector: hears the body of the sound, not every
         // waveform wiggle, so gain reduction stops rippling/pumping.
         float detSq = det * det;
@@ -1010,7 +1002,7 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
             // numbers/sound untouched), eases to a 15 dB ceiling so
             // even mad squeeze stays audible, never silent.
             // v1.0.8 bench: cap 12 not 15 - mad squeeze buried
-            // quiet parts to near-silence (cut out). Still exact
+            // quiet parts to isNear-silence (cut out). Still exact
             // under 10, learned sound untouched.
             float grApplied = gr <= 10.0f ? gr
                 : 10.0f + 2.0f * (1.0f - std::exp (-(gr - 10.0f) / 2.0f));
@@ -1051,26 +1043,6 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
         sumIn += (double) mono * mono;
         float o0 = mainBus.getSample (0, i);
         sumOut += (double) o0 * o0;
-    }
-
-    if (learning)
-    {
-        if (learnSignal > 0) learnTotal += n; // wait-for-play: silence-arm never times out
-        learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignal / (learnSeconds * sr));
-        if (learnSignal >= learnSeconds * sr)
-        {
-            learnFrozen = true;
-            pendingFinish = true;
-            triggerAsyncUpdate(); // finish on message thread, no audio-thread alloc/lock
-        }
-        else if (learnSignal < 0.5 * sr && learnTotal >= 120.0 * sr)
-        {
-            // NO SIGNAL only after a longer 120s wait (scaled 3x the
-            // 40s LEARN, was 75s at 25s); with signal it always
-            // cooks the full 40 signal-seconds, never finishes early.
-            pendingNoSignal = true;
-            triggerAsyncUpdate();
-        }
     }
 
     // Gain-match servo: B rides at A's loudness so the ear judges squeeze,
@@ -1149,7 +1121,11 @@ void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destD
     state.setProperty ("smartAltBpm", smartAltBpm.load(), nullptr);
     state.setProperty ("smartKeyRoot", smartKeyRoot.load(), nullptr);
     state.setProperty ("smartKeyMinor", smartKeyMinor.load(), nullptr);
-    state.setProperty ("sigVer", 11, nullptr); // merged bench; older sigs dropped, relearn fresh
+    state.setProperty ("sigVer", 15, nullptr); // SMART P0 canonical; older sigs dropped, relearn fresh
+    state.setProperty ("sessionValid", sessionValid, nullptr);
+    state.setProperty ("sessionStartSec", sessionStartSec, nullptr);
+    state.setProperty ("sessionEndSec", sessionEndSec, nullptr);
+    state.setProperty ("sessionTempoBpm", sessionTempoBpm, nullptr);
     for (int k = 0; k < numPresets; ++k) if (sigs[k].valid)
     {
         juce::String s = juce::String (sigs[k].peakDb,3)+","+juce::String (sigs[k].stage,3)
@@ -1157,6 +1133,9 @@ void GuttaPressureCookerProcessor::getStateInformation (juce::MemoryBlock& destD
             +","+juce::String (sigs[k].transPerSec,3)+","+juce::String (sigs[k].src);
         for (int i = 0; i < 8; ++i) s += "," + juce::String (sigs[k].set[i],3);
         s += "," + juce::String (sigs[k].zcr,5) + "," + juce::String (sigs[k].bpm,2);
+        s += "," + juce::String (sigs[k].fpLow,5) + "," + juce::String (sigs[k].fpHigh,5)
+           + "," + juce::String (sigs[k].fpMud,5) + "," + juce::String (sigs[k].fpSide,5)
+           + "," + juce::String (sigs[k].fpCrest,4);
         state.setProperty ("sig"+juce::String (k), s + "\n" + sigs[k].teacher, nullptr);
     }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
@@ -1185,7 +1164,7 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
             // Old signatures carry old numbers/timer (v1.0.3: 12s; v1.0.2: 8s, RELEASE 340, MIX 90):
             // drop them so the next LEARN turtle-cooks fresh, never holds stale.
             int sigVer = (int) state.getProperty ("sigVer", 0);
-            bool sigOk = sigVer == 11; // older sigs lack invariant fingerprint - drop, relearn fresh
+            bool sigOk = sigVer == 15; // older sigs pre-canonical - drop, relearn fresh
             for (int k = 0; k < numPresets; ++k)
             {
                 sigs[k] = LearnSig {};
@@ -1194,16 +1173,39 @@ void GuttaPressureCookerProcessor::setStateInformation (const void* data, int si
                 if (raw.isEmpty()) continue;
                 auto parts = juce::StringArray::fromTokens (raw.upToFirstOccurrenceOf ("\n",false,false), ",", "");
                 if (parts.size() < 16) continue;
-                LearnSig s; s.valid=true; s.peakDb=parts[0].getFloatValue();
-                s.stage=juce::jlimit (-18.0f, 18.0f, parts[1].getFloatValue());
-                s.crest=parts[2].getFloatValue();
-                s.lowRatio=parts[3].getFloatValue(); s.transPerSec=parts[4].getFloatValue();
+                LearnSig s; s.valid=true;
+                s.peakDb=juce::jlimit (-90.0f, 12.0f, sane (parts[0].getFloatValue()));
+                s.stage=juce::jlimit (-18.0f, 18.0f, sane (parts[1].getFloatValue()));
+                s.crest=juce::jlimit (0.0f, 45.0f, sane (parts[2].getFloatValue()));
+                s.lowRatio=juce::jlimit (0.0f, 1.5f, sane (parts[3].getFloatValue()));
+                s.transPerSec=juce::jlimit (0.0f, 200.0f, sane (parts[4].getFloatValue()));
                 s.src=juce::jlimit (1, 4, parts[5].getIntValue());
-                for (int i=0;i<8;++i) s.set[i]=parts[6+i].getFloatValue();
-                s.zcr=parts[14].getFloatValue(); s.bpm=parts[15].getFloatValue();
+                static const float setLo[8]={-12,-40,1,0.1f,10,0,-6,0};
+                static const float setHi[8]={12,0,20,100,1000,24,18,100};
+                for (int i=0;i<8;++i) s.set[i]=juce::jlimit (setLo[i], setHi[i], sane (parts[6+i].getFloatValue()));
+                s.zcr=juce::jlimit (0.0f, 0.6f, sane (parts[14].getFloatValue()));
+                s.bpm=juce::jlimit (0.0f, 300.0f, sane (parts[15].getFloatValue()));
+                if (parts.size() >= 21)
+                {
+                    s.fpLow=juce::jlimit (-1.0f,1.0f,sane (parts[16].getFloatValue()));
+                    s.fpHigh=juce::jlimit (-1.0f,1.0f,sane (parts[17].getFloatValue()));
+                    s.fpMud=juce::jlimit (-1.0f,1.0f,sane (parts[18].getFloatValue()));
+                    s.fpSide=juce::jlimit (-1.0f,1.0f,sane (parts[19].getFloatValue()));
+                    s.fpCrest=juce::jlimit (0.0f,45.0f,sane (parts[20].getFloatValue()));
+                }
+                if (! std::isfinite (s.crest) || s.crest <= 0.5f) continue;
                 s.teacher = raw.fromFirstOccurrenceOf ("\n",false,false);
                 sigs[k]=s;
             }
+            sessionValid = (bool) state.getProperty ("sessionValid", false)
+                        && sigs[0].valid;
+            sessionStartSec = juce::jlimit (-1.0, 86400.0,
+                (double) sane ((float) state.getProperty ("sessionStartSec", -1.0)));
+            sessionEndSec = juce::jlimit (-1.0, 86400.0,
+                (double) sane ((float) state.getProperty ("sessionEndSec", -1.0)));
+            sessionTempoBpm = juce::jlimit (0.0f, 300.0f,
+                sane ((float) state.getProperty ("sessionTempoBpm", 0.0)));
+            if (! (sessionTempoBpm > 0.0f)) sessionValid = false;
             snapSmoothToParams();
             abFade = pAb->load() > 0.5f ? 1.0f : 0.0f;
             deltaFade = pDelta->load() > 0.5f ? 1.0f : 0.0f;

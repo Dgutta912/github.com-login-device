@@ -5,6 +5,7 @@
 #include "SmartEarTempoKey.h"
 #include "SmartAnalyzeWorker.h"
 #include "BundleHandshake.h"
+#include "CanonicalMeasure.h"
 
 // GUTTA DA PRESSURE COOKER v1.0.11 bench - compression teacher, Class Is In Session.
 // v1.0.11 bench MAKEUP CHAIN/GAIN LAW: crest-floor + detP95 read the
@@ -34,7 +35,7 @@ class GuttaPressureCookerProcessor : public juce::AudioProcessor,
                                      private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.14";
+    static constexpr const char* version = "1.0.16";
     GuttaPressureCookerProcessor();
     ~GuttaPressureCookerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -66,7 +67,7 @@ public:
     void zeroAll(); // ZERO law: A/red/all zero incl TASTE, learned memory cleared
     static const char* presetName (int i);
     static constexpr int numPresets = 5; // AUTO VOCAL BEAT BASS MIX BUS
-    static constexpr double learnSeconds = 40.0; // v1.0.14: at least 40 signal-seconds, start/middle hard part
+    static constexpr double learnSeconds = 25.0; // v1.0.15 SMART P0: canonical 25 signal-seconds, same read solo and chain
 
     enum class LearnState { Idle, Learning, Learned, NoSignal };
     std::atomic<int> learnState { (int) LearnState::Idle };
@@ -132,6 +133,9 @@ private:
     float glideFrom[8] {}, glideTo[8] {}; int glideStep = 0; double glideStartMs = 0;
     static constexpr int glideSteps = 40; // 40 x 40ms = 1.6s gradual numbers
     void finishLearn();
+    void attemptFinish();
+    void publishPressureHand();
+    void retractOwnHand();
     void resetLearnCounters(); // audio thread only
     void snapSmoothToParams();
     double sr = 44100.0;
@@ -165,19 +169,35 @@ private:
     // peakDb kept for teacher words only, never a match term.
     struct LearnSig { bool valid=false; float peakDb=-60, stage=0, crest=0, lowRatio=0, transPerSec=0;
                       float zcr=0, bpm=0;
-                      int src=1; float set[8] {}; juce::String teacher; };
+                      int src=1; float set[8] {}; juce::String teacher;
+                      float fpLow=-1,fpHigh=-1,fpMud=-1,fpSide=-1,fpCrest=0; };
     // Bundle hand-to-hand original-song dynamics (message thread only).
     struct OrigDyn { bool valid=false; float crest=0, lowRatio=0, zcr=0, transPerSec=0;
                      float detP95Staged=0, peakDb=-60, rmsDb=-60, bpm=0; int src=1; };
     OrigDyn consumePressureOrig (float crest, float lowRatio, float zcr, float bpm);
     void publishPressureOrig (const OrigDyn& o);
     LearnSig sigs[5];
+    // Session same-song identity (see PluginProcessor.cpp).
+    std::atomic<double> learnStartPosSec { -1.0 };
+    std::atomic<bool> pendingSmartEstimate { false };
+    std::atomic<bool> smartEstimatePosted { false };
+    bool sessionValid = false;
+    double sessionStartSec = -1.0, sessionEndSec = -1.0;
+    float sessionTempoBpm = 0.0f;
+    gutta_canon::Read sessionRead; // song read behind the numbers
+    bool tempoWaitPosted = false, tempoWaitDone = false;
+    double tempoWaitDeadlineMs = 0.0;
     double learnSignal = 0, learnTotal = 0, learnSumSq = 0, learnLowSq = 0;
     float learnPeak = 0, prevEnv = 0;
     float learnDetEnvSq = 0;              // raw detector ear for histogram
     long detHist[161] {};                 // detector dB bins -80..0 step 0.5
     long learnTransients = 0, learnZeroCross = 0; bool learnArmed = true;
     float prevSample = 0;
+    gutta_canon::Measure canon;
+    gutta_canon::Read canonSnap, finishRead, lastFinishRead;
+    float lastSet[8] {};
+    bool finishWaiting = false; double finishDeadlineMs = 0;
+    int64_t lastBlockEnd = INT64_MIN;
     juce::CriticalSection teacherLock;
     juce::String teacher { "GAIN STAGE first: peak sits about -12 before any squeeze. Hit LEARN, I slow-cook it for at least 40 seconds and teach every move." };
     // cached parameter pointers: no string lookups on the audio thread

@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.14 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.16 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -13,7 +13,7 @@ auto under the hood. Fresh insert zero/A/red. Picking any preset waits
 zero/A/red - only LEARN sets the knobs. LEARN again on the same song +
 preset holds the exact same numbers, no volume cut.
 Use: put it on a vocal, a beat, bass, or the whole mix. Hit LEARN and play
-at least 40 seconds, turtle pace - start it at the start or in the
+at least 25 seconds of signal, turtle pace - start it at the start or in the
 middle on the hard part, it never learns on half a song - slow cook,
 gentle squeeze, no pumping, no pops. The knob numbers count gradual to the lesson, never
 snap. It reads the pressure, sets all 8 knobs itself, and holds.
@@ -96,7 +96,7 @@ Old saved LEARN numbers from before v1.0.7 are dropped — LEARN fresh.
 
 
 ## v1.0.14 LEARN timer + handshake session
-LEARN slow-cooks at least 40 seconds of signal (was 25), teacher and
+LEARN slow-cooks at least 25 seconds of signal of signal (was 25), teacher and
 progress scaled to match, no-signal wait scaled to 120 seconds. The
 bundle hand-to-hand read now stays good for a 6-hour session (was
 10 minutes), fingerprint guard unchanged — reaching Pressure late in
@@ -114,3 +114,16 @@ brings them back; opening a new plugin window brings hidden ones back
 too), or press **Command+W** repeatedly to close the topmost floating
 window. **Command+Shift+W** closes the session. A yellow outline on an
 insert plate means LUNA still has that plugin window open.
+
+## v1.0.15 — SMART P0 connected body
+- LEARN is the canonical 25 signal-second read: solo dynamics = chain dynamics exact (Makeup holds solo too), start or middle of the same song. Quiet vocal LEARN finishes on the relative programme gate.
+- Capture only while transport plays and advances (offline bounce allowed); seek/loop/song-switch mid-LEARN restarts clean; stopped = progress 0.
+- ZERO/preset/new LEARN retracts the pressure group. Wrong-song handshake is rejected by fingerprint.
+
+## v1.0.16 — same song, start or middle, holds
+- A quiet intro (beat) and the full body (mix bus) of one song can
+  measure like two different songs. LEARN again further into the
+  same song now recognises the same session (playhead moved
+  forward + same tempo family) and holds the exact same numbers.
+  A different song still relearns fresh. ZERO/preset clears the
+  session memory.

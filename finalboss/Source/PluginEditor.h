@@ -8,7 +8,14 @@ public:
     explicit FinalBossEditor (FinalBossProcessor&);
     ~FinalBossEditor() override;
     void paint (juce::Graphics&) override;
-    void visibilityChanged() override; // host hides editor on song change: stop poll/popups
+    void visibilityChanged() override; // close-all: host hides editor on song change
+    void parentHierarchyChanged() override; // close-all: host attaches/detaches editor
+    void setEditorShowingForTest (bool showing); // bench only; host never sets it
+    void releaseEditorShowingForTest() { showingForTest = false; } // bench: hand back to real hooks
+    bool timerRunningForTest() const { return isTimerRunning(); }
+    long long timerTicksForTest() const { return timerTicks; }
+    long long repaintReqCountForTest() const { return repaintReqCount; }
+    void resetWindowCountersForTest() { timerTicks = repaintReqCount = 0; }
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -25,6 +32,10 @@ public:
     static juce::Rectangle<float> producerBoxRect() { return {953,162,284,304}; }
 private:
     void timerCallback() override;
+    void handleShowingChanged (bool showing); // close-all window law (MIXTAPE5/Timer)
+    void requestRepaint() { if (! wasShowing) return; ++repaintReqCount; repaint(); }
+    void requestRepaint (juce::Rectangle<int> r)
+        { if (! wasShowing) return; ++repaintReqCount; repaint (r); }
     float sx (float x) const { return x * getWidth() / 1344.0f; }
     float sy (float y) const { return y * getHeight() / 756.0f; }
     juce::Rectangle<float> R (float x,float y,float w,float h) const
@@ -34,7 +45,9 @@ private:
     float dispTp = -90, dispLufs = -90, dispGr = 0; // meter peak-hold display
     bool drawerOpen = false;
     bool standardsVisible = false; int prevLearnState = 0; float prevAb = 0; int prevQc = -1; // card ONLY via FINISH press
-    bool everShown = false; // bench editors never show: gates below stay inert there
+    bool wasShowing = false; // close-all: true only while actually on screen
+    bool showingForTest = false; // bench only; host never sets it
+    long long timerTicks = 0, repaintReqCount = 0;
     int eqTick = 0, prevFlavor = -2, prevPreset = -2, prevMuteMask = -1; // were function statics: shared across instances/songs
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     float prevKnobNorm[6] = {-1,-1,-1,-1,-1,-1};

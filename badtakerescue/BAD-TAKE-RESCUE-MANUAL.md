@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.47 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.49 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -184,3 +184,15 @@ brings them back; opening a new plugin window brings hidden ones back
 too), or press **Command+W** repeatedly to close the topmost floating
 window. **Command+Shift+W** closes the session. A yellow outline on an
 insert plate means LUNA still has that plugin window open.
+
+## v1.0.48 — SMART P0 connected body
+- LEARN capture only while the transport plays and advances (offline bounce allowed). Seek/loop/song-switch mid-LEARN restarts capture clean. Stopped + audio = progress stays 0.
+- One canonical 25 signal-second song read, shared hand-to-hand in the rescue group with fingerprint + confidence. Rescue never writes genre. ZERO/preset/new LEARN retracts its group so brothers go solo.
+- Same song start or middle holds the same exact numbers. Stems: faster separation work, same stems, no extra threads.
+
+## v1.0.49 — same song, start or middle, holds
+- A quiet intro and the full body of one song can measure like two
+  different songs. LEARN again further into the same song now
+  recognises the same session (playhead moved forward + same tempo
+  family) and holds the exact same numbers. A different song
+  still relearns fresh. ZERO/preset clears the session memory.

@@ -11,12 +11,23 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
-    void visibilityChanged() override;       // window-fix: host hid/showed us
-    void parentHierarchyChanged() override;  // window-fix: host attached/detached us
+    void visibilityChanged() override;       // close-all: host hid/showed us
+    void parentHierarchyChanged() override;  // close-all: host attached/detached us
+    void setEditorShowingForTest (bool showing); // bench only; host never sets it
+    void releaseEditorShowingForTest() { showingForTest = false; } // bench: hand back to real hooks
+    bool timerRunningForTest() const { return isTimerRunning(); }
+    long long timerTicksForTest() const { return timerTicks; }
+    long long repaintReqCountForTest() const { return repaintReqCount; }
+    void resetWindowCountersForTest() { timerTicks = repaintReqCount = 0; }
 private:
     void timerCallback() override;
-    void syncTimerToVisibility(); // window-fix: timer+popups follow isShowing()
-    bool editorShowing = false;   // window-fix: last synced visibility
+    void handleShowingChanged (bool showing); // close-all window law
+    void requestRepaint() { if (! wasShowing) return; ++repaintReqCount; repaint(); }
+    void requestRepaint (juce::Rectangle<int> r)
+        { if (! wasShowing) return; ++repaintReqCount; repaint (r); }
+    bool wasShowing = false; // true only while actually on screen
+    bool showingForTest = false; // bench only; host never sets it
+    long long timerTicks = 0, repaintReqCount = 0;
     int waveTick = 0;
     juce::Rectangle<float> knobBounds(int i) const;
     juce::Rectangle<float> knobCellBounds(int i) const; // knob + ticks + name + number + sub

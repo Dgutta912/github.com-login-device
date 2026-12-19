@@ -8,6 +8,28 @@
 #include <windows.h>
 #endif
 
+
+// SESSION SAME-SONG identity (100 NICCO fault, 2026-12-19): a sparse
+// intro section and the full body of the SAME song measure as far
+// apart as two different songs (rel RMS ~4.9, genre ALL->R&B, src
+// BEAT->MIXBUS), so spectral signature alone cannot hold start
+// numbers at the middle. Same instance + signature on file +
+// playhead moved FORWARD in the same timeline (a song switch
+// restarts/seeks back) + tempo family match within 1% (Nicco
+// 113.999->113.582; Made family flip 98.684->148.026 = x1.5 exact)
+// = same song, replay exact. ZERO/preset clears the session.
+static bool sessionTempoMatch(float a, float b) {
+    if (!(a > 0.0f) || !(b > 0.0f)) return false;
+    double r = (double)b / (double)a;
+    for (double t : {0.5, 2.0/3.0, 0.75, 1.0, 4.0/3.0, 1.5, 2.0})
+        if (std::abs(r - t) / t <= 0.01) return true;
+    return false;
+}
+static bool sessionPosMatch(double prevStart, double prevEnd, double curStart) {
+    return prevStart >= 0.0 && curStart > prevStart + 1.0
+        && curStart >= prevEnd - 2.0 && curStart - prevEnd <= 1200.0;
+}
+
 // PRESET LAW: preset = flavor only (phone/closet/1am DSP character in
 // RescueDSP flavor). The old presetParams number table was dead code
 // and is deleted: LEARN numbers are the song's numbers on every preset.
@@ -112,7 +134,8 @@ void BadTakeRescueProcessor::clearSmart() {
     smartDisplayBpm.store(0); smartReady.store(false); lastTk = {};
     smartBpmUnsure.store(true); smartMemberUnsure.store(true); smartKeyUnsure.store(true);
     bpmUi.store(0); keyRootUi.store(-1); smartEarWords.clear();
-    smartFeedStarted.store(false); lastSmartEstimateSec = -1;
+    smartFeedStarted.store(false); lastSmartEstimateSec = -1; smartFinalReady = false;
+    sessionFinishWaiting = false;
 }
 void BadTakeRescueProcessor::postSmartAnalyze(int tag) {
     smartWorker.post(smartEars.snapshot(), smartEars.decimatedRate(),
@@ -122,10 +145,11 @@ bool BadTakeRescueProcessor::pollSmart() {
     gutta::TempoKey tk; int gen = 0, tag = 0;
     if (!smartWorker.takeResult(tk, gen, tag)) return false;
     if (gen != learnGen.load()) return false; // ZERO/preset/new LEARN won
-    applySmartTk(tk);
+    applySmartTk(tk, tag == 0);
     return true;
 }
-void BadTakeRescueProcessor::applySmartTk(gutta::TempoKey tk) {
+void BadTakeRescueProcessor::applySmartTk(gutta::TempoKey tk, bool isFinal) {
+    if (isFinal) smartFinalReady = true;
     // Rescue hears the original first: no upstream adoption.
     if (tk.valid)
         tk.displayBpm = gutta::lockDisplayBpm(smartDisplayBpm.load(), tk.bpm);
@@ -143,7 +167,15 @@ void BadTakeRescueProcessor::applySmartTk(gutta::TempoKey tk) {
     smartKeyUnsure.store(tk.keyUnsure);
     hsBpmUnsure = tk.bpmUnsure; hsMemberUnsure = tk.memberUnsure; hsKeyUnsure = tk.keyUnsure;
     smartReady.store(true);
-    if (learnState.load() == 2) publishHandshake(); // words+tempo hand-to-hand
+    // During a deferred session-identity finish the engine already
+    // reports Learned but numbers are not decided: this tempo is
+    // the CANDIDATE song's, it must not anchor the session or
+    // publish against the old read before identity decides.
+    if (tk.valid && isFinal && sessionValid && learnState.load() == 2
+        && !sessionFinishWaiting)
+        sessionTempoBpm = tk.bpm; // final tempo anchors the session
+    if (learnState.load() == 2 && isFinal && !sessionFinishWaiting)
+        publishRescueHand(); // final tempo only, never provisional
 }
 void BadTakeRescueProcessor::normalizeLatch() {
     stemlatch::State s{juce::jmax(0, (int)apvts.getRawParameterValue("stemSolo")->load()),
@@ -171,126 +203,17 @@ void BadTakeRescueProcessor::cancelLearnForPreset() {
     learnRequest.store(false);
     clearSmart();
     smartArmed.store(false); smartResetRequest.store(true);
-    tapResetRequest.store(true); tap.active.store(false); tapPublished.store(false);
+    canonResetRequest.store(true); retractOwnHand();
     engineCombined.cancelLearn(); engine.cancelLearn();
     learnState.store(0); learnProgress.store(0); producerAdvice.store(0);
+    sessionValid = false;
     learnRearmed.store(true);
 }
-void BadTakeRescueProcessor::tapReset() {
-    tap.signal = tap.sumSq = tap.lowSq = 0;
-    tap.peak = tap.detEnvSq = tap.prevEnv = tap.prevSample = 0;
-    tap.lowL = tap.lowR = 0; tap.trans = tap.zc = 0; tap.armed = true;
-    for (auto& b : tap.hist) b = 0;
-    tap.crestSignal = tap.crestMonoE = tap.crestEnergySamples = 0;
-    tap.crestPeak = 0; tap.chunkFill = 0;
-    tap.chunkPeakMono = tap.chunkRawPeak = 0; tap.chunkMonoE = 0;
-    tap.crestDb = -1; tap.done.store(false); tap.active.store(true);
-}
-void BadTakeRescueProcessor::tapFeed(const float* L, const float* R, int n, double sr) {
-    if (!tap.active.load() || tap.done.load()) return;
-    const float detAtk = 1.0f - std::exp(-1.0f / (0.008f * (float)sr));
-    const float detRel = 1.0f - std::exp(-1.0f / (0.040f * (float)sr));
-    const float lowA = 1.0f - std::exp(-2.0f * juce::MathConstants<float>::pi * 200.0f / (float)sr);
-    for (int i = 0; i < n; ++i) {
-        float rawL = L[i], rawR = R ? R[i] : L[i];
-        if (!std::isfinite(rawL)) rawL = 0;
-        if (!std::isfinite(rawR)) rawR = 0;
-        float rawMax = juce::jmax(std::abs(rawL), std::abs(rawR));
-        float mono = 0.5f * (rawL + rawR);
-        // Precise origCrest: canonical 512 chunks, energy every chunk,
-        // signal clock peak-relative (mirror Precise solo definition).
-        tap.chunkMonoE += (double)mono * mono;
-        tap.chunkPeakMono = juce::jmax(tap.chunkPeakMono, std::abs(mono));
-        tap.chunkRawPeak = juce::jmax(tap.chunkRawPeak, rawMax);
-        if (++tap.chunkFill >= 512) {
-            tap.crestPeak = juce::jmax(tap.crestPeak, tap.chunkRawPeak);
-            float sigGate = juce::jmax(1.0e-6f, tap.crestPeak * 3.1623e-5f);
-            tap.crestMonoE += tap.chunkMonoE; tap.crestEnergySamples += 512;
-            if (tap.chunkPeakMono > sigGate) tap.crestSignal += 512;
-            tap.chunkFill = 0; tap.chunkMonoE = 0;
-            tap.chunkPeakMono = tap.chunkRawPeak = 0;
-        }
-        // Pressure dynamics: mirror Pressure solo capture exactly.
-        if (rawMax > 0.003f || tap.signal > 0) {
-            tap.signal += 1;
-            tap.sumSq += 0.5 * ((double)rawL * rawL + (double)rawR * rawR);
-            tap.lowL += lowA * (rawL - tap.lowL);
-            tap.lowR += lowA * (rawR - tap.lowR);
-            tap.lowSq += 0.5 * ((double)tap.lowL * tap.lowL + (double)tap.lowR * tap.lowR);
-            tap.peak = juce::jmax(tap.peak, rawMax);
-            float detSq = rawMax * rawMax;
-            tap.detEnvSq += (detSq > tap.detEnvSq ? detAtk : detRel) * (detSq - tap.detEnvSq);
-            if (!std::isfinite(tap.detEnvSq) || tap.detEnvSq < 1e-12f) tap.detEnvSq = 0;
-            float detDb = juce::Decibels::gainToDecibels(std::sqrt(tap.detEnvSq), -80.0f);
-            int bin = juce::jlimit(0, 160, (int)std::round((detDb + 80.0f) * 2.0f));
-            ++tap.hist[bin];
-            tap.prevEnv += 0.02f * (rawMax - tap.prevEnv);
-            float armHi = 0.45f * tap.peak, armLo = 0.22f * tap.peak;
-            if (tap.armed && tap.prevEnv > armHi) { ++tap.trans; tap.armed = false; }
-            else if (!tap.armed && tap.prevEnv < armLo) tap.armed = true;
-            if ((rawL >= 0) != (tap.prevSample >= 0)) ++tap.zc;
-            tap.prevSample = rawL;
-        }
-        if (tap.signal >= 25.0 * sr && tap.crestSignal >= 25.0 * sr) {
-            tap.done.store(true);
-            break;
-        }
-    }
-}
-void BadTakeRescueProcessor::publishTap() {
-    if (!tap.done.load() || tapPublished.load()) return;
-    double sr = preparedSr > 0 ? preparedSr : 44100.0;
-    double n = juce::jmax(1.0, tap.signal);
-    float rmsDb = (float)(10.0 * std::log10(tap.sumSq / n + 1e-12));
-    float peakDb = juce::Decibels::gainToDecibels(tap.peak, -60.0f);
-    float crest = peakDb - rmsDb;
-    float lowRatio = (float)(tap.lowSq / juce::jmax(1e-12, tap.sumSq));
-    float zcr = (float)(tap.zc / juce::jmax(1.0, n));
-    float transPerSec = (float)(tap.trans / juce::jmax(0.1, n / sr));
-    int src = 1;
-    bool dynamicFullMix = crest > 16.0f && crest <= 26.0f
-                       && lowRatio >= 0.12f && lowRatio <= 0.88f && zcr > 0.006f;
-    bool steadyFullMix = crest >= 7.0f && crest <= 17.0f
-                       && lowRatio > 0.40f && zcr > 0.006f;
-    bool broadbandLowMix = zcr > 0.02f && crest >= 7.0f && lowRatio > 0.55f;
-    if (dynamicFullMix || steadyFullMix || broadbandLowMix) src = 4;
-    else if (lowRatio > 0.55f) src = 3;
-    else if (crest > 12.0f || transPerSec > 4.0f) src = 2;
-    else if (crest < 7.0f && lowRatio > 0.25f && zcr > 0.006f) src = 4;
-    float stage = std::round(juce::jlimit(-18.0f, 18.0f, -12.0f - peakDb) * 10.0f) / 10.0f;
-    long total = 0; for (auto b : tap.hist) total += b;
-    float detP95 = -40.0f;
-    if (total > 0) {
-        double want = 0.95 * (double)total; long acc = 0;
-        for (int i = 0; i < 161; ++i) {
-            if (acc + tap.hist[i] >= want) {
-                double frac = tap.hist[i] > 0
-                    ? juce::jlimit(0.0, 1.0, (want - (double)acc) / (double)tap.hist[i]) : 0.0;
-                detP95 = -80.0f + 0.5f * (float)i - 0.25f + 0.5f * (float)frac + stage;
-                break;
-            }
-            acc += tap.hist[i];
-        }
-    }
-    // Precise crest: peak vs mono RMS over signal samples.
-    float crestRmsDb = (float)(10.0 * std::log10(
-        tap.crestMonoE / juce::jmax(1.0, tap.crestSignal) + 1e-18));
-    float origCrest = juce::Decibels::gainToDecibels(tap.crestPeak, -90.0f) - crestRmsDb;
-    tap.crestDb = origCrest;
-    juce::DynamicObject* obj = nullptr;
-    auto v = gutta_hs::loadForPublish(obj);
-    auto* po = new juce::DynamicObject();
-    po->setProperty("crest", crest); po->setProperty("lowRatio", lowRatio);
-    po->setProperty("zcr", zcr); po->setProperty("transPerSec", transPerSec);
-    po->setProperty("detP95Staged", detP95); po->setProperty("peakDb", peakDb);
-    po->setProperty("rmsDb", rmsDb);
-    po->setProperty("bpm", lastTk.valid ? lastTk.bpm : 0.0f);
-    po->setProperty("src", src);
-    obj->setProperty("pressureOrig", juce::var(po));
-    obj->setProperty("pressureTs", gutta_hs::nowSec());
-    obj->setProperty("origCrest", origCrest);
-    gutta_hs::save(v);
-    tapPublished.store(true);
+void BadTakeRescueProcessor::retractOwnHand() {
+    gutta_hs::retractGroup("rescue");
+    auto t = gutta_hs::readGroup("tempo");
+    if (t.isObject() && t.getProperty("src", "").toString() == "RESCUE")
+        gutta_hs::retractGroup("tempo");
 }
 void BadTakeRescueProcessor::zeroAll() {
     pendingStarterGen.store(-1);
@@ -308,11 +231,11 @@ void BadTakeRescueProcessor::zeroAll() {
     set("stemEngaged", 0.0f); set("presetLocked", 0.0f); set("preset", 0.0f);
     set("stemSolo", -1.0f);
     producerAdvice.store(0); learnState.store(0); learnProgress.store(0);
+    lastCanon = {}; lastNumsValid = false; sessionValid = false;
     stemStateUi.store(0); stemProgressUi.store(0); stemSoloCleanUi.store(false);
     stemUiSuppressed.store(true); learnRearmed.store(true); // ZERO rearms LEARN
     smartArmed.store(false); smartResetRequest.store(true);
-    clearSmart(); tapResetRequest.store(true); tap.active.store(false);
-    tapPublished.store(false);
+    clearSmart(); canonResetRequest.store(true); retractOwnHand();
     zeroApply.store(true); // audio thread resets engines next block
     postStarter(true, learnGen.load()); // cache stop/join in background
 }
@@ -419,6 +342,10 @@ void BadTakeRescueProcessor::timerCallback() {
     }
     if (zeroRequest.exchange(false)) zeroAll();
     pollSmart();
+    if (sessionFinishWaiting
+        && (smartFinalReady
+            || juce::Time::getMillisecondCounterHiRes() > sessionFinishDeadlineMs))
+        triggerAsyncUpdate(); // final tempo in: finish decides now
     normalizeLatch();
     // v1.0.47 LEVEL LOCK (his law: already cleaned/leveled, no
     // turning up/boost anymore, can't play with levels): once
@@ -440,12 +367,14 @@ void BadTakeRescueProcessor::timerCallback() {
         seenSongChangedGen = stemCache.songChangedGen.load();
         invalidateStems(true); // new song: old stems stop, LEARN rearmed
     }
-    if (tap.done.load() && !tapPublished.load() && learnState.load() == 2)
-        publishTap();
     // v1.0.41 smart ears: estimate on message thread, first at 15s
     // heard then every 5s more song; a jump needs two agreeing
     // reads so the face never flip-flops BPM/key mid-song.
-    if (smartArmed.load() && learnState.load() != 2) {
+    // smartFeedStarted gate: between LEARN push and the audio
+    // thread consuming the capture reset, captureSec still holds
+    // the PREVIOUS song - posting then snapshots the old song
+    // under the new generation (stale tempo, identity poison).
+    if (smartArmed.load() && smartFeedStarted.load() && learnState.load() != 2) {
         double heard = smartEars.captureSec();
         if (heard >= 15.0 && (lastSmartEstimateSec < 0 || heard - lastSmartEstimateSec >= 10.0)) {
             lastSmartEstimateSec = heard;
@@ -478,7 +407,7 @@ void BadTakeRescueProcessor::timerCallback() {
         learnRearmed.store(false);
         clearSmart();
         smartArmed.store(true); smartResetRequest.store(true);
-        tapResetRequest.store(true); tapPublished.store(false);
+        canonResetRequest.store(true); retractOwnHand();
         // v1.0.37 message thread posts only (pinwheel fix): analysis
         // starts now, separation start (model/join/alloc) in background.
         int gen = learnGen.fetch_add(1) + 1;
@@ -513,6 +442,85 @@ void BadTakeRescueProcessor::handleAsyncUpdate() {
         if (auto* par = apvts.getParameter(id))
             par->setValueNotifyingHost(par->convertTo0to1(v));
     };
+    // Same-song section replay: canonical identity (fp loose +
+    // rel corr/RMS, wrong-song separated) holds exact numbers
+    // start->middle instead of drifting a tenth.
+    if (lastNumsValid && lastCanon.valid && canonSnap.valid) {
+        double rmsD = 0, ma = 0, mb = 0; float maxDiff = 0;
+        for (int b = 0; b < 7; ++b) { double e = canonSnap.rel[b] - lastCanon.rel[b];
+            rmsD += e * e; ma += lastCanon.rel[b]; mb += canonSnap.rel[b];
+            maxDiff = std::max(maxDiff, std::abs(canonSnap.rel[b] - lastCanon.rel[b])); }
+        rmsD = std::sqrt(rmsD / 7); ma /= 7; mb /= 7;
+        double cov = 0, va = 0, vb = 0;
+        for (int b = 0; b < 7; ++b) { cov += (lastCanon.rel[b]-ma)*(canonSnap.rel[b]-mb);
+            va += (lastCanon.rel[b]-ma)*(lastCanon.rel[b]-ma);
+            vb += (canonSnap.rel[b]-mb)*(canonSnap.rel[b]-mb); }
+        double corr = (va > 0 && vb > 0) ? cov / std::sqrt(va * vb) : 0;
+        bool sameSong = std::abs(lastCanon.fpLow - canonSnap.fpLow) <= 0.10f
+            && std::abs(lastCanon.fpHigh - canonSnap.fpHigh) <= 0.04f
+            && std::abs(lastCanon.fpMud - canonSnap.fpMud) <= 0.05f
+            && std::abs(lastCanon.fpSide - canonSnap.fpSide) <= 0.03f
+            && std::abs(lastCanon.fpCrest - canonSnap.fpCrest) <= 3.0f
+            && corr >= 0.95 && rmsD <= 1.25 && maxDiff <= 2.0f;
+        // Session identity: intro-vs-body sections of one song can
+        // fail every spectral term above (100 NICCO). Forward
+        // playhead + tempo family + signature on file = same song.
+        // Provisional tempo can family-match a wrong song (Daija
+        // provisional 76 unsure = Nicco 114 x 2/3): session
+        // candidate with no sure tempo waits for the final
+        // full-capture tempo (max 3 s, timer retriggers finish).
+        if (!sameSong && sessionValid && !smartFinalReady
+            && sessionPosMatch(sessionStartSec, sessionEndSec,
+                               learnStartPosSec.load())
+            && (bpmUi.load() <= 0.0f || smartBpmUnsure.load()))
+        {
+            if (!sessionFinishWaiting)
+            {
+                sessionFinishWaiting = true;
+                sessionFinishDeadlineMs =
+                    juce::Time::getMillisecondCounterHiRes() + 3000.0;
+                postSmartAnalyze(0);
+                return;
+            }
+            if (juce::Time::getMillisecondCounterHiRes()
+                    < sessionFinishDeadlineMs)
+                return;
+        }
+        sessionFinishWaiting = false;
+        if (!sameSong && sessionValid
+            && sessionPosMatch(sessionStartSec, sessionEndSec,
+                               learnStartPosSec.load())
+            && sessionTempoMatch(sessionTempoBpm, bpmUi.load()))
+            sameSong = true;
+        if (sameSong) {
+            pendingClean.store(lastNums[0]); pendingDebox.store(lastNums[1]);
+            pendingClear.store(lastNums[2]); pendingLevel.store(lastNums[3]);
+            canonSnap = lastCanon; // publish the song read, not section drift
+        }
+    }
+    // Anchor/extend the session: earliest start stays, end and
+    // tempo refresh. A fresh (non-replay) learn re-anchors start.
+    {
+        double curStart = learnStartPosSec.load();
+        double curEnd = preparedSr > 0 ? (double)hostPos.load() / preparedSr
+                                       : curStart;
+        if (sessionValid && sessionStartSec >= 0.0
+            && curStart > sessionStartSec + 1.0
+            && sessionTempoMatch(sessionTempoBpm, bpmUi.load()))
+            sessionEndSec = std::max(sessionEndSec, curEnd);
+        else
+        {
+            sessionStartSec = curStart;
+            sessionEndSec = curEnd;
+        }
+        sessionValid = true;
+        if (bpmUi.load() > 0.0f) sessionTempoBpm = bpmUi.load();
+    }
+    lastCanon = canonSnap;
+    lastNums[0] = pendingClean.load(); lastNums[1] = pendingDebox.load();
+    lastNums[2] = pendingClear.load(); lastNums[3] = pendingLevel.load();
+    lastNumsValid = true;
+    publishRescueHand();
     // LEARN lands on the VOCAL column; if he is working the beat
     // solo, beat numbers on the face stay put, vocal memory updates.
     set("vocalClean", pendingClean.load()); set("vocalDebox", pendingDebox.load());
@@ -535,87 +543,42 @@ void BadTakeRescueProcessor::handleAsyncUpdate() {
     // another preset and LEARNs again.
     if (auto* par = apvts.getParameter("presetLocked"))
         par->setValueNotifyingHost(1.0f);
-    publishHandshake();
     postSmartAnalyze(0); // final words/tempo on worker
-    if (tap.done.load()) publishTap();
 }
 
-// BUNDLE HAND-TO-HAND (own plugins only, local temp file, no audio
-// leaves the machine): publish the ORIGINAL song's 7-band shape and
-// the shape after Rescue's learned EQ, so Precise downstream can
-// compute from the original song (chain numbers = solo supposed,
-// honestly -- it knows what upstream did). Plus the shared BPM/key
-// read and the learned numbers. Message thread only.
-void BadTakeRescueProcessor::publishHandshake() {
-    // Fresh shared read at publish: face/words/handshake one estimate,
-    // never a stale 15 s read racing the LEARN finish.
-    // Words/tempo arrive via worker applySmartTk; publish merges.
-    auto& e = engineCombined;
-    if (e.learnBandSamples < 44100) return; // no real capture, publish nothing
-    double sr = preparedSr > 0 ? preparedSr : 44100.0;
-    float origDb[7], sorted[7];
-    for (int b = 0; b < 7; ++b) {
-        double mean = e.learnBandEnergy[b] / (double)e.learnBandSamples;
-        origDb[b] = (float)(10.0 * std::log10(std::max(1e-12, mean)));
-        sorted[b] = origDb[b];
-    }
-    std::sort(sorted, sorted + 7); float mid = sorted[3];
-    // Rescue EQ response at the band homes (learned knobs, dyn=0):
-    // HP blend + box peak + harsh peak + presence peak + air shelf.
-    rescue::Params lp{pendingClean.load(), pendingDebox.load(),
-                      pendingClear.load(), pendingLevel.load()};
-    auto biquadDb = [](const double c[5], double sr_, double f) {
-        double w = 2 * M_PI * f / sr_;
-        std::complex<double> z1 = std::exp(std::complex<double>(0, -w));
-        std::complex<double> z2 = z1 * z1;
-        std::complex<double> H = (c[0] + c[1] * z1 + c[2] * z2)
-                               / (1.0 + c[3] * z1 + c[4] * z2);
-        return 20.0 * std::log10(std::max(1e-9, std::abs(H)));
-    };
-    double c[5]; float postDb[7];
-    float cleanPos = std::clamp(lp.clean, 0.0f, 5.0f);
-    float boxGain = lp.debox < 0 ? -lp.debox
-                                 : -std::min(3.0f, std::clamp(lp.debox, 0.0f, 5.0f) * 1.1f);
-    for (int b = 0; b < 7; ++b) {
-        double f = rescue::Engine::bandFreq7[b]; double g = 0;
-        rescue::coeffsHP(sr, 2 + cleanPos * 8.0, 0.707, c);
-        double blend = std::clamp(lp.clean * 2.0f, 0.0f, 1.0f);
-        g += 20.0 * std::log10(std::max(1e-9,
-            (1.0 - blend) + blend * std::pow(10.0, biquadDb(c, sr, f) / 20.0)));
-        rescue::coeffsPeak(sr, e.flavor == 2 ? 260 : 300, 0.6, boxGain, c);
-        g += biquadDb(c, sr, f);
-        rescue::coeffsPeak(sr, 3400, 1.1, -cleanPos * 0.35, c);
-        g += biquadDb(c, sr, f);
-        rescue::coeffsPeak(sr, 6000, 0.8, lp.clear * 2.4, c);
-        g += biquadDb(c, sr, f);
-        rescue::coeffsHighShelf(sr, 10500, lp.clear * 0.8, c);
-        g += biquadDb(c, sr, f);
-        postDb[b] = origDb[b] + (float)g;
-    }
-    float postSorted[7]; for (int b = 0; b < 7; ++b) postSorted[b] = postDb[b];
-    std::sort(postSorted, postSorted + 7); float postMid = postSorted[3];
-    juce::DynamicObject* obj = nullptr;
-    auto rootVar = gutta_hs::loadForPublish(obj); // preserve brothers
-    obj->setProperty("v", 1);
-    obj->setProperty("ts", juce::Time::currentTimeMillis() / 1000.0);
-    juce::Array<juce::var> orig, post, nums;
-    for (int b = 0; b < 7; ++b) { orig.add(origDb[b] - mid); post.add(postDb[b] - postMid); }
-    nums.add(lp.clean); nums.add(lp.debox); nums.add(lp.clear); nums.add(lp.level);
-    obj->setProperty("origRel", orig);
-    obj->setProperty("postRel", post);
-    obj->setProperty("genre", "UNKNOWN"); // Rescue reads no genre; never fake one
-    obj->setProperty("bpm", bpmUi.load());
-    obj->setProperty("altBpm", altBpmUi.load());
-    obj->setProperty("bpmWords", smartEarWords);
-    obj->setProperty("keyRoot", keyRootUi.load());
-    if (keyRootUi.load() >= 0) obj->setProperty("minor", keyMinorUi.load());
-    obj->setProperty("numbers", nums);
-    obj->setProperty("bpmUnsure", hsBpmUnsure); obj->setProperty("memberUnsure", hsMemberUnsure);
-    obj->setProperty("keyUnsure", hsKeyUnsure);
-    obj->setProperty("src", "RESCUE");
-    if (lastTk.valid) gutta_hs::setTempo(obj, lastTk, "RESCUE");
-    gutta_hs::save(rootVar);
-    if (tap.done.load()) publishTap();
+// HANDSHAKE v2 rescue{} (SMART P0): canonical read + fingerprint +
+// confidence, NO genre (Precise is sole genre publisher), own group
+// only. Tempo published only from the final smart read.
+void BadTakeRescueProcessor::publishRescueHand() {
+    const auto& rd = lastCanon;
+    if (!rd.valid) return;
+    auto* o = new juce::DynamicObject();
+    gutta_hs::Fingerprint fp;
+    fp.low = rd.fpLow; fp.high = rd.fpHigh; fp.mud = rd.fpMud;
+    fp.side = rd.fpSide; fp.crest = rd.fpCrest; fp.present = true;
+    o->setProperty("fp", gutta_hs::fpVar(fp));
+    o->setProperty("conf", rd.conf);
+    juce::Array<juce::var> orig, nums;
+    for (int b = 0; b < 7; ++b) orig.add(rd.rel[b]);
+    nums.add(pendingClean.load()); nums.add(pendingDebox.load());
+    nums.add(pendingClear.load()); nums.add(pendingLevel.load());
+    o->setProperty("origRel", orig);
+    o->setProperty("numbers", nums);
+    o->setProperty("crest", (double)rd.crest);
+    o->setProperty("origCrest", (double)rd.origCrest);
+    o->setProperty("crestDyn", (double)rd.crest);
+    o->setProperty("sideR", (double)rd.sideR);
+    o->setProperty("lowRatio", (double)rd.lowRatio);
+    o->setProperty("zcr", (double)rd.zcr);
+    o->setProperty("zcrPerSec", (double)rd.zcrPerSec);
+    o->setProperty("transPerSec", (double)rd.transPerSec);
+    o->setProperty("detP95Staged", (double)rd.detP95Staged);
+    o->setProperty("peakDb", (double)rd.peakDb);
+    o->setProperty("rmsDb", (double)rd.rmsDb);
+    o->setProperty("srcClass", rd.src);
+    o->setProperty("signalSec", rd.signalSec);
+    gutta_hs::publishGroup("rescue", o);
+    if (smartFinalReady && lastTk.valid) gutta_hs::setTempo(lastTk, "RESCUE", fp);
 }
 
 // v1.0.33: transient state only -- learned numbers, per-side boxes,
@@ -669,7 +632,7 @@ void BadTakeRescueProcessor::prepareToPlay(double sr, int samplesPerBlock) {
         engineBeat.prepare(sr);
         engineCombined.prepare(sr);
         engineSub.prepare(sr);
-        smartEars.prepare(sr); // sr change only: transport restart keeps the read
+        smartEars.prepare(sr); canon.prepare(sr); lastBlockEnd = INT64_MIN;
         monitor.prepare(sr);
         preparedSr = sr;
     }
@@ -739,15 +702,20 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     const bool offline = isNonRealtime();
     engine.freezeDynamics = offline; // v1.0.8 bounce guard (Move On intro eaten)
     engineCombined.freezeDynamics = offline;
-    int64_t pos = hostPos.load(); bool isPlaying = true;
-    if (auto* ph = getPlayHead()) if (auto p = ph->getPosition()) {
-        if (p->getTimeInSamples()) pos = *p->getTimeInSamples();
-        isPlaying = p->getIsPlaying();
+    int64_t pos = hostPos.load(); bool isPlaying = offline;
+    bool havePos = offline;
+    if (!offline) {
+        isPlaying = false; // no playhead = not playing
+        if (auto* ph = getPlayHead()) if (auto p = ph->getPosition()) {
+            isPlaying = p->getIsPlaying();
+            if (p->getTimeInSamples()) { pos = *p->getTimeInSamples(); havePos = true; }
+            else if (p->getTimeInSeconds()) { pos = (int64_t)(*p->getTimeInSeconds() * sr); havePos = true; }
+        }
     }
     pos += posOffset;
     // v1.0.32 IDLE BUZZ FIX kept: cache only sounds while playing
     // AND advancing; stopped = realtime on actual input.
-    const bool advancing = offline || pos != lastBlockPos;
+    const bool advancing = offline || (havePos && pos != lastBlockPos);
     const bool seekJump = !offline && lastBlockEnd != INT64_MIN
         && pos != lastBlockEnd && isPlaying
         && std::llabs(pos - lastBlockEnd) > (int64_t)std::max(4096, n * 4)
@@ -758,7 +726,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     // while transport truly plays+advances (was: unfrozen every
     // non-offline block, so LEARN ran stopped/on bleed/silence).
     // Stop holds the count, play resumes it, bounce stays frozen.
-    engineCombined.learnFrozen = offline || !isPlaying || !advancing;
+    engineCombined.learnFrozen = !isPlaying || !advancing; // offline bounce capture allowed
     transportLiveProc.store(!offline && isPlaying && advancing);
     hostPos.store(pos + n);
     if (fadeRequest.exchange(false)) fadeIn = 0.0f;
@@ -779,28 +747,24 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         stemCache.capture(pos, inBuf.getReadPointer(0), inBuf.getReadPointer(1),
                           n, isPlaying && advancing);
     }
-    // v1.0.41 smart ears feed (audio thread owns detector): mono
-    // mix, only while armed at LEARN and the transport truly plays.
-    // Stop -> restart song -> play mid-LEARN = recapture fresh.
-    if (!offline && posOffset == 0) {
-        if (!isPlaying) wasStopped = true;
-        else {
-            if (wasStopped && engineCombined.learning && !engineCombined.learnFrozen
-                && lastPlayPos != INT64_MIN && pos < lastPlayPos - (int64_t)(2.0 * sr)) {
-                engineCombined.startLearn(); engine.cancelLearn();
-                learnState.store(1); learnProgress.store(0);
-                smartResetRequest.store(true); tapResetRequest.store(true);
-                tapPublished.store(false);
-            }
-            wasStopped = false;
-        }
-        lastPlayPos = pos;
+    // TRANSPORT LEARN: discontinuity >0.5s either direction while
+    // learning resets capture cleanly (seek/loop/song-switch).
+    if (!offline && posOffset == 0 && isPlaying && havePos
+        && engineCombined.learning && lastPlayPos != INT64_MIN
+        && std::llabs(pos - (lastPlayPos + n)) > (int64_t)(0.5 * sr)) {
+        engineCombined.startLearn(); engine.cancelLearn();
+        learnState.store(1); learnProgress.store(0);
+        smartResetRequest.store(true); canonResetRequest.store(true);
     }
-    if (tapResetRequest.exchange(false)) tapReset();
-    if (!offline && isPlaying && advancing)
-        tapFeed(inBuf.getReadPointer(0), inBuf.getReadPointer(1), n, sr);
+    if (posOffset == 0) lastPlayPos = pos;
+    if (canonResetRequest.exchange(false)) {
+        canon.reset();
+        if (posOffset == 0 && havePos) learnStartPosSec.store((double)pos / sr);
+    }
+    if (engineCombined.learning && isPlaying && advancing)
+        canon.feed(inBuf.getReadPointer(0), inBuf.getReadPointer(1), n);
     if (smartResetRequest.exchange(false)) { smartEars.resetForLearn(); smartFeedStarted.store(false); }
-    if (smartArmed.load() && learnState.load() != 2 && !offline && isPlaying && advancing) {
+    if (smartArmed.load() && learnState.load() != 2 && isPlaying && advancing) {
         float pk = std::max(inBuf.getMagnitude(0, 0, n), inBuf.getMagnitude(1, 0, n));
         if (pk > 1.0e-6f) smartFeedStarted.store(true);
         if (smartFeedStarted.load())
@@ -1064,6 +1028,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
 
     if (engineCombined.learnJustFinished) {
         engineCombined.learnJustFinished = false;
+        canonSnap = canon.read();
         pendingGen.store(activeLearnGen.load());
         pendingClean.store(engineCombined.learned.clean);
         pendingDebox.store(engineCombined.learned.debox);
@@ -1100,6 +1065,22 @@ void BadTakeRescueProcessor::getStateInformation(juce::MemoryBlock& dest) {
     auto state = apvts.copyState();
     state.setProperty("learnState", engineCombined.learnState, nullptr);
     state.setProperty("producerAdvice", producerAdvice.load(), nullptr);
+    state.setProperty("sigVer", 48, nullptr);
+    state.setProperty("sigValid", engineCombined.sigValid, nullptr);
+    state.setProperty("sigClean", engineCombined.sigLearned.clean, nullptr);
+    state.setProperty("sigDebox", engineCombined.sigLearned.debox, nullptr);
+    state.setProperty("sigClear", engineCombined.sigLearned.clear, nullptr);
+    state.setProperty("sigLevel", engineCombined.sigLearned.level, nullptr);
+    state.setProperty("sigBox", engineCombined.sigBox, nullptr);
+    state.setProperty("sigHarsh", engineCombined.sigHarsh, nullptr);
+    state.setProperty("sigBright", engineCombined.sigBright, nullptr);
+    state.setProperty("sigNoiseRel", engineCombined.sigNoiseRel, nullptr);
+    state.setProperty("sigCrest", engineCombined.sigCrest, nullptr);
+    state.setProperty("smartWords", smartEarWords, nullptr);
+    state.setProperty("smartBpm", bpmUi.load(), nullptr);
+    state.setProperty("smartDisplayBpm", smartDisplayBpm.load(), nullptr);
+    state.setProperty("smartKeyRoot", keyRootUi.load(), nullptr);
+    state.setProperty("smartKeyMinor", keyMinorUi.load(), nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, dest);
 }
@@ -1115,6 +1096,25 @@ void BadTakeRescueProcessor::setStateInformation(const void* data, int size) {
         learnState.store(savedLs);
         learnRearmed.store(true);
         producerAdvice.store(juce::jlimit(0, 7, (int)tree.getProperty("producerAdvice", 0)));
+        if ((int)tree.getProperty("sigVer", 0) == 48 && (bool)tree.getProperty("sigValid", false)) {
+            auto cl = [](double v, double lo, double hi) {
+                return std::isfinite(v) ? juce::jlimit(lo, hi, v) : lo; };
+            engineCombined.sigValid = true;
+            engineCombined.sigLearned.clean = (float)cl((double)tree.getProperty("sigClean", 0.0), -5, 5);
+            engineCombined.sigLearned.debox = (float)cl((double)tree.getProperty("sigDebox", 0.0), -5, 5);
+            engineCombined.sigLearned.clear = (float)cl((double)tree.getProperty("sigClear", 0.0), -5, 5);
+            engineCombined.sigLearned.level = (float)cl((double)tree.getProperty("sigLevel", 0.0), -5, 5);
+            engineCombined.sigBox = cl((double)tree.getProperty("sigBox", 0.0), 0, 5);
+            engineCombined.sigHarsh = cl((double)tree.getProperty("sigHarsh", 0.0), 0, 5);
+            engineCombined.sigBright = cl((double)tree.getProperty("sigBright", 0.0), 0, 5);
+            engineCombined.sigNoiseRel = cl((double)tree.getProperty("sigNoiseRel", -80.0), -120, 20);
+            engineCombined.sigCrest = cl((double)tree.getProperty("sigCrest", 0.0), 0, 60);
+        }
+        smartEarWords = tree.getProperty("smartWords", "").toString();
+        bpmUi.store(juce::jlimit(0.0f, 300.0f, (float)tree.getProperty("smartBpm", 0.0)));
+        smartDisplayBpm.store(juce::jlimit(0, 300, (int)tree.getProperty("smartDisplayBpm", 0)));
+        keyRootUi.store(juce::jlimit(-1, 11, (int)tree.getProperty("smartKeyRoot", -1)));
+        keyMinorUi.store((bool)tree.getProperty("smartKeyMinor", false));
         apvts.replaceState(tree);
         // v1.0.33 restored session: numbers/boxes exactly as saved,
         // transient state reset + fade-in (restored B used to jump

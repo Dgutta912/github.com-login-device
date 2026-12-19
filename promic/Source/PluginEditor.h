@@ -7,7 +7,7 @@
 // areas over the picture's own PRO knob / LEARN / ZERO / A-B, plus the
 // necessary live overlays seated on the picture's own controls: short
 // tick, Polisher letters, readout value, meters, LEARN state dot, and
-// A/B active side. CPU law v1.0.4: faceplate pre-scaled once in
+// A/B active side. v1.0.7 SMART P0, same face. CPU law: faceplate pre-scaled once in
 // resized(), dirty-rect repaint only (idle = zero repaints), ~15Hz
 // meter poll, opaque. Same face, same pixels, same DSP.
 class ProMicEditor : public juce::AudioProcessorEditor, private juce::Timer {
@@ -19,6 +19,11 @@ public:
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
     void setEditorShowingForTest(bool showing);
+    void releaseEditorShowingForTest() { showingForTest = false; } // bench: hand back to real hooks
+    bool timerRunningForTest() const { return isTimerRunning(); }
+    long long timerTicksForTest() const { return timerTicks; }
+    long long repaintReqCountForTest() const { return repaintReqCount; }
+    void resetWindowCountersForTest() { timerTicks = repaintReqCount = 0; }
 private:
     void timerCallback() override;
     void handleShowingChanged(bool showing);
@@ -46,10 +51,11 @@ private:
     float inDispDb = -60.0f, outDispDb = -60.0f;
     // Last-painted live state: timer repaints a rect only when its
     // pixels would actually change.
-    float lastPro = -999.0f, lastProg = -1.0f;
+    float lastPro = -999.0f, lastProg = -1.0f, lastReadout = -999.0f;
     int lastLearn = -1, lastInSegs = -1, lastOutSegs = -1, lastHover = -1;
     bool lastB = false, abKnown = false;
     bool wasShowing = false;
+    long long timerTicks = 0, repaintReqCount = 0;
     bool showingForTest = false; // bench only; host never sets it
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ProMicEditor)
 };

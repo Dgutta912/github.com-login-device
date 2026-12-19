@@ -18,6 +18,11 @@ public:
     // v1.0.6 window law: hidden editor = no timer, no repaint, no popup.
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
+    void setEditorShowingForTest (bool showing); // bench only; host never sets it
+    void releaseEditorShowingForTest() { showingForTest = false; } // bench: hand back to real hooks
+    bool timerRunningForTest() const { return isTimerRunning(); }
+    long long timerTicksForTest() const { return timerTicks; }
+    void resetWindowCountersForTest() { timerTicks = 0; resetRepaintCountersForTest(); }
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void toggleQuiz(); void answerQuiz (int picked);
@@ -49,7 +54,10 @@ public:
     void knobDoubleTapForTest (int k) { unlockKnob (k); }
 private:
     void timerCallback() override;
-    void updateVisibility(); // stop timer + hide popup when not showing
+    void handleShowingChanged (bool showing); // close-all window law
+    bool wasShowing = false; // true only while actually on screen
+    bool showingForTest = false; // bench only; host never sets it
+    long long timerTicks = 0;
     // v1.0.5 CPU dirty-rect hashes, split by what each rect shows:
     // levels (meters + wet-lit arcs/bars), learn (dial + LEARN pill),
     // knobs (main panel readouts), face (learnState/preset = full).

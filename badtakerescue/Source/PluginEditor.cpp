@@ -74,53 +74,51 @@ BadTakeRescueEditor::BadTakeRescueEditor(BadTakeRescueProcessor& p)
     unlockBox.setJustification(juce::Justification::centred);
     addChildComponent(unlockBox); addChildComponent(unlockBtn);
     unlockBtn.onClick = [this] {
-        if (proc.tryUnlock(unlockBox.getText())) { unlockBox.setVisible(false); unlockBtn.setVisible(false); repaint(); }
+        if (proc.tryUnlock(unlockBox.getText())) { unlockBox.setVisible(false); unlockBtn.setVisible(false); requestRepaint(); }
         else unlockBox.setText("WRONG CODE FOR THIS MAC", false);
     };
-    startTimerHz(20);
+    // Close-all: no ctor timer - a host may create the editor hidden
+    // (created-hidden hole). Hooks start it on show.
+    wasShowing = isShowing();
+    if (wasShowing)
+        startTimerHz (20);
 }
 BadTakeRescueEditor::~BadTakeRescueEditor() {
     stopTimer();
     juce::PopupMenu::dismissAllActiveMenus(); // window-fix: preset menu never hangs on screen after us
 }
 
-// window-fix (bench): LUNA owns the plugin window -- the editor cannot
-// close itself on a song switch. What it CAN do: stop its timer, drop
-// its popup and stop repainting the moment the host hides/detaches it,
-// and come back with fresh numbers (no stale skin) when shown again.
-void BadTakeRescueEditor::syncTimerToVisibility() {
-    // Host told JUCE we are gone (own visibility off, or detached with
-    // no peer): stop + drop popup. Re-show then MUST come back through
-    // setVisible/attach, which fires these hooks and restarts us.
-    if (!isVisible() || (getParentComponent() == nullptr && getPeer() == nullptr)) {
-        editorShowing = false;
-        stopTimer();
-        juce::PopupMenu::dismissAllActiveMenus(); // preset menu dies with the window
-        dragKnob = -1; learnArmed = false;         // no stuck drag/LEARN across songs
-        return;
-    }
-    // Attached + visible flag on: timer runs; the isShowing() gate in
-    // timerCallback covers peer-not-created-yet / peer-only-hidden, so
-    // a later native re-show (no JUCE event) can never freeze the face.
-    if (!isTimerRunning()) startTimerHz(20);
-    if (isShowing() && !editorShowing) {
-        editorShowing = true;
+// Close-all window law (mirrors MIXTAPE5/Timer): LUNA owns the plugin
+// window; we cannot close it on a song change. What we own: hidden /
+// parent-hidden / created-hidden = timer stopped, preset menu
+// dismissed, zero repaint requests, zero paint. Re-show = caches
+// reset + ONE full repaint from a clean surface (old paint removed).
+void BadTakeRescueEditor::handleShowingChanged (bool showing) {
+    if (showing) {
+        wasShowing = true;
         // Back on screen: reset every cached readout so the next tick
-        // dirty-repaints anything that changed while hidden, plus one
-        // full repaint now. Conditional on re-show, never idle/hidden.
+        // dirty-repaints anything that changed while hidden.
         lastLearnState = -1; lastProgress = -1; lastSideB = -1;
         lastPreset = -1; lastMute = -1; lastStemState = -1;
         lastStemProg = -1; lastSoloClean = -1; lastStemSolo = -99;
         lastSmartTag = -99;
         for (auto& v : lastKnob) v = 999.0f;
         wasUnlocked = !proc.unlocked.load(); // force unlock-box resync
-        repaint();
-    } else if (!isShowing()) {
-        editorShowing = false;
+        startTimerHz (20);
+        requestRepaint(); // ONE full clean repaint
+    } else {
+        wasShowing = false; // unconditional: also covers created-hidden
+        stopTimer();
+        juce::PopupMenu::dismissAllActiveMenus(); // preset menu dies with window
+        dragKnob = -1; learnArmed = false; // no stuck drag/LEARN across songs
     }
 }
-void BadTakeRescueEditor::visibilityChanged() { syncTimerToVisibility(); }
-void BadTakeRescueEditor::parentHierarchyChanged() { syncTimerToVisibility(); }
+void BadTakeRescueEditor::visibilityChanged()
+{ if (!showingForTest) handleShowingChanged (isShowing()); }
+void BadTakeRescueEditor::parentHierarchyChanged()
+{ if (!showingForTest) handleShowingChanged (isShowing()); }
+void BadTakeRescueEditor::setEditorShowingForTest (bool showing)
+{ showingForTest = showing; handleShowingChanged (showing); }
 
 // design-space (1000x620) boxes, scaled
 static juce::Rectangle<float> scaled(juce::Rectangle<float> r, float sx, float sy) {
@@ -205,13 +203,13 @@ void BadTakeRescueEditor::setKnob(int i, float v) {
             par->setValueNotifyingHost(par->convertTo0to1(juce::jlimit(-5.0f, 5.0f, val))); };
     int col = stemlatch::knobColumn(latchState(proc));
     bool engaged = getP("stemEngaged") > 0.5f;
-    // v1.0.47 LEVEL fully locked after LEARN (his law: already
+    // v1.0.48 LEVEL fully locked after LEARN (his law: already
     // cleaned/leveled, no boost, can't play with levels). Drag
     // and double-click both land here and do nothing; the
     // learned Level number stays exactly where LEARN put it.
     if (i == 3 && (proc.learnState.load() == 2 || engaged)) return;
     if (col == 1) {
-        // v1.0.47 Clean/De-Box/Clear stem cleaning STAYS: the
+        // v1.0.48 Clean/De-Box/Clear stem cleaning STAYS: the
         // vocal box keeps the full adjustment, and the regular
         // combined knob moves by half the delta (combined =
         // average of the two boxes, the same invariant the
@@ -237,19 +235,17 @@ void BadTakeRescueEditor::setKnob(int i, float v) {
     } else {
         setP(knobIds[i], v);
     }
-    repaint(knobCellBounds(i).toNearestInt()); // includes the number
+    requestRepaint(knobCellBounds(i).toNearestInt()); // includes the number
 }
 
 void BadTakeRescueEditor::timerCallback() {
-    // window-fix paint gate: host may hide the native window without
-    // telling JUCE (peer-only hide) -- then no poll, no repaint, no
-    // state advance while hidden. Do NOT stopTimer() here: a peer-only
-    // re-show fires no JUCE event to restart it and the face would
-    // freeze. visibilityChanged/parentHierarchyChanged stop/start it
-    // whenever the host does tell JUCE.
-    if (!isShowing()) return;
+    ++timerTicks;
+    // Ancestor/peer hide fires neither JUCE hook: self-stop here so
+    // timer + preset menu + repaints all die within one tick
+    // (close-all law, same as MIXTAPE5/Polisher).
+    if (!isShowing() && !showingForTest) { handleShowingChanged (false); return; }
     bool un = proc.unlocked.load();
-    if (un != wasUnlocked) { wasUnlocked = un; unlockBox.setVisible(!un); unlockBtn.setVisible(!un); repaint(); }
+    if (un != wasUnlocked) { wasUnlocked = un; unlockBox.setVisible(!un); unlockBtn.setVisible(!un); requestRepaint(); }
     smoothIn = std::max(proc.inLevel.load(), smoothIn * 0.82f);
     smoothOut = std::max(proc.outLevel.load(), smoothOut * 0.82f);
     int ls = proc.learnState.load();
@@ -261,16 +257,16 @@ void BadTakeRescueEditor::timerCallback() {
         // letters jumping/flickering in his LUNA test.
         // v1.0.41 dirty box covers the wave panel AND its drop
         // shadow (bottom 545) without slicing status text (552).
-        repaint(juce::Rectangle<int>(0, (int)(400 * getHeight() / 620.0f),
+        requestRepaint(juce::Rectangle<int>(0, (int)(400 * getHeight() / 620.0f),
                                      getWidth(), (int)(148 * getHeight() / 620.0f)));
     }
     if (ls != lastLearnState || std::abs(pr - lastProgress) > 0.02f) {
         lastLearnState = ls; lastProgress = pr;
-        repaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f), (int)(240 * getHeight() / 620.0f), (int)(200 * getWidth() / 1000.0f), (int)(172 * getHeight() / 620.0f))); // whole LEARN row, no sliced letters
-        for (int i = 0; i < 4; ++i) repaint(knobCellBounds(i).toNearestInt());
-        repaint(abBounds(false).expanded(10).toNearestInt());
-        repaint(abBounds(true).expanded(10).toNearestInt());
-        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+        requestRepaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f), (int)(240 * getHeight() / 620.0f), (int)(200 * getWidth() / 1000.0f), (int)(172 * getHeight() / 620.0f))); // whole LEARN row, no sliced letters
+        for (int i = 0; i < 4; ++i) requestRepaint(knobCellBounds(i).toNearestInt());
+        requestRepaint(abBounds(false).expanded(10).toNearestInt());
+        requestRepaint(abBounds(true).expanded(10).toNearestInt());
+        requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f))); // v1.0.41 to the frame edge, no sliced border
     }
     // Poll every displayed value: host automation, LEARN, preset, A/B clicks
@@ -279,36 +275,36 @@ void BadTakeRescueEditor::timerCallback() {
         float v = displayValue(i);
         if (std::abs(v - lastKnob[i]) > 0.001f) {
             lastKnob[i] = v;
-            repaint(knobCellBounds(i).toNearestInt());
+            requestRepaint(knobCellBounds(i).toNearestInt());
         }
     }
     int sideB = proc.apvts.getRawParameterValue("sideB")->load() > 0.5f ? 1 : 0;
     if (sideB != lastSideB) {
         lastSideB = sideB;
-        repaint(abBounds(false).expanded(10).toNearestInt());
-        repaint(abBounds(true).expanded(10).toNearestInt());
+        requestRepaint(abBounds(false).expanded(10).toNearestInt());
+        requestRepaint(abBounds(true).expanded(10).toNearestInt());
     }
     int mute = (proc.apvts.getRawParameterValue("muteBeat")->load() > 0.5f ? 1 : 0)
              + (proc.apvts.getRawParameterValue("muteWords")->load() > 0.5f ? 2 : 0);
     if (mute != lastMute) {
         lastMute = mute;
-        repaint(muteBounds(false).expanded(8).toNearestInt());
-        repaint(muteBounds(true).expanded(8).toNearestInt());
-        repaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
+        requestRepaint(muteBounds(false).expanded(8).toNearestInt());
+        requestRepaint(muteBounds(true).expanded(8).toNearestInt());
+        requestRepaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
                                      (int)(84 * getHeight() / 620.0f),
                                      (int)(232 * getWidth() / 1000.0f),
                                      (int)(52 * getHeight() / 620.0f))); // v1.0.41 pills share the light
-        for (int i = 0; i < 4; ++i) repaint(knobCellBounds(i).toNearestInt()); // MUD/DE-BOX label
-        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+        for (int i = 0; i < 4; ++i) requestRepaint(knobCellBounds(i).toNearestInt()); // MUD/DE-BOX label
+        requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f))); // v1.0.41 to the frame edge, no sliced border
     }
     // v1.0.31 stems truth on the face: rendering / ready / failed
     int stemState = proc.stemStateUi.load();
     float stemProg = proc.stemProgressUi.load();
     int soloClean = proc.stemSoloCleanUi.load() ? 1 : 0;
-    if (stemState != lastStemState || soloClean != lastSoloClean || std::abs(stemProg - lastStemProg) > 0.005f) { // v1.0.47 every truthful % point paints
+    if (stemState != lastStemState || soloClean != lastSoloClean || std::abs(stemProg - lastStemProg) > 0.005f) { // v1.0.48 every truthful % point paints
         lastStemState = stemState; lastStemProg = stemProg; lastSoloClean = soloClean;
-        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+        requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f))); // v1.0.41 to the frame edge, no sliced border
     }
     int stemSolo = (int)proc.apvts.getRawParameterValue("stemSolo")->load();
@@ -317,30 +313,30 @@ void BadTakeRescueEditor::timerCallback() {
         // (56 sliced its letters = jumping lines). Corner lights,
         // knob column, A/B and status share this state: repaint
         // every box it touches, never the whole face on a mash.
-        repaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
+        requestRepaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
                                      (int)(84 * getHeight() / 620.0f),
                                      (int)(232 * getWidth() / 1000.0f),
                                      (int)(52 * getHeight() / 620.0f)));
-        repaint(muteBounds(false).expanded(8).toNearestInt());
-        repaint(muteBounds(true).expanded(8).toNearestInt());
-        for (int i = 0; i < 4; ++i) repaint(knobCellBounds(i).toNearestInt());
-        repaint(abBounds(false).expanded(10).toNearestInt());
-        repaint(abBounds(true).expanded(10).toNearestInt());
-        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+        requestRepaint(muteBounds(false).expanded(8).toNearestInt());
+        requestRepaint(muteBounds(true).expanded(8).toNearestInt());
+        for (int i = 0; i < 4; ++i) requestRepaint(knobCellBounds(i).toNearestInt());
+        requestRepaint(abBounds(false).expanded(10).toNearestInt());
+        requestRepaint(abBounds(true).expanded(10).toNearestInt());
+        requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f))); }
     // v1.0.41 smart ears readout changes repaint the bottom strip
     int smartTag = (int)(proc.bpmUi.load() * 10) * 100 + (proc.keyRootUi.load() + 1) * 2
                  + (proc.keyMinorUi.load() ? 1 : 0) + (proc.smartArmed.load() ? 100000 : 0);
     if (smartTag != lastSmartTag) { lastSmartTag = smartTag;
-        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+        requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f))); }
     int preset = (int)proc.apvts.getRawParameterValue("preset")->load()
                + (proc.apvts.getRawParameterValue("presetLocked")->load() > 0.5f ? 100 : 0);
     if (preset != lastPreset) {
         lastPreset = preset;
-        repaint(presetBounds().expanded(10).toNearestInt());
-        repaint(knobCellBounds(0).toNearestInt()); // preset box edge slices knob-0 tick label
-        repaint(zeroBounds().expanded(10).toNearestInt());
+        requestRepaint(presetBounds().expanded(10).toNearestInt());
+        requestRepaint(knobCellBounds(0).toNearestInt()); // preset box edge slices knob-0 tick label
+        requestRepaint(zeroBounds().expanded(10).toNearestInt());
     }
 }
 
@@ -368,7 +364,7 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
             const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
             const char* beatIds[4] = {"beatClean","beatDebox","beatClear","beatLevel"};
             const char* baseIds[4] = {"baseClean","baseDebox","baseClear","baseLevel"};
-            // v1.0.47 seed ONLY a fresh box: existing stem
+            // v1.0.48 seed ONLY a fresh box: existing stem
             // memories (his Clean/De-Box/Clear cleaning, restored
             // session, preset change) are never overwritten by
             // re-engaging a selection.
@@ -384,16 +380,16 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         setP("muteWords", s.muteWords ? 1.0f : 0.0f);
         if (stemlatch::anyOn(s)) { setP("stemEngaged", 1.0f); setP("sideB", 1.0f); }
         // Dirty boxes only -- a mash never repaints the whole face.
-        repaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
+        requestRepaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
                                      (int)(84 * getHeight() / 620.0f),
                                      (int)(232 * getWidth() / 1000.0f),
                                      (int)(52 * getHeight() / 620.0f)));
-        repaint(muteBounds(false).expanded(8).toNearestInt());
-        repaint(muteBounds(true).expanded(8).toNearestInt());
-        for (int k = 0; k < 4; ++k) repaint(knobCellBounds(k).toNearestInt());
-        repaint(abBounds(false).expanded(10).toNearestInt());
-        repaint(abBounds(true).expanded(10).toNearestInt());
-        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+        requestRepaint(muteBounds(false).expanded(8).toNearestInt());
+        requestRepaint(muteBounds(true).expanded(8).toNearestInt());
+        for (int k = 0; k < 4; ++k) requestRepaint(knobCellBounds(k).toNearestInt());
+        requestRepaint(abBounds(false).expanded(10).toNearestInt());
+        requestRepaint(abBounds(true).expanded(10).toNearestInt());
+        requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f)));
     };
     for (int side = 0; side < 2; ++side) if (muteBounds(side==1).expanded(6).contains(pos)) {
@@ -409,23 +405,23 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
     if (zeroBounds().contains(pos)) { // v1.0.37 ZERO law
         proc.zeroRequest.store(true);
         // v1.0.41 dirty boxes, not a full-face repaint
-        for (int k = 0; k < 4; ++k) repaint(knobCellBounds(k).toNearestInt());
-        repaint(abBounds(false).expanded(10).toNearestInt());
-        repaint(abBounds(true).expanded(10).toNearestInt());
-        repaint(zeroBounds().expanded(10).toNearestInt());
-        repaint(presetBounds().expanded(10).toNearestInt());
-        repaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
+        for (int k = 0; k < 4; ++k) requestRepaint(knobCellBounds(k).toNearestInt());
+        requestRepaint(abBounds(false).expanded(10).toNearestInt());
+        requestRepaint(abBounds(true).expanded(10).toNearestInt());
+        requestRepaint(zeroBounds().expanded(10).toNearestInt());
+        requestRepaint(presetBounds().expanded(10).toNearestInt());
+        requestRepaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
                                      (int)(84 * getHeight() / 620.0f),
                                      (int)(232 * getWidth() / 1000.0f),
                                      (int)(52 * getHeight() / 620.0f)));
-        repaint(muteBounds(false).expanded(8).toNearestInt());
-        repaint(muteBounds(true).expanded(8).toNearestInt());
-        repaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f), (int)(240 * getHeight() / 620.0f), (int)(200 * getWidth() / 1000.0f), (int)(172 * getHeight() / 620.0f)));
-        repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+        requestRepaint(muteBounds(false).expanded(8).toNearestInt());
+        requestRepaint(muteBounds(true).expanded(8).toNearestInt());
+        requestRepaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f), (int)(240 * getHeight() / 620.0f), (int)(200 * getWidth() / 1000.0f), (int)(172 * getHeight() / 620.0f)));
+        requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f)));
         return;
     }
-    // v1.0.47 push = pop: exact lifesaver circle hit-tested
+    // v1.0.48 push = pop: exact lifesaver circle hit-tested
     // BEFORE knobs (DE-BOX/CLEAR boxes overlap the ring top, a
     // push up top grabbed a knob) and LEARN fires on mouseDown
     // (was press+release inside circle; slight drag cancelled).
@@ -442,8 +438,8 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
               proc.learnState.store(1);
           }
           proc.learnRequest.store(true);
-          repaint(lb.expanded(14).toNearestInt());
-          repaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f),
+          requestRepaint(lb.expanded(14).toNearestInt());
+          requestRepaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f),
                                        (int)(240 * getHeight() / 620.0f),
                                        (int)(200 * getWidth() / 1000.0f),
                                        (int)(172 * getHeight() / 620.0f)));
@@ -456,8 +452,8 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
         bool b = abBounds(true).contains(pos);
         if (auto* par = proc.apvts.getParameter("sideB"))
             par->setValueNotifyingHost(b ? 1.0f : 0.0f);
-        repaint(abBounds(false).expanded(10).toNearestInt());
-        repaint(abBounds(true).expanded(10).toNearestInt());
+        requestRepaint(abBounds(false).expanded(10).toNearestInt());
+        requestRepaint(abBounds(true).expanded(10).toNearestInt());
         return;
     }
     if (presetBounds().contains(pos)) {
@@ -492,26 +488,26 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
                 for (int k = 0; k < 4; ++k) setP(knobIds[k], 0.0f);
                 proc.engineCombined.cancelLearn(); proc.engineCombined.learnState = 0; proc.engine.cancelLearn();
                 proc.cancelLearnForPreset(); // preset: cancel LEARN/worker/tap, zero/A/red wait
-                for (int k = 0; k < 4; ++k) repaint(knobCellBounds(k).toNearestInt());
-                repaint(presetBounds().expanded(10).toNearestInt());
-                repaint(abBounds(false).expanded(10).toNearestInt());
-                repaint(abBounds(true).expanded(10).toNearestInt());
-                repaint(zeroBounds().expanded(10).toNearestInt());
-                repaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
+                for (int k = 0; k < 4; ++k) requestRepaint(knobCellBounds(k).toNearestInt());
+                requestRepaint(presetBounds().expanded(10).toNearestInt());
+                requestRepaint(abBounds(false).expanded(10).toNearestInt());
+                requestRepaint(abBounds(true).expanded(10).toNearestInt());
+                requestRepaint(zeroBounds().expanded(10).toNearestInt());
+                requestRepaint(juce::Rectangle<int>((int)(736 * getWidth() / 1000.0f),
                                              (int)(84 * getHeight() / 620.0f),
                                              (int)(232 * getWidth() / 1000.0f),
                                              (int)(52 * getHeight() / 620.0f)));
-                repaint(muteBounds(false).expanded(8).toNearestInt());
-                repaint(muteBounds(true).expanded(8).toNearestInt());
-                repaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f), (int)(240 * getHeight() / 620.0f), (int)(200 * getWidth() / 1000.0f), (int)(172 * getHeight() / 620.0f)));
-                repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
+                requestRepaint(muteBounds(false).expanded(8).toNearestInt());
+                requestRepaint(muteBounds(true).expanded(8).toNearestInt());
+                requestRepaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f), (int)(240 * getHeight() / 620.0f), (int)(200 * getWidth() / 1000.0f), (int)(172 * getHeight() / 620.0f)));
+                requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                              getWidth(), (int)(78 * getHeight() / 620.0f)));
             });
     }
 }
 void BadTakeRescueEditor::mouseUp(const juce::MouseEvent& e) {
     dragKnob = -1;
-    learnArmed = false; // v1.0.47 LEARN already fired on the push
+    learnArmed = false; // v1.0.48 LEARN already fired on the push
 }
 void BadTakeRescueEditor::mouseDrag(const juce::MouseEvent& e) {
     if (dragKnob < 0) return;
@@ -529,6 +525,7 @@ void BadTakeRescueEditor::resized() {
 }
 
 void BadTakeRescueEditor::paint(juce::Graphics& g) {
+    if (!wasShowing) return; // paint gate: never paint a hidden face
     const float sx = getWidth() / 1000.0f, sy = getHeight() / 620.0f;
     auto S = [&](juce::Rectangle<float> r) { return scaled(r, sx, sy); };
     // SET PAINT (approved preview, sampled): darker grayish-black body
@@ -807,39 +804,39 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     juce::Colour statusColour = grey;
     bool soloing = stemlatch::anyOn(latchState(proc)); // v1.0.41
     if (stemState == 2) {
-        status = "v1.0.47 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.49 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (soloing && !proc.stemSoloCleanUi.load() && stemState != 3) {
         // v1.0.34 truth: solo before cache covers playhead HOLDS
         // the clean combined mix. Never rough realtime stems.
         status = stemState == 0
-            ? "v1.0.47 MASH LEARN FIRST - CLEAN MIX HELD"
-            : "v1.0.47 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+            ? "v1.0.49 MASH LEARN FIRST - CLEAN MIX HELD"
+            : "v1.0.49 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1 && !proc.transportPlayingUi.load()) {
         // v1.0.39 stems never blank on stop: % holds, play continues it
-        status = "v1.0.47 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
+        status = "v1.0.49 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1) {
-        // v1.0.47 ETA heartbeat: % + ~time left from the last
+        // v1.0.48 ETA heartbeat: % + ~time left from the last
         // segment's real duration, same status line/face.
         int eta = proc.stemEtaUi.load();
-        status = "v1.0.47 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "%"
+        status = "v1.0.49 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "%"
             + (eta > 0 ? " ~" + juce::String(eta / 60) + ":"
                          + juce::String(eta % 60).paddedLeft('0', 2) + " LEFT" : juce::String())
             + " - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.47 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.49 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 6) {
-        status = "v1.0.47 STEMS HELD - PRESS PLAY";
+        status = "v1.0.49 STEMS HELD - PRESS PLAY";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 4) {
-        status = "v1.0.47 STEMS QUEUED " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - ANOTHER RESCUE FIRST";
+        status = "v1.0.49 STEMS QUEUED " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - ANOTHER RESCUE FIRST";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 5) {
-        status = "v1.0.47 STEMS SLOW " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - STILL RENDERING";
+        status = "v1.0.49 STEMS SLOW " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - STILL RENDERING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 3) {
         status = proc.stemCache.deferredSecond.load()

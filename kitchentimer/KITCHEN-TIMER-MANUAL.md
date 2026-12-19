@@ -1,4 +1,4 @@
-# GUTTA KITCHEN TIMER v1.0.6 - plain-English manual
+# GUTTA KITCHEN TIMER v1.0.7 - plain-English manual
 
 Gutta's idea, Muse design. Reverb + delay in one learning plugin.
 Fifth in the set: Rescue -> Precise Cut -> Pressure Cooker ->
@@ -44,6 +44,12 @@ Under the hood LEARN's sweet-spot finder sets duck (space dips under your voice,
 words upfront), damping (tail goes dark, no hiss) and wet filters
 (no mud in the tail). Ceiling locked at -1. Repeat LEARN on the
 same song gives the exact same numbers.
+
+v1.0.7 is a connections fix only: same face, same sound, same
+LEARN numbers. Timer never writes the set's genre (Precise Cut owns
+that), LEARN arms on the press and only clocks while the song is
+playing, picking a preset clears learned memory like ZERO, and the
+room math runs cooler on the laptop.
 
 v1.0.6 is a window fix only: when LUNA hides this plugin's window
 (song switch), the editor stops its timer, dismisses the preset

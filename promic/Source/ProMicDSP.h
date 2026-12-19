@@ -92,13 +92,12 @@ struct Correction {
     bool learned = false;
 };
 
-// Default (pre-LEARN) gentle character so the knob still does something
-// honest before learning; LEARN replaces it with measured numbers.
+// v1.0.7 SMART P0: fresh = ZERO exactly. Pre-LEARN correction is all
+// zero (no default character hiding under a green B); LEARN replaces
+// it with measured numbers, ZERO returns here.
 inline Correction defaultCorrection() {
-    Correction c;
-    c.mudDb = -1.5f; c.boxDb = -1.0f; c.presenceDb = 2.0f;
-    c.airDb = 2.5f; c.bodyDb = 0.5f; c.deEssDb = 3.0f; c.harshDb = -1.0f;
-    c.compThreshDb = -18.0f; c.compRatio = 2.5f; c.makeupDb = 1.5f;
+    Correction c; // every dB field 0, learned=false
+    c.compThreshDb = -18.0f; c.compRatio = 1.0f; // ratio 1 = no levelling
     return c;
 }
 
@@ -153,7 +152,7 @@ struct Analyzer {
         };
         // Da Polisher correction: firmer de-mud/de-box + clarity/air than
         // v1.0.1 (Gutta A/B: still muddy) ONLY where measured excess/deficit
-        // is real; near-target bands move gently so clean takes stay full.
+        // is real; isNear-target bands move gently so clean takes stay full.
         auto cutStrong = [&](int i, float cap) {
             float excess = dev[i] - kDesired[i];
             float f = excess > 1.5f ? 1.05f : 0.6f;
@@ -189,47 +188,125 @@ struct Analyzer {
 // except the safety ceiling). No allocation in process().
 struct Processor {
     double sr = 48000;
-    Correction corr = defaultCorrection();
-    float amount = 0.65f;
+    Correction corr = defaultCorrection();    // target (what LEARN/ZERO decided)
+    Correction corrCur = defaultCorrection(); // smoothed toward target, per block
+    float amount = 0.0f;                      // target (PRO x A/B)
+    float amountCur = 0.0f;                   // smoothed, ~30 ms ramp (no pop)
+    bool stateResetPending = false;
+    float mixCur = 0.0f; // per-sample wet/dry crossfade (A/B, ZERO)
     // per-channel filters: hpf, body/undertone, mud, box, harsh, presence, air
+    // filt = live coefficients+state; filtTgt = target coefficients.
+    // Live coefficients lerp to target PER SAMPLE: no zipper, no step.
     Biquad filt[2][7];
+    Biquad filtTgt[2][7];
     Biquad deEssBand[2];
+    Biquad deEssTgt[2];
     float compEnv = 0, deEssEnv = 0, gainSmooth = 1.0f;
 
     void prepare(double sampleRate) {
-        sr = sampleRate; compEnv = deEssEnv = 0; gainSmooth = 1.0f;
-        rebuild();
+        sr = sampleRate; resetState(); snapToTarget();
     }
+    // ZERO law: filter/comp/de-ess state truly cleared, not just gains.
+    void resetState() {
+        for (int ch = 0; ch < 2; ++ch) {
+            for (int f = 0; f < 7; ++f) filt[ch][f].reset();
+            deEssBand[ch].reset();
+        }
+        compEnv = deEssEnv = 0; gainSmooth = 1.0f;
+        stateResetPending = false;
+    }
+    void requestStateReset() { stateResetPending = true; }
+    void snapToTarget() {
+        corrCur = corr; amountCur = amount;
+        mixCur = clampf(amount / 0.05f, 0.0f, 1.0f);
+        rebuild();
+        for (int ch = 0; ch < 2; ++ch) {
+            for (int f = 0; f < 7; ++f) copyCoeffs(filt[ch][f], filtTgt[ch][f]);
+            copyCoeffs(deEssBand[ch], deEssTgt[ch]);
+        }
+    }
+    static void copyCoeffs(Biquad& dst, const Biquad& src) {
+        dst.b0 = src.b0; dst.b1 = src.b1; dst.b2 = src.b2;
+        dst.a1 = src.a1; dst.a2 = src.a2; // state z1/z2 untouched
+    }
+    // Target coefficients from target correction/amount. Called only
+    // when a target actually changed — never per block by default.
     void rebuild() {
         float a = std::pow(amount, 0.7f); // knob 65 lands ~74% of correction
         for (int ch = 0; ch < 2; ++ch) {
-            filt[ch][0].setHighPass(sr, 70.0f);
-            filt[ch][1].setLowShelf(sr, 120.0f, corr.bodyDb * a);
-            filt[ch][2].setPeaking(sr, 260.0f, 1.25f, corr.mudDb * a);
-            filt[ch][3].setPeaking(sr, 500.0f, 1.3f, corr.boxDb * a);
-            filt[ch][4].setPeaking(sr, 3200.0f, 1.4f, corr.harshDb * a);
-            filt[ch][5].setPeaking(sr, 4500.0f, 0.9f, corr.presenceDb * a);
-            filt[ch][6].setHighShelf(sr, 12000.0f, corr.airDb * a);
-            deEssBand[ch].setBandPass(sr, 7500.0f, 0.8f);
+            filtTgt[ch][0].setHighPass(sr, 70.0f);
+            filtTgt[ch][1].setLowShelf(sr, 120.0f, corr.bodyDb * a);
+            filtTgt[ch][2].setPeaking(sr, 260.0f, 1.25f, corr.mudDb * a);
+            filtTgt[ch][3].setPeaking(sr, 500.0f, 1.3f, corr.boxDb * a);
+            filtTgt[ch][4].setPeaking(sr, 3200.0f, 1.4f, corr.harshDb * a);
+            filtTgt[ch][5].setPeaking(sr, 4500.0f, 0.9f, corr.presenceDb * a);
+            filtTgt[ch][6].setHighShelf(sr, 12000.0f, corr.airDb * a);
+            deEssTgt[ch].setBandPass(sr, 7500.0f, 0.8f);
         }
     }
-    void setAmount(float a) { amount = clampf(a, 0.0f, 1.0f); rebuild(); }
+    void setAmount(float a) {
+        a = clampf(a, 0.0f, 1.0f);
+        if (std::abs(a - amount) > 1.0e-6f) { amount = a; rebuild(); }
+    }
     void setCorrection(const Correction& c) { corr = c; rebuild(); }
+    // The makeup actually applied right now — the face readout shows
+    // THIS, measured, never a fixed picture mapping.
+    float appliedMakeupDb() const { return corrCur.makeupDb * amountCur; }
 
     // in-place stereo (or mono: pass same pointer twice with mono=true)
     void process(float* L, float* R, int n, bool mono = false) {
+        // Smooth amount + correction toward targets (~30 ms). A/B flip,
+        // ZERO and LEARN-finish all ride this ramp: no step, no pop.
+        {
+            const float k = 1.0f - std::exp(-float(n) / (0.030f * float(sr)));
+            float maxDelta = std::abs(amount - amountCur);
+            amountCur += k * (amount - amountCur);
+            if (std::abs(amount - amountCur) < 1.0e-4f) amountCur = amount;
+            auto lerpF = [&](float& cur, float tgt) {
+                maxDelta = std::max(maxDelta, std::abs(tgt - cur));
+                cur += k * (tgt - cur);
+                if (std::abs(tgt - cur) < 1.0e-4f) cur = tgt;
+            };
+            lerpF(corrCur.mudDb, corr.mudDb);     lerpF(corrCur.boxDb, corr.boxDb);
+            lerpF(corrCur.presenceDb, corr.presenceDb); lerpF(corrCur.airDb, corr.airDb);
+            lerpF(corrCur.bodyDb, corr.bodyDb);   lerpF(corrCur.deEssDb, corr.deEssDb);
+            lerpF(corrCur.harshDb, corr.harshDb); lerpF(corrCur.makeupDb, corr.makeupDb);
+            lerpF(corrCur.compThreshDb, corr.compThreshDb);
+            lerpF(corrCur.compRatio, corr.compRatio);
+            (void)maxDelta;
+            if (stateResetPending && amountCur < 0.01f) resetState();
+        }
+        const float mixTarget = clampf(amount / 0.05f, 0.0f, 1.0f);
+        if (amountCur <= 0.0001f && amount <= 0.0001f && mixCur <= 0.0001f) {
+            resetState(); // pristine while dry: ZERO truly resets
+            return; // A / ZERO / fresh: dry bit-untouched, no ceiling
+        }
+        const float kCoeff = 1.0f - std::exp(-1.0f / (0.030f * float(sr)));
+        const float kMix = 1.0f - std::exp(-1.0f / (0.008f * float(sr)));
         const float atk = std::exp(-1.0f / (0.005f * float(sr)));
         const float rel = std::exp(-1.0f / (0.120f * float(sr)));
         const float dAtk = std::exp(-1.0f / (0.001f * float(sr)));
         const float dRel = std::exp(-1.0f / (0.060f * float(sr)));
         const float ceilLin = dbToLin(-1.0f);
         for (int i = 0; i < n; ++i) {
-            float dryL = L[i], dryR = mono ? L[i] : R[i];
-            if (amount <= 0.001f) { // knob at zero: dry, ceiling only
-                L[i] = clampf(dryL, -ceilLin, ceilLin);
-                if (!mono) R[i] = clampf(dryR, -ceilLin, ceilLin);
-                continue;
+            // Per-sample coefficient + mix smoothing: A/B, ZERO,
+            // LEARN-finish and knob sweeps never step (pop law).
+            for (int ch = 0; ch < 2; ++ch) {
+                for (int f = 0; f < 7; ++f) {
+                    auto& b = filt[ch][f]; const auto& t = filtTgt[ch][f];
+                    b.b0 += kCoeff * (t.b0 - b.b0); b.b1 += kCoeff * (t.b1 - b.b1);
+                    b.b2 += kCoeff * (t.b2 - b.b2); b.a1 += kCoeff * (t.a1 - b.a1);
+                    b.a2 += kCoeff * (t.a2 - b.a2);
+                }
+                auto& b = deEssBand[ch]; const auto& t = deEssTgt[ch];
+                b.b0 += kCoeff * (t.b0 - b.b0); b.b1 += kCoeff * (t.b1 - b.b1);
+                b.b2 += kCoeff * (t.b2 - b.b2); b.a1 += kCoeff * (t.a1 - b.a1);
+                b.a2 += kCoeff * (t.a2 - b.a2);
             }
+            mixCur += kMix * (mixTarget - mixCur);
+            if (std::abs(mixTarget - mixCur) < 1.0e-4f) mixCur = mixTarget;
+            const float wetMix = mixCur;
+            float dryL = L[i], dryR = mono ? L[i] : R[i];
             float x[2] = {dryL, dryR};
             float sib = 0;
             for (int ch = 0; ch < 2; ++ch) {
@@ -240,16 +317,16 @@ struct Processor {
             deEssEnv = sib > deEssEnv ? dAtk * deEssEnv + (1 - dAtk) * sib
                                       : dRel * deEssEnv + (1 - dRel) * sib;
             float sibDb = linToDb(deEssEnv);
-            float over = sibDb - (corr.compThreshDb + 6.0f);
-            float deGainDb = over > 0 ? -std::min(corr.deEssDb * amount, over * 0.7f) : 0.0f;
+            float over = sibDb - (corrCur.compThreshDb + 6.0f);
+            float deGainDb = over > 0 ? -std::min(corrCur.deEssDb * amountCur, over * 0.7f) : 0.0f;
             // gentle levelling compressor (linked)
             float peak = std::max(std::abs(x[0]), std::abs(x[1]));
             compEnv = peak > compEnv ? atk * compEnv + (1 - atk) * peak
                                      : rel * compEnv + (1 - rel) * peak;
             float envDb = linToDb(compEnv);
-            float grDb = envDb > corr.compThreshDb
-                ? -(envDb - corr.compThreshDb) * (1.0f - 1.0f / corr.compRatio) * amount : 0.0f;
-            float target = dbToLin(grDb + deGainDb + corr.makeupDb * amount);
+            float grDb = envDb > corrCur.compThreshDb
+                ? -(envDb - corrCur.compThreshDb) * (1.0f - 1.0f / std::max(1.0f, corrCur.compRatio)) * amountCur : 0.0f;
+            float target = dbToLin(grDb + deGainDb + corrCur.makeupDb * amountCur);
             gainSmooth = 0.995f * gainSmooth + 0.005f * target;
             float yL = x[0] * gainSmooth, yR = x[1] * gainSmooth;
             // soft ceiling at -1 dBFS
@@ -258,8 +335,8 @@ struct Processor {
                 if (a <= ceilLin) return v;
                 return std::copysign(std::min(0.98f, ceilLin + (a - ceilLin) * 0.05f), v);
             };
-            L[i] = clampf(soft(yL), -1.0f, 1.0f);
-            if (!mono) R[i] = clampf(soft(yR), -1.0f, 1.0f);
+            L[i] = clampf(dryL * (1.0f - wetMix) + soft(yL) * wetMix, -1.0f, 1.0f);
+            if (!mono) R[i] = clampf(dryR * (1.0f - wetMix) + soft(yR) * wetMix, -1.0f, 1.0f);
         }
     }
 };
