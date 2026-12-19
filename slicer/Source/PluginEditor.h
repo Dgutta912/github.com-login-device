@@ -4,7 +4,7 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
-// GUTTA SLICER v1.0.3 — simple editor.
+// GUTTA SLICER v1.0.4 — simple editor.
 // No knobs. Two steps: 1 MARK WORD, 2 PUSH PRESET.
 // Kitchen set paint: gray-black body, #14161A panels, red / gold.
 class GuttaSlicerAudioProcessorEditor final : public juce::AudioProcessorEditor,

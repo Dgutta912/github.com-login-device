@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# GUTTA SLICER v1.0.3 — build the one-box Mac installer (.pkg).
+# GUTTA SLICER v1.0.4 — build the one-box Mac installer (.pkg).
 # Usage: packaging/make-pkg.sh [build-dir] [output-dir]
 # Expects a finished CMake build containing "GUTTA SLICER.component" and
-# "GUTTA SLICER.vst3". Produces dist/GUTTA-SLICER-1.0.3.pkg
+# "GUTTA SLICER.vst3". Produces dist/GUTTA-SLICER-1.0.4.pkg
 set -euo pipefail
 
-VERSION="1.0.3"
+VERSION="1.0.4"
 IDENTIFIER="com.dgutta912.guttaslicer"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SLICER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -45,9 +45,19 @@ mkdir -p "${OUT_DIR}"
 PKG="${OUT_DIR}/GUTTA SLICER Installer.pkg"
 rm -f "${PKG}"
 
+# INSTALLER FIX v1.0.4: v1.0.3 pkg shipped preinstall/postinstall mode 0644
+# (connector push strips +x, old workflow never chmods), so macOS Installer
+# failed running them. Stage scripts fresh and force executable here,
+# inside make-pkg itself, so no workflow step is needed.
+SCRIPTS_STAGE="$(mktemp -d)"
+trap 'rm -rf "${STAGE}" "${SCRIPTS_STAGE}"' EXIT
+cp "${SCRIPT_DIR}/scripts/preinstall" "${SCRIPT_DIR}/scripts/postinstall" "${SCRIPTS_STAGE}/"
+chmod 755 "${SCRIPTS_STAGE}/preinstall" "${SCRIPTS_STAGE}/postinstall"
+ls -l "${SCRIPTS_STAGE}"
+
 pkgbuild \
     --root "${STAGE}" \
-    --scripts "${SCRIPT_DIR}/scripts" \
+    --scripts "${SCRIPTS_STAGE}" \
     --identifier "${IDENTIFIER}" \
     --version "${VERSION}" \
     --install-location "/" \

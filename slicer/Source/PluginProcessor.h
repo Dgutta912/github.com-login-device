@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.3 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.4 (simple) — fresh processor, written from spec 2026-12-18.
 // One job, kept simple: capture the whole song, drag-mark a word, lock ONE move
 // (or one preset) into that word, and it auto-fires on that exact word every
 // play / restart / loop. Smart Ear suggests, the user chooses. Nothing else.

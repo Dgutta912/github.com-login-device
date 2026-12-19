@@ -1,5 +1,5 @@
 #!/bin/sh
-# GUTTA SLICER v1.0.3 preinstall — wipe every older GUTTA SLICER first,
+# GUTTA SLICER v1.0.4 preinstall — wipe every older GUTTA SLICER first,
 # system-wide and per-user, so no stale copy survives the update.
 set -u
 

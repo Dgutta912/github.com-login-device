@@ -1,5 +1,5 @@
 #!/bin/sh
-# GUTTA SLICER v1.0.3 postinstall — clear quarantine + AU cache on the
+# GUTTA SLICER v1.0.4 postinstall — clear quarantine + AU cache on the
 # freshly installed plug-ins so every DAW sees the new build right away.
 set -u
 
@@ -14,7 +14,7 @@ do
     fi
 done
 
-# Clear Audio Unit caches for every user so the rescan picks up v1.0.3.
+# Clear Audio Unit caches for every user so the rescan picks up v1.0.4.
 for home in /Users/*; do
     [ -d "$home" ] || continue
     rm -rf "$home/Library/Caches/AudioUnitCache"

@@ -1,7 +1,7 @@
 #include "PluginEditor.h"
 
 //==============================================================================
-// GUTTA SLICER v1.0.3 — simple editor, written fresh from spec.
+// GUTTA SLICER v1.0.4 — simple editor, written fresh from spec.
 // Kitchen set paint: gray-black body, #14161A panels, red / gold. NO knobs.
 //   1 MARK WORD   2 PUSH PRESET
 //==============================================================================
@@ -488,7 +488,7 @@ GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (GuttaSlicerAud
     styleLabel (titleLabel, 30.0f, textColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (titleLabel);
 
-    subtitleLabel.setText ("DGUTTA912  -  v1.0.3", juce::dontSendNotification);
+    subtitleLabel.setText ("DGUTTA912  -  v1.0.4", juce::dontSendNotification);
     styleLabel (subtitleLabel, 11.0f, goldColour, juce::Justification::centredLeft, true);
     addAndMakeVisible (subtitleLabel);
 
