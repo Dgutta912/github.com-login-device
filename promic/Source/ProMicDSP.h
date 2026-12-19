@@ -111,7 +111,7 @@ struct Analyzer {
     static constexpr float kExpected[kBands] = {5, 3.5f, 1.5f, 0, -2, -5, -9, -14};
     // Desired deviation: a little leaner low-mids, a little more presence/air
     // than neutral — the bright pro-studio character, in generic terms.
-    static constexpr float kDesired[kBands] = {-0.5f, -1, -0.5f, 0, 0.5f, 1.5f, 1.0f, 2.0f};
+    static constexpr float kDesired[kBands] = {-0.5f, -1.4f, -1.0f, 0, 0.8f, 2.2f, 1.2f, 2.8f};
 
     std::array<Biquad, kBands> bank;
     std::array<double, kBands> energy{};
@@ -150,11 +150,24 @@ struct Analyzer {
         auto fix = [&](int i, float cap) {
             return clampf(0.7f * (kDesired[i] - dev[i]), -cap, cap);
         };
-        c.bodyDb     = clampf(fix(0, 3.0f), -3.0f, 2.0f);
-        c.mudDb      = clampf(fix(1, 5.0f), -5.0f, 2.0f);   // mostly cut mud
-        c.boxDb      = clampf(fix(2, 4.0f), -4.0f, 2.0f);
-        c.presenceDb = clampf(1.0f + fix(5, 4.0f), -1.0f, 4.5f);
-        c.airDb      = clampf(2.0f + fix(7, 4.0f), -1.0f, 6.0f);
+        // Da Polisher correction: firmer de-mud/de-box + clarity/air than
+        // v1.0.1 (Gutta A/B: still muddy) ONLY where measured excess/deficit
+        // is real; near-target bands move gently so clean takes stay full.
+        auto cutStrong = [&](int i, float cap) {
+            float excess = dev[i] - kDesired[i];
+            float f = excess > 1.5f ? 1.05f : 0.6f;
+            return clampf(-f * excess, -cap, 1.5f);
+        };
+        auto boostStrong = [&](int i, float base, float cap) {
+            float deficit = kDesired[i] - dev[i];
+            float f = deficit > 1.0f ? 0.95f : 0.6f;
+            return clampf(base + f * deficit, -0.5f, cap);
+        };
+        c.bodyDb     = cutStrong(0, 3.5f);
+        c.mudDb      = cutStrong(1, 7.0f);
+        c.boxDb      = cutStrong(2, 5.5f);
+        c.presenceDb = boostStrong(5, 1.4f, 5.0f);
+        c.airDb      = boostStrong(7, 2.4f, 6.5f);
         // Sibilance: 8 kHz hotter than expected vs presence -> deeper de-ess.
         float sib = dev[6] - dev[5];
         c.deEssDb = clampf(3.0f + 0.8f * sib, 1.5f, 7.0f);
@@ -183,7 +196,7 @@ struct Processor {
         rebuild();
     }
     void rebuild() {
-        float a = amount;
+        float a = std::pow(amount, 0.7f); // knob 65 lands ~74% of correction
         for (int ch = 0; ch < 2; ++ch) {
             filt[ch][0].setHighPass(sr, 70.0f);
             filt[ch][1].setLowShelf(sr, 150.0f, corr.bodyDb * a);
