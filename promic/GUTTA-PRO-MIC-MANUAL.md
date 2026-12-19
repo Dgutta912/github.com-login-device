@@ -1,4 +1,4 @@
-# GUTTA PRO MIC DA POLISHER v1.0.2 — Manual
+# GUTTA PRO MIC DA POLISHER v1.0.3 — Manual
 
 One knob. LEARN your voice. Sound pro at home.
 
@@ -15,7 +15,9 @@ microphone; LEARN measures *your* voice, mic, and room every time.
 2. Press **LEARN** (red → orange). Nothing moves until you press play /
    sing — it needs about 16 seconds of actual voice (it listens smart, not rushed; silence does not count). Silence teaches it
    nothing.
-3. When the LEARN dot turns **green**, the PRO knob lands at the sweet
+3. Watch **Polisher** inside the knob fill letter by letter —
+   P-o-l-i-s-h-e-r — like water filling a tube while it learns. When the
+   whole word is full and bright and the LEARN dot turns **green**, it is polished, the PRO knob lands at the sweet
    spot and the readout shows **+6.0 dB**. Turn PRO up for more pro
    character, down for more raw you. At ZERO it is your dry take.
 4. **A/B** flips original vs learned. **ZERO** resets everything.

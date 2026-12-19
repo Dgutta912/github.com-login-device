@@ -24,6 +24,8 @@ private:
     juce::Image faceplate;   // approved picture, cropped to the panel
     juce::Image knobWhole;   // whole knob cut from the same picture (alpha)
     juce::Image knobClean;   // patch erasing the printed knob underneath
+    juce::Image polisherGlow; // neon mask: filled letters glow
+    juce::Image polisherDim;  // neon mask: unfilled letters dim
     juce::Slider knob;       // invisible, seated over the picture's knob
     juce::TextButton learnBtn, zeroBtn, aBtn, bBtn; // invisible hit areas
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> knobAtt;

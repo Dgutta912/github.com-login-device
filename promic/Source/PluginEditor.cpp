@@ -5,6 +5,8 @@
 #include "FaceplateData4.h"
 #include "KnobWholeData.h"
 #include "KnobCleanData.h"
+#include "PolisherGlowData.h"
+#include "PolisherDimData.h"
 #include <cmath>
 
 // All coordinates are fractions of the pasted faceplate image
@@ -53,6 +55,8 @@ ProMicEditor::ProMicEditor(ProMicProcessor& p) : AudioProcessorEditor(&p), proc(
                               + BinaryData::faceplatePart4);
     knobWhole = loadPngBase64(BinaryData::knobwholePart1);
     knobClean = loadPngBase64(BinaryData::knobcleanPart1);
+    polisherGlow = loadPngBase64(BinaryData::polisherglowPart1);
+    polisherDim = loadPngBase64(BinaryData::polisherdimPart1);
 
     knob.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     knob.setRotaryParameters(juce::degreesToRadians(-135.0f),
@@ -145,18 +149,42 @@ void ProMicEditor::paint(juce::Graphics& g) {
     int learn = proc.learnState.load();
 
     // Approved perfect face pasted exact: Polisher neon baked centred,
-    // short red tick at knob edge. Live: disc dims at zero and fills with
-    // LEARN progress (same timer), full neon when learned; tick turns.
+    // short red tick at knob edge. Live: letters fill one by one in order
+    // P-o-l-i-s-h-e-r like water pouring into a tube, on the same timer as
+    // LEARN; full word pretty bright (not too bright) when learned/polished.
     {
         float cx = face::knobCx * (float) getWidth();
         float cy = face::knobCy * (float) getHeight();
         float r  = face::discR * (float) getWidth();
         float prog = learn == 3 ? 1.0f : proc.learnProgress.load();
         if (learn == 0) prog = 0.0f;
-        if (prog < 1.0f) { // dim/off at zero, filling letter glow as it learns
-            g.setColour(juce::Colour(0xff050505).withAlpha(0.78f * (1.0f - prog)));
-            g.fillEllipse(cx - r * 0.82f, cy - r * 0.82f, r * 1.64f, r * 1.64f);
+        prog = juce::jlimit(0.0f, 1.0f, prog);
+        // Letter slices measured on the approved picture (1968x1104);
+        // mask images crop x840..1122, y355..485 of that picture.
+        static constexpr float bounds[9] = {854, 932, 968, 998, 1020,
+                                            1042, 1068, 1090, 1108};
+        float sx = (float) getWidth() / 1968.0f;
+        float sy = (float) getHeight() / 1104.0f;
+        for (int i = 0; i < 8; ++i) {
+            float fill = juce::jlimit(0.0f, 1.0f, prog * 8.0f - (float) i);
+            int srcX = (int) (bounds[i] - 840.0f);
+            int srcW = (int) (bounds[i + 1] - bounds[i]);
+            juce::Rectangle<float> dst(bounds[i] * sx, 355.0f * sy,
+                                       (bounds[i + 1] - bounds[i]) * sx, 130.0f * sy);
+            if (fill < 1.0f) { // unfilled letter stays dim/off
+                g.setOpacity(0.88f * (1.0f - fill));
+                g.drawImage(polisherDim, dst, juce::RectanglePlacement::stretchToFit,
+                            false, srcX, 0, srcW, 130);
+            }
+            if (fill > 0.0f) { // filled letter glows; full word = polished
+                g.setOpacity(0.80f * fill);
+                g.drawImage(polisherGlow, dst, juce::RectanglePlacement::stretchToFit,
+                            false, srcX, 0, srcW, 130);
+                g.drawImage(polisherGlow, dst, juce::RectanglePlacement::stretchToFit,
+                            false, srcX, 0, srcW, 130);
+            }
         }
+        g.setOpacity(1.0f);
         float a = proToAngleRad(pro) - juce::MathConstants<float>::halfPi;
         g.setColour(juce::Colour(0xffe01e2b)); // short tick, gap from word
         g.drawLine(cx + std::cos(a) * r * 0.97f, cy + std::sin(a) * r * 0.97f,
