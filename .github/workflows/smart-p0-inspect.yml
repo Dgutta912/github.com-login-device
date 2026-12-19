@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   apply:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,7 +19,7 @@ jobs:
           set -euxo pipefail
           rm -rf /tmp/smart && mkdir -p /tmp/smart
           unzip -q smart.zip -d /tmp/smart
-          ROOT=$(find /tmp/smart -maxdepth 2 -name REPORT.md -printf '%h\n' | head -n1)
+          ROOT=$(dirname "$(find /tmp/smart -maxdepth 2 -name REPORT.md | head -n1)")
           echo "Smart root: $ROOT"
           test -d "$ROOT/rescue" && test -d "$ROOT/pressure" && test -d "$ROOT/boss" && test -d "$ROOT/timer" && test -d "$ROOT/polisher"
           EXCLUDES=(--exclude 'bench*' --exclude 'harness*' --exclude 'build-harness.sh' --exclude '*.log' --exclude '.DS_Store' --exclude '__pycache__')
@@ -28,18 +28,18 @@ jobs:
           rsync -a "${EXCLUDES[@]}" "$ROOT/boss/" finalboss/
           rsync -a "${EXCLUDES[@]}" "$ROOT/timer/" kitchentimer/
           rsync -a "${EXCLUDES[@]}" "$ROOT/polisher/" promic/
-          cp -f badtakerescue/Manual.md badtakerescue/BAD-TAKE-RESCUE-MANUAL.md
-          cp -f pressurecooker/Manual.md pressurecooker/PRESSURE-COOKER-MANUAL.md
-          cp -f finalboss/Manual.md finalboss/FINAL-BOSS-MANUAL.md
-          cp -f kitchentimer/Manual.md kitchentimer/KITCHEN-TIMER-MANUAL.md
-          cp -f promic/Manual.md promic/GUTTA-PRO-MIC-MANUAL.md
+          if [ -f badtakerescue/Manual.md ]; then cp -f badtakerescue/Manual.md badtakerescue/BAD-TAKE-RESCUE-MANUAL.md; fi
+          if [ -f pressurecooker/Manual.md ]; then cp -f pressurecooker/Manual.md pressurecooker/PRESSURE-COOKER-MANUAL.md; fi
+          if [ -f finalboss/Manual.md ]; then cp -f finalboss/Manual.md finalboss/FINAL-BOSS-MANUAL.md; fi
+          if [ -f kitchentimer/Manual.md ]; then cp -f kitchentimer/Manual.md kitchentimer/KITCHEN-TIMER-MANUAL.md; fi
+          if [ -f promic/Manual.md ]; then cp -f promic/Manual.md promic/GUTTA-PRO-MIC-MANUAL.md; fi
           find badtakerescue pressurecooker finalboss kitchentimer promic -path '*/packaging/*' -type f \( -name '*.sh' -o -name 'preinstall' -o -name 'postinstall' \) -exec chmod +x {} +
           grep -RInw 'near' badtakerescue/Source pressurecooker/Source finalboss/Source kitchentimer/Source promic/Source || true
           find badtakerescue/Source pressurecooker/Source finalboss/Source kitchentimer/Source promic/Source -type f \( -name '*.h' -o -name '*.cpp' \) -exec perl -i -pe 's/\bnear\b/isNear/g' {} +
           git rm -q smart.zip
-          git add -A -- badtakerescue pressurecooker finalboss kitchentimer promic smart.zip
+          git add -A -- badtakerescue pressurecooker finalboss kitchentimer promic
           {
-            echo '# Smart P0 apply v2'
+            echo '# Smart P0 apply v3'
             echo '## Changed files'
             echo '```'
             git diff --cached --stat
