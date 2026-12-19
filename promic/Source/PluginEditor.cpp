@@ -173,7 +173,7 @@ void ProMicEditor::paint(juce::Graphics& g) {
         auto font = juce::Font(juce::FontOptions(r * 0.26f).withStyle("Bold Italic"));
         g.setFont(font);
         float totalW = juce::GlyphArrangement::getStringWidth(font, word);
-        float x = cx - totalW * 0.5f;
+        float x = cx - totalW * 0.5f + r * 0.06f; // centred: P and R equal from circle edges
         float y = cy + r * 0.28f;
         for (int i = 0; i < 8; ++i) {
             juce::String ch = juce::String::charToString(word[i]);
@@ -193,7 +193,7 @@ void ProMicEditor::paint(juce::Graphics& g) {
             g.setColour(col);
             g.drawText(ch, juce::Rectangle<float>(x, y, w + 4, r * 0.36f),
                        juce::Justification::centredLeft);
-            x += w;
+            x += w + (i >= 5 ? r * 0.014f : 0.0f); // ER a little more room right
         }
     }
 
