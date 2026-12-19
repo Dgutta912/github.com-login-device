@@ -1,6 +1,8 @@
-// GUTTA SLICER v1.0.7 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.11 (simple) — fresh processor, written from spec 2026-12-18.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "BundleHandshake.h" // v2: Slicer publishes slicer{}+tempo, consumes tempo/genre fp+fresh
+#include "CanonicalMeasure.h" // THE fingerprint definition (trio byte-identical)
 #include <algorithm>
 #include <cmath>
 
@@ -119,10 +121,88 @@ void GuttaSlicerAudioProcessor::timerCallback()
         const juce::ScopedLock sl (lock);
         if (learnStateAtomic.load() == 1)
         {
-            const double est = estimateBpmFromCapture();
-            if (est > 0.0) learnedBpm.store (est);
-            learnStateAtomic.store (2);
-            refreshSuggestion();
+            // v1.0.8 SMART P0: LEARNED only with a real BPM read.
+            // No read (short/silent capture) = stay listening, count
+            // restarts, capture keeps growing. Never a false green.
+            double est = estimateBpmFromCapture();
+            brotherGenre.clear();
+            brotherTempoUsed = false;
+            if (est > 0.0)
+            {
+                // Hand-to-hand, read-only: brother tempo/genre count
+                // ONLY fresh (readGroup) + fingerprint-matched to THIS
+                // capture. Absent/wrong song = solo BPM, untouched.
+                double fpv[5];
+                if (captureFingerprint (fpv))
+                {
+                    gutta_hs::Fingerprint mine;
+                    mine.low = fpv[0]; mine.high = fpv[1]; mine.mud = fpv[2];
+                    mine.side = fpv[3]; mine.crest = fpv[4]; mine.present = true;
+                    auto tempoGroup = gutta_hs::readGroup ("tempo");
+                    const bool tempoFpOk = tempoGroup.isObject()
+                        && gutta_hs::fpMatch (mine, gutta_hs::fpFrom (tempoGroup));
+                    gutta::TempoKey local;
+                    local.valid = true; local.bpm = (float) est;
+                    local.displayBpm = (int) std::lround (est);
+                    local.bpmUnsure = local.memberUnsure = local.keyUnsure = true;
+                    auto hs = gutta_hs::readTempo (tempoFpOk);
+                    auto reconciled = gutta::reconcileTempoKey (
+                        local, hs, gutta_hs::nowSec(), "SLICER");
+                    if (reconciled.source == 1 && reconciled.bpm > 0.0f)
+                    {
+                        est = reconciled.bpm; // sure brother read, exact
+                        brotherTempoUsed = true;
+                    }
+                    auto preciseGroup = gutta_hs::readGroup ("precise");
+                    if (preciseGroup.isObject()
+                        && gutta_hs::fpMatch (mine, gutta_hs::fpFrom (preciseGroup)))
+                    {
+                        const double conf = (double) preciseGroup.getProperty ("genreConf", 1.0);
+                        auto genre = preciseGroup.getProperty ("genre", "").toString();
+                        if (genre.isNotEmpty() && std::isfinite (conf) && conf >= 0.5)
+                            brotherGenre = genre;
+                    }
+                }
+                learnedBpm.store (est);
+                learnStateAtomic.store (2);
+                // v1.0.11: Slicer is a full Lego, not read-only. Publish
+                // slicer{} + tempo{} with canonical fp (never genre:
+                // Precise is sole genre publisher). Unsure flags stay
+                // honest: Slicer BPM is an audio estimate, key unread.
+                {
+                    double fpv2[5];
+                    gutta_hs::Fingerprint mine2;
+                    if (captureFingerprint (fpv2))
+                    {
+                        mine2.low = fpv2[0]; mine2.high = fpv2[1]; mine2.mud = fpv2[2];
+                        mine2.side = fpv2[3]; mine2.crest = fpv2[4]; mine2.present = true;
+                    }
+                    auto* o = new juce::DynamicObject();
+                    o->setProperty ("bpm", est);
+                    o->setProperty ("bpmUnsure", true);
+                    o->setProperty ("keyRoot", -1);
+                    o->setProperty ("keyUnsure", true);
+                    o->setProperty ("words", (int) remembered.size());
+                    if (mine2.present) o->setProperty ("fp", gutta_hs::fpVar (mine2));
+                    gutta_hs::publishGroup ("slicer", o);
+                    gutta::TempoKey tk;
+                    tk.valid = est > 20.0; tk.bpm = (float) est;
+                    tk.displayBpm = (int) std::lround (est);
+                    tk.bpmUnsure = tk.memberUnsure = tk.keyUnsure = true;
+                    tk.keyRoot = -1;
+                    if (tk.valid) gutta_hs::setTempo (tk, "SLICER", mine2);
+                }
+                // Chop slices baked before LEARN (silent 120 fallback)
+                // re-render at the learned BPM: same word+preset, same
+                // sound, whatever order the buttons were pushed.
+                for (auto& r : remembered) renderRemembered (r);
+                refreshSuggestion();
+            }
+            else
+            {
+                learnSignalSeconds.store (0.0);
+                learnProgressAtomic.store (0.0);
+            }
         }
     }
     if (++brainTickCount >= 20) // brain file sync ~every 2 s, as before
@@ -292,6 +372,73 @@ double GuttaSlicerAudioProcessor::bpm() const
     return learnedBpm.load();
 }
 
+bool GuttaSlicerAudioProcessor::captureFingerprint (double out[5]) const
+{
+    // INTEGRATION (SMART P0): THE fingerprint is the trio
+    // CanonicalMeasure.h maths (byte-identical copy in this folder):
+    // 7-band BP shares over the programme-gated canonical window,
+    // fpLow = fourth-root low share, fpHigh/fpMud band shares,
+    // fpSide side share, fpCrest origCrest. Slicer recomputes it
+    // from its own stored capture (message thread, LEARN finish),
+    // so its fp is on Precise's scale and fpMatch can actually
+    // engage (its old low-pass ratio read low 0.283 on clicks vs
+    // Precise canonical low ~0.889 on Made: fail-safe solo forever).
+    // Capture/words/BPM/face untouched; mismatch still = solo.
+    const auto frames = (juce::int64) (capture.size() / 2);
+    if (frames < (juce::int64) (4.0 * sampleRate)) return false;
+    gutta_canon::Measure canon;
+    canon.prepare (sampleRate);
+    float bufL[4096], bufR[4096];
+    for (juce::int64 pos = 0; pos < frames && ! canon.isDone(); )
+    {
+        const int n = (int) std::min<juce::int64> (4096, frames - pos);
+        for (int i = 0; i < n; ++i)
+        {
+            bufL[i] = capture[(size_t) (pos + i) * 2] / 32768.0f;
+            bufR[i] = capture[(size_t) (pos + i) * 2 + 1] / 32768.0f;
+        }
+        canon.feed (bufL, bufR, n);
+        pos += n;
+    }
+    const auto r = canon.read();
+    if (! r.valid || r.signalSec < 4.0) return false;
+    out[0] = r.fpLow; out[1] = r.fpHigh; out[2] = r.fpMud;
+    out[3] = r.fpSide; out[4] = r.fpCrest;
+    for (int i = 0; i < 5; ++i) if (! std::isfinite (out[i]) || out[i] < 0.0) return false;
+    return true;
+}
+
+bool GuttaSlicerAudioProcessor::captureFingerprintForTest (double out[5]) const
+{
+    const juce::ScopedLock sl (lock);
+    return captureFingerprint (out);
+}
+
+juce::String GuttaSlicerAudioProcessor::handshakeGenre() const
+{
+    const juce::ScopedLock sl (lock);
+    return brotherGenre;
+}
+
+int GuttaSlicerAudioProcessor::rememberedRenderedFrames (int i) const
+{
+    const juce::ScopedLock sl (lock);
+    return (i >= 0 && i < (int) remembered.size())
+        ? (int) (remembered[(size_t) i].rendered.size() / 2) : 0;
+}
+
+bool GuttaSlicerAudioProcessor::handshakeTempoUsed() const
+{
+    const juce::ScopedLock sl (lock);
+    return brotherTempoUsed;
+}
+
+void GuttaSlicerAudioProcessor::fadeVoicesOut (bool previewsToo)
+{
+    for (auto& v : voices)
+        if (previewsToo || ! v.preview) v.dying = true;
+}
+
 int GuttaSlicerAudioProcessor::markedIndex() const
 {
     const juce::ScopedLock sl (lock);
@@ -369,7 +516,9 @@ void GuttaSlicerAudioProcessor::zeroAll()
     learnFinishPending.store (false);
     learnStateAtomic.store (0);
     learnProgressAtomic.store (0.0);
-    learnSignalSeconds = 0.0;
+    learnSignalSeconds.store (0.0);
+    brotherGenre.clear(); brotherTempoUsed = false;
+    gutta_hs::retractGroup ("slicer"); // ZERO retracts own group
     // ZERO = A lit red, B dark, no BPM, no capture: relearn from start.
     // This is also the clear path when the plugin was inserted mid-song
     // or at the end and the strip holds only a tail (or nothing).
@@ -387,7 +536,7 @@ void GuttaSlicerAudioProcessor::setListenB (bool listenToB)
     if (! listenToB)
     {
         const juce::ScopedLock sl (lock);
-        voices.clear(); // A = original, right now, no tails
+        fadeVoicesOut (true); // A = original; tails fade 5 ms, no pop cut
     }
 }
 
@@ -596,13 +745,23 @@ void GuttaSlicerAudioProcessor::renderRemembered (Remembered& r) const
         int slice = juce::jlimit (64, frames, (int) std::llround (p.rateBeats * beatFrames));
         int repeats = juce::jlimit (1, 32, p.repeats);
         out.assign ((size_t) slice * (size_t) repeats * 2, 0.0f);
+        const int sliceFade = juce::jmin (slice / 2, (int) (0.002 * sampleRate));
         for (int rep = 0; rep < repeats; ++rep)
         {
             float g = (float) std::pow (p.decay, rep);
             for (int i = 0; i < slice; ++i)
             {
-                out[((size_t) rep * (size_t) slice + (size_t) i) * 2]     = src (i, 0) * g;
-                out[((size_t) rep * (size_t) slice + (size_t) i) * 2 + 1] = src (i, 1) * g;
+                // 2 ms raised-cosine edges per slice: repeats butt
+                // together without a click (pop law).
+                float edge = 1.0f;
+                if (sliceFade > 0 && i < sliceFade)
+                    edge = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi
+                                                   * (float) i / (float) sliceFade);
+                else if (sliceFade > 0 && i >= slice - sliceFade)
+                    edge = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi
+                                                   * (float) (slice - 1 - i) / (float) sliceFade);
+                out[((size_t) rep * (size_t) slice + (size_t) i) * 2]     = src (i, 0) * g * edge;
+                out[((size_t) rep * (size_t) slice + (size_t) i) * 2 + 1] = src (i, 1) * g * edge;
             }
         }
         r.duckFrames = std::min (frames, slice * repeats);
@@ -652,6 +811,22 @@ void GuttaSlicerAudioProcessor::renderRemembered (Remembered& r) const
         }
     }
 
+    // 3 ms raised-cosine in/out on every rendered voice (pop law):
+    // a word edge never steps from silence to full level in one sample.
+    {
+        const int outFrames = (int) (out.size() / 2);
+        const int fade = juce::jmin (outFrames / 2, (int) (0.003 * sampleRate));
+        for (int i = 0; i < fade; ++i)
+        {
+            const float gIn  = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi
+                                                       * (float) i / (float) fade);
+            const float gOut = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi
+                                                       * (float) (fade - 1 - i) / (float) fade);
+            out[(size_t) i * 2] *= gIn; out[(size_t) i * 2 + 1] *= gIn;
+            const int j = outFrames - fade + i;
+            out[(size_t) j * 2] *= gOut; out[(size_t) j * 2 + 1] *= gOut;
+        }
+    }
     for (auto& s : out) s = juce::jlimit (-1.0f, 1.0f, s * (float) p.mult);
     r.rendered = std::move (out);
 }
@@ -660,10 +835,22 @@ void GuttaSlicerAudioProcessor::renderRemembered (Remembered& r) const
 // LEARN + Smart Ear
 void GuttaSlicerAudioProcessor::startLearn()
 {
+    const juce::ScopedLock sl (lock);
     learnedBpm.store (0.0); // relearn from the audio; face shows -- BPM meanwhile
     learnFinishPending.store (false);
-    learnSignalSeconds = 0.0;
+    learnSignalSeconds.store (0.0);
     learnProgressAtomic.store (0.0);
+    // v1.0.8: LEARN owns a FRESH capture. The old song's capture is
+    // cleared here so a song-switch can never learn the previous
+    // song; the user's marked words (their audio + moves) are kept.
+    capture.clear();
+    bins.clear();
+    captureStartSec = -1.0;
+    nextCaptureSec = -1.0;
+    brotherGenre.clear();
+    brotherTempoUsed = false;
+    gutta_hs::retractGroup ("slicer"); // new LEARN retracts own group
+    prevSongSec = -1.0; // first playing block is not a discontinuity
     learnStateAtomic.store (1);
 }
 
@@ -841,6 +1028,8 @@ void GuttaSlicerAudioProcessor::refreshSuggestion()
         suggestionMove = (int) SlicerMove::Reverse;
         suggestionWhyText = "This word is smooth and even, so flipping it backwards in its spot will turn heads.";
     }
+    if (brotherGenre.isNotEmpty())
+        suggestionWhyText = "Set hears " + brotherGenre + ". " + suggestionWhyText;
 }
 
 juce::String GuttaSlicerAudioProcessor::suggestionText() const
@@ -969,25 +1158,35 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
         inPeak = std::max (inPeak, buffer.getMagnitude (ch, 0, numSamples));
     inDb.store (dbOf (inPeak));
 
-    // --- stopped: kill every tail, no tap. Only an intentional preview
-    // (queued by locking a move) may sound over the silence. ---
+    // --- stopped = DRY PASS (v1.0.8): live input is heard untouched,
+    // auto-fire tails fade out in 5 ms, an intentional preview still
+    // overlays. The plugin never mutes the track. LEARN progress
+    // stays 0 while stopped: capture/counting only while playing. ---
     if (! playing)
     {
-        voices.erase (std::remove_if (voices.begin(), voices.end(),
-                                      [] (const Voice& v) { return ! v.preview; }),
-                      voices.end());
-        if (voices.empty())
+        fadeVoicesOut (false);
+        if (voices.empty() && duckGainCur > 0.999f)
         {
-            buffer.clear();
-            outDb.store (-100.0f);
+            outDb.store (dbOf (inPeak));
             wasPlaying = false;
             prevSongSec = blockSec;
-            return;
+            prevBlockDur = blockDur;
+            return; // dry, bit-untouched
         }
-        buffer.clear(); // preview over silence, dry input ignored
+        // fall through: render fading tails / preview over the dry input
     }
     else
     {
+        // Seek / loop / song-switch mid-LEARN (>0.5 s jump either way):
+        // capture restarts clean, count restarts. Never a stitched song.
+        if (learnStateAtomic.load() == 1 && wasPlaying && prevSongSec >= 0.0
+            && std::abs (blockSec - (prevSongSec + prevBlockDur)) > 0.5)
+        {
+            capture.clear(); bins.clear();
+            captureStartSec = -1.0; nextCaptureSec = -1.0;
+            learnSignalSeconds.store (0.0);
+            learnProgressAtomic.store (0.0);
+        }
         // Capture only when needed: LEARN listening, or this block is
         // new song material a word can be marked from. A loop/restart
         // over already-captured song (or past the 8-minute cap) does
@@ -1016,9 +1215,10 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
         if (learnStateAtomic.load() == 1 && ! learnFinishPending.load()
             && inPeak > 0.003f)
         {
-            learnSignalSeconds += blockDur;
-            learnProgressAtomic.store (std::min (1.0, learnSignalSeconds / 25.0));
-            if (learnSignalSeconds >= 25.0)
+            const double counted = learnSignalSeconds.load() + blockDur;
+            learnSignalSeconds.store (counted);
+            learnProgressAtomic.store (std::min (1.0, counted / 25.0));
+            if (counted >= 25.0)
                 learnFinishPending.store (true);
         }
 
@@ -1048,42 +1248,50 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
         }
         else
         {
-            voices.clear();
+            fadeVoicesOut (true); // A never fires; tails fade, no cut
         }
     }
 
     // --- render voices over the dry song, ducking dry under the word ---
     float* outL = buffer.getWritePointer (0);
     float* outR = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
+    const float fadeStep = (float) (1.0 / std::max (1.0, 0.005 * sampleRate)); // 5 ms
+    const float duckStep = (float) (1.0 / std::max (1.0, 0.003 * sampleRate)); // 3 ms
     for (int i = 0; i < numSamples; ++i)
     {
-        float dryGain = 1.0f;
+        float duckTarget = 1.0f;
         float addL = 0.0f, addR = 0.0f;
         for (auto& v : voices)
         {
             if (v.delayFrames > 0) continue;
             auto& r = remembered[(size_t) v.rememberedIndex];
-            if ((int) v.posFrames < r.duckFrames) dryGain = std::min (dryGain, 0.2f);
-            addL += r.rendered[v.posFrames * 2];
-            addR += r.rendered[v.posFrames * 2 + 1];
+            if (v.posFrames * 2 + 1 >= r.rendered.size()) continue; // ended mid-block
+            if (! v.dying && (int) v.posFrames < r.duckFrames)
+                duckTarget = std::min (duckTarget, 0.2f);
+            addL += r.rendered[v.posFrames * 2] * v.gain;
+            addR += r.rendered[v.posFrames * 2 + 1] * v.gain;
         }
-        outL[i] = juce::jlimit (-1.0f, 1.0f, outL[i] * dryGain + addL);
+        // Duck ramps, never steps 1 -> 0.2 in one sample (pop law).
+        duckGainCur += juce::jlimit (-duckStep, duckStep, duckTarget - duckGainCur);
+        outL[i] = juce::jlimit (-1.0f, 1.0f, outL[i] * duckGainCur + addL);
         if (outR != nullptr)
-            outR[i] = juce::jlimit (-1.0f, 1.0f, outR[i] * dryGain + addR);
+            outR[i] = juce::jlimit (-1.0f, 1.0f, outR[i] * duckGainCur + addR);
 
         for (auto& v : voices)
         {
             if (v.delayFrames > 0) { v.delayFrames--; continue; }
             v.posFrames++;
+            if (v.dying) v.gain = std::max (0.0f, v.gain - fadeStep);
         }
-        voices.erase (std::remove_if (voices.begin(), voices.end(),
-                                      [this] (const Voice& v)
-                                      {
-                                          return v.delayFrames <= 0
-                                              && v.posFrames * 2 >= remembered[(size_t) v.rememberedIndex].rendered.size();
-                                      }),
-                      voices.end());
     }
+    voices.erase (std::remove_if (voices.begin(), voices.end(),
+                                  [this] (const Voice& v)
+                                  {
+                                      return v.delayFrames <= 0
+                                          && (v.posFrames * 2 >= remembered[(size_t) v.rememberedIndex].rendered.size()
+                                              || (v.dying && v.gain <= 0.0f));
+                                  }),
+                  voices.end());
 
     float outPeak = 0.0f;
     for (int ch = 0; ch < numChannels; ++ch)
@@ -1093,6 +1301,7 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, 
     if (testTransportOn && getPlayHead() == nullptr && playing)
         testSongSec = blockSec + blockDur;
     prevSongSec = blockSec;
+    prevBlockDur = blockDur;
     wasPlaying = playing;
 }
 
@@ -1104,7 +1313,8 @@ void GuttaSlicerAudioProcessor::getStateInformation (juce::MemoryBlock& destData
 {
     const juce::ScopedLock sl (lock);
     juce::XmlElement xml ("GUTTASLICER");
-    xml.setAttribute ("version", "1.0.7");
+    xml.setAttribute ("version", "1.0.11");
+    xml.setAttribute ("marked", marked);
     xml.setAttribute ("listenB", listenB.load() ? 1 : 0);
     xml.setAttribute ("learnedBpm", learnedBpm.load());
 
@@ -1146,6 +1356,8 @@ void GuttaSlicerAudioProcessor::setStateInformation (const void* data, int sizeI
     remembered.clear();
     voices.clear();
     undoStack.clear();
+    // BPM first: restored chops render at the learned tempo, not 120.
+    learnedBpm.store (xml->getDoubleAttribute ("learnedBpm", 0.0));
     for (auto* el : xml->getChildIterator())
     {
         if (! el->hasTagName ("slice")) continue;
@@ -1166,8 +1378,10 @@ void GuttaSlicerAudioProcessor::setStateInformation (const void* data, int sizeI
         renderRemembered (r);
         remembered.push_back (std::move (r));
     }
-    marked = remembered.empty() ? -1 : (int) remembered.size() - 1;
-    learnedBpm.store (xml->getDoubleAttribute ("learnedBpm", 0.0));
+    marked = juce::jlimit (-1, (int) remembered.size() - 1,
+                           xml->getIntAttribute ("marked", (int) remembered.size() - 1));
+    learnStateAtomic.store (learnedBpm.load() > 0.0 ? 2 : 0);
+    learnProgressAtomic.store (learnedBpm.load() > 0.0 ? 1.0 : 0.0);
     if (xml->hasAttribute ("listenB"))
         listenB.store (xml->getIntAttribute ("listenB", 0) != 0);
     else

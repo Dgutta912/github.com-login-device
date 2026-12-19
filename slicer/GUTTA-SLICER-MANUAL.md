@@ -1,4 +1,4 @@
-# GUTTA SLICER v1.0.7 — Manual
+# GUTTA SLICER v1.0.11 — Manual
 
 **Mark a word. Push a preset. It fires on that word every play.**
 
@@ -15,24 +15,28 @@ Works in any DAW that takes AU or VST3.
 ## Install
 
 ### Mac
-1. Open **GUTTA-SLICER-1.0.7.pkg** (right-click → Open the first time if macOS asks,
+1. Open **GUTTA-SLICER-1.0.11.pkg** (right-click → Open the first time if macOS asks,
    then **System Settings → Privacy & Security → Open Anyway** if it still blocks it).
 2. Enter your password once and let it finish. The installer removes every older
    GUTTA SLICER by itself — you never drag files or delete anything by hand.
 3. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
 ### Windows
-1. Run **GUTTA-SLICER-Setup-1.0.7.exe** and click through. It removes the older
+1. Run **GUTTA-SLICER-Setup-1.0.11.exe** and click through. It removes the older
    GUTTA SLICER VST3 by itself before installing the new one.
 2. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
 One installer box, every time. Never loose plugin files, never folder dragging.
 
-v1.0.7 fixes the demo-face fault: the whole-song strip always shows
-what to do, the BPM is read from your audio by LEARN (it shows
-**-- BPM** until LEARN has heard the song — your DAW tempo is never
-used), and a fresh insert or **ZERO** opens on **A** (your song
-untouched, lit red) with **B** dark. Same simple face, no redesign.
+v1.0.11 is the smart-connected update, same simple face: **LEARN**
+always listens to the song in front of it fresh (your marked words
+stay saved), **B lights green** when your moves are on, stopping the
+song never mutes your track — your live input passes dry — and a
+**CHOP** locked before LEARN re-cuts itself on the real BPM once
+LEARN lands. LEARN only turns **LEARNED** green when it truly read
+the tempo; if it could not, it keeps listening. In the bundle it
+takes the set's tempo/genre hand-to-hand when they match this song,
+and reads the song itself when they do not.
 
 ---
 
@@ -79,7 +83,7 @@ and push your own — you drive.
 ### A / B, ZERO, UNDO
 - **A** is your song untouched. **B** is your song with the moves. A
   fresh insert opens on **A** lit red, B dark, nothing firing. Locking
-  a move or preset lights **B**; flip back to A any time to hear the
+  a move or preset lights **B** green; flip back to A any time to hear the
   difference fair and square.
 - **ZERO** wipes every move, the captured song and the BPM back to
   clean, back on **A**, and relearns from the start. No old numbers
@@ -113,4 +117,4 @@ Other stutter plugins make you fight knobs and timelines. GUTTA SLICER is
 the simple one: mark the word, push the move, it does it — every play,
 locked in that spot. Smart ears suggest, you choose.
 
-**GUTTA SLICER v1.0.7 — DGUTTA912**
+**GUTTA SLICER v1.0.11 — DGUTTA912**

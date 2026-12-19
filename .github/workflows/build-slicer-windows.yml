@@ -13,7 +13,7 @@ jobs:
         run: cmake -S slicer -B build-slicer-win -A x64
       - name: Build VST3
         run: cmake --build build-slicer-win --config Release
-      - name: Stage + verify moduleinfo 1.0.7
+      - name: Stage + verify moduleinfo 1.0.11
         shell: pwsh
         run: |
           $vst3 = Get-ChildItem -Recurse "build-slicer-win" -Filter "*.vst3" -Directory | Where-Object { $_.FullName -notmatch "Try" } | Select-Object -First 1
@@ -24,7 +24,7 @@ jobs:
           if (-not (Test-Path $miPath)) { throw "moduleinfo.json missing: $miPath" }
           $mi = Get-Content -Raw $miPath
           Write-Host $mi
-          if ($mi -notmatch '1\.0\.7') { throw "moduleinfo version not 1.0.7" }
+          if ($mi -notmatch '1\.0\.11') { throw "moduleinfo version not 1.0.11" }
           New-Item -ItemType Directory -Force dist-win | Out-Null
           Copy-Item -Recurse -Force $vst3.FullName "dist-win/GUTTA SLICER.vst3"
           Copy-Item "slicer/GUTTA-SLICER-MANUAL.md" "dist-win/"
@@ -36,13 +36,13 @@ jobs:
           [Setup]
           AppId={{7C1E9A42-3F5B-4D8E-B6A0-1E2F3C4D5A60}
           AppName=GUTTA SLICER
-          AppVersion=1.0.7
+          AppVersion=1.0.11
           AppPublisher=GUTTA
           DefaultDirName={commoncf64}\VST3
           DisableDirPage=yes
           DisableProgramGroupPage=yes
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-SLICER-Windows-Setup
+          OutputBaseFilename=GUTTA-SLICER-v1.0.11-Windows-Setup
           Compression=lzma2
           SolidCompression=yes
           ArchitecturesAllowed=x64compatible
@@ -58,13 +58,12 @@ jobs:
           Set-Content installer.iss $iss
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          if (-not (Test-Path "dist-win\GUTTA-SLICER-Windows-Setup.exe")) { throw "Windows installer not built" }
+          if (-not (Test-Path "dist-win\GUTTA-SLICER-v1.0.11-Windows-Setup.exe")) { throw "Windows installer not built" }
           Get-ChildItem dist-win | ForEach-Object { $_.FullName }
       - uses: actions/upload-artifact@v4
         with:
           name: GUTTA-SLICER-Windows
           path: |
-            dist-win/GUTTA-SLICER-Windows-Setup.exe
+            dist-win/GUTTA-SLICER-v1.0.11-Windows-Setup.exe
             dist-win/GUTTA-SLICER-MANUAL.md
-            dist-win/GUTTA SLICER.vst3
           if-no-files-found: error

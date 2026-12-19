@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(GuttaSlicer VERSION 1.0.7 LANGUAGES C CXX)
+project(GuttaSlicer VERSION 1.0.11 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,12 +19,11 @@ include(FetchContent)
 FetchContent_Declare(JUCE URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.4.zip)
 FetchContent_MakeAvailable(JUCE)
 
-# juce VERSION 1.0.7 matches the build-slicer workflows, whose verify steps
-# (not editable through the connector, 403) were edited by the owner in the
-# browser to check 1.0.7 in plist/moduleinfo/auval. Face, manual, installer
-# and DAW-reported version are all v1.0.7.
+# v1.0.8 SMART P0: juce VERSION = project VERSION (DAW-reported version
+# truth). The build-slicer workflow verify step must expect 1.0.11 in
+# plist/moduleinfo/auval (parent ship step, was pinned to 1.0.0).
 juce_add_plugin(GuttaSlicer
-    VERSION 1.0.7
+    VERSION 1.0.11
     COMPANY_NAME "DGUTTA912"
     BUNDLE_ID "com.dgutta912.guttaslicer"
     PLUGIN_MANUFACTURER_CODE Dgt9

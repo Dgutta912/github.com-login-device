@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.7 (simple) — bench harness.
+// GUTTA SLICER v1.0.11 (simple) — bench harness.
 // v1.0.7 checks: fresh/ZERO = A lit, B dark, -- BPM (host tempo ignored,
 // even set wrong); audio-only BPM on real songs (file mode below);
 // several words, different presets, 10x replay exact, unmarked dry,
@@ -181,7 +181,7 @@ int main (int argc, char** argv)
             check (proc->timelineDurationSeconds() > 20.0,
                    "real song: waveform capture painted while playing");
         }
-        std::printf ("\n%d passed, %d failed\n", passed, failed);
+    std::printf ("\n%d passed, %d failed\n", passed, failed);
         return failed == 0 ? 0 : 1;
     }
     auto brainFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
@@ -307,15 +307,16 @@ int main (int argc, char** argv)
     }
 
     //======================================================================
-    // Stop: tails cleared, silence out, no tap on the next play
+    // Stop: tails fade, DRY input passes (never muted), no tap after
     //======================================================================
     p->selectRemembered (0);
     p->applyMoveToMarkedWord ((int) SlicerMove::Chop); // queues a preview tail
     auto stopped = feed (*p, 6.0, 6.5, songSample, false);
-    check (stopped.rms (6.0, 6.5) > 0.001, "stop: intentional preview may sound over silence");
+    check (stopped.rms (6.0, 6.5) > 0.001, "stop: intentional preview may sound over dry");
     feed (*p, 6.5, 7.5, songSample, false); // preview ends while stopped
     auto stopped2 = feed (*p, 7.5, 8.0, songSample, false);
-    check (stopped2.rms (7.5, 8.0) < 0.0001, "stop: output is silence, tails cleared");
+    check (stopped2.maxDiffFromDry (7.5, 7.95, songSample) < 0.001,
+           "stop: live input passes DRY, track never muted (v1.0.11)");
     check (p->activeVoiceCount() == 0, "stop: no voices left hanging");
     auto afterStop = feed (*p, 5.0, 6.0);
     check (afterStop.maxDiffFromDry (5.0, 5.9, songSample) < 0.001,
@@ -516,6 +517,245 @@ int main (int argc, char** argv)
         for (int i = 0; i < 33; ++i)
             cp->selectWordAtSongTime (0.5 + (double) i, 200.0, true);
         check (cp->rememberedCount() == 32, "cap: remembered slices capped at 32");
+    }
+
+    //======================================================================
+    // v1.0.8 SMART P0: stale capture, dry stop, chop re-render,
+    // LEARNED-only-with-BPM, seek reset, handshake read-only, pop fades
+    //======================================================================
+    {
+        auto click99 = [] (double t) {
+            double phase = std::fmod (t, 60.0 / 99.0);
+            float click = phase < 0.005 ? 0.9f : 0.0f;
+            return click + (float) (0.25 * std::sin (2.0 * 3.14159265358979 * 440.0 * t));
+        };
+        auto hsFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                          .getChildFile ("gutta-bundle-handshake.json");
+        hsFile.deleteFile(); // solo baseline
+
+        // Song A capture + word, then LEARN on song B from the top:
+        // strip/BPM must be B, word kept.
+        auto sp = makeProcessor (brainFile);
+        feed (*sp, 0.0, 5.0, songSample);
+        sp->selectWordAtSongTime (1.0, 400.0, true);
+        sp->applyMoveToMarkedWord ((int) SlicerMove::Chop); // pre-LEARN chop (120 fallback)
+        feed (*sp, 6.0, 7.5, songSample);
+        auto preLearnChop = feed (*sp, 0.0, 2.5, songSample);
+        sp->startLearn();
+        check (sp->timelineDurationSeconds() == 0.0 && sp->rememberedCount() == 1,
+               "p0: startLearn clears capture, keeps user words");
+        check (sp->learnProgress() == 0.0, "p0: LEARN progress 0 before play");
+        auto stoppedLearn = feed (*sp, 0.0, 3.0, click99, false);
+        check (sp->learnProgress() == 0.0 && sp->timelineDurationSeconds() == 0.0,
+               "p0: stopped + audio = LEARN progress 0, no capture");
+        check (stoppedLearn.maxDiffFromDry (0.5, 2.9, click99) < 0.001,
+               "p0: stopped live input dry (song B heard, not muted)");
+        feed (*sp, 0.0, 26.0, click99); // song B, 99 BPM clicks
+        for (int i = 0; i < 40 && sp->learnState() != 2; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        check (sp->learnState() == 2 && std::abs (sp->bpm() - 99.0) <= 6.0,
+               "p0: LEARN after song-switch reads song B tempo");
+        check (sp->rememberedCount() == 1
+               && sp->rememberedMove (0) == (int) SlicerMove::Chop,
+               "p0: user word + move survive LEARN");
+        // Chop locked pre-LEARN baked the 120 fallback; LEARN landing
+        // at ~99 must re-render it, bit-identical to a post-LEARN lock.
+        std::printf ("INFO  p0 rendered frames after LEARN = %d voices=%d\n",
+                     sp->rememberedRenderedFrames (0), sp->activeVoiceCount());
+        auto postLearnChop = feed (*sp, 0.0, 2.5, songSample);
+        std::printf ("INFO  p0 voices after post-learn replay = %d\n", sp->activeVoiceCount());
+        double rerenderDiff = 0.0;
+        for (size_t i = 0; i < std::min (preLearnChop.out.size(), postLearnChop.out.size()); ++i)
+            rerenderDiff = std::max (rerenderDiff,
+                (double) std::abs (preLearnChop.out[i] - postLearnChop.out[i]));
+        std::printf ("INFO  p0 chop rerender maxDiff vs pre-learn render = %.4f (bpm %.1f)\n",
+                     rerenderDiff, sp->bpm());
+        check (rerenderDiff > 0.01, "p0: LEARN re-renders pre-locked chop at learned BPM");
+        sp->applyMoveToMarkedWord ((int) SlicerMove::Chop); // post-LEARN lock
+        feed (*sp, 6.0, 7.5, songSample);                   // drain preview
+        std::printf ("INFO  p0 rendered frames after relock = %d voices=%d\n",
+                     sp->rememberedRenderedFrames (0), sp->activeVoiceCount());
+        auto relockedChop = feed (*sp, 0.0, 2.5, songSample);
+        double relockDiff = 0.0;
+        for (size_t i = 0; i < std::min (relockedChop.out.size(), postLearnChop.out.size()); ++i)
+            relockDiff = std::max (relockDiff,
+                (double) std::abs (relockedChop.out[i] - postLearnChop.out[i]));
+        size_t argmax = 0; double md2 = 0;
+        for (size_t i = 0; i < std::min (relockedChop.out.size(), postLearnChop.out.size()); ++i)
+            if (std::abs (relockedChop.out[i] - postLearnChop.out[i]) > md2)
+            { md2 = std::abs (relockedChop.out[i] - postLearnChop.out[i]); argmax = i; }
+        std::printf ("INFO  p0 chop rerender vs post-learn lock maxDiff = %.6f at %.3fs post=%.3f relock=%.3f\n",
+                     relockDiff, (double) (argmax / 2) / SR,
+                     postLearnChop.out[argmax], relockedChop.out[argmax]);
+        double firstDiff = -1;
+        for (size_t i = 0; i < std::min (relockedChop.out.size(), postLearnChop.out.size()); ++i)
+            if (std::abs (relockedChop.out[i] - postLearnChop.out[i]) > 0.001)
+            { firstDiff = (double) (i / 2) / SR; break; }
+        std::printf ("INFO  p0 firstDiff=%.3fs postRms2.3=%.3f relockRms2.3=%.3f postRms1.0=%.3f relockRms1.0=%.3f\n",
+                     firstDiff, postLearnChop.rms (2.3, 2.5), relockedChop.rms (2.3, 2.5),
+                     postLearnChop.rms (1.0, 1.4), relockedChop.rms (1.0, 1.4));
+        check (relockDiff < 0.0001, "p0: re-rendered chop = post-LEARN lock bit-for-bit");
+
+        // False LEARNED: 25 s of near-silence-ish tone with no beat
+        // grid still counts signal; use a 5 s capture by seeking:
+        // LEARN, play 10 s, seek back (discontinuity resets), play
+        // 26 s of clicks -> must still finish clean from the seek.
+        auto kp = makeProcessor (brainFile);
+        kp->startLearn();
+        feed (*kp, 0.0, 10.0, clickSongSample);
+        double progBeforeSeek = kp->learnProgress();
+        feed (*kp, 40.0, 41.0, clickSongSample); // seek jump mid-LEARN
+        check (progBeforeSeek > 0.3 && kp->learnProgress() < 0.1,
+               "p0: seek mid-LEARN resets capture + count cleanly");
+        feed (*kp, 41.0, 67.0, clickSongSample);
+        for (int i = 0; i < 40 && kp->learnState() != 2; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        check (kp->learnState() == 2 && std::abs (kp->bpm() - 120.0) <= 6.0,
+               "p0: LEARN finishes clean after seek reset");
+
+        // Handshake: brother tempo+genre, fingerprint-matched, is
+        // adopted read-only; wrong fingerprint = solo.
+        auto publishHandshake = [&hsFile] (double bpm, const double fp[5], bool wrongFp) {
+            auto* root = new juce::DynamicObject();
+            root->setProperty ("v", 2);
+            auto mkFp = [fp, wrongFp] {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("low", wrongFp ? fp[0] + 0.5 : fp[0]);
+                o->setProperty ("high", fp[1]); o->setProperty ("mud", fp[2]);
+                o->setProperty ("side", fp[3]); o->setProperty ("crest", fp[4]);
+                return juce::var (o);
+            };
+            const double now = juce::Time::currentTimeMillis() / 1000.0;
+            auto* tempo = new juce::DynamicObject();
+            tempo->setProperty ("ts", now); tempo->setProperty ("bpm", bpm);
+            tempo->setProperty ("displayBpm", (int) bpm);
+            tempo->setProperty ("bpmUnsure", false);
+            tempo->setProperty ("memberUnsure", false);
+            tempo->setProperty ("keyUnsure", false);
+            tempo->setProperty ("keyRoot", 9); tempo->setProperty ("keyMinor", true);
+            tempo->setProperty ("detectorVersion", 3);
+            tempo->setProperty ("src", "PRECISE");
+            tempo->setProperty ("fp", mkFp());
+            root->setProperty ("tempo", juce::var (tempo));
+            auto* precise = new juce::DynamicObject();
+            precise->setProperty ("ts", now);
+            precise->setProperty ("genre", "GUTTA RAP");
+            precise->setProperty ("genreConf", 0.9);
+            precise->setProperty ("fp", mkFp());
+            root->setProperty ("precise", juce::var (precise));
+            hsFile.replaceWithText (juce::JSON::toString (juce::var (root)));
+        };
+        double fp[5] = {};
+        check (sp->captureFingerprintForTest (fp), "p0: capture fingerprint computable");
+        std::printf ("INFO  p0 fp low=%.3f high=%.3f mud=%.3f side=%.3f crest=%.2f\n",
+                     fp[0], fp[1], fp[2], fp[3], fp[4]);
+        publishHandshake (88.0, fp, false);
+        auto hp = makeProcessor (brainFile);
+        hp->startLearn();
+        feed (*hp, 0.0, 26.0, click99);
+        for (int i = 0; i < 40 && hp->learnState() != 2; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        check (hp->handshakeTempoUsed() && std::abs (hp->bpm() - 88.0) < 0.01,
+               "p0: brother tempo adopted exact when fp+fresh match");
+        check (hp->handshakeGenre() == "GUTTA RAP",
+               "p0: brother genre read-only when fp+fresh match");
+        publishHandshake (77.0, fp, true); // wrong song
+        auto wp = makeProcessor (brainFile);
+        wp->startLearn();
+        feed (*wp, 0.0, 26.0, click99);
+        for (int i = 0; i < 40 && wp->learnState() != 2; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        check (! wp->handshakeTempoUsed() && std::abs (wp->bpm() - 99.0) <= 6.0
+               && wp->handshakeGenre().isEmpty(),
+               "p0: wrong-song handshake rejected, solo BPM stands");
+        hsFile.deleteFile();
+
+        // False LEARNED: 26 s of constant DC (signal, no beat grid)
+        // must never turn LEARNED green with -- BPM.
+        {
+            auto dp = makeProcessor (brainFile);
+            dp->startLearn();
+            feed (*dp, 0.0, 26.0, [] (double) { return 0.5f; });
+            for (int i = 0; i < 20; ++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+            std::printf ("INFO  p0 DC learn state=%d bpm=%.1f progress=%.3f\n",
+                         dp->learnState(), dp->bpm(), dp->learnProgress());
+            check (dp->learnState() == 1 && dp->bpm() == 0.0,
+                   "p0: no BPM read = stays LEARNING, never false LEARNED");
+        }
+        // 10x LEARN repeat: same song, same BPM exact every time.
+        {
+            int exact = 0;
+            for (int run = 0; run < 10; ++run)
+            {
+                auto rp = makeProcessor (brainFile);
+                rp->startLearn();
+                feed (*rp, 0.0, 26.0, click99);
+                for (int i = 0; i < 40 && rp->learnState() != 2; ++i)
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+                if (rp->learnState() == 2 && rp->bpm() == 99.0) ++exact;
+            }
+            std::printf ("INFO  p0 10x LEARN exact 99.0 runs = %d/10\n", exact);
+            check (exact == 10, "p0: 10/10 LEARN repeats exact BPM");
+        }
+
+        // Pop: A flip mid-word and stop mid-tail, max sample step
+        // stays bounded (no one-sample cut to silence).
+        auto pp = makeProcessor (brainFile);
+        feed (*pp, 0.0, 5.0, songSample);
+        pp->selectWordAtSongTime (1.0, 400.0, true);
+        pp->applyMoveToMarkedWord ((int) SlicerMove::Reverse);
+        feed (*pp, 6.0, 7.5, songSample);
+        auto sounding = feed (*pp, 0.9, 1.1, songSample); // word firing
+        pp->setListenB (false);                            // flip mid-word
+        auto flipped = feed (*pp, 1.1, 1.6, songSample);
+        double maxStep = 0.0;
+        float prevS = sounding.out.empty() ? 0.0f : sounding.out[sounding.out.size() - 2];
+        for (size_t i = 0; i + 1 < flipped.out.size(); i += 2)
+        {
+            maxStep = std::max (maxStep, (double) std::abs (flipped.out[i] - prevS));
+            prevS = flipped.out[i];
+        }
+        std::printf ("INFO  p0 A-flip max sample step = %.4f\n", maxStep);
+        check (maxStep < 0.25, "p0: A/B flip mid-word fades, no pop step");
+        check (flipped.maxDiffFromDry (1.3, 1.55, songSample) < 0.001,
+               "p0: A is dry again after the fade");
+    }
+
+    // v1.0.11: Slicer publishes slicer{}+tempo{} (not read-only),
+    // ZERO retracts slicer{}. Approved simple face only.
+    {
+        auto hsFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                          .getChildFile ("gutta-bundle-handshake.json");
+        hsFile.deleteFile();
+        auto brainFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("slicer9-brain-test.txt");
+        auto click99b = [] (double tt) {
+            double phase = std::fmod (tt, 60.0 / 99.0);
+            float click = phase < 0.005 ? 0.9f : 0.0f;
+            return click + (float) (0.25 * std::sin (2.0 * 3.14159265358979 * 440.0 * tt));
+        };
+        auto pub = makeProcessor (brainFile);
+        pub->startLearn();
+        feed (*pub, 0.0, 26.0, click99b);
+        for (int i = 0; i < 40 && pub->learnState() != 2; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        auto root = juce::JSON::parse (hsFile.loadFileAsString());
+        auto slicerG = root.getProperty ("slicer", {});
+        auto tempoG = root.getProperty ("tempo", {});
+        check (slicerG.isObject() && (double) slicerG.getProperty ("bpm", 0.0) > 0.0
+               && slicerG.getProperty ("fp", {}).isObject(),
+               "v1.0.11: LEARN publishes slicer{} with bpm+canonical fp");
+        check (tempoG.isObject() && tempoG.getProperty ("src", "").toString() == "SLICER",
+               "v1.0.11: LEARN publishes tempo{} src=SLICER");
+        check (! slicerG.hasProperty ("genre"),
+               "v1.0.11: Slicer never publishes genre (Precise sole publisher)");
+        pub->zeroAll();
+        root = juce::JSON::parse (hsFile.loadFileAsString());
+        slicerG = root.getProperty ("slicer", {});
+        check ((bool) slicerG.getProperty ("retracted", false),
+               "v1.0.11: ZERO retracts slicer{}");
+        hsFile.deleteFile();
     }
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

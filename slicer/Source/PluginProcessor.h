@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.7 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.11 (simple) — fresh processor, written from spec 2026-12-18.
 // One job, kept simple: capture the whole song, drag-mark a word, lock ONE move
 // (or one preset) into that word, and it auto-fires on that exact word every
 // play / restart / loop. Smart Ear suggests, the user chooses. Nothing else.
@@ -117,11 +117,19 @@ public:
     bool listeningB() const;
 
     int activeVoiceCount() const; // queued/playing auto-fire + preview voices
+    juce::String handshakeGenre() const; // read-only brother genre (fp/fresh), "" = solo
+    bool handshakeTempoUsed() const;     // LEARN adopted brother tempo (fp/fresh)
+    int rememberedRenderedFrames (int index) const; // baked voice length, bench/face truth
 
     //======================================================================
     // Bench/test hooks (harness only; the editor never calls these)
     //======================================================================
     void setTransportForTest (double songSeconds, bool playing, double hostBpm = 0.0);
+    // Bench hook: canonical capture fingerprint {low,high,mud,side,
+    // crest} (trio CanonicalMeasure maths) as LEARN computes it, so a
+    // harness can publish a brother handshake for the same song (or a
+    // wrong one) exactly like a brother plugin would.
+    bool captureFingerprintForTest (double out[5]) const;
     void setBrainFileForTest (const juce::File& file);
     void flushBrain(); // load-merge + save the shared brain file right now
 
@@ -169,6 +177,8 @@ private:
         size_t posFrames = 0;          // into Remembered::rendered
         int    delayFrames = 0;        // frames to wait inside this block (exact crossing)
         bool   preview = false;
+        float  gain = 1.0f;            // pop fade: A/stop ramps this to 0, never a hard cut
+        bool   dying = false;
     };
 
     struct Snapshot
@@ -218,12 +228,18 @@ private:
     std::atomic<bool>   learnFinishPending { false }; // audio -> message thread
     int brainTickCount = 0; // brain file sync stays ~2 s on the 100 ms timer
     std::atomic<double> learnProgressAtomic { 0.0 };
-    double learnSignalSeconds = 0.0;
+    std::atomic<double> learnSignalSeconds { 0.0 }; // audio counts, message resets
+    juce::String brotherGenre;      // handshake read-only, fp+fresh checked
+    bool brotherTempoUsed = false;
+    float duckGainCur = 1.0f;       // smoothed dry duck (no one-sample step)
+    double prevBlockDur = 0.0;
     std::atomic<double> learnedBpm { 0.0 };
     int    suggestionMove = -1;
     juce::String suggestionWhyText;
     void refreshSuggestion();
     double estimateBpmFromCapture() const;
+    bool captureFingerprint (double out[5]) const; // caller holds lock
+    void fadeVoicesOut (bool previewsToo);          // caller holds lock
 
     // --- levels / A-B ---
     std::atomic<float> inDb { -100.0f }, outDb { -100.0f };
