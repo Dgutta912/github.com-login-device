@@ -41,13 +41,13 @@ jobs:
           [Setup]
           AppId={{8F3A6C21-5B4D-4E9A-A1C7-2D6F0B9E4A37}
           AppName=GUTTA BAD TAKE RESCUE
-          AppVersion=1.0.47
+          AppVersion=1.0.49
           AppPublisher=GUTTA
           DefaultDirName={commoncf64}\VST3
           DisableDirPage=yes
           DisableProgramGroupPage=yes
           OutputDir=dist
-          OutputBaseFilename=GUTTA-BAD-TAKE-RESCUE-v1.0.47-Windows-Setup
+          OutputBaseFilename=GUTTA-BAD-TAKE-RESCUE-v1.0.49-Windows-Setup
           Compression=lzma2
           SolidCompression=yes
           ArchitecturesAllowed=x64compatible
