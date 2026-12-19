@@ -7,7 +7,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout layout() {
         juce::ParameterID{"pro", 1}, "PRO",
         juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 65.0f));
     p.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID{"ab", 1}, "A/B (on = B learned)", true));
+        juce::ParameterID{"ab", 1}, "A/B (on = B learned)", false)); // fresh/ZERO starts on A (red); LEARN flips to B (green)
     return {p.begin(), p.end()};
 }
 
@@ -44,6 +44,8 @@ void ProMicProcessor::zeroAll() {
     learnProgress.store(0.0f);
     if (auto* pro = apvts.getParameter("pro"))
         pro->setValueNotifyingHost(pro->convertTo0to1(0.0f));
+    if (auto* ab = apvts.getParameter("ab"))
+        ab->setValueNotifyingHost(0.0f); // ZERO back to A (red), B dark
 }
 
 void ProMicProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer&) {
@@ -81,6 +83,8 @@ void ProMicProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuff
             learnState.store(3);
             if (auto* pro = apvts.getParameter("pro"))
                 pro->setValueNotifyingHost(pro->convertTo0to1(65.0f)); // sweet spot
+                if (auto* ab = apvts.getParameter("ab"))
+                    ab->setValueNotifyingHost(1.0f); // LEARN done: auto-flip to B (green), A dark
         }
     }
 
