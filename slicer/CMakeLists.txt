@@ -19,12 +19,12 @@ include(FetchContent)
 FetchContent_Declare(JUCE URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.4.zip)
 FetchContent_MakeAvailable(JUCE)
 
-# NOTE: juce VERSION stays 1.0.0 because the existing build-slicer workflows
-# (not editable through the connector, 403) verify 1.0.0 in plist/moduleinfo/
-# auval. Face, manual and installer are v1.0.7. Disclosed fault: DAW-reported
-# version stays 1.0.0 until the workflow verify step is edited by the owner.
+# juce VERSION 1.0.7 matches the build-slicer workflows, whose verify steps
+# (not editable through the connector, 403) were edited by the owner in the
+# browser to check 1.0.7 in plist/moduleinfo/auval. Face, manual, installer
+# and DAW-reported version are all v1.0.7.
 juce_add_plugin(GuttaSlicer
-    VERSION 1.0.0
+    VERSION 1.0.7
     COMPANY_NAME "DGUTTA912"
     BUNDLE_ID "com.dgutta912.guttaslicer"
     PLUGIN_MANUFACTURER_CODE Dgt9
