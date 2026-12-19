@@ -13,7 +13,7 @@ jobs:
         run: cmake -S slicer -B build-slicer-win -A x64
       - name: Build VST3
         run: cmake --build build-slicer-win --config Release
-      - name: Stage + verify moduleinfo 1.0.0
+      - name: Stage + verify moduleinfo 1.0.7
         shell: pwsh
         run: |
           $vst3 = Get-ChildItem -Recurse "build-slicer-win" -Filter "*.vst3" -Directory | Where-Object { $_.FullName -notmatch "Try" } | Select-Object -First 1
@@ -24,7 +24,7 @@ jobs:
           if (-not (Test-Path $miPath)) { throw "moduleinfo.json missing: $miPath" }
           $mi = Get-Content -Raw $miPath
           Write-Host $mi
-          if ($mi -notmatch '1\.0\.0') { throw "moduleinfo version not 1.0.0" }
+          if ($mi -notmatch '1\.0\.7') { throw "moduleinfo version not 1.0.7" }
           New-Item -ItemType Directory -Force dist-win | Out-Null
           Copy-Item -Recurse -Force $vst3.FullName "dist-win/GUTTA SLICER.vst3"
           Copy-Item "slicer/GUTTA-SLICER-MANUAL.md" "dist-win/"
@@ -36,7 +36,7 @@ jobs:
           [Setup]
           AppId={{7C1E9A42-3F5B-4D8E-B6A0-1E2F3C4D5A60}
           AppName=GUTTA SLICER
-          AppVersion=1.0.0
+          AppVersion=1.0.7
           AppPublisher=GUTTA
           DefaultDirName={commoncf64}\VST3
           DisableDirPage=yes
