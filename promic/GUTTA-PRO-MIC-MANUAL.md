@@ -51,3 +51,11 @@ LEARN measures your actual voice/mic/room — any voice, any language,
 imperfect take included — and only moves what measures off. Clean
 areas are left alone. That is the whole lesson: fix what is wrong,
 keep what is right.
+
+## Gain-staging lesson (no volume knob — on purpose)
+Da Polisher lifts and polishes the vocal, so it will sit louder than
+the beat. That is the lesson working: **you** gain-stage in the DAW.
+Turn the vocal track or vocal bus fader down until it sits right
+against the beat. Do not fight the PRO knob to fix level — PRO is
+polish amount, not volume. One knob, then your fader: that is how
+pros balance a finished vocal.
