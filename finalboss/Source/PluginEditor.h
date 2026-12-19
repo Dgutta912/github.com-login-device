@@ -8,6 +8,7 @@ public:
     explicit FinalBossEditor (FinalBossProcessor&);
     ~FinalBossEditor() override;
     void paint (juce::Graphics&) override;
+    void visibilityChanged() override; // host hides editor on song change: stop poll/popups
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -33,6 +34,8 @@ private:
     float dispTp = -90, dispLufs = -90, dispGr = 0; // meter peak-hold display
     bool drawerOpen = false;
     bool standardsVisible = false; int prevLearnState = 0; float prevAb = 0; int prevQc = -1; // card ONLY via FINISH press
+    bool everShown = false; // bench editors never show: gates below stay inert there
+    int eqTick = 0, prevFlavor = -2, prevPreset = -2, prevMuteMask = -1; // were function statics: shared across instances/songs
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     float prevKnobNorm[6] = {-1,-1,-1,-1,-1,-1};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinalBossEditor)

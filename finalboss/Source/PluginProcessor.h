@@ -12,7 +12,7 @@
 class FinalBossProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
-    static constexpr const char* version = "3.3.29";
+    static constexpr const char* version = "3.3.30";
     FinalBossProcessor();
     ~FinalBossProcessor() override;
     // Message-thread service: applies LEARN result + knob glide.

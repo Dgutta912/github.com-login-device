@@ -174,10 +174,34 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
     startTimerHz (20); // poll only: repaint() below is dirty-rect, never full-face
 }
 
-GuttaPressureCookerEditor::~GuttaPressureCookerEditor() { setLookAndFeel (nullptr); }
+GuttaPressureCookerEditor::~GuttaPressureCookerEditor()
+{
+    stopTimer(); // explicit: no poll outlives the editor
+    presetBox.hidePopup(); // preset menu is a desktop window: never leave it up
+    setLookAndFeel (nullptr);
+}
+
+void GuttaPressureCookerEditor::visibilityChanged()
+{
+    // The host owns the plugin window; we cannot close it on a song
+    // change. What we own: no timer, no popup, no repaint while hidden.
+    if (isVisible())
+    {
+        faceValid = false; // state may have moved while hidden: full refresh
+        startTimerHz (20);
+        repaint();
+    }
+    else
+    {
+        stopTimer();
+        presetBox.hidePopup();
+    }
+}
 
 void GuttaPressureCookerEditor::timerCallback()
 {
+    if (isShowing()) everShown = true;
+    else if (everShown) return; // hidden by host (ancestor/peer): no child mutation, no repaint
     int preset = (int) proc.apvts.getRawParameterValue ("preset")->load();
     if (preset != lastPreset)
     {
@@ -516,6 +540,7 @@ void GuttaPressureCookerEditor::toggleQuiz()
 }
 void GuttaPressureCookerEditor::paint (juce::Graphics& g)
 {
+    if (everShown && ! isShowing()) return; // never paint a hidden face
     ++paintCount; paintClipArea += (long long) g.getClipBounds().getWidth() * g.getClipBounds().getHeight();
     float s = getWidth() / 840.0f;
     g.addTransform (juce::AffineTransform::scale (s));

@@ -43,7 +43,14 @@ FinalBossEditor::FinalBossEditor (FinalBossProcessor& p)
     setOpaque(true); // paint fills face; dirty-rect timer
     startTimerHz (8); // v332 dropout: 8Hz dirty only, EQ 4Hz (2017 Air)
 }
-FinalBossEditor::~FinalBossEditor(){ stopTimer(); }
+FinalBossEditor::~FinalBossEditor(){ stopTimer(); juce::PopupMenu::dismissAllActiveMenus(); }
+void FinalBossEditor::visibilityChanged()
+{
+    // The host owns the plugin window; we cannot close it on a song
+    // change. What we own: no timer, no popup, no repaint while hidden.
+    if (isVisible()) { startTimerHz (8); repaint(); } // full refresh: state may have moved
+    else { stopTimer(); juce::PopupMenu::dismissAllActiveMenus(); }
+}
 void FinalBossEditor::resized(){
     // Cache guard: LUNA can call resized repeatedly; rescaling the
     // 1344px face every call = screen glitch / CPU spike on insert.
@@ -54,6 +61,8 @@ void FinalBossEditor::resized(){
 }
 void FinalBossEditor::timerCallback()
 {
+    if (isShowing()) everShown = true;
+    else if (everShown) return; // hidden by host (ancestor/peer): no repaint
     // Glide/LEARN-apply owned by processor message-thread timer (single
     // owner). Editor only repaints dirty regions: v3.1.0 repainted the
     // whole 1344px face 20x/sec on a 2017 Air = stuck / could not hold up.
@@ -70,7 +79,7 @@ void FinalBossEditor::timerCallback()
     int qcNow=proc.qcCount.load(); bool qcChanged=qcNow!=prevQc; prevQc=qcNow;
     if (learnChanged || abChanged || qcChanged || proc.learnReady.load() || lsNow==1)
         repaint(R(520,40,764,84).toNearestInt()); // pill/LEARN/A-B/FINISH full, no half-button ghost
-    static int eqTick=0; ++eqTick;
+    ++eqTick;
     if (proc.audioActive.load() || lsNow==1 || dispTp>-80.0f || dispLufs>-80.0f){ // decay meters, never frozen lit
         if((eqTick&1)==0) repaint(R(90,140,830,330).toNearestInt());   // EQ 4Hz v332
         // Meter box is ONE state at a time: never repaint meters under
@@ -79,14 +88,14 @@ void FinalBossEditor::timerCallback()
         if (!standardsVisible && !drawerOpen)
             repaint(R(945,138,300,332).toNearestInt());  // meter box only
     }
-    { static int prevFlavor=-2, prevPreset=-2;
+    {
       int fl=proc.flavorPreset.load(), pr=(int)proc.apvts.getRawParameterValue("preset")->load();
       if(fl!=prevFlavor||pr!=prevPreset){ prevFlavor=fl; prevPreset=pr;
           repaint(R(520,40,764,84).toNearestInt()); } }
     bool knobsMoved=false;
     for(int i=0;i<6;i++){ float nn=knobNorm(proc,i);
         if(std::abs(nn-prevKnobNorm[i])>0.0005f){ prevKnobNorm[i]=nn; knobsMoved=true; } }
-    static int prevMuteMask=-1; int muteMask=0;
+    int muteMask=0;
     for(int i=0;i<6;i++) if(proc.apvts.getRawParameterValue(knobMuteId[i])->load()>0.5f) muteMask|=1<<i;
     if(muteMask!=prevMuteMask){ prevMuteMask=muteMask; knobsMoved=true; }
     if (knobsMoved) repaint(R(60,530,1180,195).toNearestInt()); // knob row only
@@ -172,6 +181,7 @@ void FinalBossEditor::mouseDrag (const juce::MouseEvent& e){
 
 void FinalBossEditor::paint (juce::Graphics& g)
 {
+    if (everShown && ! isShowing()) return; // never paint a hidden face
     // XEROX: his full picture literal. Live only inside his boxes:
     // EQ curve, meter bars, knob pointers/values, changed-state text.
     { auto clip=g.getClipBounds(); // v3.1.7 paint ONLY dirty clip (full-face repaint = LUNA glitch)

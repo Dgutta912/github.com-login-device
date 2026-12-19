@@ -17,6 +17,7 @@ public:
     explicit GuttaPressureCookerEditor (GuttaPressureCookerProcessor&);
     ~GuttaPressureCookerEditor() override;
     void paint (juce::Graphics&) override;
+    void visibilityChanged() override; // host hides editor on song change: stop poll/popups
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
@@ -71,7 +72,8 @@ private:
     int lastLearnTextState = -1, lastLearnTextPct = -1;
     juce::Rectangle<int> rect840 (int x, int y, int w, int h) const;
     long long paintCount = 0, paintClipArea = 0, repaintReqCount = 0, repaintReqArea = 0;
-    void requestRepaint (juce::Rectangle<int> r) { ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
+    bool everShown = false; // bench editors never show: gates below stay inert there
+    void requestRepaint (juce::Rectangle<int> r) { if (everShown && ! isShowing()) return; ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
     void requestFullRepaint() { requestRepaint (getLocalBounds()); }
     GuttaPressureCookerProcessor& proc;
     juce::Slider knobs[GuttaPressureCookerProcessor::NumKnobs];

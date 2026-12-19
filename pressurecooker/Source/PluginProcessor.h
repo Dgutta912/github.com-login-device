@@ -34,7 +34,7 @@ class GuttaPressureCookerProcessor : public juce::AudioProcessor,
                                      private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.12-bench";
+    static constexpr const char* version = "1.0.13-bench";
     GuttaPressureCookerProcessor();
     ~GuttaPressureCookerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;

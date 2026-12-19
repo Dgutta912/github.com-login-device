@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.12 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.13 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -94,6 +94,9 @@ landed - only the hand goes back down, the red never disappears
 the way down, ratio all the way up) stays audible, never cuts out.
 Old saved LEARN numbers from before v1.0.7 are dropped — LEARN fresh.
 
+
+## v1.0.13 window fix
+When LUNA hides this plugin window, its timer stops and any open preset menu closes; showing it again restarts clean. Same face, same sound, same LEARN numbers.
 
 ## Plugin windows in LUNA (host-controlled)
 
