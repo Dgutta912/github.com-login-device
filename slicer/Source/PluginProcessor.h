@@ -1,204 +1,238 @@
+// GUTTA SLICER v1.0.3 (simple) — fresh processor, written from spec 2026-12-18.
+// One job, kept simple: capture the whole song, drag-mark a word, lock ONE move
+// (or one preset) into that word, and it auto-fires on that exact word every
+// play / restart / loop. Smart Ear suggests, the user chooses. Nothing else.
 #pragma once
-#include <juce_audio_utils/juce_audio_utils.h>
-#include <atomic>
+
+#include <JuceHeader.h>
+#include <array>
+#include <cstdint>
 #include <vector>
 
-// GUTTA SLICER v1.0.1 - Gutta's idea: chop/stutter that READS the
-// vocal or beat. Waveform across the screen, click/drag the exact
-// word, CHOP / DOUBLE CHOP / REVERSE it right there. Kitchen-set
-// face (v7 blender-blade knobs). Own code, no other plugin's code.
-// Laws: start zero / A / LEARN red, gain-stage -12 first, preset
-// mash waits zero/A/red and only LEARN (25s) sets the knobs,
-// numbered what+why teaching, centered readable face, slide-resize
-// 672x420..1050x656, A dry exact (never reversed) / B chopped,
-// AU+VST3 Mac + VST3 Windows, owner copy no lock.
-class GuttaSlicerProcessor : public juce::AudioProcessor, private juce::Timer
+// The five moves. Order is locked by spec: Riser=0.
+enum class SlicerMove : int
+{
+    Riser   = 0, // reversed swell that finishes INTO the word (fires early)
+    Chop    = 1, // stutter repeats of the word's front slice
+    Double  = 2, // the word, then itself again right behind it
+    Reverse = 3, // the word played backwards in its own spot
+    Watery  = 4  // underwater chorus, ONLY while the locked word plays
+};
+
+struct SlicerPreset
+{
+    const char* name;
+    const char* why;        // plain-English teaching line
+    const char* category;   // "VOCAL" or "BEAT"
+    SlicerMove  move;
+    int    repeats;         // chop/double repeat count
+    double rateBeats;       // slice length in beats (chop)
+    double decay;           // per-repeat gain falloff 0..1
+    double reverb;          // 0..1 wet tail amount
+    double watery;          // 0..1 underwater amount (truncates to word)
+    bool   reverse;
+    double mult;            // output gain multiplier
+};
+
+class GuttaSlicerAudioProcessor : public juce::AudioProcessor,
+                                  private juce::Timer
 {
 public:
-    GuttaSlicerProcessor();
-    ~GuttaSlicerProcessor() override;
+    GuttaSlicerAudioProcessor();
+    ~GuttaSlicerAudioProcessor() override;
+
+    //======================================================================
+    // Editor-facing interface (the simple face talks only to this)
+    //======================================================================
+
+    // Remembered slices (max 32). Each one: audio + song second + move + preset.
+    int         rememberedCount() const;
+    double      rememberedSongSeconds (int index) const;
+    int         rememberedMove        (int index) const; // SlicerMove, or -1 = none locked yet
+    int         rememberedPreset      (int index) const; // 0..19, or -1 = none
+    juce::String rememberedLabel      (int index) const;
+    void        selectRemembered      (int index);       // make it the marked word
+
+    // Timeline of the captured song.
+    double timelineStartSeconds()    const;
+    double timelineEndSeconds()      const;
+    double timelineDurationSeconds() const;
+    double playheadSeconds()         const;
+    float  peakAtSongTime (double songSeconds) const;    // 0..1, for drawing bins
+
+    juce::String producerLine() const;                   // one plain teaching line
+
+    // LEARN: listens to ~25 s of real signal, then predicts. Never overwrites
+    // a move the user already locked (user-owned stays user-owned).
+    void   startLearn();
+    int    learnState()    const;  // 0 = idle, 1 = listening, 2 = learned
+    double learnProgress() const;  // 0..1
+    double bpm()           const;  // host bpm, else LEARN estimate, else 120
+
+    float inLevelDb()  const;
+    float outLevelDb() const;
+
+    void zeroAll();          // ZERO: every slice/move/learn cleared, brain kept
+    void undoLastChop();     // restores the remembered list from before last change
+
+    // Smart Ear: predicts a move for the marked word and says why.
+    // It only suggests — applySuggestion() is the user's choice to lock it.
+    juce::String suggestionText() const;
+    juce::String suggestionWhy()  const;
+    int          suggestedMove()  const; // SlicerMove, or -1
+    void         applySuggestion();
+
+    int    markedIndex()    const; // index into remembered, or -1
+    bool   isWordLocked()   const; // a word is marked/remembered and ready
+    double lockedLengthMs() const;
+
+    int brainUses() const;                       // total locked moves+presets, all time
+    int brainMoveUses   (int move)   const;
+    int brainPresetUses (int preset) const;
+
+    //======================================================================
+    // Marking + locking (drag on the timeline, then pick a move/preset)
+    //======================================================================
+
+    // Drag-mark a word at a song time. rememberNow=true commits it straight
+    // into the remembered list; false stages it until commitWordSelection().
+    void selectWordAtSongTime (double songSeconds, double lengthMs, bool rememberNow);
+    void commitWordSelection();
+
+    // Locks the move into the marked word and previews it once.
+    // Preset buttons themselves never lock anything — only these two calls do.
+    void applyMoveToMarkedWord   (int move);
+    void applyPresetToMarkedWord (int presetIndex);
+
+    // The 20 presets: 10 VOCAL + 10 BEAT. Reading these changes nothing.
+    static constexpr int presetCount = 20;
+    static const SlicerPreset& preset (int index);
+    juce::String presetName     (int index) const;
+    juce::String presetWhy      (int index) const;
+    juce::String presetCategory (int index) const;
+
+    // A/B: A = original song untouched, B = learned/locked version.
+    void setListenB (bool listenToB);
+    bool listeningB() const;
+
+    int activeVoiceCount() const; // queued/playing auto-fire + preview voices
+
+    //======================================================================
+    // Bench/test hooks (harness only; the editor never calls these)
+    //======================================================================
+    void setTransportForTest (double songSeconds, bool playing, double hostBpm = 0.0);
+    void setBrainFileForTest (const juce::File& file);
+    void flushBrain(); // load-merge + save the shared brain file right now
+
+    //======================================================================
+    // AudioProcessor
+    //======================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
-    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-    using AudioProcessor::processBlock;
+
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
+
     const juce::String getName() const override { return "GUTTA SLICER"; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi()  const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 3.0; }
+    double getTailLengthSeconds() const override { return 2.0; }
+
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
     const juce::String getProgramName (int) override { return {}; }
     void changeProgramName (int, const juce::String&) override {}
+
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
-    juce::AudioProcessorValueTreeState apvts;
-    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-    enum Knob { Rate=0, Repeats, Mix, Length, Decay, Output, NumKnobs };
-    static const char* knobId (int k);
-    static const char* knobName (int k);
-    static const char* knobSub (int k);
-    static const char* knobRangeText (int k);
-    static const char* rateName (int idx);
-    static double rateBeats (int idx);
-
-    static constexpr int numPresets = 20;
-    static const char* presetName (int i);
-    static const char* presetCategory (int i);
-    static const char* presetWhy (int i);
-    void applyPreset (int index);
-    int currentPreset() const;
-
-    static constexpr double captureSeconds = 16.0;
-    static constexpr int numBins = 512;
-    float peakBin (int i) const
-    { int b = juce::jlimit (0, numBins-1, i);
-      return wordLocked.load() ? frozenBins[(size_t) b].load()
-                               : bins[(size_t) b].load(); }
-    bool isFrozen() const { return frozen.load(); }
-    bool isWordLocked() const { return wordLocked.load(); }
-    float lockedWordStart() const { return lockedStartFrac.load(); }
-    float lockedWordLengthMs() const { return lockedLengthMs.load(); }
-    void freezeAndSelect (float startFrac, float lengthMs);
-    // One capture at mouse-down; drag only moves the highlight
-    // inside that frozen capture, mouse-up locks that exact word.
-    void beginWordSelect (float startFrac, float lengthMs);
-    void updateWordSelect (float startFrac, float lengthMs);
-    void endWordSelect();
-    void unfreeze();
-    bool transportStopped() const { return transportKnown.load() && ! transportPlaying.load(); }
-    void setTransportForTest (bool playing)
-    { transportOverride.store (playing ? 1 : 0); }
-    void triggerChop (int repeatMultiplier = 1);
-    void triggerDoubleChop();
-    bool chopActive() const { return playing.load(); }
-    float chopProgress() const;
-    int lastRepeatCount() const { return lastRepeats.load(); }
-    bool lastChopReversed() const { return lastReversed.load(); }
-    void setSoloChop (bool on);
-    bool soloChopOn() const;
-    void setReverse (bool on);
-    bool reverseOn() const;
-    // UNDO last chop: restores the prior chop + settings exactly.
-    bool undoLastChop();
-    int chopHistorySize() const { return (int) chopHistory.size(); }
-    // Beat-grid snap: selection start/length snap to the RATE
-    // division grid at the song tempo.
-    void setSnap (bool on);
-    bool snapOn() const;
-    double gridMs() const; // current snap grid in ms
-    // Smart Ear modes: 0 freestyle manual (best presets),
-    // 1 whole song listens + suggests, 2 specific words + suggests.
-    enum SmartMode { Freestyle=0, SmartSong, SmartWords };
-    void setMode (int mode);
-    int currentMode() const;
-    static const char* modeName (int mode);
-    static const char* modeWhy (int mode);
-    double songHeardSeconds() const { return songSignal / sr; }
-
-    struct Suggestion { juce::String title, why; int action = 0; };
-    enum SuggestionAction { AddReverse=0, AddDouble, AddReverb, AddWatery, AddLockWord };
-    std::vector<Suggestion> suggestions() const;
-    juce::String applySuggestion (int index);
-    juce::String smartEarStatus() const;
-    juce::String lastSmartEarAction() const;
-    int smartEarActionCount() const { return smartActionCount.load(); }
-    juce::String applyAutoReverbTrick();
-    juce::String applyWateryTrick();
-    juce::String producerLine() const;
-
-    enum class LearnState { Idle, Learning, Learned, NoSignal };
-    std::atomic<int> learnState { (int) LearnState::Idle };
-    std::atomic<float> learnProgress { 0.0f };
-    std::atomic<float> stageDb { 0.0f }, bpm { 90.0f };
-    std::atomic<float> inLevelDb { -60.0f }, outLevelDb { -60.0f };
-    void startLearn();
-    // ZERO law: A/red/all knobs zero, learned + selection cleared,
-    // stays zero; LEARN after ZERO is fresh (no instant B/old numbers).
-    void zeroAll();
-    // LEARN-lock: learned knobs snap back until double-tap takeover;
-    // a taken-over knob is the user's and sticks.
-    void takeOverKnob (int knob);
-    bool knobLocked (int knob) const;
-    float matchGainDb() const { return matchDb.load(); }
-    void completeLearnForTest (double hitsPerSec);
-    juce::StringArray whySteps() const;
-    void resetAllForTest();
-
 private:
-    void timerCallback() override;
-    void finishLearn();
-    void captureFrozen();
-    void selectFromFrozen (float startFrac, float lengthMs);
-    void clearChopAndTails();
-    juce::String wordReadout() const;
-    void setParam (const char* id, float v);
-    void setProducer (const juce::String& s);
-    double sr = 44100.0;
-    std::vector<float> ring[2];
-    int ringSize = 0, writePos = 0;
-    std::atomic<float> bins[numBins];
-    std::atomic<float> frozenBins[numBins];
-    std::vector<float> frozenBuf[2];
-    std::atomic<bool> frozen { false };
-    std::atomic<bool> wordLocked { false };
-    std::atomic<float> lockedStartFrac { 0.5f }, lockedLengthMs { 0.0f };
-    bool selectingWord = false;
-    std::atomic<bool> transportKnown { false }, transportPlaying { false };
-    std::atomic<int> transportOverride { -1 };
-    bool wasTransportPlaying = false;
-    juce::CriticalSection sliceLock;
-    std::vector<float> slice[2];
-    float sliceLenMs = 0.0f;
-    std::vector<float> playBuf[2];
-    std::atomic<bool> playing { false };
-    std::atomic<int> lastRepeats { 0 };
-    std::atomic<bool> lastReversed { false };
-    long long playPos = 0, playTotal = 0;
-    int chunkLen = 0, playWordLen = 0, repeatCount = 0;
-    float playMix = 0.0f, playDecay = 1.0f, playWatery = 0.0f, mixSmooth = 0.0f;
-    struct Comb { std::vector<float> buf; int idx = 0; float lp = 0; };
-    struct Allpass { std::vector<float> buf; int idx = 0; };
-    Comb combs[2][4]; Allpass allpasses[2][2];
-    std::vector<float> wateryBuf[2]; int wateryPos = 0; double lfoPhase = 0;
-    double stageSmoothDb = 0, peakHoldDb = -60;
-    float abFade = 0, inEnv = 0, outEnv = 0, prevEnv = 0;
-    double learnSignal = 0, learnSumSq = 0, learnPeak = 0;
-    long learnTransients = 0; bool learnArmed = true;
-    long long autoCounter = 0;
-    mutable juce::CriticalSection producerLock;
-    juce::String producer;
-    std::atomic<float>* pRate=nullptr; std::atomic<float>* pRepeats=nullptr;
-    std::atomic<float>* pMix=nullptr; std::atomic<float>* pLength=nullptr;
-    std::atomic<float>* pDecay=nullptr; std::atomic<float>* pOutput=nullptr;
-    std::atomic<float>* pAb=nullptr; std::atomic<float>* pLearn=nullptr;
-    std::atomic<float>* pStart=nullptr; std::atomic<float>* pAuto=nullptr;
-    std::atomic<float>* pReverse=nullptr; std::atomic<float>* pSolo=nullptr;
-    std::atomic<float>* pReverb=nullptr; std::atomic<float>* pWatery=nullptr;
-    std::atomic<float>* pPreset=nullptr; std::atomic<float>* pTextSize=nullptr;
-    std::atomic<float>* pSnap=nullptr; std::atomic<float>* pMode=nullptr;
-    struct ChopState { float rate,repeats,mix,length,decay,output,reverb,watery,start,preset;
-                       bool reverse,solo,ab,frozen,wordLocked; int lastRepeats; bool lastReversed;
-                       std::vector<float> slice[2], frozenBuf[2]; float sliceLenMs;
-                       float frozenBin[numBins]; };
-    std::vector<ChopState> chopHistory;
-    ChopState captureChopState() const;
-    void restoreChopState (const ChopState& s);
-    double songSignal = 0; long songTransients = 0; bool songArmed = true;
-    float songPeak = 0;
-    mutable juce::CriticalSection smartLock;
-    juce::String smartLastAction;
-    std::atomic<int> smartActionCount { 0 };
-    // LEARN-lock state + A/B loudness match
-    float learnedVals[NumKnobs] = {0,1,0,25,0,0};
-    bool hasLearned = false;
-    bool takenOver[NumKnobs] = {false,false,false,false,false,false};
-    double dryEnv = 0, wetEnv = 0, matchGain = 1.0;
-    std::atomic<float> matchDb { 0.0f };
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaSlicerProcessor)
+    struct Remembered
+    {
+        double songSec = 0.0;
+        double lenMs   = 0.0;
+        int    move    = -1;   // SlicerMove or -1
+        int    preset  = -1;   // 0..19 or -1
+        juce::String label;
+        std::vector<int16_t> audio;    // interleaved stereo int16, the word itself
+        std::vector<float>   rendered; // interleaved stereo float, move/preset baked in
+        int    duckFrames = 0;         // dry is ducked for this many frames of the voice
+    };
+
+    struct Voice
+    {
+        int    rememberedIndex = -1;
+        size_t posFrames = 0;          // into Remembered::rendered
+        int    delayFrames = 0;        // frames to wait inside this block (exact crossing)
+        bool   preview = false;
+    };
+
+    struct Snapshot
+    {
+        std::vector<Remembered> remembered;
+        int marked = -1;
+    };
+
+    // --- capture (whole song, int16 stereo, 8-minute cap) ---
+    static constexpr double maxCaptureSeconds = 8.0 * 60.0;
+    static constexpr int    binFrames = 1024; // one timeline peak bin
+    std::vector<int16_t> capture;             // interleaved stereo
+    std::vector<float>   bins;                // peak per binFrames
+    double captureStartSec = -1.0;            // song second of capture frame 0
+    double nextCaptureSec  = -1.0;            // song second expected next block
+
+    void captureBlock (const juce::AudioBuffer<float>& buffer, double blockStartSec);
+    bool extractWordAudio (double songSec, double lenMs, std::vector<int16_t>& out) const;
+
+    // --- remembered slices ---
+    static constexpr size_t maxRemembered = 32;
+    std::vector<Remembered> remembered;
+    int marked = -1;
+    double pendingSec = -1.0, pendingLenMs = 0.0; // staged drag-mark
+    std::vector<Snapshot> undoStack;
+    void pushUndo();
+    void renderRemembered (Remembered& r) const;
+    void queueVoice (int rememberedIndex, bool preview);
+
+    // --- transport / auto-fire ---
+    double sampleRate = 44100.0;
+    double prevSongSec = -1.0;
+    bool   wasPlaying = false;
+    std::atomic<double> playheadSec { 0.0 };
+    std::atomic<double> hostBpm { 0.0 };
+    // Fallback transport when the host gives no playhead (standalone/harness).
+    bool   testTransportOn = false;
+    double testSongSec = 0.0;
+    bool   testPlaying = false;
+    std::vector<Voice> voices;
+
+    // --- LEARN / Smart Ear ---
+    std::atomic<int>    learnStateAtomic { 0 };
+    std::atomic<double> learnProgressAtomic { 0.0 };
+    double learnSignalSeconds = 0.0;
+    std::atomic<double> learnedBpm { 0.0 };
+    int    suggestionMove = -1;
+    juce::String suggestionWhyText;
+    void refreshSuggestion();
+    double estimateBpmFromCapture() const;
+
+    // --- levels / A-B ---
+    std::atomic<float> inDb { -100.0f }, outDb { -100.0f };
+    std::atomic<bool>  listenB { true };
+
+    // --- brain: move/preset use counts, in state + shared DGUTTA912 file ---
+    std::array<int, 5>  brainMoves {};
+    std::array<int, 20> brainPresets {};
+    bool brainDirty = false;
+    juce::File brainFile;
+    juce::int64 brainFileSeenMtime = 0;
+    void timerCallback() override; // message-thread brain load/save
+    void syncBrainFile();
+
+    mutable juce::CriticalSection lock;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaSlicerAudioProcessor)
 };

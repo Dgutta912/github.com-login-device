@@ -1,94 +1,101 @@
-# GUTTA SLICER v1.0.1 — plain-English manual
+# GUTTA SLICER v1.0.3 — Manual
 
-Chop the exact word. Slicer reads your vocal or your beat, you
-click/drag the exact word on the waveform, and it chops,
-double-chops, or flips that word backwards — on the beat.
+**Mark a word. Push a preset. It fires on that word every play.**
+
+No knobs. No hunting through menus. Two steps, that's the whole plugin:
+
+1. **MARK WORD**
+2. **PUSH PRESET**
+
+Formats: **AU** and **VST3**, Mac (Apple Silicon + Intel) and Windows.
+Works in any DAW that takes AU or VST3.
+
+---
 
 ## Install
-- Mac: double-click **GUTTA SLICER Installer.pkg**. If macOS
-  blocks it: right-click the installer, choose Open, then
-  Privacy & Security > Open Anyway. Type your password once.
-  Restart LUNA, RESCAN ALL, search **DGUTTA912**.
-  Old Slicer copies are removed for you first.
-- Windows: run **GUTTA-SLICER-Windows-Setup.exe**, then rescan
-  plugins in your DAW and search **DGUTTA912**.
 
-## The fast way (class is in session)
-1. It opens at **zero, A dry, LEARN red**. That is on purpose.
-2. Pick a preset up top — 10 VOCAL, 10 BEAT. The Producer tells
-   you why. Knobs wait at zero.
-3. Play the song and hit **LEARN**. Let it clock a full
-   **25 seconds**, turtle pace. LEARN sets the knobs from YOUR
-   song and flips you to B. It never touches REVERSE, OUTPUT,
-   or TEXT SIZE.
-4. **Click/drag the exact word** on the waveform, then let go.
-   **WORD LOCKED** + milliseconds shows. Red block and waveform
-   stay put while the song moves. LENGTH/LEARN cannot recut it.
-5. Push **CHOP**. Just that locked word repeats, once per repeat,
-   with a clean gap after it — no wrap, no keep-going.
+### Mac
+1. Open **GUTTA-SLICER-1.0.3.pkg** (right-click → Open the first time if macOS asks,
+   then **System Settings → Privacy & Security → Open Anyway** if it still blocks it).
+2. Enter your password once and let it finish. The installer removes every older
+   GUTTA SLICER by itself — you never drag files or delete anything by hand.
+3. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
-## The buttons
-- **CHOP** — repeats the frozen word. RATE = chop speed
-  (1/32–1/2), REPEATS = how many (1–16), MIX = how much,
-  LENGTH = word size (25–1000ms), DECAY = fade out,
-  OUTPUT = your trim. Double-tap a knob to take it over.
-- **DOUBLE CHOP** — one push, repeats x2 (cap 16). Your REPEATS
-  knob does not move. Instant build.
-- **REVERSE** — gold = ON. The frozen word plays **backwards**
-  on every CHOP, DOUBLE CHOP, and AUTO repeat. New hook from
-  the same take, no re-record. A is always the dry original,
-  never reversed. It stays on until you turn it off, and it
-  saves with your session.
-- **SOLO CHOP** — hear the chop alone, full mix.
-- **AUTO** — OFF / every 1 bar / every 2 bars, on tempo.
-  Stop the song and AUTO, chop, reverb, and watery tails stop
-  immediately. No tap-tap over silence.
-- **FREEZE WORD / WORD LOCKED** — lock waveform + exact word.
-  Push again to unlock and pick a new word.
-- **A / B** — A = dry original exact, B = chopped, loudness-matched
-  to A so you compare the chop, not a volume jump.
-- **ZERO** — back to A dry, LEARN red, every knob zero, word
-  cleared. It stays zero. LEARN after ZERO is fresh — no old
-  numbers jump back. Your preset/mode/text size stay picked.
-- **Knob lock** — after LEARN the learned knobs hold their spots
-  (dragging snaps back). **Double-tap a knob** to take it over;
-  then it sticks where you put it. OUTPUT is always yours.
-- **ADD: ...** — Smart Ear suggests a trick and tells you why
-  right in the Producer box. One push adds it AND plays proof
-  on your locked word right then (reverse, double, reverb,
-  watery). No locked word = it tells you to lock one, no fake
-  proof. **OPEN** shows numbered why + all three ADD whys.
-- **REVERB** — auto reverb trick: it picks the room size for
-  your chop speed (SLAP ROOM / TAIL THROW / BIG KITCHEN).
-- **WATERY** — the word swims and rises each repeat. Works on
-  vocals and beats. Push again to turn it off.
-- **UNDO** — brings the prior chop back exactly: word, settings,
-  reverse, all of it. One chop only? UNDO clears back to
-  zero/A/red. A good chop is never lost.
-- **SNAP ON/OFF** — beat-grid snap. Drag the word and its start
-  and length land on the exact tempo grid (your RATE division).
-  The grid lines on the waveform show where it will land.
-  OFF = free drag, exact samples.
-- **TEXT- / TEXT+** — word size for the writing on the face.
-  Dragging the plugin corners bigger also grows the words
-  (672x420 up to 1050x656).
+### Windows
+1. Run **GUTTA-SLICER-Setup-1.0.3.exe** and click through. It removes the older
+   GUTTA SLICER VST3 by itself before installing the new one.
+2. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
-## Smart Ear modes (top row, next to presets)
-- **SMART EAR: FREESTYLE** — you drive manual. Status line
-  shows your locked word; ADD plays proof on it.
-- **SMART EAR: SONG** — play the song. Status counts seconds
-  heard + hits/sec live; suggestions come from that count.
-- **SMART EAR: WORDS** — lock one exact word. Status reads
-  that word only (milliseconds, bright/mid/dark, peak).
-The Producer always tells you why each mode and each
-suggestion. Mode saves with your session.
+One installer box, every time. Never loose plugin files, never folder dragging.
 
-## Under the hood (the honest part)
-- Gain-stage to about **-12 first**, always, so the chop has
-  headroom and never clips. Soft ceiling at -1.
-- Every repeat has anti-click fades on both ends.
-- The numbered why at the bottom always says what each move
-  does and why. After LEARN there is a short quiz — the RATE
-  answer hides until you pick, then it pops back with the lesson.
+---
 
-Mac AU + VST3, Windows VST3. Owner copy, no lock.
+## Use it
+
+### 1. LEARN the song
+Put GUTTA SLICER on the track, press **LEARN**, then press play and let the
+whole song run once. The button shows LEARNING with a percentage, then turns
+**LEARNED**. Now the plugin knows the song, its tempo, and where the words sit.
+The whole song shows as one strip across the top.
+
+### 2. MARK WORD
+Drag on the song strip where the word is — or click a word box you already
+saved. The word lands in **YOUR WORDS** as a numbered box with its time.
+It stays saved. Mark as many words as you want; each one remembers its own move.
+
+### 3. PUSH PRESET
+With a word marked, push one of the five big buttons:
+
+- **REVERSE RISER** — the word swells up backwards into itself. The famous
+  build-up, right at the top of the song or before any line.
+- **CHOP** — cuts the word into pieces on the beat.
+- **DOUBLE** — the word hits twice.
+- **REVERSE** — the word plays backwards.
+- **WATERY** — the word goes underwater, only that word, not the whole song.
+
+The buttons light up while you push them — they don't stay stuck on.
+The move locks into the word box instead. Every time you press play, that
+exact word does that exact move, no button pushing. Restart the song:
+it fires again, same spot.
+
+Want more? Push **PRESETS** and the drawer opens: **20 presets, 10 VOCAL
+and 10 BEAT**. Click one and it locks onto your marked word. Same preset
+can go on as many words as you like — each word keeps its own.
+
+### Producer box
+The **PRODUCER** box watches your song and suggests a move, with the why
+right under it. Like the idea? Push **USE IT**. Don't like it? Ignore it
+and push your own — you drive.
+
+### A / B, ZERO, UNDO
+- **A** is your song untouched. **B** is your song with the moves. Flip
+  between them any time to hear the difference fair and square.
+- **ZERO** wipes every move back to clean and relearns from the start.
+  No old numbers sneak back in.
+- **UNDO** takes back the last chop/move you made. One push, one step back.
+
+The bottom line always tells you the truth: which word is selected, what
+mode you're in, and the **OUT** level meter.
+
+---
+
+## Quick fixes
+
+- **Plugin not showing in the DAW:** restart the DAW and rescan all plugins.
+  Search **DGUTTA912**. On Mac, make sure you opened the .pkg with
+  right-click → Open and approved it in Privacy & Security.
+- **Word not firing:** check the word box says **LOCKED — FIRES EVERY PLAY**
+  and that you're on **B**, not A.
+- **Wrong word marked:** click the right box in YOUR WORDS, or drag on the
+  strip again. **UNDO** steps back if a move landed wrong.
+- **Starting over:** push **ZERO**, press **LEARN**, play the song once.
+
+---
+
+## The idea
+
+Other stutter plugins make you fight knobs and timelines. GUTTA SLICER is
+the simple one: mark the word, push the move, it does it — every play,
+locked in that spot. Smart ears suggest, you choose.
+
+**GUTTA SLICER v1.0.3 — DGUTTA912**

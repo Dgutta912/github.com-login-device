@@ -1,4 +1,28 @@
-#!/bin/bash
-rm -rf "/Library/Audio/Plug-Ins/Components/GUTTA SLICER.component" \
-       "/Library/Audio/Plug-Ins/VST3/GUTTA SLICER.vst3"
+#!/bin/sh
+# GUTTA SLICER v1.0.3 preinstall — wipe every older GUTTA SLICER first,
+# system-wide and per-user, so no stale copy survives the update.
+set -u
+
+# System locations
+for name in "GUTTA SLICER" "GuttaSlicer" "GUTTA-SLICER" "Gutta Slicer"; do
+    rm -rf "/Library/Audio/Plug-Ins/Components/${name}.component"
+    rm -rf "/Library/Audio/Plug-Ins/VST3/${name}.vst3"
+done
+
+# Every user account's own plug-in folders
+for home in /Users/*; do
+    [ -d "$home" ] || continue
+    for name in "GUTTA SLICER" "GuttaSlicer" "GUTTA-SLICER" "Gutta Slicer"; do
+        rm -rf "$home/Library/Audio/Plug-Ins/Components/${name}.component"
+        rm -rf "$home/Library/Audio/Plug-Ins/VST3/${name}.vst3"
+    done
+    # Clear Audio Unit caches so the DAW rescans clean.
+    rm -rf "$home/Library/Caches/AudioUnitCache"
+    rm -f  "$home/Library/Caches/com.apple.audiounits.cache"
+done
+
+# Root / current-user caches too (installer runs as root).
+rm -rf "/var/root/Library/Caches/AudioUnitCache" 2>/dev/null || true
+rm -f  "/var/root/Library/Caches/com.apple.audiounits.cache" 2>/dev/null || true
+
 exit 0

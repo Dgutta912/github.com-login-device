@@ -1,933 +1,1015 @@
+// GUTTA SLICER v1.0.3 (simple) — fresh processor, written from spec 2026-12-18.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
-#include <cmath>
 #include <algorithm>
+#include <cmath>
 
-static const char* kIds[]   = { "rate","repeats","mix","length","decay","output" };
-static const char* kNames[] = { "RATE","REPEATS","MIX","LENGTH","DECAY","OUTPUT" };
-static const char* kSubs[]  = { "chop speed","how many","how much","word size","fade out","trim" };
-static const char* kRanges[]= { "1/32-1/2","1-16","0-100%","25-1000ms","0-100%","-12..+6dB" };
-const char* GuttaSlicerProcessor::knobId (int k) { return kIds[juce::jlimit(0,5,k)]; }
-const char* GuttaSlicerProcessor::knobName (int k) { return kNames[juce::jlimit(0,5,k)]; }
-const char* GuttaSlicerProcessor::knobSub (int k) { return kSubs[juce::jlimit(0,5,k)]; }
-const char* GuttaSlicerProcessor::knobRangeText (int k) { return kRanges[juce::jlimit(0,5,k)]; }
-const char* GuttaSlicerProcessor::rateName (int i)
-{ static const char* n[] = {"1/32","1/16","1/8","1/4","1/2"}; return n[juce::jlimit(0,4,i)]; }
-double GuttaSlicerProcessor::rateBeats (int i)
-{ static const double b[] = {0.125,0.25,0.5,1.0,2.0}; return b[juce::jlimit(0,4,i)]; }
-
-// rate, repeats, mix, lengthMs, decay, reverb, watery
-struct PresetDef { const char* name; const char* cat; const char* why;
-                   float rate, repeats, mix, length, decay, reverb, watery; };
-static const PresetDef kPresets[GuttaSlicerProcessor::numPresets] = {
-  {"AUTO VOCAL","VOCAL","reads your vocal and picks a safe chop",        2,4,65,250,15,20,0},
-  {"HOOK STUTTER","VOCAL","the hook word bounces on the beat",           2,6,70,220,20,15,0},
-  {"WORD BOUNCE","VOCAL","short word, quick repeats, dry and upfront",  1,8,60,140,25,10,0},
-  {"SLOW DRAG","VOCAL","wide repeats that drag behind the line",        3,3,55,420,10,30,0},
-  {"WHISPER CHOP","VOCAL","soft chop under the lead, never in the way", 2,4,40,260,35,35,10},
-  {"ADLIB ECHO","VOCAL","adlib answers itself in the gaps",             3,4,50,300,30,40,0},
-  {"MACHINE GUN","VOCAL","fast-fire repeats for the turn-up part",       0,12,75,90,20,5,0},
-  {"REVERSE HOOK","VOCAL","pair with REVERSE for a backwards hook",      2,4,65,280,15,25,15},
-  {"WATERY RISE","VOCAL","the word swims and rises into the hook",       2,6,60,240,15,30,65},
-  {"BIG ROOM WORD","VOCAL","one word, big room tail behind it",          4,2,60,500,5,60,0},
-  {"AUTO BEAT","BEAT","reads the beat and chops on the grid",            2,4,60,250,15,15,0},
-  {"KICK STUTTER","BEAT","kick drum repeats like a roll",                1,8,70,120,20,5,0},
-  {"SNARE ROLL","BEAT","snare builds into the drop",                     0,16,80,80,30,5,0},
-  {"HAT CHOP","BEAT","hats slice tight and fast",                        1,12,55,70,35,10,20},
-  {"BASS BOUNCE","BEAT","low end bounces, still on beat",                3,4,65,350,10,10,0},
-  {"LOOP FLIP","BEAT","flip the loop feel without moving the grid",      3,2,70,600,5,20,25},
-  {"WATERY BEAT","BEAT","the whole beat swims and rises",                2,6,55,260,15,25,70},
-  {"DUB THROW","BEAT","dub-style throw with a long tail",                4,3,60,450,25,55,10},
-  {"GLITCH GRID","BEAT","glitch repeats locked to tempo",                1,10,75,100,40,15,35},
-  {"DROP BUILD","BEAT","repeats build and fall into the drop",           2,8,70,200,45,20,40},
-};
-const char* GuttaSlicerProcessor::presetName (int i) { return kPresets[juce::jlimit(0,numPresets-1,i)].name; }
-const char* GuttaSlicerProcessor::presetCategory (int i) { return kPresets[juce::jlimit(0,numPresets-1,i)].cat; }
-const char* GuttaSlicerProcessor::presetWhy (int i) { return kPresets[juce::jlimit(0,numPresets-1,i)].why; }
-int GuttaSlicerProcessor::currentPreset() const
-{ return juce::jlimit (0, numPresets-1, (int) std::round (pPreset->load())); }
-
-juce::AudioProcessorValueTreeState::ParameterLayout GuttaSlicerProcessor::createLayout()
+namespace
 {
-    using P = juce::AudioParameterFloat; using A = juce::AudioParameterBool;
-    std::vector<std::unique_ptr<juce::RangedAudioParameter>> v;
-    // Fresh insert: knobs ZERO (min), A dry, LEARN red waiting.
-    v.push_back (std::make_unique<P> (juce::ParameterID{"rate",1},   "RATE",    juce::NormalisableRange<float>(0,4,1), 0));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"repeats",1},"REPEATS", juce::NormalisableRange<float>(1,16,1), 1));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"mix",1},    "MIX",     juce::NormalisableRange<float>(0,100,1), 0));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"length",1}, "LENGTH",  juce::NormalisableRange<float>(25,1000,1), 25));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"decay",1},  "DECAY",   juce::NormalisableRange<float>(0,100,1), 0));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"output",1}, "OUTPUT",  juce::NormalisableRange<float>(-12,6,0.1f), 0));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"start",1},  "START",   juce::NormalisableRange<float>(0,1,0.00001f), 0.5f));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"auto",1},   "AUTO",    juce::NormalisableRange<float>(0,2,1), 0));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"reverb",1}, "REVERB",  juce::NormalisableRange<float>(0,100,1), 0));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"watery",1}, "WATERY",  juce::NormalisableRange<float>(0,100,1), 0));
-    v.push_back (std::make_unique<P> (juce::ParameterID{"textsize",1},"TEXT SIZE",juce::NormalisableRange<float>(80,140,5), 100));
-    juce::StringArray names;
-    for (auto& pr : kPresets) names.add (juce::String (pr.cat) + " - " + pr.name);
-    v.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID{"preset",1}, "PRESET", names, 0));
-    v.push_back (std::make_unique<A> (juce::ParameterID{"ab",1},     "AB", false));
-    v.push_back (std::make_unique<A> (juce::ParameterID{"learn",1},  "LEARN", false));
-    v.push_back (std::make_unique<A> (juce::ParameterID{"reverse",1},"REVERSE", false));
-    v.push_back (std::make_unique<A> (juce::ParameterID{"solo",1},   "SOLO CHOP", false));
-    v.push_back (std::make_unique<A> (juce::ParameterID{"snap",1},   "BEAT SNAP", true));
-    v.push_back (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID{"mode",1}, "SMART EAR MODE",
-        juce::StringArray {"FREESTYLE","SMART EAR SONG","SMART EAR WORDS"}, 0));
-    return { v.begin(), v.end() };
-}
-
-GuttaSlicerProcessor::GuttaSlicerProcessor()
-    : AudioProcessor (BusesProperties().withInput ("In", juce::AudioChannelSet::stereo(), true)
-                                       .withOutput ("Out", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "SLICER", createLayout())
-{
-    pRate=apvts.getRawParameterValue("rate"); pRepeats=apvts.getRawParameterValue("repeats");
-    pMix=apvts.getRawParameterValue("mix"); pLength=apvts.getRawParameterValue("length");
-    pDecay=apvts.getRawParameterValue("decay"); pOutput=apvts.getRawParameterValue("output");
-    pAb=apvts.getRawParameterValue("ab"); pLearn=apvts.getRawParameterValue("learn");
-    pStart=apvts.getRawParameterValue("start"); pAuto=apvts.getRawParameterValue("auto");
-    pReverse=apvts.getRawParameterValue("reverse"); pSolo=apvts.getRawParameterValue("solo");
-    pReverb=apvts.getRawParameterValue("reverb"); pWatery=apvts.getRawParameterValue("watery");
-    pPreset=apvts.getRawParameterValue("preset"); pTextSize=apvts.getRawParameterValue("textsize");
-    pSnap=apvts.getRawParameterValue("snap"); pMode=apvts.getRawParameterValue("mode");
-    for (auto& b : bins) b.store (0.0f);
-    producer = "Pick a preset, hit LEARN. Why: I clock your song 25 seconds, then set the chop.";
-    startTimerHz (10);
-}
-GuttaSlicerProcessor::~GuttaSlicerProcessor() { stopTimer(); }
-void GuttaSlicerProcessor::setParam (const char* id, float v)
-{ if (auto* par = apvts.getParameter (id)) par->setValueNotifyingHost (par->convertTo0to1 (v)); }
-void GuttaSlicerProcessor::setProducer (const juce::String& s)
-{ const juce::ScopedLock sl (producerLock); producer = s; }
-juce::String GuttaSlicerProcessor::producerLine() const
-{ const juce::ScopedLock sl (producerLock); return producer; }
-bool GuttaSlicerProcessor::soloChopOn() const { return pSolo->load() > 0.5f; }
-void GuttaSlicerProcessor::setSoloChop (bool on) { setParam ("solo", on ? 1.0f : 0.0f); }
-bool GuttaSlicerProcessor::reverseOn() const { return pReverse->load() > 0.5f; }
-void GuttaSlicerProcessor::setReverse (bool on)
-{
-    setParam ("reverse", on ? 1.0f : 0.0f);
-    setProducer (on ? "REVERSE ON: the frozen word plays backwards. Why: new hook from the same take, no re-record."
-                    : "REVERSE OFF: the frozen word plays forward. Why: back to the take as sung.");
-}
-
-bool GuttaSlicerProcessor::snapOn() const { return pSnap->load() > 0.5f; }
-void GuttaSlicerProcessor::setSnap (bool on)
-{
-    setParam ("snap", on ? 1.0f : 0.0f);
-    setProducer (on ? "BEAT SNAP ON: drag the word and it lands on the exact beat grid. Why: chop sits in the pocket, never off-grid."
-                    : "BEAT SNAP OFF: free drag, exact samples. Why: your hand, no grid.");
-}
-double GuttaSlicerProcessor::gridMs() const
-{
-    double beatMs = 60000.0 / juce::jmax (40.0f, bpm.load());
-    return rateBeats ((int) std::round (pRate->load())) * beatMs;
-}
-const char* GuttaSlicerProcessor::modeName (int m)
-{ static const char* n[] = {"SMART EAR: FREE","SMART EAR: SONG","SMART EAR: WORDS"};
-  return n[juce::jlimit(0,2,m)]; }
-const char* GuttaSlicerProcessor::modeWhy (int m)
-{ static const char* n[] = {
-    "you drive manual, best presets up top, ADD proves it on your locked word",
-    "play the song, Smart Ear counts what it hears and suggests from that",
-    "lock one exact word, Smart Ear reads only that word and suggests for it"};
-  return n[juce::jlimit(0,2,m)]; }
-int GuttaSlicerProcessor::currentMode() const
-{ return juce::jlimit (0, 2, (int) std::round (pMode->load())); }
-void GuttaSlicerProcessor::setMode (int mode)
-{
-    mode = juce::jlimit (0, 2, mode);
-    setParam ("mode", (float) mode);
-    if (mode == SmartSong) { songSignal = 0; songTransients = 0; songPeak = 0; songArmed = true; }
-    setProducer (smartEarStatus() + ". Why: " + modeWhy (mode) + ".");
-}
-GuttaSlicerProcessor::ChopState GuttaSlicerProcessor::captureChopState() const
-{
-    ChopState s;
-    s.rate=pRate->load(); s.repeats=pRepeats->load(); s.mix=pMix->load();
-    s.length=pLength->load(); s.decay=pDecay->load(); s.output=pOutput->load();
-    s.reverb=pReverb->load(); s.watery=pWatery->load(); s.start=pStart->load();
-    s.preset=pPreset->load(); s.reverse=reverseOn(); s.solo=soloChopOn();
-    s.ab=pAb->load()>0.5f; s.frozen=frozen.load(); s.wordLocked=wordLocked.load();
-    s.lastRepeats=lastRepeats.load(); s.lastReversed=lastReversed.load();
-    s.sliceLenMs=sliceLenMs;
-    const juce::ScopedLock sl (sliceLock);
-    s.slice[0]=slice[0]; s.slice[1]=slice[1];
-    s.frozenBuf[0]=frozenBuf[0]; s.frozenBuf[1]=frozenBuf[1];
-    for (int i=0;i<numBins;++i) s.frozenBin[i]=frozenBins[i].load();
-    return s;
-}
-void GuttaSlicerProcessor::restoreChopState (const ChopState& s)
-{
-    setParam ("rate",s.rate); setParam ("repeats",s.repeats); setParam ("mix",s.mix);
-    setParam ("length",s.length); setParam ("decay",s.decay); setParam ("output",s.output);
-    setParam ("reverb",s.reverb); setParam ("watery",s.watery); setParam ("start",s.start);
-    setParam ("preset",s.preset); setParam ("reverse",s.reverse?1.0f:0.0f);
-    setParam ("solo",s.solo?1.0f:0.0f); setParam ("ab",s.ab?1.0f:0.0f);
-    { const juce::ScopedLock sl (sliceLock); slice[0]=s.slice[0]; slice[1]=s.slice[1];
-      frozenBuf[0]=s.frozenBuf[0]; frozenBuf[1]=s.frozenBuf[1]; }
-    for (int i=0;i<numBins;++i) frozenBins[i].store (s.frozenBin[i]);
-    sliceLenMs=s.sliceLenMs; frozen.store (s.frozen); wordLocked.store (s.wordLocked);
-    lockedStartFrac.store (s.start); lockedLengthMs.store (s.sliceLenMs);
-    lastRepeats.store (s.lastRepeats); lastReversed.store (s.lastReversed);
-    clearChopAndTails();
-}
-bool GuttaSlicerProcessor::undoLastChop()
-{
-    if (chopHistory.empty())
-    { setProducer ("UNDO: no chop yet to undo. Why: push CHOP first, then UNDO brings the last one back.");
-      return false; }
-    if (chopHistory.size() == 1)
+    const char* moveName (int move)
     {
-        chopHistory.clear(); clearChopAndTails(); wordLocked.store (false); frozen.store (false);
-        setParam ("rate",0); setParam ("repeats",1); setParam ("mix",0);
-        setParam ("length",25); setParam ("decay",0); setParam ("reverb",0);
-        setParam ("watery",0); setParam ("ab",0); setParam ("reverse",0);
-        setParam ("solo",0); lastRepeats.store (0); lastReversed.store (false);
-        setProducer ("UNDO: last chop gone, back to zero/A/red. Why: clean slate, nothing half-on.");
-        return true;
-    }
-    chopHistory.pop_back(); // drop current chop
-    restoreChopState (chopHistory.back()); // prior chop, exactly
-    setProducer ("UNDO: prior chop restored exactly - word, settings, reverse. Why: compare takes without losing the good one.");
-    return true;
-}
-bool GuttaSlicerProcessor::isBusesLayoutSupported (const BusesLayout& l) const
-{
-    auto in = l.getMainInputChannelSet(), out = l.getMainOutputChannelSet();
-    return (in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo()) && in == out;
-}
-void GuttaSlicerProcessor::prepareToPlay (double sampleRate, int)
-{
-    sr = sampleRate > 0 ? sampleRate : 44100.0;
-    ringSize = (int) (captureSeconds * sr);
-    for (int c = 0; c < 2; ++c) ring[c].assign ((size_t) ringSize, 0.0f);
-    writePos = 0;
-    static const int combLen[4] = {1557,1617,1491,1422};
-    static const int apLen[2] = {225,556};
-    double scale = sr / 44100.0;
-    for (int c = 0; c < 2; ++c)
-    {
-        for (int i = 0; i < 4; ++i)
-        { combs[c][i].buf.assign ((size_t) juce::jmax (16, (int) (combLen[i] * scale) + c * 23), 0.0f);
-          combs[c][i].idx = 0; combs[c][i].lp = 0; }
-        for (int i = 0; i < 2; ++i)
-        { allpasses[c][i].buf.assign ((size_t) juce::jmax (8, (int) (apLen[i] * scale) + c * 17), 0.0f);
-          allpasses[c][i].idx = 0; }
-        wateryBuf[c].assign ((size_t) juce::jmax (1024, (int) (0.05 * sr)), 0.0f);
-    }
-    wateryPos = 0;
-    clearChopAndTails();
-    wasTransportPlaying = false;
-}
-void GuttaSlicerProcessor::releaseResources() { clearChopAndTails(); }
-
-void GuttaSlicerProcessor::applyPreset (int index)
-{
-    index = juce::jlimit (0, numPresets - 1, index);
-    // Mash ANY preset: knobs ZERO, A dry, LEARN red waiting.
-    // Only LEARN sets them. OUTPUT / REVERSE / TEXT SIZE untouched.
-    setParam ("preset", (float) index);
-    setParam ("rate", 0); setParam ("repeats", 1); setParam ("mix", 0);
-    setParam ("length", 25); setParam ("decay", 0);
-    setParam ("reverb", 0); setParam ("watery", 0);
-    setParam ("ab", 0); setParam ("learn", 0); setParam ("solo", 0);
-    hasLearned = false;
-    for (int k = 0; k < NumKnobs; ++k) takenOver[k] = false;
-    clearChopAndTails();
-    learnState.store ((int) LearnState::Idle); learnProgress.store (0);
-    setProducer (juce::String (presetCategory (index)) + " - " + presetName (index)
-        + " waiting zero/A/red. Why: " + presetWhy (index)
-        + ". Hit LEARN, I clock a full 25 seconds.");
-}
-
-void GuttaSlicerProcessor::clearChopAndTails()
-{
-    playing.store (false);
-    playPos = 0; playTotal = 0; chunkLen = 0; playWordLen = 0; repeatCount = 0;
-    autoCounter = 0; mixSmooth = 0;
-    for (int c = 0; c < 2; ++c)
-    {
-        for (auto& cb : combs[c])
-        { std::fill (cb.buf.begin(), cb.buf.end(), 0.0f); cb.idx = 0; cb.lp = 0; }
-        for (auto& ap : allpasses[c])
-        { std::fill (ap.buf.begin(), ap.buf.end(), 0.0f); ap.idx = 0; }
-        std::fill (wateryBuf[c].begin(), wateryBuf[c].end(), 0.0f);
-    }
-    wateryPos = 0;
-}
-void GuttaSlicerProcessor::captureFrozen()
-{
-    if (ringSize <= 0) return;
-    const juce::ScopedLock sl (sliceLock);
-    for (int c = 0; c < 2; ++c)
-    {
-        frozenBuf[c].resize ((size_t) ringSize);
-        for (int i = 0; i < ringSize; ++i)
-            frozenBuf[c][(size_t) i] = ring[c][(size_t) ((writePos + i) % ringSize)];
-    }
-    for (int i = 0; i < numBins; ++i)
-    {
-        int a = (int) ((long long) i * ringSize / numBins);
-        int b = juce::jmax (a + 1, (int) ((long long) (i + 1) * ringSize / numBins));
-        float peak = 0;
-        for (int j = a; j < b && j < ringSize; ++j)
-            peak = juce::jmax (peak, std::abs (frozenBuf[0][(size_t) j]));
-        frozenBins[i].store (peak);
-    }
-    frozen.store (true);
-}
-void GuttaSlicerProcessor::selectFromFrozen (float startFrac, float lengthMs)
-{
-    if (ringSize <= 0) return;
-    if (snapOn())
-    {
-        double grid = gridMs();
-        double startMs = startFrac * captureSeconds * 1000.0;
-        startMs = std::round (startMs / grid) * grid;
-        startFrac = (float) juce::jlimit (0.0, 0.999, startMs / (captureSeconds * 1000.0));
-        lengthMs = (float) juce::jlimit (25.0, 1000.0,
-                        std::round (lengthMs / grid) * grid);
-        if (lengthMs < 25.0f) lengthMs = (float) juce::jmin (1000.0, grid);
-    }
-    lengthMs = juce::jlimit (25.0f, 1000.0f, lengthMs);
-    startFrac = juce::jlimit (0.0f, 0.999f, startFrac);
-    // Never run past the highlighted end of the capture.
-    float maxLenMs = (1.0f - startFrac) * (float) captureSeconds * 1000.0f;
-    lengthMs = juce::jmin (lengthMs, juce::jmax (1.0f, maxLenMs));
-    int start = juce::jlimit (0, ringSize - 1, (int) (startFrac * (float) ringSize));
-    int len = juce::jlimit (1, ringSize - start, (int) std::round (lengthMs * 0.001 * sr));
-    {
-        const juce::ScopedLock sl (sliceLock);
-        if ((int) frozenBuf[0].size() != ringSize) return;
-        for (int c = 0; c < 2; ++c)
-            slice[c].assign (frozenBuf[c].begin() + start, frozenBuf[c].begin() + start + len);
-    }
-    sliceLenMs = (float) (len * 1000.0 / sr);
-    lockedStartFrac.store (startFrac);
-    lockedLengthMs.store (sliceLenMs);
-    wordLocked.store (true);
-    frozen.store (true);
-    setParam ("start", startFrac);
-    setParam ("length", sliceLenMs);
-}
-void GuttaSlicerProcessor::freezeAndSelect (float startFrac, float lengthMs)
-{
-    captureFrozen();
-    selectFromFrozen (startFrac, lengthMs);
-    selectingWord = false;
-    setProducer ("WORD LOCKED: " + juce::String ((int) std::round (sliceLenMs))
-        + "ms exact word. Why: waveform and word stay put while the song moves; CHOP does just this word.");
-}
-void GuttaSlicerProcessor::beginWordSelect (float startFrac, float lengthMs)
-{
-    captureFrozen();              // one capture only, at mouse-down
-    selectingWord = true;
-    selectFromFrozen (startFrac, lengthMs);
-}
-void GuttaSlicerProcessor::updateWordSelect (float startFrac, float lengthMs)
-{
-    if (! selectingWord) return;
-    selectFromFrozen (startFrac, lengthMs); // same frozen capture, no recapture
-}
-void GuttaSlicerProcessor::endWordSelect()
-{
-    if (! selectingWord) return;
-    selectingWord = false;
-    setProducer ("WORD LOCKED: " + juce::String ((int) std::round (sliceLenMs))
-        + "ms exact word. Why: highlight, waveform, and CHOP all stay on this one word.");
-}
-void GuttaSlicerProcessor::unfreeze()
-{
-    frozen.store (false); wordLocked.store (false); selectingWord = false;
-    clearChopAndTails();
-    setProducer ("WORD UNLOCKED. Why: drag the waveform to lock a new exact word.");
-}
-juce::String GuttaSlicerProcessor::wordReadout() const
-{
-    if (! wordLocked.load()) return "no word locked - drag the exact word";
-    float peak = 0; long crossings = 0; size_t n = 0;
-    { const juce::ScopedLock sl (sliceLock);
-      n = slice[0].size();
-      for (size_t i = 0; i < n; ++i)
-      { peak = juce::jmax (peak, std::abs (slice[0][i]));
-        if (i > 0 && ((slice[0][i-1] < 0) != (slice[0][i] < 0))) ++crossings; } }
-    double durMs = n > 0 ? n * 1000.0 / sr : lockedLengthMs.load();
-    double bright = durMs > 0 ? crossings / (durMs / 1000.0) : 0;
-    return "locked word " + juce::String ((int) std::round (durMs)) + "ms, "
-         + (bright > 900 ? "bright" : bright > 400 ? "mid" : "dark")
-         + ", peak " + juce::String (peak, 2);
-}
-
-void GuttaSlicerProcessor::triggerChop (int repeatMultiplier)
-{
-    if (ringSize <= 0) return;
-    if (transportStopped())
-    { clearChopAndTails();
-      setProducer ("TRANSPORT STOPPED: chop and tails cleared. Why: no tap-tap after the song stops; press play, then CHOP.");
-      return; }
-    const juce::ScopedLock sl (sliceLock);
-    if (slice[0].empty())
-    {   // nothing picked yet: chop the last LENGTH ms live
-        int len = juce::jlimit (1, ringSize, (int) (pLength->load() * 0.001 * sr));
-        for (int c = 0; c < 2; ++c)
+        switch (move)
         {
-            slice[c].resize ((size_t) len);
-            for (int i = 0; i < len; ++i)
-                slice[c][(size_t) i] = ring[c][(size_t) ((writePos - len + i + ringSize) % ringSize)];
+            case 0: return "RISER";
+            case 1: return "CHOP";
+            case 2: return "DOUBLE";
+            case 3: return "REVERSE";
+            case 4: return "WATERY";
+            default: return "NONE";
         }
-        sliceLenMs = pLength->load();
     }
-    bool rev = reverseOn();
-    for (int c = 0; c < 2; ++c)
-    {
-        playBuf[c] = slice[c];
-        if (rev) std::reverse (playBuf[c].begin(), playBuf[c].end()); // frozen word backwards
-    }
-    { // anti-click fades on the frozen word's own edges (reverse
-      // turns an abrupt word-end into an abrupt start otherwise)
-        int fadeLen = juce::jmin ((int) (0.003 * sr), (int) playBuf[0].size() / 2);
-        for (int c = 0; c < 2; ++c)
-            for (int i = 0; i < fadeLen; ++i)
-            { float f = (float) i / (float) juce::jmax (1, fadeLen);
-              playBuf[c][(size_t) i] *= f;
-              playBuf[c][playBuf[c].size() - 1 - (size_t) i] *= f; }
-    }
-    lastReversed.store (rev);
-    double beats = rateBeats ((int) std::round (pRate->load()));
-    playWordLen = (int) playBuf[0].size();
-    int rateLen = juce::jmax (64, (int) (beats * 60.0 / juce::jmax (40.0f, bpm.load()) * sr));
-    // Exact word once per repeat: RATE spaces repeats, never wraps
-    // the word inside a longer chunk and never cuts it short.
-    chunkLen = juce::jmax (rateLen, playWordLen);
-    repeatCount = juce::jlimit (1, 16, (int) std::round (pRepeats->load())
-                                     * juce::jmax (1, repeatMultiplier));
-    lastRepeats.store (repeatCount);
-    playTotal = (long long) chunkLen * repeatCount;
-    playPos = 0;
-    playMix = (soloChopOn() || wordLocked.load()) ? 1.0f : pMix->load() * 0.01f; // locked word alone
-    playDecay = 1.0f - pDecay->load() * 0.01f * 0.9f;
-    playWatery = pWatery->load() * 0.01f;
-    playing.store (true);
-    setParam ("ab", 1.0f); // B = chopped; A stays dry exact, never reversed
-    chopHistory.push_back (captureChopState());
-    if (chopHistory.size() > 16) chopHistory.erase (chopHistory.begin());
-}
-void GuttaSlicerProcessor::triggerDoubleChop()
-{
-    triggerChop (2); // REPEATS knob itself is NOT changed
-    setProducer ("DOUBLE CHOP: repeats x2 (cap 16), knob untouched. Why: instant build, your setting stays yours.");
-}
-float GuttaSlicerProcessor::chopProgress() const
-{ return playTotal > 0 ? (float) playPos / (float) playTotal : 0.0f; }
 
-juce::String GuttaSlicerProcessor::applyAutoReverbTrick()
-{
-    int rate = (int) std::round (pRate->load());
-    float amt = juce::jlimit (15.0f, 60.0f, 50.0f - rate * 7.0f
-                              + (currentPreset() >= 10 ? 0.0f : 5.0f));
-    setParam ("reverb", amt);
-    juce::String name = amt >= 45 ? "BIG KITCHEN" : amt >= 30 ? "TAIL THROW" : "SLAP ROOM";
-    setProducer ("REVERB TRICK " + name + " " + juce::String ((int) amt)
-        + "%. Why: faster chop, less room, so repeats stay clear and melt back into the song.");
-    return name;
-}
-juce::String GuttaSlicerProcessor::applyWateryTrick()
-{
-    bool on = pWatery->load() < 5.0f;
-    setParam ("watery", on ? 65.0f : 0.0f);
-    setProducer (on ? "WATERY RISE ON 65%: the word swims and rises each repeat. Why: hook lifts without a new take, vocal or beat."
-                    : "WATERY OFF. Why: back to the clean chop.");
-    return on ? "WATERY ON" : "WATERY OFF";
-}
-std::vector<GuttaSlicerProcessor::Suggestion> GuttaSlicerProcessor::suggestions() const
-{
-    std::vector<Suggestion> s;
-    bool beat = currentPreset() >= 10;
-    int mode = currentMode();
-    if (mode == SmartSong)
+    float dbOf (float peak)
     {
-        double secs = songSignal / sr;
-        double density = secs > 0.5 ? songTransients / secs : 0.0;
-        juce::String heard = secs > 2.0
-            ? "Smart Ear heard " + juce::String ((int) secs) + "s of song, "
-              + juce::String (density, 1) + " hits/sec"
-            : "Smart Ear listening: play the song, heard 0s so far";
-        if (density > 3.0)
-            s.push_back ({ "DOUBLE CHOP the busy parts", heard + " - busy song, double builds without mud", AddDouble });
-        else
-            s.push_back ({ "REVERSE a hook word", heard + " - room in the song for a backwards hook", AddReverse });
-        if (pReverb->load() < 20.0f)
-            s.push_back ({ "REVERB trick for the song", heard + " - tail glues chops into the whole record", AddReverb });
-        else
-            s.push_back ({ "WATERY rise into the hook", heard + " - lift the section the song is building to", AddWatery });
-        if (pWatery->load() < 20.0f)
-            s.push_back ({ "WATERY rise into the hook", heard + " - swim up where the song opens", AddWatery });
-        else
-            s.push_back ({ "DOUBLE CHOP the drop", heard + " - watery is on, build the drop", AddDouble });
-        return s;
+        return peak > 0.00001f ? juce::Decibels::gainToDecibels (peak) : -100.0f;
     }
-    if (mode == SmartWords)
+
+    int16_t toInt16 (float s)
     {
-        if (! wordLocked.load())
-            return { { "LOCK THE EXACT WORD", "Smart Ear Words: drag one word first, then I read only that word", AddLockWord },
-                     { "LOCK THE EXACT WORD", "no word locked yet, so no fake suggestion", AddLockWord },
-                     { "LOCK THE EXACT WORD", "highlight stays put once you let go", AddLockWord } };
-        // Read the exact frozen word: length, peak, brightness.
-        double durMs = sliceLenMs; float peak = 0; long crossings = 0;
-        { const juce::ScopedLock sl (sliceLock);
-          if (! slice[0].empty())
-          { durMs = slice[0].size() * 1000.0 / sr;
-            for (size_t i = 0; i < slice[0].size(); ++i)
-            { peak = juce::jmax (peak, std::abs (slice[0][i]));
-              if (i > 0 && ((slice[0][i-1] < 0) != (slice[0][i] < 0))) ++crossings; } } }
-        double bright = durMs > 0 ? crossings / (durMs / 1000.0) : 0; // crossings/sec
-        juce::String word = "Smart Ear read " + wordReadout();
-        if (durMs > 0 && durMs < 180)
-            s.push_back ({ "DOUBLE CHOP this word", word + " - short word doubles clean", AddDouble });
-        else if (! reverseOn())
-            s.push_back ({ "REVERSE this word", word + " - long enough to flip and still read", AddReverse });
-        else
-            s.push_back ({ "DOUBLE CHOP this word", word + " - reversed already, build it", AddDouble });
-        if (bright > 900 && pWatery->load() < 20.0f)
-            s.push_back ({ "WATERY this word", word + " - bright word swims and rises pretty", AddWatery });
-        else if (pReverb->load() < 20.0f)
-            s.push_back ({ "REVERB tail on this word", word + " - tail lets this word ring into the next line", AddReverb });
-        else
-            s.push_back ({ "DOUBLE CHOP this word", word + " - room set, build the repeats", AddDouble });
-        if (pWatery->load() < 20.0f)
-            s.push_back ({ "WATERY this word", word + " - make this exact word lift", AddWatery });
-        else
-            s.push_back ({ "REVERB tail on this word", word + " - watery on, add the room", AddReverb });
-        return s;
+        return (int16_t) juce::jlimit (-32768, 32767, (int) std::lround (juce::jlimit (-1.0f, 1.0f, s) * 32767.0f));
     }
-    // FREESTYLE: manual, best presets up top, Producer still suggests.
-    if (! reverseOn())
-        s.push_back ({ "REVERSE the word", "Smart Ear Freestyle: new hook from the same take, no re-record", AddReverse });
-    else
-        s.push_back ({ "DOUBLE CHOP it", "Smart Ear Freestyle: instant build, repeats knob stays yours", AddDouble });
-    if (pReverb->load() < 20.0f)
-        s.push_back ({ "REVERB trick", beat ? "Smart Ear Freestyle: beat throw melts into the drop" : "Smart Ear Freestyle: chop tail melts back into the song", AddReverb });
-    else
-        s.push_back ({ "DOUBLE CHOP it", "Smart Ear Freestyle: room is set, now build the repeats", AddDouble });
-    if (pWatery->load() < 20.0f)
-        s.push_back ({ "WATERY rise", beat ? "Smart Ear Freestyle: the beat swims and rises" : "Smart Ear Freestyle: the word swims and rises into the hook", AddWatery });
-    else
-        s.push_back ({ "DOUBLE CHOP it", "Smart Ear Freestyle: watery is on, double the build", AddDouble });
-    return s;
-}
-juce::String GuttaSlicerProcessor::smartEarStatus() const
-{
-    int mode = currentMode();
-    juce::String st;
-    if (mode == SmartSong)
-    {
-        double secs = songSignal / sr;
-        double density = secs > 0.5 ? songTransients / secs : 0.0;
-        st = secs > 2.0
-            ? "SMART EAR SONG: heard " + juce::String ((int) secs) + "s, "
-              + juce::String (density, 1) + " hits/sec - suggestions ready, ADD plays proof"
-            : "SMART EAR SONG: listening - heard " + juce::String ((int) secs)
-              + "s, play the song through me";
-    }
-    else if (mode == SmartWords)
-        st = wordLocked.load()
-            ? "SMART EAR WORDS: " + wordReadout() + " - ADD plays proof on this word"
-            : "SMART EAR WORDS: drag and lock one exact word first";
-    else
-        st = wordLocked.load()
-            ? "SMART EAR FREESTYLE: you drive, " + wordReadout() + " - ADD plays proof"
-            : "SMART EAR FREESTYLE: you drive - lock a word, ADD plays proof";
-    juce::String last = lastSmartEarAction();
-    if (last.isNotEmpty()) st += " | ADDED: " + last;
-    return st;
-}
-juce::String GuttaSlicerProcessor::lastSmartEarAction() const
-{ const juce::ScopedLock sl (smartLock); return smartLastAction; }
-juce::String GuttaSlicerProcessor::applySuggestion (int index)
-{
-    auto s = suggestions();
-    if (index < 0 || index >= (int) s.size()) return {};
-    auto sug = s[(size_t) index];
-    if (sug.action == AddLockWord || ! wordLocked.load())
-    {
-        setProducer ("SMART EAR: lock the exact word first. Why: ADD must play proof on your word, not guess.");
-        return {};
-    }
-    // ADD is audible proof, not a silent setting: B on, enough mix,
-    // effect applied, exact locked word chopped right now.
-    setParam ("ab", 1.0f);
-    if (pMix->load() < 65.0f) setParam ("mix", 65.0f);
-    switch (sug.action)
-    {
-        case AddReverse: setReverse (true); triggerChop(); break;
-        case AddDouble:  triggerDoubleChop(); break;
-        case AddReverb:  applyAutoReverbTrick(); triggerChop(); break;
-        case AddWatery:  setParam ("watery", 65.0f); triggerChop(); break;
-        case AddLockWord: break;
-    }
-    { const juce::ScopedLock sl (smartLock); smartLastAction = sug.title; }
-    smartActionCount.fetch_add (1);
-    setProducer ("SMART EAR ADDED: " + sug.title + ". Why: " + sug.why
-        + ". Hear it now on your " + wordReadout() + ".");
-    return sug.title;
 }
 
-bool GuttaSlicerProcessor::knobLocked (int knob) const
-{ return hasLearned && knob >= 0 && knob < NumKnobs && knob != Output
-         && ! takenOver[knob]; }
-void GuttaSlicerProcessor::takeOverKnob (int knob)
+//==============================================================================
+// 20 presets: 10 VOCAL + 10 BEAT. A preset is just a saved set of move
+// parameters; applying one locks those parameters into the marked word only.
+const SlicerPreset& GuttaSlicerAudioProcessor::preset (int index)
 {
-    if (knob < 0 || knob >= NumKnobs) return;
-    takenOver[knob] = true;
-    setProducer (juce::String (knobName (knob))
-        + " is yours now (double-tap takeover). Why: learned spot held until you claimed it, now it sticks where you put it.");
-}
-void GuttaSlicerProcessor::zeroAll()
-{
-    // ZERO law: A/red/all zero, learned + selection cleared, stays
-    // zero. Preset/mode/text-size/snap are choices, not knobs: kept.
-    clearChopAndTails();
-    frozen.store (false); wordLocked.store (false); selectingWord = false;
-    { const juce::ScopedLock sl (sliceLock);
-      slice[0].clear(); slice[1].clear();
-      playBuf[0].clear(); playBuf[1].clear();
-      frozenBuf[0].clear(); frozenBuf[1].clear(); }
-    for (auto& b : frozenBins) b.store (0.0f);
-    lockedStartFrac.store (0.5f); lockedLengthMs.store (0.0f);
-    { const juce::ScopedLock sl (smartLock); smartLastAction.clear(); }
-    smartActionCount.store (0);
-    sliceLenMs = 0; chopHistory.clear();
-    lastRepeats.store (0); lastReversed.store (false);
-    hasLearned = false;
-    for (int k = 0; k < NumKnobs; ++k) takenOver[k] = false;
-    learnState.store ((int) LearnState::Idle); learnProgress.store (0);
-    learnSignal = 0; learnSumSq = 0; learnPeak = 0; learnTransients = 0;
-    abFade = 0; mixSmooth = 0; dryEnv = wetEnv = 0; matchGain = 1.0;
-    matchDb.store (0.0f);
-    for (int c = 0; c < 2; ++c)
+    static const SlicerPreset presets[presetCount] =
     {
-        for (auto& cb : combs[c]) { std::fill (cb.buf.begin(), cb.buf.end(), 0.0f); cb.lp = 0; }
-        for (auto& ap : allpasses[c]) std::fill (ap.buf.begin(), ap.buf.end(), 0.0f);
-        std::fill (wateryBuf[c].begin(), wateryBuf[c].end(), 0.0f);
+        // name               why                                                        category  move                 rep  rate  decay reverb watery rev    mult
+        { "Reverse Riser",   "The word swells backwards and lands right into itself.",  "VOCAL",  SlicerMove::Riser,   1,  1.0,  1.00, 0.20,  0.00,  true,  1.00 },
+        { "Word Chop x4",    "The front of the word stutters four times, classic chop.", "VOCAL",  SlicerMove::Chop,    4,  0.5,  0.75, 0.10,  0.00,  false, 1.00 },
+        { "Double Tap",      "Say it, then say it again right behind itself.",           "VOCAL",  SlicerMove::Double,  2,  1.0,  0.70, 0.15,  0.00,  false, 1.00 },
+        { "Backwards Word",  "The word flips backwards in its own spot.",                "VOCAL",  SlicerMove::Reverse, 1,  1.0,  1.00, 0.20,  0.00,  true,  1.00 },
+        { "Underwater Word", "Only this word goes underwater, the song stays dry.",      "VOCAL",  SlicerMove::Watery,  1,  1.0,  1.00, 0.20,  0.85,  false, 1.00 },
+        { "Stutter Run",     "Eight fast chops that run down like a drum fill.",         "VOCAL",  SlicerMove::Chop,    8,  0.25, 0.85, 0.10,  0.00,  false, 1.00 },
+        { "Echo Double",     "The word repeats softer and softer behind itself.",        "VOCAL",  SlicerMove::Double,  3,  1.0,  0.55, 0.35,  0.00,  false, 1.00 },
+        { "Ghost Reverse",   "Backwards word with a long ghost tail of reverb.",         "VOCAL",  SlicerMove::Reverse, 1,  1.0,  0.90, 0.55,  0.00,  true,  0.95 },
+        { "Deep Water",      "Full underwater on this one word, nothing else wet.",      "VOCAL",  SlicerMove::Watery,  1,  1.0,  1.00, 0.35,  1.00,  false, 1.00 },
+        { "Swell In",        "A soft reversed swell that breathes into the word.",       "VOCAL",  SlicerMove::Riser,   1,  1.0,  1.00, 0.40,  0.00,  true,  0.90 },
+        { "Kick Chop",       "The hit chops four times on the beat.",                    "BEAT",   SlicerMove::Chop,    4,  0.5,  0.80, 0.05,  0.00,  false, 1.00 },
+        { "Snare Double",    "One hit, then its echo hit right behind it.",              "BEAT",   SlicerMove::Double,  2,  1.0,  0.65, 0.10,  0.00,  false, 1.00 },
+        { "Hat Stutter",     "Sixteen tiny repeats, like a hat roll.",                   "BEAT",   SlicerMove::Chop,    16, 0.125,0.90, 0.05,  0.00,  false, 0.95 },
+        { "Beat Reverse",    "The hit sucks backwards into the next beat.",              "BEAT",   SlicerMove::Reverse, 1,  1.0,  1.00, 0.15,  0.00,  true,  1.00 },
+        { "Underwater Beat", "Only this hit goes underwater, the groove stays dry.",     "BEAT",   SlicerMove::Watery,  1,  1.0,  1.00, 0.15,  0.70,  false, 1.00 },
+        { "Drop Riser",      "A reversed swell that builds and drops into the hit.",     "BEAT",   SlicerMove::Riser,   1,  1.0,  1.00, 0.25,  0.00,  true,  1.05 },
+        { "Boom Double",     "The low hit doubles up bigger and heavier.",               "BEAT",   SlicerMove::Double,  2,  1.0,  0.75, 0.20,  0.00,  false, 1.15 },
+        { "Roll Chop",       "Eight chops rolling forward without fading.",              "BEAT",   SlicerMove::Chop,    8,  0.25, 0.95, 0.05,  0.00,  false, 1.00 },
+        { "Tape Flip",       "Like flipping the tape backwards on this one hit.",        "BEAT",   SlicerMove::Reverse, 1,  1.0,  0.95, 0.30,  0.00,  true,  0.95 },
+        { "Wet Beat Wash",   "A watery wash on this hit only, then dry again.",          "BEAT",   SlicerMove::Watery,  1,  1.0,  1.00, 0.50,  0.55,  false, 1.00 },
+    };
+    return presets[juce::jlimit (0, presetCount - 1, index)];
+}
+
+//==============================================================================
+GuttaSlicerAudioProcessor::GuttaSlicerAudioProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+{
+    brainMoves.fill (0);
+    brainPresets.fill (0);
+    brainFile = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                    .getChildFile ("DGUTTA912").getChildFile ("GuttaBrain.txt");
+    syncBrainFile();          // merge whatever the shared brain already knows
+    startTimer (2000);        // message-thread brain load/save, never on audio thread
+}
+
+GuttaSlicerAudioProcessor::~GuttaSlicerAudioProcessor()
+{
+    stopTimer();
+    syncBrainFile();
+}
+
+void GuttaSlicerAudioProcessor::prepareToPlay (double newSampleRate, int)
+{
+    const juce::ScopedLock sl (lock);
+    if (std::abs (newSampleRate - sampleRate) > 1.0)
+    {
+        sampleRate = newSampleRate;
+        capture.clear(); bins.clear(); captureStartSec = -1.0; nextCaptureSec = -1.0;
+        for (auto& r : remembered) renderRemembered (r);
     }
-    setParam ("rate",0); setParam ("repeats",1); setParam ("mix",0);
-    setParam ("length",25); setParam ("decay",0); setParam ("output",0);
-    setParam ("reverb",0); setParam ("watery",0); setParam ("auto",0);
-    setParam ("ab",0); setParam ("learn",0); setParam ("reverse",0);
-    setParam ("solo",0); setParam ("start",0.5f);
-    setProducer ("ZERO: A dry, LEARN red, every knob zero, word cleared. Why: clean slate - LEARN from here is fresh, no old numbers jump back.");
+    voices.clear();
+    prevSongSec = -1.0;
+    wasPlaying = false;
 }
-void GuttaSlicerProcessor::startLearn()
+
+void GuttaSlicerAudioProcessor::releaseResources() {}
+
+juce::AudioProcessorEditor* GuttaSlicerAudioProcessor::createEditor() { return new GuttaSlicerAudioProcessorEditor (*this); }
+
+//==============================================================================
+// Brain: move/preset use counts. Kept in plugin state AND in the shared
+// DGUTTA912 brain file, merged by max so counts only ever grow across
+// instances/plugins. All file work happens on the message thread (timer).
+void GuttaSlicerAudioProcessor::timerCallback()
 {
-    learnSignal = 0; learnSumSq = 0; learnPeak = 0; learnTransients = 0;
-    learnArmed = true;
-    learnState.store ((int) LearnState::Learning); learnProgress.store (0);
-    setParam ("learn", 1.0f);
-    setProducer ("LEARNING: play it a full 25 seconds, turtle pace. Why: I set the chop from YOUR song, not a guess.");
+    if (brainDirty || (brainFile.existsAsFile()
+                        && brainFile.getLastModificationTime().toMilliseconds() != brainFileSeenMtime))
+        syncBrainFile();
 }
-void GuttaSlicerProcessor::completeLearnForTest (double hitsPerSec)
+
+void GuttaSlicerAudioProcessor::flushBrain() { syncBrainFile(); }
+
+void GuttaSlicerAudioProcessor::setBrainFileForTest (const juce::File& file)
 {
-    learnSignal = 26.0 * sr;
-    learnTransients = (long) (hitsPerSec * 26.0);
-    learnState.store ((int) LearnState::Learning);
-    finishLearn();
+    brainFile = file;
+    brainFileSeenMtime = 0;
+    syncBrainFile();
 }
-void GuttaSlicerProcessor::finishLearn()
+
+void GuttaSlicerAudioProcessor::syncBrainFile()
 {
-    if (learnSignal < sr * 2.0)
-    { learnState.store ((int) LearnState::NoSignal);
-      setProducer ("LEARN heard no signal. Why: play the vocal or beat, then hit LEARN again.");
-      return; }
-    double secs = learnSignal / sr;
-    double density = learnTransients / juce::jmax (1.0, secs);
-    const auto& pr = kPresets[currentPreset()];
-    float mix = pr.mix + (density > 3.0 ? -5.0f : density < 1.0 ? 5.0f : 0.0f);
-    setParam ("rate", pr.rate); setParam ("repeats", pr.repeats);
-    setParam ("mix", juce::jlimit (0.0f, 100.0f, mix));
-    // LEARN never moves/recuts a locked exact word.
-    setParam ("length", wordLocked.load() ? lockedLengthMs.load() : pr.length);
-    if (wordLocked.load()) setParam ("start", lockedStartFrac.load());
-    setParam ("decay", pr.decay);
-    setParam ("reverb", pr.reverb); setParam ("watery", pr.watery);
-    setParam ("ab", 1.0f);
-    // LEARN-lock: learned knobs hold these spots until double-tap
-    // takeover. OUTPUT is always the user's hand, never locked.
-    learnedVals[Rate] = pr.rate; learnedVals[Repeats] = pr.repeats;
-    learnedVals[Mix] = juce::jlimit (0.0f, 100.0f, mix);
-    learnedVals[Length] = wordLocked.load() ? lockedLengthMs.load() : pr.length; learnedVals[Decay] = pr.decay;
-    learnedVals[Output] = pOutput->load();
-    hasLearned = true;
-    for (int k = 0; k < NumKnobs; ++k) takenOver[k] = false;
-    // LEARN never touches REVERSE, OUTPUT, TEXT SIZE, SOLO, AUTO.
-    learnState.store ((int) LearnState::Learned); learnProgress.store (1);
-    setProducer (juce::String (presetCategory (currentPreset())) + " - " + presetName (currentPreset())
-        + " set from your song (" + juce::String (density, 1) + " hits/sec). Why: "
-        + presetWhy (currentPreset()) + ". Pick the exact word, push CHOP.");
-}
-juce::StringArray GuttaSlicerProcessor::whySteps() const
-{
-    juce::StringArray s;
-    s.add ("1. GAIN STAGE " + juce::String (stageDb.load(), 1) + " dB to about -12. Why: headroom first, the chop never clips.");
-    s.add ("2. PICK the exact word, LENGTH " + juce::String ((int) pLength->load()) + "ms word size. Why: you choose the chop, not a guess.");
-    s.add ("3. RATE " + juce::String (rateName ((int) std::round (pRate->load()))) + " at " + juce::String (bpm.load(), 0)
-           + " BPM. Why: repeats land on the beat.");
-    s.add ("4. REPEATS " + juce::String ((int) pRepeats->load()) + ", DECAY " + juce::String ((int) pDecay->load())
-           + "%, DOUBLE CHOP x2 cap 16. Why: stutter builds, then falls back into the song.");
-    s.add ("5. MIX " + juce::String ((int) pMix->load()) + "%" + (soloChopOn() ? ", SOLO CHOP on" : "")
-           + ". Why: chop sits on the vocal, dry still speaks.");
-    s.add (juce::String ("6. REVERSE ") + (reverseOn() ? "ON" : "OFF")
-           + ". Why: REVERSE plays that word backwards, new hook from the same take, no re-record.");
-    s.add ("7. REVERB " + juce::String ((int) pReverb->load()) + "%, WATERY " + juce::String ((int) pWatery->load())
-           + "%. Why: room tail melts the chop back in, watery makes it swim and rise.");
-    s.add ("8. OUTPUT " + juce::String (pOutput->load(), 1) + " dB, ceiling -1, A dry / B chopped loudness-matched ("
-           + juce::String (matchDb.load(), 1) + " dB), ZERO clears to A/red/all-zero. Why: compare the chop, not a volume jump; your hand, never red.");
-    s.add (juce::String ("9. BEAT SNAP ") + (snapOn() ? "ON" : "OFF") + " grid "
-           + juce::String ((int) gridMs()) + "ms, UNDO brings the prior chop back. Why: drag lands on the exact beat grid, and a good chop is never lost.");
-    s.add (juce::String ("10. MODE ") + modeName (currentMode()) + ". Why: " + modeWhy (currentMode()) + ".");
-    return s;
-}
-void GuttaSlicerProcessor::timerCallback()
-{
-    // LEARN-lock enforcement: a locked knob dragged by hand or host
-    // snaps back to its learned spot; double-tap takeover frees it.
-    if (hasLearned)
-        for (int k = 0; k < NumKnobs; ++k)
-            if (knobLocked (k))
+    if (brainFile == juce::File()) return;
+
+    if (brainFile.existsAsFile())
+    {
+        for (auto& line : juce::StringArray::fromLines (brainFile.loadFileAsString()))
+        {
+            auto key = line.upToFirstOccurrenceOf ("=", false, false).trim();
+            int value = line.fromFirstOccurrenceOf ("=", false, false).getIntValue();
+            if (key.startsWith ("move"))
             {
-                auto* raw = apvts.getRawParameterValue (knobId (k));
-                if (raw != nullptr && std::abs (raw->load() - learnedVals[k]) > 0.001f)
-                    setParam (knobId (k), learnedVals[k]);
+                int i = key.substring (4).getIntValue();
+                if (i >= 0 && i < 5) brainMoves[(size_t) i] = std::max (brainMoves[(size_t) i], value);
             }
-    if (learnState.load() == (int) LearnState::Learning)
-    {
-        learnProgress.store ((float) juce::jlimit (0.0, 1.0, learnSignal / (25.0 * sr)));
-        if (learnSignal >= 25.0 * sr) finishLearn();
+            else if (key.startsWith ("preset"))
+            {
+                int i = key.substring (6).getIntValue();
+                if (i >= 0 && i < presetCount) brainPresets[(size_t) i] = std::max (brainPresets[(size_t) i], value);
+            }
+        }
     }
-    // A locked exact word is never recut by LENGTH/LEARN/timer.
-    // Dragging the waveform is the only way to pick a new word.
-}
-void GuttaSlicerProcessor::resetAllForTest()
-{
-    learnState.store (0); learnProgress.store (0); clearChopAndTails();
-    frozen.store (false); wordLocked.store (false); selectingWord = false;
-    lastRepeats.store (0); lastReversed.store (false);
-    { const juce::ScopedLock sl (sliceLock); slice[0].clear(); slice[1].clear();
-      playBuf[0].clear(); playBuf[1].clear(); frozenBuf[0].clear(); frozenBuf[1].clear(); }
-    for (auto& b : frozenBins) b.store (0.0f);
-    { const juce::ScopedLock sl (smartLock); smartLastAction.clear(); }
-    smartActionCount.store (0);
-    sliceLenMs = 0; chopHistory.clear();
-    songSignal = 0; songTransients = 0; songPeak = 0;
-    for (int c = 0; c < 2; ++c)
+
+    brainFile.getParentDirectory().createDirectory();
+    juce::String out;
+    for (int i = 0; i < 5; ++i)           out << "move"   << i << "=" << brainMoves[(size_t) i]   << "\n";
+    for (int i = 0; i < presetCount; ++i) out << "preset" << i << "=" << brainPresets[(size_t) i] << "\n";
+    if (brainFile.replaceWithText (out))
     {
-        for (auto& cb : combs[c]) { std::fill (cb.buf.begin(), cb.buf.end(), 0.0f); cb.lp = 0; }
-        for (auto& ap : allpasses[c]) std::fill (ap.buf.begin(), ap.buf.end(), 0.0f);
-        std::fill (wateryBuf[c].begin(), wateryBuf[c].end(), 0.0f);
+        brainDirty = false;
+        brainFileSeenMtime = brainFile.getLastModificationTime().toMilliseconds();
     }
-    stageSmoothDb = 0; peakHoldDb = -60; abFade = 0; mixSmooth = 0;
-    hasLearned = false; dryEnv = wetEnv = 0; matchGain = 1.0; matchDb.store (0.0f);
-    for (int k = 0; k < NumKnobs; ++k) takenOver[k] = false;
-    for (auto& b : bins) b.store (0.0f);
 }
 
-void GuttaSlicerProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)
+int GuttaSlicerAudioProcessor::brainUses() const
+{
+    int total = 0;
+    for (int n : brainMoves)   total += n;
+    for (int n : brainPresets) total += n;
+    return total;
+}
+
+int GuttaSlicerAudioProcessor::brainMoveUses (int move) const
+{
+    return (move >= 0 && move < 5) ? brainMoves[(size_t) move] : 0;
+}
+
+int GuttaSlicerAudioProcessor::brainPresetUses (int p) const
+{
+    return (p >= 0 && p < presetCount) ? brainPresets[(size_t) p] : 0;
+}
+
+//==============================================================================
+// Simple getters for the editor
+int GuttaSlicerAudioProcessor::rememberedCount() const
+{
+    const juce::ScopedLock sl (lock);
+    return (int) remembered.size();
+}
+
+double GuttaSlicerAudioProcessor::rememberedSongSeconds (int i) const
+{
+    const juce::ScopedLock sl (lock);
+    return (i >= 0 && i < (int) remembered.size()) ? remembered[(size_t) i].songSec : -1.0;
+}
+
+int GuttaSlicerAudioProcessor::rememberedMove (int i) const
+{
+    const juce::ScopedLock sl (lock);
+    return (i >= 0 && i < (int) remembered.size()) ? remembered[(size_t) i].move : -1;
+}
+
+int GuttaSlicerAudioProcessor::rememberedPreset (int i) const
+{
+    const juce::ScopedLock sl (lock);
+    return (i >= 0 && i < (int) remembered.size()) ? remembered[(size_t) i].preset : -1;
+}
+
+juce::String GuttaSlicerAudioProcessor::rememberedLabel (int i) const
+{
+    const juce::ScopedLock sl (lock);
+    if (i < 0 || i >= (int) remembered.size()) return {};
+    auto& r = remembered[(size_t) i];
+    juce::String s = r.label;
+    if (r.move >= 0)   s << " - " << moveName (r.move);
+    if (r.preset >= 0) s << " (" << preset (r.preset).name << ")";
+    return s;
+}
+
+void GuttaSlicerAudioProcessor::selectRemembered (int i)
+{
+    const juce::ScopedLock sl (lock);
+    if (i >= 0 && i < (int) remembered.size())
+    {
+        marked = i;
+        refreshSuggestion();
+    }
+}
+
+double GuttaSlicerAudioProcessor::timelineStartSeconds() const
+{
+    const juce::ScopedLock sl (lock);
+    return captureStartSec >= 0.0 ? captureStartSec : 0.0;
+}
+
+double GuttaSlicerAudioProcessor::timelineEndSeconds() const
+{
+    const juce::ScopedLock sl (lock);
+    if (captureStartSec < 0.0) return 0.0;
+    return captureStartSec + (double) (capture.size() / 2) / sampleRate;
+}
+
+double GuttaSlicerAudioProcessor::timelineDurationSeconds() const
+{
+    return timelineEndSeconds() - timelineStartSeconds();
+}
+
+double GuttaSlicerAudioProcessor::playheadSeconds() const { return playheadSec.load(); }
+
+float GuttaSlicerAudioProcessor::peakAtSongTime (double songSeconds) const
+{
+    const juce::ScopedLock sl (lock);
+    if (captureStartSec < 0.0) return 0.0f;
+    auto frame = (juce::int64) std::llround ((songSeconds - captureStartSec) * sampleRate);
+    if (frame < 0) return 0.0f;
+    auto bin = (size_t) (frame / binFrames);
+    return bin < bins.size() ? bins[bin] : 0.0f;
+}
+
+int    GuttaSlicerAudioProcessor::learnState()    const { return learnStateAtomic.load(); }
+double GuttaSlicerAudioProcessor::learnProgress() const { return learnProgressAtomic.load(); }
+float  GuttaSlicerAudioProcessor::inLevelDb()     const { return inDb.load(); }
+float  GuttaSlicerAudioProcessor::outLevelDb()    const { return outDb.load(); }
+bool   GuttaSlicerAudioProcessor::listeningB()    const { return listenB.load(); }
+
+double GuttaSlicerAudioProcessor::bpm() const
+{
+    if (hostBpm.load() > 0.0)    return hostBpm.load();
+    if (learnedBpm.load() > 0.0) return learnedBpm.load();
+    return 120.0;
+}
+
+int GuttaSlicerAudioProcessor::markedIndex() const
+{
+    const juce::ScopedLock sl (lock);
+    return marked;
+}
+
+bool GuttaSlicerAudioProcessor::isWordLocked() const
+{
+    const juce::ScopedLock sl (lock);
+    return marked >= 0 && marked < (int) remembered.size();
+}
+
+double GuttaSlicerAudioProcessor::lockedLengthMs() const
+{
+    const juce::ScopedLock sl (lock);
+    return isWordLocked() ? remembered[(size_t) marked].lenMs : 0.0;
+}
+
+int GuttaSlicerAudioProcessor::activeVoiceCount() const
+{
+    const juce::ScopedLock sl (lock);
+    return (int) voices.size();
+}
+
+juce::String GuttaSlicerAudioProcessor::presetName     (int i) const { return preset (i).name; }
+juce::String GuttaSlicerAudioProcessor::presetWhy      (int i) const { return preset (i).why; }
+juce::String GuttaSlicerAudioProcessor::presetCategory (int i) const { return preset (i).category; }
+
+juce::String GuttaSlicerAudioProcessor::producerLine() const
+{
+    const juce::ScopedLock sl (lock);
+    if (learnStateAtomic.load() == 1)
+        return "LEARN is listening to the song... "
+             + juce::String (juce::roundToInt (learnProgressAtomic.load() * 100.0)) + "%";
+    if (captureStartSec < 0.0 || capture.empty())
+        return "Play the song once so I can capture the whole thing.";
+    if (marked < 0 || marked >= (int) remembered.size())
+        return "Drag across one word on the timeline to mark it.";
+    auto& r = remembered[(size_t) marked];
+    if (r.move < 0)
+        return "Word locked at " + juce::String (r.songSec, 2)
+             + "s. Pick a move, or tap Smart Ear and I will suggest one.";
+    return juce::String (moveName (r.move)) + " locked on the word at "
+         + juce::String (r.songSec, 2) + "s. It fires itself every play.";
+}
+
+//==============================================================================
+// Marking + locking
+void GuttaSlicerAudioProcessor::pushUndo()
+{
+    undoStack.push_back ({ remembered, marked });
+    if (undoStack.size() > 32) undoStack.erase (undoStack.begin());
+}
+
+void GuttaSlicerAudioProcessor::undoLastChop()
+{
+    const juce::ScopedLock sl (lock);
+    if (undoStack.empty()) return;
+    remembered = undoStack.back().remembered;
+    marked     = undoStack.back().marked;
+    undoStack.pop_back();
+    voices.clear();
+    refreshSuggestion();
+}
+
+void GuttaSlicerAudioProcessor::zeroAll()
+{
+    const juce::ScopedLock sl (lock);
+    pushUndo(); // ZERO is undoable, brain counts are kept
+    remembered.clear();
+    marked = -1;
+    pendingSec = -1.0; pendingLenMs = 0.0;
+    voices.clear();
+    suggestionMove = -1; suggestionWhyText.clear();
+    learnStateAtomic.store (0);
+    learnProgressAtomic.store (0.0);
+    learnSignalSeconds = 0.0;
+}
+
+void GuttaSlicerAudioProcessor::setListenB (bool listenToB)
+{
+    listenB.store (listenToB);
+    if (! listenToB)
+    {
+        const juce::ScopedLock sl (lock);
+        voices.clear(); // A = original, right now, no tails
+    }
+}
+
+bool GuttaSlicerAudioProcessor::extractWordAudio (double songSec, double lenMs,
+                                                  std::vector<int16_t>& out) const
+{
+    auto frames = std::max (1, (int) std::llround (lenMs * 0.001 * sampleRate));
+    out.assign ((size_t) frames * 2, 0);
+    if (captureStartSec < 0.0) return false;
+    auto startFrame = (juce::int64) std::llround ((songSec - captureStartSec) * sampleRate);
+    auto captureFrames = (juce::int64) (capture.size() / 2);
+    bool any = false;
+    for (int i = 0; i < frames; ++i)
+    {
+        auto src = startFrame + i;
+        if (src >= 0 && src < captureFrames)
+        {
+            out[(size_t) i * 2]     = capture[(size_t) src * 2];
+            out[(size_t) i * 2 + 1] = capture[(size_t) src * 2 + 1];
+            any = true;
+        }
+    }
+    return any;
+}
+
+void GuttaSlicerAudioProcessor::selectWordAtSongTime (double songSeconds, double lengthMs, bool rememberNow)
+{
+    const juce::ScopedLock sl (lock);
+    pendingSec   = std::max (0.0, songSeconds);
+    pendingLenMs = juce::jlimit (20.0, 4000.0, lengthMs);
+    if (rememberNow)
+        commitWordSelection();
+}
+
+void GuttaSlicerAudioProcessor::commitWordSelection()
+{
+    const juce::ScopedLock sl (lock);
+    if (pendingSec < 0.0) return;
+
+    // Re-marking the same word just selects it — its locked move stays.
+    for (int i = 0; i < (int) remembered.size(); ++i)
+    {
+        if (std::abs (remembered[(size_t) i].songSec - pendingSec) < 0.01)
+        {
+            marked = i;
+            pendingSec = -1.0;
+            refreshSuggestion();
+            return;
+        }
+    }
+
+    pushUndo();
+    Remembered r;
+    r.songSec = pendingSec;
+    r.lenMs   = pendingLenMs;
+    r.label   = "Word " + juce::String ((int) remembered.size() + 1)
+              + " @ " + juce::String (r.songSec, 2) + "s";
+    extractWordAudio (r.songSec, r.lenMs, r.audio);
+    remembered.push_back (std::move (r));
+    if (remembered.size() > maxRemembered)
+        remembered.erase (remembered.begin()); // oldest falls off, cap is 32
+    marked = (int) remembered.size() - 1;
+    pendingSec = -1.0;
+    refreshSuggestion();
+}
+
+void GuttaSlicerAudioProcessor::queueVoice (int rememberedIndex, bool preview)
+{
+    if (rememberedIndex < 0 || rememberedIndex >= (int) remembered.size()) return;
+    if (remembered[(size_t) rememberedIndex].rendered.empty()) return;
+    for (auto& v : voices) // never double-fire the same word from one crossing
+        if (v.rememberedIndex == rememberedIndex && v.preview == preview) return;
+    voices.push_back ({ rememberedIndex, 0, 0, preview });
+}
+
+void GuttaSlicerAudioProcessor::applyMoveToMarkedWord (int move)
+{
+    const juce::ScopedLock sl (lock);
+    if (marked < 0 || marked >= (int) remembered.size()) return;
+    if (move < 0 || move > 4) return;
+    pushUndo();
+    auto& r = remembered[(size_t) marked];
+    r.move = move;
+    r.preset = -1; // a plain move replaces any preset on THIS word only
+    renderRemembered (r);
+    brainMoves[(size_t) move]++;
+    brainDirty = true;
+    queueVoice (marked, true); // preview it once, right now
+}
+
+void GuttaSlicerAudioProcessor::applyPresetToMarkedWord (int presetIndex)
+{
+    const juce::ScopedLock sl (lock);
+    if (marked < 0 || marked >= (int) remembered.size()) return;
+    if (presetIndex < 0 || presetIndex >= presetCount) return;
+    pushUndo();
+    auto& r = remembered[(size_t) marked];
+    r.preset = presetIndex;                 // locks into THIS word only;
+    r.move = (int) preset (presetIndex).move; // other words keep theirs
+    renderRemembered (r);
+    brainPresets[(size_t) presetIndex]++;
+    brainDirty = true;
+    queueVoice (marked, true);
+}
+
+//==============================================================================
+// Rendering: the move/preset is baked into the word when it is locked, so
+// auto-fire on the audio thread is just playing a ready-made voice.
+void GuttaSlicerAudioProcessor::renderRemembered (Remembered& r) const
+{
+    r.rendered.clear();
+    r.duckFrames = 0;
+    auto frames = (int) (r.audio.size() / 2);
+    if (frames <= 0 || r.move < 0) return;
+
+    // Effective parameters: preset if one is locked, else plain-move defaults.
+    struct Params { int repeats; double rateBeats, decay, reverb, watery, mult; bool reverse; };
+    Params p { 1, 1.0, 1.0, 0.2, 0.0, 1.0, false };
+    if (r.preset >= 0)
+    {
+        auto& pr = preset (r.preset);
+        p = { pr.repeats, pr.rateBeats, pr.decay, pr.reverb, pr.watery, pr.mult, pr.reverse };
+    }
+    else
+    {
+        switch ((SlicerMove) r.move)
+        {
+            case SlicerMove::Riser:   p = { 1, 1.0, 1.00, 0.20, 0.00, 1.0, true  }; break;
+            case SlicerMove::Chop:    p = { 4, 0.5, 0.75, 0.10, 0.00, 1.0, false }; break;
+            case SlicerMove::Double:  p = { 2, 1.0, 0.70, 0.15, 0.00, 1.0, false }; break;
+            case SlicerMove::Reverse: p = { 1, 1.0, 1.00, 0.20, 0.00, 1.0, true  }; break;
+            case SlicerMove::Watery:  p = { 1, 1.0, 1.00, 0.20, 0.85, 1.0, false }; break;
+        }
+    }
+
+    auto src = [&r] (int frame, int ch) -> float
+    {
+        return (float) r.audio[(size_t) frame * 2 + (size_t) ch] / 32768.0f;
+    };
+
+    std::vector<float> out;
+    auto move = (SlicerMove) r.move;
+
+    if (move == SlicerMove::Riser)
+    {
+        // Reversed swell, exactly one word long, finishing INTO the word.
+        // Auto-fire starts it early by its own length. No reverb tail, no duck:
+        // the swell rides over whatever plays right before the word.
+        out.assign ((size_t) frames * 2, 0.0f);
+        for (int i = 0; i < frames; ++i)
+        {
+            double t = frames > 1 ? (double) i / (double) (frames - 1) : 1.0;
+            float swell = (float) std::pow (t, 1.5);
+            int s = frames - 1 - i;
+            out[(size_t) i * 2]     = src (s, 0) * swell;
+            out[(size_t) i * 2 + 1] = src (s, 1) * swell;
+        }
+        r.duckFrames = 0;
+    }
+    else if (p.watery > 0.01)
+    {
+        // Watery: modulated-delay chorus + darkening, hard-truncated to the
+        // word's own length. The song before and after stays bone dry.
+        out.assign ((size_t) frames * 2, 0.0f);
+        double lp[2] = { 0.0, 0.0 };
+        for (int i = 0; i < frames; ++i)
+        {
+            double lfo = std::sin (2.0 * juce::MathConstants<double>::pi * 0.7 * i / sampleRate);
+            double delayFrames = (0.003 + 0.0025 * (0.5 + 0.5 * lfo) * p.watery) * sampleRate;
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                double readPos = i - delayFrames * (ch == 0 ? 1.0 : 0.83);
+                int i0 = (int) std::floor (readPos);
+                float frac = (float) (readPos - i0);
+                float wet = 0.0f;
+                if (i0 >= 0 && i0 + 1 < frames)
+                    wet = src (i0, ch) * (1.0f - frac) + src (i0 + 1, ch) * frac;
+                lp[ch] += 0.35 * (wet - lp[ch]); // darken it, underwater
+                float dry = src (i, ch);
+                out[(size_t) i * 2 + (size_t) ch] =
+                    dry * (float) (1.0 - 0.75 * p.watery) + (float) lp[ch] * (float) (0.9 * p.watery);
+            }
+        }
+        r.duckFrames = frames;
+    }
+    else if (move == SlicerMove::Chop)
+    {
+        double beatFrames = 60.0 / bpm() * sampleRate;
+        int slice = juce::jlimit (64, frames, (int) std::llround (p.rateBeats * beatFrames));
+        int repeats = juce::jlimit (1, 32, p.repeats);
+        out.assign ((size_t) slice * (size_t) repeats * 2, 0.0f);
+        for (int rep = 0; rep < repeats; ++rep)
+        {
+            float g = (float) std::pow (p.decay, rep);
+            for (int i = 0; i < slice; ++i)
+            {
+                out[((size_t) rep * (size_t) slice + (size_t) i) * 2]     = src (i, 0) * g;
+                out[((size_t) rep * (size_t) slice + (size_t) i) * 2 + 1] = src (i, 1) * g;
+            }
+        }
+        r.duckFrames = std::min (frames, slice * repeats);
+    }
+    else if (move == SlicerMove::Double)
+    {
+        int repeats = juce::jlimit (1, 8, p.repeats);
+        int delay = std::max (1, frames / 2);
+        int total = frames + (repeats - 1) * delay;
+        out.assign ((size_t) total * 2, 0.0f);
+        for (int rep = 0; rep < repeats; ++rep)
+        {
+            float g = (float) std::pow (p.decay, rep);
+            for (int i = 0; i < frames; ++i)
+            {
+                out[((size_t) (rep * delay + i)) * 2]     += src (i, 0) * g;
+                out[((size_t) (rep * delay + i)) * 2 + 1] += src (i, 1) * g;
+            }
+        }
+        r.duckFrames = frames;
+    }
+    else // Reverse
+    {
+        out.assign ((size_t) frames * 2, 0.0f);
+        for (int i = 0; i < frames; ++i)
+        {
+            int s = frames - 1 - i;
+            out[(size_t) i * 2]     = src (s, 0);
+            out[(size_t) i * 2 + 1] = src (s, 1);
+        }
+        r.duckFrames = frames;
+    }
+
+    // Reverb tail (never for Riser/Watery: those must end exactly on the word).
+    if (p.reverb > 0.01 && move != SlicerMove::Riser && p.watery <= 0.01)
+    {
+        int tail = (int) (p.reverb * 0.8 * sampleRate);
+        int base = (int) (out.size() / 2);
+        out.resize ((size_t) (base + tail) * 2, 0.0f);
+        const int delays[2] = { (int) (0.0297 * sampleRate), (int) (0.0371 * sampleRate) };
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            int d = std::max (1, delays[ch]);
+            for (int i = d; i < base + tail; ++i)
+                out[(size_t) i * 2 + (size_t) ch] +=
+                    out[(size_t) (i - d) * 2 + (size_t) ch] * (float) (0.45 * p.reverb);
+        }
+    }
+
+    for (auto& s : out) s = juce::jlimit (-1.0f, 1.0f, s * (float) p.mult);
+    r.rendered = std::move (out);
+}
+
+//==============================================================================
+// LEARN + Smart Ear
+void GuttaSlicerAudioProcessor::startLearn()
+{
+    learnSignalSeconds = 0.0;
+    learnProgressAtomic.store (0.0);
+    learnStateAtomic.store (1);
+}
+
+double GuttaSlicerAudioProcessor::estimateBpmFromCapture() const
+{
+    if (bins.size() < 64) return 0.0;
+    const double binSec = (double) binFrames / sampleRate;
+    std::vector<double> onset (bins.size(), 0.0);
+    for (size_t i = 1; i < bins.size(); ++i)
+        onset[i] = std::max (0.0, (double) bins[i] - (double) bins[i - 1]);
+    auto onsetAt = [&onset] (double x)
+    {
+        if (x < 0.0 || x >= (double) onset.size()) return 0.0;
+        const auto i = (size_t) x; const double f = x - (double) i;
+        return onset[i] * (1.0 - f) + (i + 1 < onset.size() ? onset[i + 1] * f : 0.0);
+    };
+    std::array<double, 121> scores {};
+    int best = 60;
+    for (int bpmTry = 60; bpmTry <= 180; ++bpmTry)
+    {
+        const double lag = (60.0 / bpmTry) / binSec;
+        double score = 0.0;
+        const double weights[3] = { 1.0, 0.6, 0.4 };
+        for (int m = 1; m <= 3; ++m)
+        {
+            const double L = lag * m;
+            const auto count = (size_t) std::max (0.0, (double) onset.size() - L - 1.0);
+            if (count == 0) continue;
+            double sum = 0.0;
+            for (size_t i = 0; i < count; ++i) sum += onset[i] * onsetAt ((double) i + L);
+            score += weights[m - 1] * sum / (double) count;
+        }
+        scores[(size_t) (bpmTry - 60)] = score;
+        if (score > scores[(size_t) (best - 60)]) best = bpmTry;
+    }
+    if (scores[(size_t) (best - 60)] <= 0.0) return 0.0;
+    // Octave-up: a half-tempo read scores high because every other beat
+    // aligns; if double tempo nearly ties, the faster read is the song.
+    while (best * 2 <= 180
+           && scores[(size_t) (best * 2 - 60)] >= 0.65 * scores[(size_t) (best - 60)])
+        best *= 2;
+    return (double) best;
+}
+
+void GuttaSlicerAudioProcessor::refreshSuggestion()
+{
+    // Predicts for the marked word only. Existing locked moves are the
+    // user's — LEARN/Smart Ear never overwrite them.
+    suggestionMove = -1;
+    suggestionWhyText.clear();
+    if (marked < 0 || marked >= (int) remembered.size()) return;
+    auto& r = remembered[(size_t) marked];
+    auto frames = (int) (r.audio.size() / 2);
+    if (frames <= 0) return;
+
+    double sumSq = 0.0, diffSq = 0.0, peak = 0.0;
+    float prev = 0.0f;
+    for (int i = 0; i < frames; ++i)
+    {
+        float s = ((float) r.audio[(size_t) i * 2] + (float) r.audio[(size_t) i * 2 + 1]) * 0.5f / 32768.0f;
+        sumSq += (double) s * s;
+        diffSq += (double) (s - prev) * (s - prev);
+        peak = std::max (peak, (double) std::abs (s));
+        prev = s;
+    }
+    double rms = std::sqrt (sumSq / frames);
+    double crest = rms > 0.0001 ? peak / rms : 1.0;
+    double brightness = rms > 0.0001 ? std::sqrt (diffSq / frames) / rms : 0.0;
+    float beforePeak = 0.0f;
+    for (double t = r.songSec - 0.25; t < r.songSec - 0.02; t += 0.02)
+        beforePeak = std::max (beforePeak, peakAtSongTime (t));
+
+    if (beforePeak < 0.05f && r.lenMs >= 250.0)
+    {
+        suggestionMove = (int) SlicerMove::Riser;
+        suggestionWhyText = "It is quiet right before this word, so a reversed swell can build and land into it.";
+    }
+    else if (crest > 4.0)
+    {
+        suggestionMove = (int) SlicerMove::Chop;
+        suggestionWhyText = "This word hits sharp and punchy, so chopping its front will stutter clean.";
+    }
+    else if (brightness > 0.35 && r.lenMs >= 350.0)
+    {
+        suggestionMove = (int) SlicerMove::Watery;
+        suggestionWhyText = "This word is bright and held out, so going underwater on just this word will stand out.";
+    }
+    else if (brightness < 0.08)
+    {
+        suggestionMove = (int) SlicerMove::Double;
+        suggestionWhyText = "This word is low and heavy, so doubling it behind itself adds weight.";
+    }
+    else
+    {
+        suggestionMove = (int) SlicerMove::Reverse;
+        suggestionWhyText = "This word is smooth and even, so flipping it backwards in its spot will turn heads.";
+    }
+}
+
+juce::String GuttaSlicerAudioProcessor::suggestionText() const
+{
+    const juce::ScopedLock sl (lock);
+    if (suggestionMove < 0) return "Mark a word and Smart Ear will suggest a move.";
+    return juce::String ("Smart Ear: try ") + moveName (suggestionMove) + " on this word.";
+}
+
+juce::String GuttaSlicerAudioProcessor::suggestionWhy() const
+{
+    const juce::ScopedLock sl (lock);
+    return suggestionWhyText;
+}
+
+int GuttaSlicerAudioProcessor::suggestedMove() const
+{
+    const juce::ScopedLock sl (lock);
+    return suggestionMove;
+}
+
+void GuttaSlicerAudioProcessor::applySuggestion()
+{
+    int move;
+    {
+        const juce::ScopedLock sl (lock);
+        move = suggestionMove;
+    }
+    if (move >= 0)
+        applyMoveToMarkedWord (move); // user's choice locks it + previews
+}
+
+//==============================================================================
+// Whole-song capture: int16 stereo, 8-minute cap, peak bins for the timeline.
+void GuttaSlicerAudioProcessor::captureBlock (const juce::AudioBuffer<float>& buffer, double blockStartSec)
+{
+    int numSamples = buffer.getNumSamples();
+    auto maxFrames = (juce::int64) (maxCaptureSeconds * sampleRate);
+
+    if (captureStartSec >= 0.0 && blockStartSec < captureStartSec - 0.05)
+    {
+        // Play jumped earlier than anything captured: start the capture over
+        // from here so the timeline still covers the whole song.
+        capture.clear(); bins.clear(); captureStartSec = -1.0;
+    }
+    if (captureStartSec < 0.0)
+        captureStartSec = blockStartSec;
+
+    auto haveFrames = (juce::int64) (capture.size() / 2);
+    double expectedSec = captureStartSec + (double) haveFrames / sampleRate;
+
+    if (blockStartSec < expectedSec - 0.05)
+        return; // loop/restart over already-captured song: keep what we have
+
+    if (blockStartSec > expectedSec + 0.05)
+    {
+        // Forward jump: pad the gap with silence so song time stays true.
+        auto gapFrames = (juce::int64) std::llround ((blockStartSec - expectedSec) * sampleRate);
+        gapFrames = std::min (gapFrames, std::max<juce::int64> (0, maxFrames - haveFrames));
+        capture.insert (capture.end(), (size_t) gapFrames * 2, 0);
+        haveFrames += gapFrames;
+    }
+
+    auto room = maxFrames - haveFrames;
+    if (room <= 0) return; // 8-minute cap reached
+    int take = (int) std::min<juce::int64> (numSamples, room);
+
+    const float* inL = buffer.getReadPointer (0);
+    const float* inR = buffer.getNumChannels() > 1 ? buffer.getReadPointer (1) : inL;
+    auto baseFrame = (juce::int64) (capture.size() / 2);
+    for (int i = 0; i < take; ++i)
+    {
+        capture.push_back (toInt16 (inL[i]));
+        capture.push_back (toInt16 (inR[i]));
+        auto bin = (size_t) ((baseFrame + i) / binFrames);
+        if (bin >= bins.size()) bins.resize (bin + 1, 0.0f);
+        bins[bin] = std::max (bins[bin], std::max (std::abs (inL[i]), std::abs (inR[i])));
+    }
+    nextCaptureSec = captureStartSec + (double) (capture.size() / 2) / sampleRate;
+}
+
+//==============================================================================
+void GuttaSlicerAudioProcessor::setTransportForTest (double songSeconds, bool playing, double hostBpmValue)
+{
+    const juce::ScopedLock sl (lock);
+    testTransportOn = true;
+    testSongSec = songSeconds;
+    testPlaying = playing;
+    if (hostBpmValue > 0.0) hostBpm.store (hostBpmValue);
+}
+
+void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
-    int n = buf.getNumSamples(), ch = juce::jmin (2, buf.getNumChannels());
-    if (ringSize <= 0 || ch <= 0) return;
-    bool knownTransport = false, playingTransport = false;
-    if (transportOverride.load() >= 0)
-    { knownTransport = true; playingTransport = transportOverride.load() > 0; }
-    else if (auto* ph = getPlayHead())
-        if (auto pos = ph->getPosition())
-        { if (pos->getBpm()) bpm.store ((float) *pos->getBpm());
-          knownTransport = true; playingTransport = pos->getIsPlaying(); }
-    transportKnown.store (knownTransport);
-    transportPlaying.store (playingTransport);
-    if (knownTransport && ! playingTransport)
-    {
-        // Song stopped: kill chop, AUTO, reverb/watery tails now.
-        // No tap-tap over silence; dry input only, nothing captured.
-        if (wasTransportPlaying || playing.load()) clearChopAndTails();
-        wasTransportPlaying = false;
-        float inPeak = 0, outPeak = 0;
-        for (int c = 0; c < ch; ++c)
-            for (int i = 0; i < n; ++i)
-            { float dry = buf.getSample (c, i);
-              if (! std::isfinite (dry)) dry = 0;
-              buf.setSample (c, i, dry);
-              inPeak = juce::jmax (inPeak, std::abs (dry));
-              outPeak = juce::jmax (outPeak, std::abs (dry)); }
-        inEnv = juce::jmax (inPeak, inEnv * 0.9f);
-        outEnv = juce::jmax (outPeak, outEnv * 0.9f);
-        inLevelDb.store (juce::Decibels::gainToDecibels (inEnv, -60.0f));
-        outLevelDb.store (juce::Decibels::gainToDecibels (outEnv, -60.0f));
-        return;
-    }
-    wasTransportPlaying = true;
+    const int numSamples = buffer.getNumSamples();
+    const int numChannels = buffer.getNumChannels();
+    if (numSamples <= 0 || numChannels <= 0) return;
 
-    float blockPeak = 0;
-    for (int c = 0; c < ch; ++c)
-        for (int i = 0; i < n; ++i)
-        { float v = buf.getSample (c, i); if (std::isfinite (v)) blockPeak = juce::jmax (blockPeak, std::abs (v)); }
-    float peakDb = juce::Decibels::gainToDecibels (blockPeak, -60.0f);
-    if (peakDb > -40.0f)
-    {
-        peakHoldDb = juce::jmax ((double) peakDb, peakHoldDb - (double) (n / sr) * 3.0);
-        double target = juce::jlimit (-18.0, 6.0, -12.0 - peakHoldDb);
-        stageSmoothDb += (target - stageSmoothDb) * juce::jmin (1.0, n / (sr * 0.25));
-    }
-    stageDb.store ((float) stageSmoothDb);
-    float stageGain = juce::Decibels::decibelsToGain ((float) stageSmoothDb);
-    float makeup = juce::Decibels::decibelsToGain ((float) -stageSmoothDb);
-    float outGain = juce::Decibels::decibelsToGain (pOutput->load());
-    float reverbAmt = pReverb->load() * 0.01f;
-    float wateryAmt = pWatery->load() * 0.01f;
-    bool isB = pAb->load() > 0.5f;
-    float abTarget = isB ? 1.0f : 0.0f;
+    const juce::ScopedTryLock tryLock (lock);
+    if (! tryLock.isLocked()) return; // editor is mid-edit: pass dry, never glitch
 
-    int autoMode = (int) std::round (pAuto->load());
-    if (autoMode > 0 && isB)
+    // --- transport ---
+    bool playing = false;
+    double blockSec = playheadSec.load();
+    if (auto* playHead = getPlayHead())
     {
-        long long bar = (long long) (4.0 * 60.0 / juce::jmax (40.0f, bpm.load()) * sr) * autoMode;
-        autoCounter += n;
-        if (autoCounter >= bar) { autoCounter = 0; triggerChop(); } // reverse applies here too
-    }
-
-    const juce::ScopedTryLock tryLock (sliceLock);
-    bool canPlay = tryLock.isLocked() && playing.load() && ! playBuf[0].empty();
-    float inPeak = 0, outPeak = 0;
-    for (int i = 0; i < n; ++i)
-    {
-        abFade += (abTarget - abFade) * 0.002f;
-        float chopS[2] = {0, 0};
-        if (canPlay && playPos < playTotal)
+        if (auto pos = playHead->getPosition())
         {
-            int rep = (int) (playPos / chunkLen);
-            int inChunk = (int) (playPos % chunkLen);
-            float g = std::pow (playDecay, (float) rep);
-            float fade = juce::jmin (1.0f, juce::jmin ((float) inChunk,
-                                           (float) juce::jmax (0, playWordLen - inChunk))
-                                           / (0.003f * (float) sr)); // anti-click word ends
-            float rise = 1.0f + 0.5f * playWatery
-                       * (repeatCount > 1 ? (float) rep / (float) (repeatCount - 1) : 0.0f);
-            for (int c = 0; c < 2; ++c)
-            {
-                int idx = (int) (inChunk * rise);
-                if (inChunk < playWordLen && idx < (int) playBuf[c].size())
-                    chopS[c] = playBuf[c][(size_t) idx] * g * juce::jlimit (0.0f, 1.0f, fade);
-                else
-                    chopS[c] = 0.0f; // gap after exact word, no wrap/keep-going
-            }
-            ++playPos;
-            if (playPos >= playTotal) playing.store (false);
+            playing = pos->getIsPlaying();
+            if (auto t = pos->getTimeInSeconds()) blockSec = *t;
+            if (auto b = pos->getBpm()) if (*b > 0.0) hostBpm.store (*b);
         }
-        float mixTarget = (canPlay && playPos <= playTotal) ? playMix : 0.0f;
-        mixSmooth += (mixTarget - mixSmooth) * 0.002f; // dry returns after chop, no jump
-        lfoPhase += 2.0 * juce::MathConstants<double>::pi * 0.7 / sr;
-        for (int c = 0; c < ch; ++c)
+    }
+    else if (testTransportOn)
+    {
+        playing = testPlaying;
+        blockSec = testSongSec;
+    }
+    playheadSec.store (blockSec);
+    double blockDur = (double) numSamples / sampleRate;
+
+    float inPeak = 0.0f;
+    for (int ch = 0; ch < numChannels; ++ch)
+        inPeak = std::max (inPeak, buffer.getMagnitude (ch, 0, numSamples));
+    inDb.store (dbOf (inPeak));
+
+    // --- stopped: kill every tail, no tap. Only an intentional preview
+    // (queued by locking a move) may sound over the silence. ---
+    if (! playing)
+    {
+        voices.erase (std::remove_if (voices.begin(), voices.end(),
+                                      [] (const Voice& v) { return ! v.preview; }),
+                      voices.end());
+        if (voices.empty())
         {
-            float dry = buf.getSample (c, i);
-            if (! std::isfinite (dry)) dry = 0;
-            float staged = dry * stageGain;
-            ring[c][(size_t) writePos] = staged;
-            if (c == 0)
+            buffer.clear();
+            outDb.store (-100.0f);
+            wasPlaying = false;
+            prevSongSec = blockSec;
+            return;
+        }
+        buffer.clear(); // preview over silence, dry input ignored
+    }
+    else
+    {
+        captureBlock (buffer, blockSec);
+
+        // --- LEARN: ~25 s of real signal, then predict (never overwrite) ---
+        if (learnStateAtomic.load() == 1 && inPeak > 0.003f)
+        {
+            learnSignalSeconds += blockDur;
+            learnProgressAtomic.store (std::min (1.0, learnSignalSeconds / 25.0));
+            if (learnSignalSeconds >= 25.0)
             {
-                int bin = (int) ((long long) writePos * numBins / juce::jmax (1, ringSize));
-                float old = bins[(size_t) bin].load();
-                bins[(size_t) bin].store (juce::jmax (std::abs (staged), old * 0.999f));
+                double est = estimateBpmFromCapture();
+                if (est > 0.0) learnedBpm.store (est);
+                learnStateAtomic.store (2);
+                refreshSuggestion();
             }
-            float wetDry = staged * (1.0f - mixSmooth) + chopS[c] * mixSmooth;
-            // Watery: modulated delay swim on the wet path.
-            float wet = wetDry;
-            if (! wateryBuf[c].empty())
+        }
+
+        // --- auto-fire: exact crossing of each locked word, every play,
+        // restart and loop. Riser fires early by its own length so the
+        // swell finishes into the word. A (original) never fires. ---
+        if (listenB.load())
+        {
+            for (int i = 0; i < (int) remembered.size(); ++i)
             {
-                int wlen = (int) wateryBuf[c].size();
-                wateryBuf[c][(size_t) wateryPos] = wetDry;
-                double delayMs = 10.0 + 6.0 * std::sin (lfoPhase + c * 1.7);
-                int d = juce::jlimit (1, wlen - 1, (int) (delayMs * 0.001 * sr));
-                float swim = wateryBuf[c][(size_t) ((wateryPos - d + wlen) % wlen)];
-                wet = wetDry * (1.0f - 0.45f * wateryAmt) + swim * 0.45f * wateryAmt;
-            }
-            // Reverb room fed by the wet path; tail rings after chop.
-            float rev = 0;
-            if (reverbAmt > 0.001f)
-            {
-                float acc = 0;
-                for (auto& cb : combs[c])
+                auto& r = remembered[(size_t) i];
+                if (r.move < 0 || r.rendered.empty()) continue;
+                double fireSec = r.songSec - (r.move == (int) SlicerMove::Riser ? r.lenMs * 0.001 : 0.0);
+                if (fireSec >= blockSec && fireSec < blockSec + blockDur)
                 {
-                    if (cb.buf.empty()) continue;
-                    float y = cb.buf[(size_t) cb.idx];
-                    cb.lp += 0.25f * (y - cb.lp);
-                    cb.buf[(size_t) cb.idx] = wetDry + cb.lp * 0.84f;
-                    cb.idx = (cb.idx + 1) % (int) cb.buf.size();
-                    acc += y;
-                }
-                rev = acc * 0.25f;
-                for (auto& ap : allpasses[c])
-                {
-                    if (ap.buf.empty()) continue;
-                    float y = ap.buf[(size_t) ap.idx];
-                    float out = -0.5f * rev + y;
-                    ap.buf[(size_t) ap.idx] = rev + 0.5f * y;
-                    ap.idx = (ap.idx + 1) % (int) ap.buf.size();
-                    rev = out;
+                    bool already = false;
+                    for (auto& v : voices)
+                        if (v.rememberedIndex == i && ! v.preview) already = true;
+                    if (! already)
+                    {
+                        int delay = juce::jlimit (0, numSamples - 1,
+                                                  (int) std::llround ((fireSec - blockSec) * sampleRate));
+                        voices.push_back ({ i, 0, delay, false });
+                    }
                 }
             }
-            float wetPre = std::tanh ((wet + rev * reverbAmt * 1.2f) * makeup * 1.12f)
-                           / 1.12f; // soft ceiling ~-1, before match/trim
-            if (c == 0)
-            {   // A/B loudness match: B rides to A's level so the
-                // compare is the chop, not a volume jump. Holds its
-                // last gain over silence so chops still ring out.
-                double coef = 1.0 / (0.35 * sr);
-                dryEnv += ((double) dry * dry - dryEnv) * coef;
-                wetEnv += ((double) wetPre * wetPre - wetEnv) * coef;
-                if (dryEnv > 1.0e-4 && wetEnv > 1.0e-6)
-                {
-                    double target = juce::jlimit (0.25, 4.0,
-                                                  std::sqrt (dryEnv / wetEnv));
-                    matchGain += (target - matchGain) * coef * 2.0;
-                    matchDb.store ((float) juce::Decibels::gainToDecibels (
-                                       (float) matchGain, -24.0f));
-                }
-            }
-            float wetOut = std::tanh (wetPre * (float) matchGain * outGain * 1.12f)
-                           / 1.12f; // ceiling holds after match + trim
-            float out = dry * (1.0f - abFade) + wetOut * abFade; // A exact dry
-            buf.setSample (c, i, out);
-            inPeak = juce::jmax (inPeak, std::abs (dry));
-            outPeak = juce::jmax (outPeak, std::abs (out));
         }
-        if (ch == 1) ring[1][(size_t) writePos] = ring[0][(size_t) writePos];
-        if (! wateryBuf[0].empty()) wateryPos = (wateryPos + 1) % (int) wateryBuf[0].size();
-        writePos = (writePos + 1) % juce::jmax (1, ringSize);
-        if (learnState.load() == (int) LearnState::Learning)
+        else
         {
-            learnSignal += 1; learnSumSq += (double) blockPeak * blockPeak;
-            learnPeak = juce::jmax (learnPeak, (double) blockPeak);
-            if (learnArmed && blockPeak > 0.18f && prevEnv <= 0.18f) { ++learnTransients; learnArmed = false; }
-            if (blockPeak < 0.08f) learnArmed = true;
-            prevEnv = blockPeak;
-        }
-        if (currentMode() == SmartSong && blockPeak > 0.001f)
-        {
-            songSignal += 1;
-            songPeak = juce::jmax (songPeak, blockPeak);
-            if (songArmed && blockPeak > 0.18f) { ++songTransients; songArmed = false; }
-            if (blockPeak < 0.08f) songArmed = true;
+            voices.clear();
         }
     }
-    inEnv = juce::jmax (inPeak, inEnv * 0.9f); outEnv = juce::jmax (outPeak, outEnv * 0.9f);
-    inLevelDb.store (juce::Decibels::gainToDecibels (inEnv, -60.0f));
-    outLevelDb.store (juce::Decibels::gainToDecibels (outEnv, -60.0f));
+
+    // --- render voices over the dry song, ducking dry under the word ---
+    float* outL = buffer.getWritePointer (0);
+    float* outR = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
+    for (int i = 0; i < numSamples; ++i)
+    {
+        float dryGain = 1.0f;
+        float addL = 0.0f, addR = 0.0f;
+        for (auto& v : voices)
+        {
+            if (v.delayFrames > 0) continue;
+            auto& r = remembered[(size_t) v.rememberedIndex];
+            if ((int) v.posFrames < r.duckFrames) dryGain = std::min (dryGain, 0.2f);
+            addL += r.rendered[v.posFrames * 2];
+            addR += r.rendered[v.posFrames * 2 + 1];
+        }
+        outL[i] = juce::jlimit (-1.0f, 1.0f, outL[i] * dryGain + addL);
+        if (outR != nullptr)
+            outR[i] = juce::jlimit (-1.0f, 1.0f, outR[i] * dryGain + addR);
+
+        for (auto& v : voices)
+        {
+            if (v.delayFrames > 0) { v.delayFrames--; continue; }
+            v.posFrames++;
+        }
+        voices.erase (std::remove_if (voices.begin(), voices.end(),
+                                      [this] (const Voice& v)
+                                      {
+                                          return v.delayFrames <= 0
+                                              && v.posFrames * 2 >= remembered[(size_t) v.rememberedIndex].rendered.size();
+                                      }),
+                      voices.end());
+    }
+
+    float outPeak = 0.0f;
+    for (int ch = 0; ch < numChannels; ++ch)
+        outPeak = std::max (outPeak, buffer.getMagnitude (ch, 0, numSamples));
+    outDb.store (dbOf (outPeak));
+
+    if (testTransportOn && getPlayHead() == nullptr && playing)
+        testSongSec = blockSec + blockDur;
+    prevSongSec = blockSec;
+    wasPlaying = playing;
 }
-void GuttaSlicerProcessor::getStateInformation (juce::MemoryBlock& d)
-{ if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, d); }
-void GuttaSlicerProcessor::setStateInformation (const void* data, int size)
-{ if (auto xml = getXmlFromBinary (data, size)) apvts.replaceState (juce::ValueTree::fromXml (*xml)); }
-juce::AudioProcessorEditor* GuttaSlicerProcessor::createEditor() { return new GuttaSlicerEditor (*this); }
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new GuttaSlicerProcessor(); }
+
+//==============================================================================
+// State: remembered slices (audio included, so auto-fire works after recall)
+// + brain counts. The whole-song capture itself is not saved; it recaptures
+// on the next play.
+void GuttaSlicerAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    const juce::ScopedLock sl (lock);
+    juce::XmlElement xml ("GUTTASLICER");
+    xml.setAttribute ("version", "1.0.3");
+
+    juce::String moves, presets;
+    for (int i = 0; i < 5; ++i)           moves   << brainMoves[(size_t) i]   << ",";
+    for (int i = 0; i < presetCount; ++i) presets << brainPresets[(size_t) i] << ",";
+    xml.setAttribute ("brainMoves", moves);
+    xml.setAttribute ("brainPresets", presets);
+
+    for (auto& r : remembered)
+    {
+        auto* el = xml.createNewChildElement ("slice");
+        el->setAttribute ("songSec", r.songSec);
+        el->setAttribute ("lenMs", r.lenMs);
+        el->setAttribute ("move", r.move);
+        el->setAttribute ("preset", r.preset);
+        el->setAttribute ("label", r.label);
+        juce::MemoryBlock audio (r.audio.data(), r.audio.size() * sizeof (int16_t));
+        el->addTextElement (audio.toBase64Encoding());
+    }
+    copyXmlToBinary (xml, destData);
+}
+
+void GuttaSlicerAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    const juce::ScopedLock sl (lock);
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr || ! xml->hasTagName ("GUTTASLICER")) return;
+
+    auto mergeCounts = [] (const juce::String& text, auto& counts)
+    {
+        auto parts = juce::StringArray::fromTokens (text, ",", "");
+        for (int i = 0; i < (int) counts.size() && i < parts.size(); ++i)
+            counts[(size_t) i] = std::max (counts[(size_t) i], parts[i].getIntValue());
+    };
+    mergeCounts (xml->getStringAttribute ("brainMoves"), brainMoves);
+    mergeCounts (xml->getStringAttribute ("brainPresets"), brainPresets);
+
+    remembered.clear();
+    voices.clear();
+    undoStack.clear();
+    for (auto* el : xml->getChildIterator())
+    {
+        if (! el->hasTagName ("slice")) continue;
+        if (remembered.size() >= maxRemembered) break;
+        Remembered r;
+        r.songSec = el->getDoubleAttribute ("songSec");
+        r.lenMs   = el->getDoubleAttribute ("lenMs", 250.0);
+        r.move    = el->getIntAttribute ("move", -1);
+        r.preset  = el->getIntAttribute ("preset", -1);
+        r.label   = el->getStringAttribute ("label");
+        juce::MemoryBlock audio;
+        if (audio.fromBase64Encoding (el->getAllSubText()))
+        {
+            auto count = audio.getSize() / sizeof (int16_t);
+            r.audio.resize (count);
+            std::memcpy (r.audio.data(), audio.getData(), count * sizeof (int16_t));
+        }
+        renderRemembered (r);
+        remembered.push_back (std::move (r));
+    }
+    marked = remembered.empty() ? -1 : (int) remembered.size() - 1;
+    refreshSuggestion();
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new GuttaSlicerAudioProcessor();
+}
