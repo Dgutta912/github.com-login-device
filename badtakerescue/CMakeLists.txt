@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
   set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal" FORCE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "macOS" FORCE)
-project(GuttaBadTakeRescue VERSION 1.0.46)
+project(GuttaBadTakeRescue VERSION 1.0.47)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(APPLE)
@@ -24,7 +24,7 @@ else()
   set(RESCUE_FORMATS VST3)
 endif()
 juce_add_plugin(GuttaBadTakeRescue
-    VERSION 1.0.46 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
+    VERSION 1.0.47 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gbr1
     FORMATS ${RESCUE_FORMATS}
     PRODUCT_NAME "GUTTA BAD TAKE RESCUE"
@@ -52,6 +52,14 @@ if(APPLE)
 elseif(WIN32)
   set(ORT_LIB ${ORT_ROOT}/lib/onnxruntime.lib)
   set(ORT_RUNTIME ${ORT_ROOT}/lib/onnxruntime.dll)
+endif()
+# v1.0.47 worker speed: -O3 (no fast-math: LEARN numbers must
+# not move a tenth), MSVC /O2. No arch flags: Monterey Mac Pro
+# 2013 has no AVX2; ORT carries its own SIMD kernels.
+if(APPLE)
+  target_compile_options(GuttaBadTakeRescue PRIVATE -O3)
+elseif(WIN32)
+  target_compile_options(GuttaBadTakeRescue PRIVATE /O2)
 endif()
 target_link_libraries(GuttaBadTakeRescue PRIVATE juce::juce_audio_utils juce::juce_dsp
     juce::juce_recommended_config_flags ${ORT_LIB})

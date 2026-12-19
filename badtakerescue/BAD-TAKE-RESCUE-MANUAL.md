@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.46 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.47 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -126,6 +126,22 @@ Opens 840x521 so the DAW stays visible on a 1280x800 screen. Drag the corner dow
 - All knobs at zero = exact original sound, nothing touching it.
 - CLEAN high-pass actually works as CLEAN rises; bypassed at 0.
 - OUT meter label readable.
+
+## v1.0.47 fixes
+- Stems separate FASTER: both cores on the job, worker no longer
+  throttled behind the DAW, leaner stem math. Bottom line shows
+  SEPARATING % plus ~time LEFT, counted from the last piece's real
+  time. Target: stems done by song end, not another full play.
+- STEMS READY means ready: replay from the top and solo vocal,
+  beat, or any sub right away — head and tail included, wherever
+  the clip starts. Turning the track or chain up/down no longer
+  tricks Rescue into thinking it is a new song.
+- Knob law: CLEAN, DE-BOX and CLEAR can move a little to clean
+  the stems, and your move STAYS when you take the vocal/beat
+  selection off, replay, or reopen the session.
+- LEVEL is locked once LEARN sets it. Already cleaned and
+  leveled — no turning up/boost anymore, can't play with levels.
+  LEARN numbers do not change.
 
 ## v1.0.46 fixes
 - LEARN pops the second you push the lifesaver: LEARNING shows right

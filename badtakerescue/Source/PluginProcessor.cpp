@@ -409,6 +409,7 @@ void BadTakeRescueProcessor::timerCallback() {
                           : stemCache.gateQueued.load() ? 4
                           : sinceSeg > slowAfter ? 5 : 1);
         stemProgressUi.store(ready ? 1.0f : stemCache.progress.load());
+        stemEtaUi.store(ready ? 0 : stemCache.etaSec.load()); // v1.0.47
     }
     {   // v1.0.33 latency follows stem engagement (message thread)
         bool stems = apvts.getRawParameterValue("stemEngaged")->load() > 0.5f
@@ -419,6 +420,21 @@ void BadTakeRescueProcessor::timerCallback() {
     if (zeroRequest.exchange(false)) zeroAll();
     pollSmart();
     normalizeLatch();
+    // v1.0.47 LEVEL LOCK (his law: already cleaned/leveled, no
+    // turning up/boost anymore, can't play with levels): once
+    // LEARN has landed, Level is fully locked at the learned
+    // value in every box. Editor drags are ignored; host
+    // automation/session edits snap back here so face = inside
+    // = sound. Clean/De-Box/Clear stay movable (stem cleaning).
+    if (learnState.load() == 2
+        && apvts.getRawParameterValue("stemEngaged")->load() > 0.5f) {
+        float base = apvts.getRawParameterValue("baseLevel")->load();
+        for (auto* id : {"level", "vocalLevel", "beatLevel"}) {
+            if (std::abs(apvts.getRawParameterValue(id)->load() - base) > 0.001f)
+                if (auto* par = apvts.getParameter(id))
+                    par->setValueNotifyingHost(par->convertTo0to1(base));
+        }
+    }
     if (stemCache.songChangedGen.load() >= 0
         && stemCache.songChangedGen.load() != seenSongChangedGen) {
         seenSongChangedGen = stemCache.songChangedGen.load();
@@ -870,9 +886,12 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // Separate boxes period (unchanged): each stem reads only
         // its own memory column; combined display never moves
         // volume/knobs. Beat box DE-BOX, vocal box MUD (face).
-        rescue::Params vocalP{gp("vocalClean"),gp("vocalDebox"),gp("vocalClear"),gp("vocalLevel")};
+        // v1.0.47 LEVEL locked at learned base in the sound
+        // itself (not just the knob): vocal absolute = base,
+        // beat relative = 0, no boost path exists after LEARN.
+        rescue::Params vocalP{gp("vocalClean"),gp("vocalDebox"),gp("vocalClear"),gp("baseLevel")};
         auto rel=[&](const char* id,const char* base){ return juce::jlimit(-5.0f,5.0f,gp(id)-gp(base)); };
-        rescue::Params beatP{rel("beatClean","baseClean"),rel("beatDebox","baseDebox"),rel("beatClear","baseClear"),rel("beatLevel","baseLevel")};
+        rescue::Params beatP{rel("beatClean","baseClean"),rel("beatDebox","baseDebox"),rel("beatClear","baseClear"),0.0f};
         engine.p = vocalP; engineBeat.p = beatP;
         engine.stemMode = true; engineBeat.stemMode = true;
         engineBeat.freezeDynamics = offline;
@@ -883,7 +902,8 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // Clean combined rescued mix (regular knobs) into altBuf
         // ch0/1: the SOLO WAITING hold + combined before cache.
         for (int c = 0; c < 2; ++c) altBuf.copyFrom(c, 0, inBuf, c, 0, n);
-        engineCombined.p = rescue::Params{gp("clean"),gp("debox"),gp("clear"),gp("level")};
+        engineCombined.p = rescue::Params{gp("clean"),gp("debox"),gp("clear"),
+            learnState.load() == 2 ? gp("baseLevel") : gp("level")}; // v1.0.47 level lock
         engineCombined.stemMode = false;
         float* combChans[2] = {altBuf.getWritePointer(0), altBuf.getWritePointer(1)};
         engineCombined.process(combChans, 2, n, false);
@@ -995,6 +1015,8 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // combined engine, same numbers every repeat.
         for (int c = 0; c < 2; ++c) wetBuf.copyFrom(c, 0, inBuf, c, 0, n);
         engineCombined.p = engine.p;
+        if (learnState.load() == 2)
+            engineCombined.p.level = apvts.getRawParameterValue("baseLevel")->load();
         engineCombined.stemMode = false;
         float* chans[2] = {wetBuf.getWritePointer(0), wetBuf.getWritePointer(1)};
         engineCombined.process(chans, 2, n, false);

@@ -30,9 +30,20 @@
 // in, divided by the true weight sum), so read() never divides
 // by wsum and there is no wsum array. Beat stays the residual
 // cap-vocal from the packed values: VOC+BEAT = packed cap exact.
-// Thread cap (dual-core): ORT intra-op 1 thread on <=4 cores
-// (was 2), ISTFTs sequential on the worker (was a fresh thread
-// per segment 2-wide), and ONE separation at a time across all
+// v1.0.47 SPEED (live v1.0.46: stems ~2x song length, 46% at
+// song end on the 2017 dual-core Air): ORT intra-op 2 threads
+// on his class (was 1 on <=4 cores), worker QOS_USER_INITIATED
+// (was UTILITY = throttled behind the DAW), real-FFT packing
+// (half-size FFT for STFT+ISTFT, portable Mac/Windows instead
+// of blind vDSP), ISTFTs 2-wide in parallel while ORT idles,
+// redundant other-rest ISTFT dropped (other-rest = capture -
+// vocal - drums - bass - guitar-class in the time domain, sum
+// exact, measured corr 0.983 / diff -48.5dBFS vs masked rest
+// on Made For This), blocked spec transpose (was cache-hostile
+// strided gather), preallocated ORT in/out values reused every
+// segment (arena stays OFF: 2.1GB retained measured), segment
+// weight table (was trig per sample per stem). ONE separation
+// at a time across all
 // Rescue instances (static gate; a second instance captures and
 // queues, its % honestly waits). Audio thread: capture()+read()
 // only, no alloc, no locks, no trig (sinc tables prebuilt off
@@ -58,6 +69,11 @@
 #include <vector>
 #if defined(__APPLE__)
 #include <pthread.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 #ifdef DGUTTA_HAVE_ORT
 #include <onnxruntime_c_api.h>
@@ -70,7 +86,8 @@ inline bool cacheUsable(bool playing,bool advancing){ return playing&&advancing;
 static constexpr int kSr = 44100;
 static constexpr int kSeg = 485100;      // 11s segment (model card)
 static constexpr int kNfft = 4096, kHop = 1024, kBins = 2049, kFrames = 476;
-static constexpr int kMaxSec = 360;      // 6 min capture/cache cap
+static constexpr int kMaxSec = 720;      // v1.0.47 anchor window cap
+static constexpr int kPreSec = 330;      // replay-top room before LEARN press
 static constexpr int64_t kMaxSamples = (int64_t)kSr * kMaxSec;
 static constexpr int kBlockShift = 17;   // 131072 samples = 2.97s
 static constexpr int kBlock = 1 << kBlockShift;
@@ -130,6 +147,72 @@ inline void fft4096(std::complex<float>* x, bool inverse) {
         for (int i = 0; i < kNfft; ++i) x[i] *= inv; }
 }
 
+// v1.0.47 real-FFT packing: STFT input and ISTFT output are
+// real, so a half-size (2048) complex FFT does the whole job.
+// Same scaling as fft4096 (forward unscaled, inverse 1/4096).
+// Harness-proven against fft4096 on random frames.
+struct FftTables2048 {
+    int rev[2048]; std::complex<float> tw[11][1024];
+    std::complex<float> wN[2048]; // exp(-2pi i k/4096)
+    FftTables2048() {
+        for (int i = 0; i < 2048; ++i) { int r = 0;
+            for (int b = 0; b < 11; ++b) r = (r << 1) | ((i >> b) & 1);
+            rev[i] = r;
+            double a = -2.0*M_PI*i/4096.0;
+            wN[i] = {(float)std::cos(a), (float)std::sin(a)}; }
+        for (int st = 0; st < 11; ++st) { int len = 2 << st;
+            for (int k = 0; k < len/2; ++k) { double a = -2.0*M_PI*k/len;
+                tw[st][k] = {(float)std::cos(a), (float)std::sin(a)}; } }
+    }
+};
+inline const FftTables2048& fftTables2048() { static FftTables2048 t; return t; }
+inline void fft2048(std::complex<float>* x, bool inverse) {
+    const auto& t = fftTables2048();
+    for (int i = 0; i < 2048; ++i) if (i < t.rev[i]) std::swap(x[i], x[t.rev[i]]);
+    for (int st = 0; st < 11; ++st) { int len = 2 << st, half = len/2;
+        for (int i = 0; i < 2048; i += len)
+            for (int k = 0; k < half; ++k) {
+                auto w = t.tw[st][k]; if (inverse) w = std::conj(w);
+                auto u = x[i+k], v = x[i+k+half] * w;
+                x[i+k] = u + v; x[i+k+half] = u - v; } }
+    if (inverse) { float inv = 1.0f / 2048.0f;
+        for (int i = 0; i < 2048; ++i) x[i] *= inv; }
+}
+// x[4096] real -> bins[2049] complex, fft4096-forward scaling.
+// z is scratch[2048].
+inline void fftRealForward(const float* x, std::complex<float>* bins,
+                           std::complex<float>* z) {
+    for (int n = 0; n < 2048; ++n) z[n] = {x[2*n], x[2*n+1]};
+    fft2048(z, false);
+    const auto& t = fftTables2048();
+    for (int k = 0; k < 2048; ++k) {
+        float a = z[k].real(), b = z[k].imag();
+        float c = z[(2048 - k) & 2047].real(), d = z[(2048 - k) & 2047].imag();
+        float er = 0.5f*(a+c), ei = 0.5f*(b-d);
+        float orr = 0.5f*(b+d), oi = -0.5f*(a-c);
+        float wr = t.wN[k].real(), wi = t.wN[k].imag();
+        bins[k] = {er + wr*orr - wi*oi, ei + wr*oi + wi*orr};
+    }
+    bins[2048] = {z[0].real() - z[0].imag(), 0.0f};
+}
+// bins[2049] Hermitian -> x[4096] real, fft4096-inverse scaling.
+inline void fftRealInverse(const std::complex<float>* bins, float* x,
+                           std::complex<float>* z) {
+    const auto& t = fftTables2048();
+    for (int k = 0; k < 2048; ++k) {
+        float ar = bins[k].real(), ai = bins[k].imag();
+        float br = (k == 0 ? bins[2048].real() : bins[2048-k].real());
+        float bi = (k == 0 ? 0.0f : -bins[2048-k].imag()); // conj
+        float er = 0.5f*(ar+br), ei = 0.5f*(ai+bi);
+        float wr = t.wN[k].real(), wi = -t.wN[k].imag(); // conj(wN)
+        float qr = 0.5f*(ar-br), qi = 0.5f*(ai-bi);
+        float orr = wr*qr - wi*qi, oi = wr*qi + wi*qr;
+        z[k] = {er - oi, ei + orr}; // e + i*o
+    }
+    fft2048(z, true); // 1/2048; packed real/imag each carry 1/2
+    for (int n = 0; n < 2048; ++n) { x[2*n] = z[n].real(); x[2*n+1] = z[n].imag(); }
+}
+
 // Position-keyed stem cache. Audio thread: capture() + read() only,
 // no allocation, no locks (atomics + preallocated blocks).
 struct StemCache {
@@ -145,6 +228,7 @@ struct StemCache {
     std::vector<Block> blocks; // sized kMaxBlocks once, entries on demand
     std::atomic<int> blocksAllocated{0};
     std::atomic<bool> needBlock{false}; // capture dropped: worker allocate
+    std::atomic<int64_t> needBlockIdx{0}; // v1.0.47 where capture dropped
     std::atomic<float> stemRms[6]{}; // last segment RMS per stem (proof/face)
     static constexpr int kStep = kSeg * 17 / 20; // 9.35s step, 1.65s overlap
     std::atomic<int64_t> firstCapIdx{-1};
@@ -188,7 +272,15 @@ struct StemCache {
     // LEARN already pressed for the new song is never killed.
     std::atomic<int> captureGen{0};
     std::atomic<int> songChangedGen{-1};
-    int mismatchRun = 0; // audio thread only
+    int mismatchRun = 0; // audio thread only (legacy counter)
+    // v1.0.47 scale-invariant fingerprint: correlation over an
+    // 8192-sample window, not absolute difference. A level or
+    // chain-EQ change upstream (same song, new gain/shape) used
+    // to sustain d>0.04 and kill ready stems; correlation stays
+    // high for the same song at any gain, near zero for another.
+    double fpSxx=0, fpSyy=0, fpSxy=0; int fpCount=0; // audio only
+    std::atomic<float> fpLastCorr{1.0f};
+    std::atomic<int> fpWindows{0}, fpBadWindows{0};
     mutable std::atomic<int> audioUsers{0}; // capture/read in-flight gate
     std::atomic<float> progress{0};
     static float sepProgressCandidate(int64_t rendered_, int64_t have) {
@@ -203,6 +295,7 @@ struct StemCache {
     }
     // v1.0.46 heartbeat + queue truth for the face.
     std::atomic<bool> gateQueued{false};
+    std::atomic<int> etaSec{-1}; // v1.0.47 heartbeat: ~seconds left, -1 unknown
     std::atomic<long long> lastSegmentMs{0};
     std::atomic<long long> lastSegmentDurMs{0};
     static long long nowMs() {
@@ -219,6 +312,11 @@ struct StemCache {
     std::vector<std::complex<float>> wsFrame;
     std::vector<uint8_t> wsGtrMask;
     std::vector<float> wsSegW, wsSeg, wsCap[2];
+    // v1.0.47 parallel ISTFT buffers (vocal/drums/bass/gtr +
+    // residual other reuses vocal buffer after accumulate)
+    std::vector<float> wsSegs[4];
+    std::vector<std::complex<float>> wsZ[2], wsBins[2], wsBlock[2];
+    std::vector<float> wsFrameReal[2], wsInvW;
     std::vector<float> accVoc[2], accStem[4][2], accW;
     int64_t accStart = -1; // accum window [accStart, accStart+kSeg)
     std::thread worker;
@@ -247,10 +345,17 @@ struct StemCache {
              + (rendering.load() ? ortIoBytes() : 0);
     }
     // worker/starter thread only. Allocates blocks up to sample idx.
-    void ensureBlocksUpTo(int64_t idx) {
+    void ensureBlocksUpTo(int64_t idx) { ensureBlocksRange(0, idx); }
+    // v1.0.47 allocate ONLY the blocks a range touches: the
+    // anchor sits up to kPreSec before the LEARN press, so
+    // allocating 0..capture would touch hundreds of MB of
+    // filled-bitmaps for empty pre-roll. Packed data pages are
+    // uninit (resident only when written) either way.
+    void ensureBlocksRange(int64_t lo, int64_t hi) {
         if ((int)blocks.size() != kMaxBlocks) blocks.resize(kMaxBlocks);
-        int want = (int)std::clamp<int64_t>(idx / kBlock + 1, 0, kMaxBlocks);
-        for (int b = 0; b < want; ++b) {
+        int b0 = (int)std::clamp<int64_t>(lo / kBlock, 0, kMaxBlocks);
+        int want = (int)std::clamp<int64_t>(hi / kBlock + 1, 0, kMaxBlocks);
+        for (int b = b0; b < want; ++b) {
             if (blocks[(size_t)b].data[0]) continue;
             blocks[(size_t)b].filledBits.reset(new uint8_t[kBlock / 8]());
             for (int c = kPackChans - 1; c >= 1; --c)
@@ -273,6 +378,12 @@ struct StemCache {
     void freeWorkspace() { // worker, separation over
         auto drop = [](auto& v) { v.clear(); v.shrink_to_fit(); };
         drop(wsFrame); drop(wsGtrMask); drop(wsSegW); drop(wsSeg); drop(accW);
+        drop(wsInvW);
+        for (auto& v : wsSegs) drop(v);
+        for (auto& v : wsZ) drop(v);
+        for (auto& v : wsBins) drop(v);
+        for (auto& v : wsBlock) drop(v);
+        for (auto& v : wsFrameReal) drop(v);
         for (auto& v : wsCap) drop(v);
         for (auto& v : accVoc) drop(v);
         for (auto& s : accStem) for (auto& v : s) drop(v);
@@ -327,9 +438,13 @@ struct StemCache {
     void buildReadTable() { buildSincTable(readTable, 0.94); readTableReady = true; }
     // starter thread: tables + first blocks only. The old
     // allocate() zeroed 587MB here; this touches ~9MB.
-    void allocate() {
+    // v1.0.47 head start AROUND the capture point (anchor may
+    // sit kPreSec earlier): first play never drops samples
+    // waiting for the worker to allocate from zero.
+    void allocate(int64_t aroundIdx = 0) {
         if (!readTableReady) buildReadTable();
-        ensureBlocksUpTo((int64_t)kBlock * 4 - 1); // ~12s head start
+        ensureBlocksRange(std::max<int64_t>(0, aroundIdx - kBlock),
+                          aroundIdx + (int64_t)kBlock * 4 - 1);
     }
     // worker only: dirty/tail re-render resets the accum window.
     // Packed data is overwritten on re-finalize; read() is gated
@@ -343,6 +458,18 @@ struct StemCache {
         if (start > 0 && i < ov) { float x = (float)M_PI * 0.5f * (float)i / ov; w = std::sin(x) * std::sin(x); }
         if (i >= kStep) { float x = (float)M_PI * 0.5f * (float)(i - kStep) / ov; w = std::min(w, std::cos(x) * std::cos(x)); }
         return w;
+    }
+    // v1.0.47 precomputed weights (was trig per sample per stem:
+    // 6x485k sin/cos per segment). [0]=first segment, [1]=rest.
+    static const float* segWeightTable(bool first) {
+        static float tbl[2][kSeg];
+        static bool built = false;
+        if (!built) { built = true;
+            for (int i = 0; i < kSeg; ++i) {
+                tbl[0][i] = segWeight(0, i);
+                tbl[1][i] = segWeight(kStep, i);
+            } }
+        return tbl[first ? 0 : 1];
     }
     void ensureAccum() {
         if ((int)accW.size() == kSeg) return;
@@ -370,19 +497,22 @@ struct StemCache {
             for (auto& s : accStem) for (auto& v : s) std::fill(v.begin(), v.end(), 0.0f);
         }
         accStart = start;
-        for (int i = 0; i < kSeg; ++i) accW[(size_t)i] += segWeight(start, i);
+        const float* wt = segWeightTable(start == 0);
+        for (int i = 0; i < kSeg; ++i) accW[(size_t)i] += wt[i];
     }
     // seg = stereo segment buffer [2*kSeg], already normalized.
     void addVocalSegment(const float* seg) {
+        const float* wt = segWeightTable(accStart == 0);
         for (int i = 0; i < kSeg; ++i) {
-            float w = segWeight(accStart, i);
+            float w = wt[i];
             accVoc[0][(size_t)i] += seg[i] * w;
             accVoc[1][(size_t)i] += seg[kSeg + i] * w;
         }
     }
     void addStemSegment(int s, const float* seg) {
+        const float* wt = segWeightTable(accStart == 0);
         for (int i = 0; i < kSeg; ++i) {
-            float w = segWeight(accStart, i);
+            float w = wt[i];
             accStem[s][0][(size_t)i] += seg[i] * w;
             accStem[s][1][(size_t)i] += seg[kSeg + i] * w;
         }
@@ -392,19 +522,31 @@ struct StemCache {
     void finalizeSegment(int64_t finalizeTo) {
         int64_t n = std::clamp<int64_t>(finalizeTo - accStart, 0, kSeg);
         if (n <= 0) return;
-        ensureBlocksUpTo(accStart + n - 1);
-        for (int64_t i = 0; i < n; ++i) {
-            int64_t k = accStart + i;
-            if (k < 0 || k >= kMaxSamples) continue;
-            int b = (int)(k >> kBlockShift); int64_t idx = k & (kBlock - 1);
-            auto& blk = blocks[(size_t)b];
-            float inv = 1.0f / std::max(accW[(size_t)i], 1e-6f);
-            store12(blk.data[kPVocL].get(), idx, accVoc[0][(size_t)i] * inv);
-            store12(blk.data[kPVocR].get(), idx, accVoc[1][(size_t)i] * inv);
-            for (int s = 0; s < 4; ++s) for (int c = 0; c < 2; ++c)
-                store12(blk.data[stemPackChan(s, c)].get(), idx,
-                        accStem[s][c][(size_t)i] * inv);
-        }
+        ensureBlocksRange(accStart, accStart + n - 1);
+        if ((int)wsInvW.size() != kSeg) wsInvW.assign(kSeg, 0.0f);
+        for (int64_t i = 0; i < n; ++i)
+            wsInvW[(size_t)i] = 1.0f / std::max(accW[(size_t)i], 1e-6f);
+        // v1.0.47 channel-sequential packing (was per-sample x10
+        // channels with block divide each): same values, same
+        // quantizer, cache-sequential writes.
+        auto packChan = [&](int chan, const std::vector<float>& acc) {
+            int64_t i = 0;
+            while (i < n) {
+                int64_t k = accStart + i;
+                if (k < 0 || k >= kMaxSamples) { ++i; continue; }
+                int b = (int)(k >> kBlockShift);
+                int64_t idx = k & (kBlock - 1);
+                int64_t run = std::min<int64_t>(n - i, kBlock - idx);
+                uint8_t* base = blocks[(size_t)b].data[chan].get();
+                for (int64_t j = 0; j < run; ++j)
+                    store12(base, idx + j,
+                            acc[(size_t)(i + j)] * wsInvW[(size_t)(i + j)]);
+                i += run;
+            }
+        };
+        packChan(kPVocL, accVoc[0]); packChan(kPVocR, accVoc[1]);
+        for (int s = 0; s < 4; ++s) for (int c = 0; c < 2; ++c)
+            packChan(stemPackChan(s, c), accStem[s][c]);
     }
 
     // message/starter thread: reset + start capture/render
@@ -421,23 +563,30 @@ struct StemCache {
         }
         deferredSecond.store(false);
         freeBlocks(false); // fresh song, fresh blocks; own slot held
-        allocate();
+        // v1.0.47 anchor kPreSec BEFORE the press (was: 0 if
+        // press <330s else 30s before -- replay to a clip top
+        // earlier than that read/ready=false, stems "not
+        // working" until a later play). Wherever the clip
+        // starts within kPreSec before the press, replay-top
+        // lands inside the cache. Capture point idx is known
+        // here, so head-start blocks go around IT.
+        startPosHost = hostPos - std::min<int64_t>(hostPos, (int64_t)(sr * kPreSec));
+        if (startPosHost < 0) startPosHost = 0;
+        allocate((int64_t)std::llround((double)(hostPos - startPosHost)
+                                       * (double)kSr / sr));
         if (capTableSr != sr) { // capture sinc for this host rate
             double ratio = (double)kSr / sr;
             buildSincTable(capTable, std::min(1.0, ratio) * 0.94);
             capTableSr = sr;
         }
         capWrite.store(0); rendered.store(0); progress.store(0); readyLatched.store(false); transportPlaying.store(true);
-        gateQueued.store(false); lastSegmentMs.store(nowMs()); lastSegmentDurMs.store(0);
+        gateQueued.store(false); etaSec.store(-1); lastSegmentMs.store(nowMs()); lastSegmentDurMs.store(0);
+        fpSxx = fpSyy = fpSxy = 0; fpCount = 0; fpLastCorr.store(1.0f);
         firstCapIdx.store(-1); dirtyFrom.store(INT64_MAX);
         lastCapHostEnd = INT64_MIN; capPrimed = false; histPos = 0; nextOutIdx = 0;
         failed.store(false);
         captureGen.fetch_add(1); songChangedGen.store(-1); mismatchRun = 0;
-        // anchor at song start when LEARN is mashed early, so
-        // replay-from-the-top hits the cache. Late: 30s before.
-        startPosHost = hostPos < (int64_t)(sr * 330) ? 0
-                       : hostPos - (int64_t)(sr * 30);
-        hostSr = sr;
+        hostSr = sr; // startPosHost set above (v1.0.47 anchor)
         modelPath = model; stopWorker.store(false);
         capturing.store(true); rendering.store(true);
         worker = std::thread([this]{ renderLoop(); });
@@ -493,6 +642,7 @@ struct StemCache {
             if (rel < 0) { lastCapHostEnd = hostPos + n; capPrimed = false; return; }
         }
         const int half = kTaps / 2;
+        bool wroteBeyondRendered = false; // v1.0.47 genuine extension only
         for (int i = 0; i < n; ++i) {
             histL[(size_t)(histPos & (kHist - 1))] = L[i];
             histR[(size_t)(histPos & (kHist - 1))] = R[i];
@@ -505,7 +655,7 @@ struct StemCache {
                 if (w >= 0) {
                     int b = (int)(w >> kBlockShift);
                     if (b >= (int)blocks.size() || !blocks[(size_t)b].data[0]) {
-                        if (!filledAt(w)) needBlock.store(true); // dropped; worker allocates
+                        if (!filledAt(w)) { needBlock.store(true); needBlockIdx.store(w); } // dropped; worker allocates
                     } else {
                         float nl, nr;
                         if (hostSr == (double)kSr) { nl = histAt(histL, w); nr = histAt(histR, w); }
@@ -523,20 +673,41 @@ struct StemCache {
                             nl = (float)accL; nr = (float)accR;
                         }
                         if (filledAt(w)) {
-                            // fingerprint vs packed capture (quant step
-                            // 1/1024; same-song replay matches near-exact)
-                            float d = std::abs(nl - packedAt(kPCapL, w))
-                                    + std::abs(nr - packedAt(kPCapR, w));
-                            if (d > 0.04f) {
-                                if (++mismatchRun >= 8192
-                                    && songChangedGen.load() != captureGen.load()) {
-                                    songChangedGen.store(captureGen.load());
-                                    rendered.store(0); readyLatched.store(false);
-                                    progress.store(0); // v1.0.46 no stale % on song change
-                                    capturing.store(false);
-                                }
-                            } else if (mismatchRun > 0) mismatchRun -= 4;
+                            // v1.0.47 fingerprint = correlation over
+                            // 8192 filled samples (was absolute
+                            // d>0.04 sustained: a level/chain
+                            // change on the SAME song killed ready
+                            // stems). Same song at any gain/EQ
+                            // shape correlates high; a different
+                            // song/take correlates near zero.
+                            double cx = packedAt(kPCapL, w), cy = packedAt(kPCapR, w);
+                            fpSxx += cx*cx + cy*cy;
+                            fpSyy += (double)nl*nl + (double)nr*nr;
+                            fpSxy += cx*nl + cy*nr;
+                            if (++fpCount >= 8192) {
+                                double denom = std::sqrt(std::max(1e-18, fpSxx * fpSyy));
+                                double corr = fpSxy / denom;
+                                fpLastCorr.store((float)corr);
+                                fpWindows.fetch_add(1);
+                                // Only judge windows with real
+                                // programme on both sides; silence
+                                // vs silence proves nothing.
+                                bool programme = fpSxx > 8192 * 1e-6
+                                              && fpSyy > 8192 * 1e-6;
+                                if (programme && corr < 0.85) {
+                                    fpBadWindows.fetch_add(1);
+                                    if (++mismatchRun >= 2
+                                        && songChangedGen.load() != captureGen.load()) {
+                                        songChangedGen.store(captureGen.load());
+                                        rendered.store(0); readyLatched.store(false);
+                                        progress.store(0); etaSec.store(-1);
+                                        capturing.store(false);
+                                    }
+                                } else mismatchRun = 0;
+                                fpSxx = fpSyy = fpSxy = 0; fpCount = 0;
+                            }
                         } else {
+                            if (w >= rendered.load()) wroteBeyondRendered = true;
                             if (w < rendered.load()) {
                                 int64_t d = dirtyFrom.load();
                                 while (w < d && !dirtyFrom.compare_exchange_weak(d, w)) {}
@@ -552,7 +723,13 @@ struct StemCache {
                 ++nextOutIdx;
             }
         }
-        if (nextOutIdx > rendered.load() + kSr / 4) readyLatched.store(false);
+        // v1.0.47 unlatch ONLY on genuine new material past the
+        // rendered end (was: any capture position past rendered
+        // +0.25s, so replay/overshoot past the tail unlatched
+        // READY and stems looked dead on the next play).
+        if (wroteBeyondRendered
+            && nextOutIdx > rendered.load() + kSr / 4)
+            readyLatched.store(false);
         lastWriteEnd = nextOutIdx; lastCapHostEnd = hostPos + n;
         int64_t cw = capWrite.load();
         while (nextOutIdx > cw && !capWrite.compare_exchange_weak(cw, nextOutIdx)) {}
@@ -566,7 +743,12 @@ struct StemCache {
         struct Guard{ const StemCache* s; ~Guard(){ s->audioUsers.fetch_sub(1); } } guard{this};
         double idx = (double)(hostPos + i - startPosHost) * (double)kSr / hostSr;
         int64_t k = (int64_t)std::floor(idx);
-        if (k < kTaps/2 || k + kTaps/2 >= rendered.load() || k + kTaps/2 >= kMaxSamples)
+        // v1.0.47 head/tail truth: sample 0 and the last rendered
+        // sample are readable (was k<12 and k+12>=rendered =
+        // stems dead at the very top and last ~0.25s... the
+        // readyAt margin made it 0.25s). Sinc taps outside
+        // [0,rendered) read as silence, never uninit packed data.
+        if (k < 0 || k >= rendered.load() || k >= kMaxSamples)
             return false;
         double frac = idx - (double)k;
         if (hostSr == (double)kSr || frac < 1e-9) { // 44.1k direct
@@ -577,10 +759,13 @@ struct StemCache {
         }
         int ph = std::min(kPhases - 1, (int)(frac * kPhases));
         const float* coef = readTable[ph];
+        const int64_t rend = rendered.load();
         auto stem = [&](int chan) {
             double acc = 0;
-            for (int j = 0; j < kTaps; ++j)
-                acc += coef[j] * packedAt(chan, k - kTaps/2 + 1 + j);
+            for (int j = 0; j < kTaps; ++j) {
+                int64_t kk = k - kTaps/2 + 1 + j;
+                if (kk >= 0 && kk < rend) acc += coef[j] * packedAt(chan, kk);
+            }
             return (float)acc;
         };
         vL = stem(kPVocL); vR = stem(kPVocR);
@@ -602,8 +787,7 @@ struct StemCache {
         struct Guard{ const StemCache* sc; ~Guard(){ sc->audioUsers.fetch_sub(1); } } guard{this};
         double idx = (double)(hostPos + i - startPosHost) * (double)kSr / hostSr;
         int64_t k = (int64_t)std::floor(idx);
-        if (k < kTaps/2 || k + kTaps/2 >= rendered.load()
-            || k + kTaps/2 >= kMaxSamples) return false;
+        if (k < 0 || k >= rendered.load() || k >= kMaxSamples) return false;
         double frac = idx - (double)k;
         if (hostSr == (double)kSr || frac < 1e-9) {
             L = packedAt(stemPackChan(s, 0), k);
@@ -612,8 +796,10 @@ struct StemCache {
         }
         int ph = std::min(kPhases - 1, (int)(frac * kPhases));
         const float* coef = readTable[ph]; double aL=0,aR=0;
+        const int64_t rend = rendered.load();
         for (int j = 0; j < kTaps; ++j) {
             int64_t kk = k - kTaps/2 + 1 + j;
+            if (kk < 0 || kk >= rend) continue;
             aL += coef[j] * packedAt(stemPackChan(s, 0), kk);
             aR += coef[j] * packedAt(stemPackChan(s, 1), kk);
         }
@@ -621,7 +807,9 @@ struct StemCache {
     }
     bool readyAt(int64_t hostPos) const {
         double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
-        return idx >= 1 && idx < (double)rendered.load() - kSr/4;
+        // v1.0.47 top sample and tail sample count as ready
+        // (was idx>=1 and 0.25s tail margin = dead at both ends).
+        return idx >= 0 && idx < (double)rendered.load();
     }
     bool caughtUp() const {
         if (readyLatched.load()) return true;
@@ -655,14 +843,24 @@ struct StemCache {
         return true;
     }
     static int ortIntraThreads() {
-        unsigned cores = std::thread::hardware_concurrency();
-        return (cores > 0 && cores <= 4) ? 1 : 2;
+        // v1.0.47: 2 on his dual-core class (was 1 on <=4 cores
+        // = half the machine idle while stems took 2x the song).
+        // Local bench: 1thr 7.3s vs 2thr 5.4s per segment.
+        // Audio thread still wins: it is realtime priority,
+        // this worker is user-initiated, never realtime.
+        return 2;
     }
 
 private:
     void renderLoop() {
 #if defined(__APPLE__)
-        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+        // v1.0.47 USER_INITIATED (was UTILITY: macOS throttles
+        // utility work behind the DAW = stems at ~0.46x realtime
+        // live). He pressed LEARN and is waiting on these stems;
+        // that is user-initiated work by definition.
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#elif defined(_WIN32)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #endif
         // dual-core cap: queue behind any other separating instance
         if (!ensureGate()) { rendering.store(false); return; }
@@ -673,13 +871,18 @@ private:
         OrtSessionOptions* opts = nullptr;
         if (ort->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "rescue", &env) ||
             ort->CreateSessionOptions(&opts)) { failed.store(true); freeWorkspace(); return; }
-        // bench-genius3: 1 inference thread on <=4-core machines
-        // (was 2 + ISTFT helper = oversubscribed dual-core Air).
-        // Same model/math; speed re-measure owed on the Air.
+        // v1.0.47 2 inference threads (see ortIntraThreads).
+        // Same model/math; Air segment time is the LUNA gate.
         ort->SetIntraOpNumThreads(opts, ortIntraThreads());
         ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
         ort->SetInterOpNumThreads(opts, 1);
         ort->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
+        // v1.0.47 denormals flushed (int8 dequant tails can go
+        // denormal = 10-100x slow paths on Intel). Intra-op
+        // spinning OFF: on a dual-core, spinning ORT threads
+        // steal the cores from the parallel ISTFT/STFT phase.
+        ort->AddSessionConfigEntry(opts, "session.set_denormal_as_zero", "1");
+        ort->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0");
         // MERGED ARENA CAP (measured, ort-arena.py): arena+pattern
         // ON retained 2,146MB RSS; OFF ~418MB retained, identical
         // output. OFF always; transient peak remains LUNA gate.
@@ -694,9 +897,27 @@ private:
 #endif
             failed.store(true); rendering.store(false); freeWorkspace(); return; }
         const int step = kStep;
+        // v1.0.47 preallocated ORT in/out, reused every segment
+        // (was CreateTensor/Run-alloc/Release churn per segment
+        // with the arena OFF). Output buffer 16xbinsxframes.
+        std::vector<float> ortInput((size_t)4 * kBins * kFrames);
+        std::vector<float> ortOutput((size_t)16 * kBins * kFrames);
+        OrtMemoryInfo* ortMem = nullptr;
+        OrtValue* ortInV = nullptr; OrtValue* ortOutV = nullptr;
+        { int64_t inDims[4] = {1, 4, kBins, kFrames};
+          int64_t outDims[4] = {1, 16, kBins, kFrames};
+          if (!ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &ortMem)) {
+              ort->CreateTensorWithDataAsOrtValue(ortMem, ortInput.data(),
+                  ortInput.size() * sizeof(float), inDims, 4,
+                  ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ortInV);
+              ort->CreateTensorWithDataAsOrtValue(ortMem, ortOutput.data(),
+                  ortOutput.size() * sizeof(float), outDims, 4,
+                  ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ortOutV);
+          } }
         int64_t nextStart = -1;
         while (!stopWorker.load() && nextStart < 0) {
-            ensureBlocksUpTo(capWrite.load() + kBlock);
+            ensureBlocksRange(std::max<int64_t>(0, capWrite.load() - kBlock),
+                              capWrite.load() + kBlock);
             int64_t fc = firstCapIdx.load();
             if (fc >= 0) nextStart = (fc / step) * step;
             else std::this_thread::sleep_for(std::chrono::milliseconds(25));
@@ -704,10 +925,18 @@ private:
         if (nextStart < 0) { rendering.store(false); freeWorkspace(); return; }
         int64_t lastHave = -1; int64_t tailRenderedHave = -1;
         auto lastGrow = std::chrono::steady_clock::now();
-        std::vector<float> input((size_t)4 * kBins * kFrames);
+        std::vector<float>& input = ortInput; // preallocated above
         std::vector<std::complex<float>> spec((size_t)2 * kFrames * kBins);
         while (!stopWorker.load()) {
-            ensureBlocksUpTo(capWrite.load() + kBlock); // stay ahead of capture
+            // stay ahead of capture, around it (anchor pre-roll
+            // blocks are never allocated/touched)
+            ensureBlocksRange(std::max<int64_t>(0, capWrite.load() - kBlock),
+                              capWrite.load() + kBlock);
+            if (needBlock.load()) {
+                int64_t nb = needBlockIdx.load();
+                ensureBlocksRange(std::max<int64_t>(0, nb - kBlock), nb + kBlock);
+                needBlock.store(false);
+            }
             int64_t dirty = dirtyFrom.exchange(INT64_MAX);
             if (dirty < nextStart) {
                 nextStart = (dirty / step) * step;
@@ -720,6 +949,14 @@ private:
             // v1.0.46 % follows capture growth between segments too
             if (!readyLatched.load())
                 setProgress(sepProgressCandidate(rendered.load(), have));
+            // v1.0.47 ETA heartbeat truth: last segment time x
+            // segments left to reach captured-so-far. Grows
+            // honestly while capture outruns the worker.
+            { long long dur = lastSegmentDurMs.load();
+              int64_t left = have - rendered.load();
+              if (dur > 0 && left > 0 && !readyLatched.load())
+                  etaSec.store((int)std::ceil((double)left / step * dur / 1000.0));
+              else if (readyLatched.load()) etaSec.store(0); }
             if (have != lastHave) { lastHave = have;
                 lastGrow = std::chrono::steady_clock::now(); }
             bool idle = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -734,7 +971,7 @@ private:
                     }
                     if (!ensureGate()) break;
                     { long long segT0 = nowMs();
-                      if (!renderSegment(ort, sess, nextStart, input, spec, have)) break;
+                      if (!renderSegment(ort, sess, nextStart, input, spec, have, ortInV, ortOutV, ortOutput.data())) break;
                       lastSegmentDurMs.store(nowMs() - segT0);
                       lastSegmentMs.store(nowMs()); }
                     rendered.store(have); samplePeakRss();
@@ -757,7 +994,7 @@ private:
             }
             if (!ensureGate()) break;
             { long long segT0 = nowMs();
-              if (!renderSegment(ort, sess, nextStart, input, spec, nextStart + step)) break;
+              if (!renderSegment(ort, sess, nextStart, input, spec, nextStart + step, ortInV, ortOutV, ortOutput.data())) break;
               lastSegmentDurMs.store(nowMs() - segT0);
               lastSegmentMs.store(nowMs()); }
             rendered.store(nextStart + step);
@@ -766,6 +1003,9 @@ private:
             nextStart += step;
             if (nextStart >= kMaxSamples) break;
         }
+        if (ortInV) ort->ReleaseValue(ortInV);
+        if (ortOutV) ort->ReleaseValue(ortOutV);
+        if (ortMem) ort->ReleaseMemoryInfo(ortMem);
         if (sess) ort->ReleaseSession(sess);
         if (opts) ort->ReleaseSessionOptions(opts);
         if (env) ort->ReleaseEnv(env);
@@ -780,16 +1020,39 @@ private:
     bool renderSegment(const OrtApi* ort, OrtSession* sess, int64_t start,
                        std::vector<float>& input,
                        std::vector<std::complex<float>>& spec,
-                       int64_t finalizeTo) {
+                       int64_t finalizeTo,
+                       OrtValue* preInV = nullptr, OrtValue* preOutV = nullptr,
+                       float* preOut = nullptr) {
         int64_t have = capWrite.load();
         // unpack captured segment (unfilled gap = silence, truthful)
+        // v1.0.47 block-sequential (was per-sample filledAt/packedAt
+        // with block divides x2 channels).
         for (int c = 0; c < 2; ++c) if ((int)wsCap[c].size() != kSeg) wsCap[c].assign(kSeg, 0.0f);
         double mean = 0, sq = 0;
-        for (int i = 0; i < kSeg; ++i) { int64_t k = start + i;
-            float l = (k >= 0 && k < have && filledAt(k)) ? packedAt(kPCapL, k) : 0.0f;
-            float r = (k >= 0 && k < have && filledAt(k)) ? packedAt(kPCapR, k) : 0.0f;
-            wsCap[0][(size_t)i] = l; wsCap[1][(size_t)i] = r;
-            mean += l + r; sq += (double)l*l + (double)r*r; }
+        for (int i = 0; i < kSeg; ++i) { wsCap[0][(size_t)i] = 0.0f; wsCap[1][(size_t)i] = 0.0f; }
+        for (int64_t i = 0; i < kSeg; ) {
+            int64_t k = start + i;
+            if (k < 0 || k >= have) { ++i; continue; }
+            int b = (int)(k >> kBlockShift);
+            if (b >= (int)blocks.size() || !blocks[(size_t)b].data[0]) {
+                i += std::min<int64_t>(kSeg - i, kBlock - (k & (kBlock - 1)));
+                continue;
+            }
+            int64_t idx = k & (kBlock - 1);
+            int64_t run = std::min<int64_t>({(int64_t)kSeg - i, kBlock - idx, have - k});
+            const uint8_t* bits = blocks[(size_t)b].filledBits.get();
+            const uint8_t* dL = blocks[(size_t)b].data[kPCapL].get();
+            const uint8_t* dR = blocks[(size_t)b].data[kPCapR].get();
+            for (int64_t j = 0; j < run; ++j) {
+                int64_t ii = idx + j;
+                if ((bits[(size_t)(ii >> 3)] >> (ii & 7)) & 1) {
+                    float l = load12(dL, ii), r = load12(dR, ii);
+                    wsCap[0][(size_t)(i + j)] = l; wsCap[1][(size_t)(i + j)] = r;
+                    mean += l + r; sq += (double)l*l + (double)r*r;
+                }
+            }
+            i += run;
+        }
         mean /= (2.0 * kSeg);
         double stdv = std::sqrt(std::max(1e-12, sq / (2.0 * kSeg) - mean * mean));
         beginSegment(start);
@@ -800,70 +1063,105 @@ private:
 #ifdef DGUTTA_FIXED_STD
         stdv = DGUTTA_FIXED_STD;
 #endif
-        if ((int)wsFrame.size() != kNfft) wsFrame.assign(kNfft, {});
-        auto& frame = wsFrame;
-        for (int ch = 0; ch < 2; ++ch)
+        // v1.0.47 STFT: real-FFT packing, both channels in
+        // parallel (ORT idles during STFT), blocked transpose
+        // into model layout [ch][bin][frame] (was strided
+        // scatter per bin). spec[ch][frame][bin] stays the
+        // frame-major working copy.
+        for (int w = 0; w < 2; ++w) {
+            if ((int)wsZ[w].size() != 2048) wsZ[w].assign(2048, {});
+            if ((int)wsBins[w].size() != kBins) wsBins[w].assign(kBins, {});
+            if ((int)wsFrameReal[w].size() != kNfft) wsFrameReal[w].assign(kNfft, 0.0f);
+        }
+        auto stftChan = [&](int ch) {
+            float* fr = wsFrameReal[ch].data();
+            const float inv = 1.0f / std::sqrt((float)kNfft);
+            const float invStd = (float)(1.0 / stdv);
             for (int t = 0; t < kFrames; ++t) {
                 for (int i = 0; i < kNfft; ++i) {
                     int64_t pos = (int64_t)t * kHop - kNfft/2 + i;
                     float s = (pos >= 0 && pos < kSeg) ? wsCap[ch][(size_t)pos] : 0.0f;
-                    frame[(size_t)i] = {(float)((s - mean) / stdv), 0};
+                    fr[i] = (s - (float)mean) * invStd;
                 }
-                fft4096(frame.data(), false);
-                float inv = 1.0f / std::sqrt((float)kNfft);
-                for (int b = 0; b < kBins; ++b) {
-                    auto v = frame[(size_t)b] * inv;
-                    spec[((size_t)ch * kFrames + t) * kBins + b] = v;
-                    input[((size_t)(ch*2) * kBins + b) * kFrames + t] = v.real();
-                    input[((size_t)(ch*2+1) * kBins + b) * kFrames + t] = v.imag();
+                fftRealForward(fr, wsBins[ch].data(), wsZ[ch].data());
+                std::complex<float>* dst = &spec[((size_t)ch * kFrames + t) * kBins];
+                for (int b = 0; b < kBins; ++b) dst[b] = wsBins[ch][(size_t)b] * inv;
+            }
+            // blocked transpose spec[frame][bin] -> input[bin][frame]
+            for (int b0 = 0; b0 < kBins; b0 += 64) {
+                int bEnd = std::min(kBins, b0 + 64);
+                for (int b = b0; b < bEnd; ++b) {
+                    float* inRe = &input[((size_t)(ch*2) * kBins + b) * kFrames];
+                    float* inIm = &input[((size_t)(ch*2+1) * kBins + b) * kFrames];
+                    for (int t = 0; t < kFrames; ++t) {
+                        auto v = spec[((size_t)ch * kFrames + t) * kBins + b];
+                        inRe[t] = v.real(); inIm[t] = v.imag();
+                    }
                 }
             }
-        int64_t dims[4] = {1, 4, kBins, kFrames};
-        OrtMemoryInfo* mem = nullptr; OrtValue* inV = nullptr; OrtValue* outV = nullptr;
-        if (ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem)) return false;
-        bool ok = !ort->CreateTensorWithDataAsOrtValue(mem, input.data(),
-                        input.size() * sizeof(float), dims, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &inV);
-        const char* inNames[] = {"mix_spec"}; const char* outNames[] = {"stems_spec"};
-        if (ok && ort->Run(sess, nullptr, inNames, (const OrtValue* const*)&inV, 1, outNames, 1, &outV)) {
-            char* n0 = nullptr; OrtAllocator* alloc = nullptr;
-            ort->GetAllocatorWithDefaultOptions(&alloc);
-            ort->SessionGetInputName(sess, 0, alloc, &n0);
-            const char* in2[] = {n0};
-            char* o0 = nullptr; ort->SessionGetOutputName(sess, 0, alloc, &o0);
-            const char* out2[] = {o0};
-            ok = !ort->Run(sess, nullptr, in2, (const OrtValue* const*)&inV, 1, out2, 1, &outV);
-            if (n0) alloc->Free(alloc, n0);
-            if (o0) alloc->Free(alloc, o0);
-        }
-        float* out = nullptr;
-        if (ok) ok = !ort->GetTensorMutableData(outV, (void**)&out);
-        if (!ok) { failed.store(true);
-            if (inV) ort->ReleaseValue(inV); if (outV) ort->ReleaseValue(outV);
-            ort->ReleaseMemoryInfo(mem); return false; }
-        // sources drums0/bass1/other2/vocals3, ch = source*4+(Lre,Lim,Rre,Rim)
-        auto specAt = [&](int src,int ch,int tt,int b)->std::complex<float>{
-            size_t base = ((size_t)(src*4 + ch*2) * kBins + b) * kFrames + tt;
-            return { out[base],
-                     out[((size_t)(src*4 + ch*2 + 1) * kBins + b) * kFrames + tt] };
         };
-        // sustained mask from OTHER, uint8 (was float 7.8MB);
-        // other-rest uses 1-m so the split still sums exact.
+        { std::thread th([&]{ stftChan(1); }); stftChan(0); th.join(); }
+        // v1.0.47 preallocated in/out values reused; fallback to
+        // per-segment allocation only if prealloc Run refuses.
+        OrtMemoryInfo* mem = nullptr; OrtValue* inV = preInV; OrtValue* outV = preOutV;
+        bool ownValues = false;
+        const char* inNames[] = {"mix_spec"}; const char* outNames[] = {"stems_spec"};
+        bool ok = false;
+        if (inV && outV)
+            ok = !ort->Run(sess, nullptr, inNames, (const OrtValue* const*)&inV, 1,
+                           outNames, 1, &outV);
+        float* out = ok ? preOut : nullptr;
+        if (!ok) {
+            int64_t dims[4] = {1, 4, kBins, kFrames};
+            inV = nullptr; outV = nullptr; ownValues = true;
+            if (ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem))
+                return false;
+            ok = !ort->CreateTensorWithDataAsOrtValue(mem, input.data(),
+                        input.size() * sizeof(float), dims, 4,
+                        ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &inV);
+            if (ok && ort->Run(sess, nullptr, inNames, (const OrtValue* const*)&inV, 1,
+                               outNames, 1, &outV)) {
+                char* n0 = nullptr; OrtAllocator* alloc = nullptr;
+                ort->GetAllocatorWithDefaultOptions(&alloc);
+                ort->SessionGetInputName(sess, 0, alloc, &n0);
+                const char* in2[] = {n0};
+                char* o0 = nullptr; ort->SessionGetOutputName(sess, 0, alloc, &o0);
+                const char* out2[] = {o0};
+                ok = !ort->Run(sess, nullptr, in2, (const OrtValue* const*)&inV, 1, out2, 1, &outV);
+                if (n0) alloc->Free(alloc, n0);
+                if (o0) alloc->Free(alloc, o0);
+            }
+            if (ok) ok = !ort->GetTensorMutableData(outV, (void**)&out);
+        }
+        if (!ok || !out) { failed.store(true);
+            if (ownValues) {
+                if (inV) ort->ReleaseValue(inV); if (outV) ort->ReleaseValue(outV);
+                if (mem) ort->ReleaseMemoryInfo(mem);
+            }
+            return false; }
+        // sources drums0/bass1/other2/vocals3, ch = source*4+(Lre,Lim,Rre,Rim)
+        // sustained mask from OTHER, uint8, layout [ch][bin][frame]
+        // (v1.0.47: sequential write here, sequential read in the
+        // blocked ISTFT gather; was [ch][frame][bin] strided both).
         if (wsGtrMask.size() != (size_t)2*kFrames*kBins) wsGtrMask.assign((size_t)2*kFrames*kBins, 0);
         auto& gtrMask = wsGtrMask;
         for (int ch = 0; ch < 2; ++ch)
             for (int b = 0; b < kBins; ++b) {
+                const float* re = &out[((size_t)(2*4 + ch*2) * kBins + b) * kFrames];
+                const float* im = &out[((size_t)(2*4 + ch*2 + 1) * kBins + b) * kFrames];
                 double mMean = 0;
-                for (int tt = 0; tt < kFrames; ++tt) mMean += std::abs(specAt(2,ch,tt,b));
+                for (int tt = 0; tt < kFrames; ++tt)
+                    mMean += std::sqrt((double)re[tt]*re[tt] + (double)im[tt]*im[tt]);
                 mMean /= kFrames;
                 float freq = (float)b * kSr / kNfft;
                 float band = std::clamp((freq-70.0f)/60.0f,0.0f,1.0f)
                            * std::clamp((6500.0f-freq)/2500.0f,0.0f,1.0f);
+                uint8_t* mDst = &gtrMask[((size_t)ch*kBins+b)*kFrames];
                 for (int tt = 0; tt < kFrames; ++tt) {
-                    float mag = std::abs(specAt(2,ch,tt,b));
+                    float mag = std::sqrt(re[tt]*re[tt] + im[tt]*im[tt]);
                     float sustain = (float)std::clamp(mMean/(mag+1e-9), 0.0, 1.0);
                     float m = band * sustain * sustain;
-                    gtrMask[((size_t)ch*kFrames+tt)*kBins+b] =
-                        (uint8_t)std::lround(std::clamp(m, 0.0f, 1.0f) * 255.0f);
+                    mDst[tt] = (uint8_t)std::lround(std::clamp(m, 0.0f, 1.0f) * 255.0f);
                 }
             }
         // frame-overlap weight, deterministic: compute once
@@ -876,47 +1174,76 @@ private:
                 }
         }
         auto& segW = wsSegW;
-        if (wsSeg.size() != (size_t)2*kSeg) wsSeg.assign((size_t)2*kSeg, 0.0f);
-        auto& seg = wsSeg;
-        // ISTFT one stem into seg[2*kSeg]; kind: 0 drums 1 bass
-        // 2 other-rest 3 gtr-class 4 vocal (LF bleed cut).
-        // Sequential on the worker (dual-core cap; was 2-wide with
-        // a fresh thread per segment).
-        auto istftStem = [&](int kind, float scale){
-            std::fill(seg.begin(), seg.end(), 0.0f);
-            for (int ch = 0; ch < 2; ++ch)
-                for (int tt = 0; tt < kFrames; ++tt) {
+        for (int w = 0; w < 4; ++w)
+            if (wsSegs[w].size() != (size_t)2*kSeg) wsSegs[w].assign((size_t)2*kSeg, 0.0f);
+        // ISTFT one stem into segBuf[2*kSeg]; kind: 0 drums 1 bass
+        // 3 gtr-class 4 vocal (LF bleed cut). v1.0.47: NO kind 2
+        // (other-rest ISTFT dropped; residual below). Real-FFT
+        // inverse + blocked gather from [bin][frame] layout.
+        // workerSlot picks the per-thread scratch (0/1).
+        auto istftStem = [&](int kind, float scale, std::vector<float>& segBuf,
+                             int workerSlot){
+            std::fill(segBuf.begin(), segBuf.end(), 0.0f);
+            const float sqrtN = std::sqrt((float)kNfft);
+            for (int ch = 0; ch < 2; ++ch) {
+                const int src = kind == 4 ? 3 : kind == 3 ? 2 : kind;
+                const float* reBase = &out[((size_t)(src*4 + ch*2) * kBins) * kFrames];
+                const float* imBase = &out[((size_t)(src*4 + ch*2 + 1) * kBins) * kFrames];
+                // gather frames in blocks of 64: per bin, 64
+                // sequential frame values (cache-friendly), into
+                // frame-major bins block [64][kBins]
+                auto& block = wsBlock[workerSlot];
+                if (block.size() != (size_t)64*kBins) block.assign((size_t)64*kBins, {});
+                for (int t0 = 0; t0 < kFrames; t0 += 64) {
+                    int tEnd = std::min(kFrames, t0 + 64);
                     for (int b = 0; b < kBins; ++b) {
-                        std::complex<float> v;
-                        if (kind <= 1) v = specAt(kind, ch, tt, b);
-                        else if (kind == 4) {
-                            v = specAt(3, ch, tt, b);
+                        const float* re = reBase + (size_t)b * kFrames + t0;
+                        const float* im = imBase + (size_t)b * kFrames + t0;
+                        float mul = sqrtN;
+                        if (kind == 4) {
                             float freq = (float)b * kSr / kNfft;
-                            v *= std::clamp((freq - 70.0f) / 80.0f, 0.05f, 1.0f);
-                        } else {
-                            float m = gtrMask[((size_t)ch*kFrames+tt)*kBins+b] / 255.0f;
-                            v = specAt(2, ch, tt, b) * (kind == 3 ? m : 1.0f - m);
+                            mul *= std::clamp((freq - 70.0f) / 80.0f, 0.05f, 1.0f);
                         }
-                        frame[(size_t)b] = v * std::sqrt((float)kNfft);
+                        if (kind == 3) {
+                            const uint8_t* mRow = &gtrMask[((size_t)ch*kBins+b)*kFrames + t0];
+                            for (int t = t0; t < tEnd; ++t) {
+                                float m = mRow[t - t0] / 255.0f * mul;
+                                block[((size_t)(t - t0)) * kBins + b] =
+                                    {re[t - t0] * m, im[t - t0] * m};
+                            }
+                        } else {
+                            for (int t = t0; t < tEnd; ++t)
+                                block[((size_t)(t - t0)) * kBins + b] =
+                                    {re[t - t0] * mul, im[t - t0] * mul};
+                        }
                     }
-                    for (int b = 1; b < kNfft/2; ++b)
-                        frame[(size_t)(kNfft - b)] = std::conj(frame[(size_t)b]);
-                    fft4096(frame.data(), true);
-                    for (int i = 0; i < kNfft; ++i) {
-                        int64_t pos = (int64_t)tt * kHop - kNfft/2 + i;
-                        if (pos >= 0 && pos < kSeg)
-                            seg[(size_t)ch*kSeg + pos] += frame[(size_t)i].real();
+                    for (int t = t0; t < tEnd; ++t) {
+                        fftRealInverse(&block[((size_t)(t - t0)) * kBins],
+                                       wsFrameReal[workerSlot].data(),
+                                       wsZ[workerSlot].data());
+                        const float* fr = wsFrameReal[workerSlot].data();
+                        int64_t base = (int64_t)t * kHop - kNfft/2;
+                        int i0 = (int)std::max<int64_t>(0, -base);
+                        int i1 = (int)std::min<int64_t>(kNfft, kSeg - base);
+                        float* dst = &segBuf[(size_t)ch*kSeg + base];
+                        for (int i = i0; i < i1; ++i) dst[i] += fr[i];
                     }
                 }
-            // normalize frame overlap + segment std in place
+            }
             for (int ch = 0; ch < 2; ++ch)
                 for (int i = 0; i < kSeg; ++i)
-                    seg[(size_t)ch*kSeg + i] =
-                        seg[(size_t)ch*kSeg + i] / std::max(segW[(size_t)i], 1e-6f) * scale;
+                    segBuf[(size_t)ch*kSeg + i] =
+                        segBuf[(size_t)ch*kSeg + i] / std::max(segW[(size_t)i], 1e-6f) * scale;
         };
         double stemPow[6] = {};
-        // vocal first: kill-pop + mean removal, then accumulate
-        istftStem(4, 1.0f); // kill-pop/mean pre-stdv, as before
+        // v1.0.47 ISTFTs 2-wide while ORT idles: vocal+drums,
+        // then bass+guitar-class. Other-rest is NOT ISTFT'd.
+        { std::thread th([&]{ istftStem(0, (float)stdv, wsSegs[1], 1); });
+          istftStem(4, 1.0f, wsSegs[0], 0); th.join(); }
+        { std::thread th([&]{ istftStem(3, (float)stdv, wsSegs[3], 1); });
+          istftStem(1, (float)stdv, wsSegs[2], 0); th.join(); }
+        // vocal kill-pop + mean removal, then accumulate
+        auto& seg = wsSegs[0];
         for (int ch=0; ch<2; ++ch) {
             float* v = &seg[(size_t)ch*kSeg];
             for (int i=2;i<kSeg-2;++i){
@@ -937,18 +1264,36 @@ private:
             stemPow[kStemBeat] += (double)beatL*beatL;
         }
         addVocalSegment(seg.data());
+        // v1.0.47 other-rest = capture - vocal - drums - bass -
+        // guitar-class (time domain, into the freed vocal
+        // buffer). Sum of all stems = capture exact; measured
+        // vs masked other-rest on Made For This: corr 0.983,
+        // diff -48.5dBFS, RMS +0.2dB. One ISTFT saved/segment.
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < kSeg; ++i)
+                seg[(size_t)ch*kSeg + i] = wsCap[ch][(size_t)i]
+                    - seg[(size_t)ch*kSeg + i]
+                    - wsSegs[1][(size_t)ch*kSeg + i]
+                    - wsSegs[2][(size_t)ch*kSeg + i]
+                    - wsSegs[3][(size_t)ch*kSeg + i];
+        // stem order for add: 0 drums(wsSegs1) 1 bass(wsSegs2)
+        // 2 other-rest(seg) 3 gtr(wsSegs3)
+        const std::vector<float>* stemBufs[4] = {&wsSegs[1], &wsSegs[2], &seg, &wsSegs[3]};
         for (int s = 0; s < 4; ++s) {
-            istftStem(s, (float)stdv); // kinds 0,1,2,3 = drums,bass,other-rest,gtr
+            const auto& sb = *stemBufs[s];
             for (int i=0;i<kSeg;++i){
-                float eL = seg[(size_t)i], eR = seg[(size_t)kSeg+i];
+                float eL = sb[(size_t)i], eR = sb[(size_t)kSeg+i];
                 stemPow[kStemDrums + s] += (double)eL*eL + (double)eR*eR;
             }
-            addStemSegment(s, seg.data());
+            addStemSegment(s, sb.data());
         }
         finalizeSegment(finalizeTo);
         for (int s = 0; s < 6; ++s)
             stemRms[s].store((float)std::sqrt(stemPow[s] / (2.0 * kSeg)));
-        ort->ReleaseValue(inV); ort->ReleaseValue(outV); ort->ReleaseMemoryInfo(mem);
+        if (ownValues) {
+            if (inV) ort->ReleaseValue(inV); if (outV) ort->ReleaseValue(outV);
+            if (mem) ort->ReleaseMemoryInfo(mem);
+        }
         return true;
     }
 #endif

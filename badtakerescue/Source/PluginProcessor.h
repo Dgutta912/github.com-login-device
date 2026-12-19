@@ -16,7 +16,7 @@
 class BadTakeRescueProcessor : public juce::AudioProcessor,
                                private juce::AsyncUpdater, private juce::Timer {
 public:
-    static constexpr const char* version = "1.0.46";
+    static constexpr const char* version = "1.0.47";
     BadTakeRescueProcessor();
     ~BadTakeRescueProcessor() override;
     void prepareToPlay(double, int) override;
@@ -65,6 +65,7 @@ public:
     // 0 idle, 1 rendering, 2 ready at playhead, 3 failed (model load)
     std::atomic<int> stemStateUi{0};
     std::atomic<float> stemProgressUi{0};
+    std::atomic<int> stemEtaUi{-1}; // v1.0.47 ~seconds left, -1 unknown
     std::atomic<bool> transportPlayingUi{true}; // v1.0.39 stems held on stop, never blank
     // v1.0.46 LEARN armed truth: transport really playing+advancing
     // (audio thread writes, timer reads). Stem starter waits for it.
