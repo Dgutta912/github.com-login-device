@@ -17,17 +17,17 @@ jobs:
         run: |
           codesign --force --deep -s - "build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component"
           codesign --force --deep -s - "build-slicer/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3"
-      - name: Verify AU+VST3 version 1.0.0 universal
+      - name: Verify AU+VST3 version 1.0.7 universal
         run: |
           AU="build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component"
           VST3="build-slicer/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "1.0.0"
-          grep -q '"version": "1.0.0"' "$VST3/Contents/Resources/moduleinfo.json" || grep -q '1.0.0' "$VST3/Contents/Resources/moduleinfo.json"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "1.0.7"
+          grep -q '"version": "1.0.7"' "$VST3/Contents/Resources/moduleinfo.json" || grep -q '1.0.7' "$VST3/Contents/Resources/moduleinfo.json"
           lipo -archs "$AU/Contents/MacOS/GUTTA SLICER" | grep -q arm64
           lipo -archs "$AU/Contents/MacOS/GUTTA SLICER" | grep -q x86_64
           lipo -archs "$VST3/Contents/MacOS/GUTTA SLICER" | grep -q arm64
           lipo -archs "$VST3/Contents/MacOS/GUTTA SLICER" | grep -q x86_64
-          echo "AU+VST3 1.0.0 universal OK"
+          echo "AU+VST3 1.0.7 universal OK"
       - name: auval Gsl1 Dgt9
         shell: bash
         run: |
@@ -38,7 +38,7 @@ jobs:
           sleep 2
           auval -v aufx Gsl1 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
-          grep -q "1.0.0" auval.log
+          grep -q "1.0.7" auval.log
           echo "auval Gsl1 Dgt9 PASS"
       - name: Build installer pkg (TOC Bom/Payload/PackageInfo/Scripts)
         run: cmake --build build-slicer --config Release --target GuttaSlicerPkg
