@@ -24,12 +24,12 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater
 {
 public:
-    static constexpr const char* version = "1.0.20";
+    static constexpr const char* version = "1.0.21";
     // v1.0.15: LEARN signature stamp. Signatures saved before
     // v1.0.15 (no stamp) are invalid on restore - a stale stored
     // set (e.g. HARSH -6.3, which fresh LEARN can never produce)
     // must never snap back on repeat LEARN.
-    static constexpr int sigVersionCurrent = 1019; // merged V3/worker/handshake: older sigs relearn fresh
+    static constexpr int sigVersionCurrent = 1021; // v1.0.21: 40s LEARN window - v1.0.20 (25s) sigs must relearn, never replay old numbers
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 

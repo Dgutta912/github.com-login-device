@@ -20,7 +20,7 @@
 // v1.0.5: deeper WHY per move (tied to the learned numbers), SOLO each
 // function alone (crossfaded, no pop), quiz answer fades out while
 // pending and pops back right/wrong with the why. No answers front page.
-// TIMER (v1.0.4 law kept): LEARN listens at least 25 seconds of signal, start or
+// TIMER (v1.0.4 law kept): LEARN listens at least 40 seconds of signal, start or
 // middle on the hard part, never half a song. Learned RELEASE capped 220ms and
 // learned MIX always 100. SLOW COOK (v1.0.2): learned
 // attack/release/ratio/makeup are gentler, detector + gain reduction are
@@ -34,7 +34,7 @@ class GuttaPressureCookerProcessor : public juce::AudioProcessor,
                                      private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.13-bench";
+    static constexpr const char* version = "1.0.14";
     GuttaPressureCookerProcessor();
     ~GuttaPressureCookerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -66,7 +66,7 @@ public:
     void zeroAll(); // ZERO law: A/red/all zero incl TASTE, learned memory cleared
     static const char* presetName (int i);
     static constexpr int numPresets = 5; // AUTO VOCAL BEAT BASS MIX BUS
-    static constexpr double learnSeconds = 25.0; // v1.0.4 law: at least 25s signal, start/middle hard part
+    static constexpr double learnSeconds = 40.0; // v1.0.14: at least 40 signal-seconds, start/middle hard part
 
     enum class LearnState { Idle, Learning, Learned, NoSignal };
     std::atomic<int> learnState { (int) LearnState::Idle };
@@ -179,7 +179,7 @@ private:
     long learnTransients = 0, learnZeroCross = 0; bool learnArmed = true;
     float prevSample = 0;
     juce::CriticalSection teacherLock;
-    juce::String teacher { "GAIN STAGE first: peak sits about -12 before any squeeze. Hit LEARN, I slow-cook it for at least 25 seconds and teach every move." };
+    juce::String teacher { "GAIN STAGE first: peak sits about -12 before any squeeze. Hit LEARN, I slow-cook it for at least 40 seconds and teach every move." };
     // cached parameter pointers: no string lookups on the audio thread
     std::atomic<float>* pInput=nullptr; std::atomic<float>* pThr=nullptr;
     std::atomic<float>* pRatio=nullptr; std::atomic<float>* pAttack=nullptr;

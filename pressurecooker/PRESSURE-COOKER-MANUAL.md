@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.13 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.14 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -13,7 +13,7 @@ auto under the hood. Fresh insert zero/A/red. Picking any preset waits
 zero/A/red - only LEARN sets the knobs. LEARN again on the same song +
 preset holds the exact same numbers, no volume cut.
 Use: put it on a vocal, a beat, bass, or the whole mix. Hit LEARN and play
-at least 25 seconds, turtle pace - start it at the start or in the
+at least 40 seconds, turtle pace - start it at the start or in the
 middle on the hard part, it never learns on half a song - slow cook,
 gentle squeeze, no pumping, no pops. The knob numbers count gradual to the lesson, never
 snap. It reads the pressure, sets all 8 knobs itself, and holds.
@@ -94,6 +94,13 @@ landed - only the hand goes back down, the red never disappears
 the way down, ratio all the way up) stays audible, never cuts out.
 Old saved LEARN numbers from before v1.0.7 are dropped — LEARN fresh.
 
+
+## v1.0.14 LEARN timer + handshake session
+LEARN slow-cooks at least 40 seconds of signal (was 25), teacher and
+progress scaled to match, no-signal wait scaled to 120 seconds. The
+bundle hand-to-hand read now stays good for a 6-hour session (was
+10 minutes), fingerprint guard unchanged — reaching Pressure late in
+the chain still lands the same numbers. Same face.
 
 ## v1.0.13 window fix
 When LUNA hides this plugin window, its timer stops and any open preset menu closes; showing it again restarts clean. Same face, same sound, same LEARN numbers.

@@ -19,7 +19,7 @@ inline double nowSec() { return juce::Time::currentTimeMillis() / 1000.0; }
 inline bool fresh(double ts, double now = -1)
 {
     if (now < 0) now = nowSec();
-    return ts > 0 && now - ts <= 600.0 && now - ts >= -60.0;
+    return ts > 0 && now - ts <= 21600.0 /* v1.0.14: 6-hour session window, fingerprint guard unchanged */ && now - ts >= -60.0;
 }
 // Load existing object (or a fresh one) for merge-publish.
 inline juce::var loadForPublish(juce::DynamicObject*& obj)

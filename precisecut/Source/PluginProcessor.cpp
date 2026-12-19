@@ -40,7 +40,7 @@ float softCeil (float x)
 // BUNDLE HAND-TO-HAND (own plugins only, local, no audio leaves machine):
 // Rescue publishes temp/gutta-bundle-handshake.json {v,ts,origRel[7],postRel[7]}
 // after LEARN. Precise, hearing the Rescue-cooked song, matches postRel to its
-// measured band shape; on a fresh (<10min) close match it computes LEARN from
+// measured band shape; on a fresh (<6hr, v1.0.21) close match it computes LEARN from
 // the ORIGINAL song shape, so chain numbers = solo supposed honestly (it knows
 // what upstream did, not faking). No/stale/mismatched handshake = audio-only
 // read exactly as before (solo/other-DAW safe). Multi-instance: last Rescue
@@ -56,7 +56,11 @@ bool bundleOrigDb (float db[7], BundleHand* hand = nullptr)
     if (! v.isObject()) return false;
     double ts = (double) v.getProperty ("ts", 0.0);
     double now = juce::Time::currentTimeMillis() / 1000.0;
-    if (ts <= 0 || now - ts > 600.0 || now - ts < -60.0) return false;
+    // v1.0.21: 6hr freshness (was 600s - a ~19min gap between Rescue
+    // LEARN and Precise LEARN silently dropped the handshake).
+    // Fingerprint guard below (maxDiff <= 1.5) is UNCHANGED: age alone
+    // never lets a wrong song in.
+    if (ts <= 0 || now - ts > 21600.0 || now - ts < -60.0) return false;
     auto* orig = v.getProperty ("origRel", {}).getArray();
     auto* post = v.getProperty ("postRel", {}).getArray();
     if (orig == nullptr || post == nullptr || orig->size() != 7 || post->size() != 7) return false;
@@ -435,7 +439,7 @@ void GuttaPreciseCutProcessor::startLearn()
         if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
         if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
         const juce::ScopedLock sl (teacherLock);
-        teacher = "RELEARNING FROM ZERO on A... give me at least 25 seconds - numbers build fresh from zero, B lands when I finish.";
+        teacher = "RELEARNING FROM ZERO on A... give me at least 40 seconds - numbers build fresh from zero, B lands when I finish.";
         return;
     }
     // B goes LIVE at LEARN start (slow pop-free crossfade in process):
@@ -443,7 +447,7 @@ void GuttaPreciseCutProcessor::startLearn()
     // learns, not only after. A stays one press away for compare.
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     const juce::ScopedLock sl (teacherLock);
-    teacher = "LEARNING on B... give me at least 25 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
+    teacher = "LEARNING on B... give me at least 40 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
 }
 
 void GuttaPreciseCutProcessor::snapshotLearn()
@@ -531,7 +535,7 @@ float GuttaPreciseCutProcessor::robustCrestDb (float rmsDb) const
     // chainfix3: hot-master gate crest. Absolute peak is one sample:
     // upstream Rescue transient boost at -12 staging inflated Bounce
     // crest 15.98 -> 18.11 and flipped the gate. The 99.5th-percentile
-    // block peak (top ~0.13 s of blocks in a 25 s capture) reads the
+    // block peak (top ~0.2 s of blocks in a 40 s capture) reads the
     // song's real peak body, gain-invariant and upstream-robust.
     if (snapHistBlocks < 100) return 99.0f;
     return histPercentileDb (snapHistPeak, 0.995) - rmsDb;
@@ -586,6 +590,13 @@ void GuttaPreciseCutProcessor::provisionalLearn()
     double rms = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapSignalSamples.load())); // v1.0.14 signal-only crest
     float rmsDb = juce::Decibels::gainToDecibels ((float) rms, -60.0f);
     float crestDb = gateCrestDb (db, peakDb - rmsDb, rmsDb); // same gate read as finish, no glide overshoot
+    // v1.0.21: glide toward the SAME handshake-corrected original
+    // shape finishLearn() uses. Before, gate crest saw the handshake
+    // (inside gateCrestDb's copy) but computeSet got the raw
+    // chain-measured shape, so knobs glided wrong all LEARN then
+    // jumped at the finish. Crest first (it fingerprint-matches the
+    // measured shape), then swap db to the original shape.
+    bundleOrigDb (db);
     computeSet (db, detectedGenre.load(), crestDb, set, breatheTgt); // PRESET LAW: flavor only, numbers from song
     const float glide = 0.35f; // turtle steps, B live: no audible step/pop
     for (int b = 0; b < NumBands; ++b)
@@ -630,14 +641,14 @@ void GuttaPreciseCutProcessor::handleAsyncUpdate()
             if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
             const juce::ScopedLock sl (teacherLock);
-            teacher = "RELEARNING FROM ZERO on A... give me at least 25 seconds - numbers build fresh from zero, B lands when I finish.";
+            teacher = "RELEARNING FROM ZERO on A... give me at least 40 seconds - numbers build fresh from zero, B lands when I finish.";
         }
         else
         {
             // Host-automation LEARN: B live too (message thread notify).
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
             const juce::ScopedLock sl (teacherLock);
-            teacher = "LEARNING on B... give me at least 25 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
+            teacher = "LEARNING on B... give me at least 40 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
         }
     }
     if (pendingProvisional.exchange (false)) provisionalLearn();
@@ -975,7 +986,8 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     const float dynRelK = 1.0f - std::exp (-1.0f / (0.180f * (float) sr));
 
     // Smart-ear feed: first programme block starts the shared
-    // 25 programme-second window; gaps count, silence-arm waits.
+    // 25 programme-second tempo/key window (words law, unchanged);
+    // the band LEARN window below is 40 signal-seconds (v1.0.21).
     if (learning)
     {
         float pk = 0;
@@ -1052,14 +1064,16 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
                 }
                 chunkFill = 0; chunkMono = chunkMid = chunkSide = 0;
                 chunkPeakMono = chunkRawPeak = 0;
-                learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignalSamples / (25.0 * sr));
-                if (learnSignalSamples >= 25.0 * sr && learnPeak > 0.00003f)
+                // v1.0.21: 40 signal-seconds (was 25 - too short,
+                // numbers landed before the song showed itself).
+                learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignalSamples / (40.0 * sr));
+                if (learnSignalSamples >= 40.0 * sr && learnPeak > 0.00003f)
                 {
                     snapshotLearn();
                     pendingFinish = true;
                     triggerAsyncUpdate();
                 }
-                else if (learnTotalSamples >= 75.0 * sr)
+                else if (learnTotalSamples >= 120.0 * sr) // no-signal timeout scaled with 40s window (was 75)
                 {
                     pendingNoSignal = true;
                     triggerAsyncUpdate();

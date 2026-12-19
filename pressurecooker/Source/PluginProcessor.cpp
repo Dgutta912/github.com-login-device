@@ -243,7 +243,7 @@ void GuttaPressureCookerProcessor::applyPreset (int index)
     const juce::ScopedLock sl (teacherLock);
     teacher = juce::String ("GAIN STAGE first: peak sits about -12 (stage ")
             + juce::String (stageDb.load(), 1) + ") before any squeeze | "
-            + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook at least 25 seconds.";
+            + presetName (index) + " waiting zero/A/red - hit LEARN, I slow-cook at least 40 seconds.";
 }
 
 void GuttaPressureCookerProcessor::zeroAll()
@@ -293,7 +293,7 @@ void GuttaPressureCookerProcessor::startLearn()
     pressureMarkFrac = 0.0f; pressureMarkLocked = false; markSettleSamples = 0; // new cook, new mark
     learnState = (int) LearnState::Learning;
     const juce::ScopedLock sl (teacherLock);
-    teacher = "GAIN STAGE first, then SLOW COOKING... play at least 25 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
+    teacher = "GAIN STAGE first, then SLOW COOKING... play at least 40 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
 }
 
 void GuttaPressureCookerProcessor::handleAsyncUpdate()
@@ -316,7 +316,7 @@ void GuttaPressureCookerProcessor::handleAsyncUpdate()
         && learnState.load() == (int) LearnState::Learning)
     {
         const juce::ScopedLock sl (teacherLock);
-        teacher = "GAIN STAGE first, then SLOW COOKING... play at least 25 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
+        teacher = "GAIN STAGE first, then SLOW COOKING... play at least 40 seconds, turtle pace, start or middle on the hard part, I'm reading the pressure.";
     }
 }
 
@@ -331,7 +331,7 @@ static juce::String buildTeacherLine (const float set[8], float peakDb, float st
     { return (v >= 0 ? "+" : "") + juce::String (v, dec); };
     auto kneeWord = set[5] >= 10 ? "SOFT" : set[5] >= 3 ? "MED" : "HARD";
     juce::String line =
-        "SLOW COOKED 25 seconds, I HEARD "
+        "SLOW COOKED 40 seconds, I HEARD "
         + juce::String (GuttaPressureCookerProcessor::presetName (src))
         + " - gentle squeeze about " + juce::String (estGr, 1) + " dB. Step by step, what + why right then: "
         "STEP 1 GAIN STAGED: peak " + juce::String (peakDb, 1) + " dB pulled "
@@ -375,7 +375,7 @@ static juce::String buildTeacherLine (const float set[8], float peakDb, float st
 // or Pressure itself solo/first). Pressure downstream, hearing the
 // Rescue/Precise-cooked waveform, computes the lesson from the
 // original dynamics so chain numbers = solo numbers honestly (same
-// law as Precise origRel, Boss genre). Fresh <600s + fingerprint
+// law as Precise origRel, Boss genre). Fresh <6h (v1.0.14 session window) + fingerprint
 // (crest/low/zcr/bpm, all gain-invariant) guards wrong-song/stale use.
 // Absent/stale/mismatched = audio-only read exactly as before.
 static juce::File pressureHandshakeFile()
@@ -406,7 +406,7 @@ GuttaPressureCookerProcessor::consumePressureOrig (float crest, float lowRatio,
     if (! v.isObject()) return o;
     double now = juce::Time::currentTimeMillis() / 1000.0;
     double ts = (double) v.getProperty ("pressureTs", 0.0);
-    if (ts <= 0 || now - ts > 600.0 || now - ts < -60.0) return o;
+    if (ts <= 0 || now - ts > 21600.0 /* v1.0.14 6h */ || now - ts < -60.0) return o;
     auto* po = v.getProperty ("pressureOrig", {}).getDynamicObject();
     if (po == nullptr) return o;
     o.crest = sane ((float) (double) po->getProperty ("crest"));
@@ -438,7 +438,7 @@ void GuttaPressureCookerProcessor::publishPressureOrig (const OrigDyn& o)
     if (obj != nullptr)
     {
         double ts = obj->hasProperty ("ts") ? (double) obj->getProperty ("ts") : 0.0;
-        bool fresh = ts > 0 && now - ts <= 600.0 && now - ts >= -60.0;
+        bool fresh = ts > 0 && now - ts <= 21600.0 /* v1.0.14 6h */ && now - ts >= -60.0;
         if (fresh && (obj->hasProperty ("origRel") || obj->hasProperty ("preciseRel")))
             return; // upstream already cooked this song; not ours to call original
     }
@@ -1063,10 +1063,11 @@ void GuttaPressureCookerProcessor::processBlock (juce::AudioBuffer<float>& buffe
             pendingFinish = true;
             triggerAsyncUpdate(); // finish on message thread, no audio-thread alloc/lock
         }
-        else if (learnSignal < 0.5 * sr && learnTotal >= 75.0 * sr)
+        else if (learnSignal < 0.5 * sr && learnTotal >= 120.0 * sr)
         {
-            // NO SIGNAL only after a longer 30s wait; with signal it
-            // always cooks the full 25s, never finishes early.
+            // NO SIGNAL only after a longer 120s wait (scaled 3x the
+            // 40s LEARN, was 75s at 25s); with signal it always
+            // cooks the full 40 signal-seconds, never finishes early.
             pendingNoSignal = true;
             triggerAsyncUpdate();
         }

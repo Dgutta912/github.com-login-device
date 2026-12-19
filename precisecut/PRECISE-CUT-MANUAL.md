@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.20 — plain English
+# GUTTA PRECISE CUT v1.0.21 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -11,7 +11,7 @@ RESCAN ALL, search DGUTTA912.
 Use: it opens on A, every knob at zero, LEARN red, AUTO waiting.
 Put it on the beat - it auto gain-stages by itself, beat sits about -12
 before the EQ. You do not have to stage it by hand.
-Hit LEARN, play at least 25 seconds - from the start or the middle hard part,
+Hit LEARN, play at least 40 seconds - from the start or the middle hard part,
 not half the song. Turtle pace, long enough to hear words and beat together.
 LEARN flips to B right away, slow and pop-free, so you hear the numbers
 glide and the sidechains carve WHILE it learns - no waiting, no toggling
@@ -60,7 +60,7 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.20 copy is yours only - no try copy in this delivery.
+This v1.0.21 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
 ## v1.0.11 new — PRODUCER BOX YOU CAN READ
@@ -141,3 +141,15 @@ brings them back; opening a new plugin window brings hidden ones back
 too), or press **Command+W** repeatedly to close the topmost floating
 window. **Command+Shift+W** closes the session. A yellow outline on an
 insert plate means LUNA still has that plugin window open.
+
+## v1.0.21 — LONGER LEARN, HANDSHAKE HOLDS
+- LEARN listens 40 seconds of signal now (was 25) before it lands
+  the numbers. Progress bar and teacher say 40. Same face.
+- Hand-to-hand with Rescue holds for 6 hours now (was 10 minutes),
+  so taking your time between plugins no longer drops the chain
+  read. The song fingerprint check is unchanged - wrong song still
+  never gets in.
+- While it learns, the knobs glide toward the same chain-right
+  numbers they land on - no wrong glide, no jump at the finish.
+- Old saved numbers from v1.0.20 relearn fresh instead of snapping
+  back. Not passed until your LUNA ear calls it.
