@@ -144,65 +144,23 @@ void ProMicEditor::paint(juce::Graphics& g) {
     bool bSide = proc.apvts.getRawParameterValue("ab")->load() > 0.5f;
     int learn = proc.learnState.load();
 
-    // Live knob: clean patch erases the knob printed in the picture, then
-    // the picture's WHOLE knob (knurled ring + gold ring + disc + pointer,
-    // one piece) rotates on its true centre. No static knob underneath,
-    // so it stays whole at every value (ZERO spin included).
-    {
-        float cx = face::knobCx * (float) getWidth();
-        float cy = face::knobCy * (float) getHeight();
-        float cr = face::cleanR * (float) getWidth();
-        g.drawImage(knobClean, juce::Rectangle<float>(cx - cr, cy - cr, 2 * cr, 2 * cr),
-                    juce::RectanglePlacement::stretchToFit);
-        float r  = face::discR * (float) getWidth();
-        juce::Graphics::ScopedSaveState save(g);
-        g.addTransform(juce::AffineTransform::rotation(proToAngleRad(pro), cx, cy));
-        g.drawImage(knobWhole, juce::Rectangle<float>(cx - r, cy - r, 2 * r, 2 * r),
-                    juce::RectanglePlacement::stretchToFit);
-    }
-
-    // Polisher inside the big knob: connected neon cursive, dim at zero,
-    // fills letter-by-letter with LEARN progress, full neon when learned.
+    // Approved perfect face pasted exact: Polisher neon baked centred,
+    // short red tick at knob edge. Live: disc dims at zero and fills with
+    // LEARN progress (same timer), full neon when learned; tick turns.
     {
         float cx = face::knobCx * (float) getWidth();
         float cy = face::knobCy * (float) getHeight();
         float r  = face::discR * (float) getWidth();
-        { // no long red pointer: mask it, leave only a short outer tick
-            float a = proToAngleRad(pro) - juce::MathConstants<float>::halfPi;
-            g.setColour(juce::Colour(0xff141518));
-            g.drawLine(cx, cy, cx + std::cos(a) * r * 0.99f, cy + std::sin(a) * r * 0.99f, r * 0.045f);
-            g.setColour(juce::Colour(0xffe01e2b));
-            g.drawLine(cx + std::cos(a) * r * 0.97f, cy + std::sin(a) * r * 0.97f,
-                       cx + std::cos(a) * r * 1.09f, cy + std::sin(a) * r * 1.09f, r * 0.03f);
-        }
         float prog = learn == 3 ? 1.0f : proc.learnProgress.load();
         if (learn == 0) prog = 0.0f;
-        const char* word = "Polisher";
-        auto font = juce::Font(juce::FontOptions(r * 0.35f).withStyle("Bold Italic"));
-        g.setFont(font);
-        float totalW = juce::GlyphArrangement::getStringWidth(font, word) * 0.92f + r * 0.028f;
-        float x = cx - totalW * 0.5f + r * 0.045f; // centred: P and R equal from circle edges
-        float y = cy + r * 0.30f; // lower, below pointer, not middle
-        for (int i = 0; i < 8; ++i) {
-            juce::String ch = juce::String::charToString(word[i]);
-            float w = juce::GlyphArrangement::getStringWidth(font, ch) * 0.92f; // letters touch closer
-            float lit = juce::jlimit(0.0f, 1.0f, prog * 8.0f - float(i));
-            // colour journey: dim red -> orange -> gold -> green when ready
-            auto col = juce::Colour(0xff3a2226)
-                .interpolatedWith(juce::Colour(0xffe01e2b), lit)
-                .interpolatedWith(juce::Colour(0xfff2b33d), lit * prog * 0.55f)
-                .interpolatedWith(juce::Colour(0xff2ee66b), prog >= 1.0f ? lit : 0.0f);
-            if (lit > 0.0f) { // neon glow
-                g.setColour(col.withAlpha(0.35f * lit));
-                for (auto off : { -2.0f, 2.0f })
-                    g.drawText(ch, juce::Rectangle<float>(x + off, y, w + 4, r * 0.36f),
-                               juce::Justification::centredLeft);
-            }
-            g.setColour(col);
-            g.drawText(ch, juce::Rectangle<float>(x, y, w + 4, r * 0.36f),
-                       juce::Justification::centredLeft);
-            x += w + (i >= 5 ? r * 0.014f : 0.0f); // ER a little more room right
+        if (prog < 1.0f) { // dim/off at zero, filling letter glow as it learns
+            g.setColour(juce::Colour(0xff050505).withAlpha(0.78f * (1.0f - prog)));
+            g.fillEllipse(cx - r * 0.82f, cy - r * 0.82f, r * 1.64f, r * 1.64f);
         }
+        float a = proToAngleRad(pro) - juce::MathConstants<float>::halfPi;
+        g.setColour(juce::Colour(0xffe01e2b)); // short tick, gap from word
+        g.drawLine(cx + std::cos(a) * r * 0.97f, cy + std::sin(a) * r * 0.97f,
+                   cx + std::cos(a) * r * 1.09f, cy + std::sin(a) * r * 1.09f, r * 0.03f);
     }
 
     // Live meters inside the picture's meter housings.
