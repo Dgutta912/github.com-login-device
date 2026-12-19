@@ -290,7 +290,7 @@ void BadTakeRescueEditor::timerCallback() {
     int stemState = proc.stemStateUi.load();
     float stemProg = proc.stemProgressUi.load();
     int soloClean = proc.stemSoloCleanUi.load() ? 1 : 0;
-    if (stemState != lastStemState || soloClean != lastSoloClean || std::abs(stemProg - lastStemProg) > 0.05f) {
+    if (stemState != lastStemState || soloClean != lastSoloClean || std::abs(stemProg - lastStemProg) > 0.005f) { // v1.0.46 every truthful % point paints
         lastStemState = stemState; lastStemProg = stemProg; lastSoloClean = soloClean;
         repaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f))); // v1.0.41 to the frame edge, no sliced border
@@ -400,13 +400,33 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
                                      getWidth(), (int)(78 * getHeight() / 620.0f)));
         return;
     }
+    // v1.0.46 push = pop: exact lifesaver circle hit-tested
+    // BEFORE knobs (DE-BOX/CLEAR boxes overlap the ring top, a
+    // push up top grabbed a knob) and LEARN fires on mouseDown
+    // (was press+release inside circle; slight drag cancelled).
+    // Knob grabs outside the ring are untouched.
+    { auto lb = lifesaverBounds();
+      if (pos.getDistanceFrom(lb.getCentre()) <= lb.getWidth() * 0.5f) {
+          // Instant LEARNING, except duplicate push while stems
+          // separate after numbers landed (hold, never flip back).
+          bool holdLanded = proc.learnState.load() == 2
+              && (proc.stemStateUi.load() == 1 || proc.stemStateUi.load() == 4
+                  || proc.stemStateUi.load() == 5);
+          if (!holdLanded) {
+              if (proc.learnState.load() != 1) proc.learnProgress.store(0);
+              proc.learnState.store(1);
+          }
+          proc.learnRequest.store(true);
+          repaint(lb.expanded(14).toNearestInt());
+          repaint(juce::Rectangle<int>((int)(400 * getWidth() / 1000.0f),
+                                       (int)(240 * getHeight() / 620.0f),
+                                       (int)(200 * getWidth() / 1000.0f),
+                                       (int)(172 * getHeight() / 620.0f)));
+          return;
+      } }
     for (int i = 0; i < 4; ++i) if (knobBounds(i).contains(pos)) {
         dragKnob = i; dragStartY = pos.y; dragStartVal = displayValue(i); return;
     }
-    { auto lb = lifesaverBounds();
-      if (pos.getDistanceFrom(lb.getCentre()) <= lb.getWidth() * 0.5f) {
-          learnArmed = true; return;
-      } }
     if (abBounds(false).contains(pos) || abBounds(true).contains(pos)) {
         bool b = abBounds(true).contains(pos);
         if (auto* par = proc.apvts.getParameter("sideB"))
@@ -466,12 +486,7 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
 }
 void BadTakeRescueEditor::mouseUp(const juce::MouseEvent& e) {
     dragKnob = -1;
-    if (!learnArmed) return;
-    learnArmed = false;
-    if (!proc.unlocked.load()) return;
-    auto lb = lifesaverBounds();
-    if (e.position.getDistanceFrom(lb.getCentre()) <= lb.getWidth() * 0.5f)
-        proc.learnRequest.store(true); // deliberate click only
+    learnArmed = false; // v1.0.46 LEARN already fired on the push
 }
 void BadTakeRescueEditor::mouseDrag(const juce::MouseEvent& e) {
     if (dragKnob < 0) return;
@@ -767,25 +782,34 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     juce::Colour statusColour = grey;
     bool soloing = stemlatch::anyOn(latchState(proc)); // v1.0.41
     if (stemState == 2) {
-        status = "v1.0.41 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.46 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (soloing && !proc.stemSoloCleanUi.load() && stemState != 3) {
         // v1.0.34 truth: solo before cache covers playhead HOLDS
         // the clean combined mix. Never rough realtime stems.
         status = stemState == 0
-            ? "v1.0.41 MASH LEARN FIRST - CLEAN MIX HELD"
-            : "v1.0.41 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+            ? "v1.0.46 MASH LEARN FIRST - CLEAN MIX HELD"
+            : "v1.0.46 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1 && !proc.transportPlayingUi.load()) {
         // v1.0.39 stems never blank on stop: % holds, play continues it
-        status = "v1.0.41 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
+        status = "v1.0.46 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1) {
-        status = "v1.0.41 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
+        status = "v1.0.46 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - OWN TIME - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.41 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.46 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
+    } else if (stemState == 6) {
+        status = "v1.0.46 STEMS HELD - PRESS PLAY";
+        statusColour = juce::Colour(0xffff8c1a);
+    } else if (stemState == 4) {
+        status = "v1.0.46 STEMS QUEUED " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - ANOTHER RESCUE FIRST";
+        statusColour = juce::Colour(0xffff8c1a);
+    } else if (stemState == 5) {
+        status = "v1.0.46 STEMS SLOW " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - STILL RENDERING";
+        statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 3) {
         status = proc.stemCache.deferredSecond.load()
             ? "STEMS HELD - FIRST RESCUE OWNS STEMS, ZERO IT THEN LEARN"

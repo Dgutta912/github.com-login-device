@@ -290,7 +290,12 @@ struct Engine {
         double frRms=std::sqrt(frPow/std::max(1,frameLen));
         double frameSec=(double)frameLen/sr;
         if(frRms>1e-6) learnStarted=true; // merged frame floor: Day -12 start frame = 0dB frame; silence waits
-        if(learnStarted){
+        // v1.0.46 true-silence hold: digital-silence frames never
+        // advance the LEARN clock/progress (was: any blip started
+        // it, then silence kept the ring going to a finish on
+        // mostly-nothing). Programme/gap frames above the floor
+        // count exactly as before, so supposed numbers hold.
+        if(learnStarted && frRms>1e-6){
             learnTime+=frameSec; learnBandSamples+=frameLen;
             peakBlk=std::max(peakBlk,(float)frRms);
             if(frRms>0.0005) learnPeak=std::max(learnPeak,frPeak);

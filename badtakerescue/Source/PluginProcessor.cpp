@@ -159,12 +159,14 @@ void BadTakeRescueProcessor::normalizeLatch() {
     set("muteWords", k.muteWords ? 1.0f : 0.0f);
 }
 void BadTakeRescueProcessor::invalidateStems(bool rearm) {
+    pendingStarterGen.store(-1);
     stemUiSuppressed.store(true);
     stemStateUi.store(0); stemProgressUi.store(0); stemSoloCleanUi.store(false);
     if (rearm) learnRearmed.store(true);
     postStarter(true, learnGen.load()); // cache stop/free/slot release in background
 }
 void BadTakeRescueProcessor::cancelLearnForPreset() {
+    pendingStarterGen.store(-1);
     learnGen.fetch_add(1);
     learnRequest.store(false);
     clearSmart();
@@ -291,6 +293,7 @@ void BadTakeRescueProcessor::publishTap() {
     tapPublished.store(true);
 }
 void BadTakeRescueProcessor::zeroAll() {
+    pendingStarterGen.store(-1);
     learnGen.fetch_add(1); // invalidate queued LEARN + stale finish
     learnRequest.store(false);
     auto set = [&](const char* id, float v) {
@@ -382,6 +385,8 @@ juce::String BadTakeRescueProcessor::modelPath() const {
 void BadTakeRescueProcessor::timerCallback() {
     // v1.0.31 truthful stems state (face bottom line)
     if (stemUiSuppressed.load()) { stemStateUi.store(0); stemProgressUi.store(0); }
+    else if (pendingStarterGen.load() >= 0) { // v1.0.46 pushed stopped
+        stemStateUi.store(6); stemProgressUi.store(0); }
     else if (stemCache.failed.load()) { stemStateUi.store(3); stemProgressUi.store(0); }
     else if (stemCache.rendering.load() || stemCache.capturing.load()
              || stemCache.readyLatched.load()) {
@@ -393,7 +398,16 @@ void BadTakeRescueProcessor::timerCallback() {
         // via stemSoloCleanUi); LEARN finishing changes neither.
         bool ready = stemCache.readyLatched.load()
             || stemCache.caughtUp();
-        stemStateUi.store(ready ? 2 : 1);
+        // v1.0.46 state truth: 4 QUEUED (gate wait), 5 SLOW (no
+        // segment finished in 3x last segment time, min 30s) --
+        // dead/slow/queued no longer all read SEPARATING 72%.
+        long long sinceSeg = scnetcache::StemCache::nowMs()
+                           - stemCache.lastSegmentMs.load();
+        long long slowAfter = std::max<long long>(30000,
+                              3 * stemCache.lastSegmentDurMs.load());
+        stemStateUi.store(ready ? 2
+                          : stemCache.gateQueued.load() ? 4
+                          : sinceSeg > slowAfter ? 5 : 1);
         stemProgressUi.store(ready ? 1.0f : stemCache.progress.load());
     }
     {   // v1.0.33 latency follows stem engagement (message thread)
@@ -423,6 +437,11 @@ void BadTakeRescueProcessor::timerCallback() {
         }
     }
     transportPlayingUi.store(stemCache.transportPlaying.load());
+    { int pend = pendingStarterGen.load(); // v1.0.46 stems start on play
+      if (pend >= 0 && transportLiveProc.load()) {
+          pendingStarterGen.store(-1);
+          if (pend == learnGen.load()) postStarter(false, pend);
+      } }
     if (learnRequest.exchange(false)) {
         // v1.0.39 click-restart fault: LEARN clicked while learning/
         // separating/ready restarted separation from 0. Duplicate
@@ -432,8 +451,13 @@ void BadTakeRescueProcessor::timerCallback() {
         // song LEARN was dead forever until ZERO/preset and stems for
         // a new song never started. READY + LEARN = fresh relearn.
         if (!learnRearmed.load() && !stemUiSuppressed.load()
-            && (learnState.load() == 1 || stemStateUi.load() == 1)) {
-            // hold: same song, same numbers, stems keep cooking
+            && (learnState.load() == 1 || stemStateUi.load() == 1
+                || stemStateUi.load() == 4 || stemStateUi.load() == 5
+                || stemStateUi.load() == 6)) {
+            // hold: same song, same numbers, stems keep cooking.
+            // v1.0.46 duplicate push still shows LEARNING while
+            // learning (never flips landed numbers back).
+            if (engineCombined.learning) learnState.store(1);
         } else {
         learnRearmed.store(false);
         clearSmart();
@@ -451,8 +475,15 @@ void BadTakeRescueProcessor::timerCallback() {
         // zero engines now, then start fresh.
         if (zeroApply.exchange(false)) { engine.zeroAll(); engineBeat.zeroAll(); engineCombined.zeroAll(); engineSub.zeroAll(); }
         engineCombined.startLearn(); engine.cancelLearn();
+        // v1.0.46 LEARNING pops at the push, progress holds at 0
+        // until play (was: label synced only in processBlock, so
+        // stopped in LUNA it never said LEARNING).
+        learnState.store(1); learnProgress.store(0);
         producerAdvice.store(0); // fresh LEARN, fresh Producer word
-        postStarter(false, gen);
+        // v1.0.46 separation starter waits for real play: pushed
+        // stopped, nothing runs until transport moves.
+        if (transportLiveProc.load()) postStarter(false, gen);
+        else pendingStarterGen.store(gen);
         }
     }
 }
@@ -692,8 +723,6 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     const bool offline = isNonRealtime();
     engine.freezeDynamics = offline; // v1.0.8 bounce guard (Move On intro eaten)
     engineCombined.freezeDynamics = offline;
-    if (offline && engineCombined.learning) engineCombined.freezeLearn();
-    if (!offline) engineCombined.learnFrozen = false; // bounce pause resumes
     int64_t pos = hostPos.load(); bool isPlaying = true;
     if (auto* ph = getPlayHead()) if (auto p = ph->getPosition()) {
         if (p->getTimeInSamples()) pos = *p->getTimeInSamples();
@@ -709,6 +738,12 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         && posOffset == 0;
     lastBlockPos = pos; lastBlockEnd = pos + n;
     const bool transportLive = offline || scnetcache::cacheUsable(isPlaying, advancing);
+    // v1.0.46 LEARN hold law: armed on push, clock runs ONLY
+    // while transport truly plays+advances (was: unfrozen every
+    // non-offline block, so LEARN ran stopped/on bleed/silence).
+    // Stop holds the count, play resumes it, bounce stays frozen.
+    engineCombined.learnFrozen = offline || !isPlaying || !advancing;
+    transportLiveProc.store(!offline && isPlaying && advancing);
     hostPos.store(pos + n);
     if (fadeRequest.exchange(false)) fadeIn = 0.0f;
     if (seekJump) { // seek/loop/restart: back to clean-combined
@@ -737,6 +772,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
             if (wasStopped && engineCombined.learning && !engineCombined.learnFrozen
                 && lastPlayPos != INT64_MIN && pos < lastPlayPos - (int64_t)(2.0 * sr)) {
                 engineCombined.startLearn(); engine.cancelLearn();
+                learnState.store(1); learnProgress.store(0);
                 smartResetRequest.store(true); tapResetRequest.store(true);
                 tapPublished.store(false);
             }
@@ -1014,8 +1050,10 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         producerAdvice.store(engineCombined.producerAdvice);
         triggerAsyncUpdate();
     }
-    learnState.store(engineCombined.learnState);
-    learnProgress.store(engineCombined.learnProgress);
+    if (!learnRequest.load()) { // v1.0.46 push pop never flickers back
+        learnState.store(engineCombined.learnState);
+        learnProgress.store(engineCombined.learnProgress);
+    }
     inLevel.store(inPeak); outLevel.store(outPeak);
 
     waveAccumIn += inSq * n; waveAccumOut += outSq * n; waveSamples += n;

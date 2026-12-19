@@ -195,10 +195,19 @@ struct StemCache {
         double denom = std::max<double>((double)have, (double)kSr * 20.0);
         return (float)std::clamp((double)rendered_ / denom, 0.0, 0.99);
     }
-    void bumpProgress(float cand) {
-        cand = std::min(cand, 0.99f);
-        float cur = progress.load();
-        while (cand > cur && !progress.compare_exchange_weak(cur, cand)) {}
+    // v1.0.46 truthful progress: rendered/captured, allowed to
+    // FALL as capture grows (was monotonic bump = face froze at
+    // 72 while the worker rendered behind it). 100 only latchReady.
+    void setProgress(float cand) {
+        progress.store(std::clamp(cand, 0.0f, 0.99f));
+    }
+    // v1.0.46 heartbeat + queue truth for the face.
+    std::atomic<bool> gateQueued{false};
+    std::atomic<long long> lastSegmentMs{0};
+    std::atomic<long long> lastSegmentDurMs{0};
+    static long long nowMs() {
+        return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
     }
     void latchReady() { readyLatched.store(true); progress.store(1.0f); }
     bool updateStreamingReady() { return readyLatched.load(); }
@@ -419,6 +428,7 @@ struct StemCache {
             capTableSr = sr;
         }
         capWrite.store(0); rendered.store(0); progress.store(0); readyLatched.store(false); transportPlaying.store(true);
+        gateQueued.store(false); lastSegmentMs.store(nowMs()); lastSegmentDurMs.store(0);
         firstCapIdx.store(-1); dirtyFrom.store(INT64_MAX);
         lastCapHostEnd = INT64_MIN; capPrimed = false; histPos = 0; nextOutIdx = 0;
         failed.store(false);
@@ -522,6 +532,7 @@ struct StemCache {
                                     && songChangedGen.load() != captureGen.load()) {
                                     songChangedGen.store(captureGen.load());
                                     rendered.store(0); readyLatched.store(false);
+                                    progress.store(0); // v1.0.46 no stale % on song change
                                     capturing.store(false);
                                 }
                             } else if (mismatchRun > 0) mismatchRun -= 4;
@@ -636,9 +647,11 @@ struct StemCache {
     // second Rescue instance is never starved forever by the first.
     bool ensureGate() {
         while (!tryAcquireGate()) {
-            if (stopWorker.load()) return false;
+            gateQueued.store(true); // v1.0.46 face says QUEUED, not SEPARATING
+            if (stopWorker.load()) { gateQueued.store(false); return false; }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
+        gateQueued.store(false);
         return true;
     }
     static int ortIntraThreads() {
@@ -704,6 +717,9 @@ private:
                 tailRenderedHave = -1;
             }
             int64_t have = capWrite.load();
+            // v1.0.46 % follows capture growth between segments too
+            if (!readyLatched.load())
+                setProgress(sepProgressCandidate(rendered.load(), have));
             if (have != lastHave) { lastHave = have;
                 lastGrow = std::chrono::steady_clock::now(); }
             bool idle = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -717,7 +733,10 @@ private:
                         clearAccumFrom(nextStart);
                     }
                     if (!ensureGate()) break;
-                    if (!renderSegment(ort, sess, nextStart, input, spec, have)) break;
+                    { long long segT0 = nowMs();
+                      if (!renderSegment(ort, sess, nextStart, input, spec, have)) break;
+                      lastSegmentDurMs.store(nowMs() - segT0);
+                      lastSegmentMs.store(nowMs()); }
                     rendered.store(have); samplePeakRss();
                     tailRenderedHave = have;
                     latchReady();
@@ -737,9 +756,12 @@ private:
                 tailRenderedHave = -1;
             }
             if (!ensureGate()) break;
-            if (!renderSegment(ort, sess, nextStart, input, spec, nextStart + step)) break;
+            { long long segT0 = nowMs();
+              if (!renderSegment(ort, sess, nextStart, input, spec, nextStart + step)) break;
+              lastSegmentDurMs.store(nowMs() - segT0);
+              lastSegmentMs.store(nowMs()); }
             rendered.store(nextStart + step);
-            bumpProgress(sepProgressCandidate(nextStart + step, have));
+            setProgress(sepProgressCandidate(nextStart + step, have));
             updateStreamingReady();
             nextStart += step;
             if (nextStart >= kMaxSamples) break;

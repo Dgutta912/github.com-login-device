@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.45 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.46 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -126,6 +126,14 @@ Opens 840x521 so the DAW stays visible on a 1280x800 screen. Drag the corner dow
 - All knobs at zero = exact original sound, nothing touching it.
 - CLEAN high-pass actually works as CLEAN rises; bypassed at 0.
 - OUT meter label readable.
+
+## v1.0.46 fixes
+- LEARN pops the second you push the lifesaver: LEARNING shows right
+  away, progress holds at 0 until you press play. Nothing runs while
+  stopped or on silence; stop mid-LEARN holds, play resumes same count.
+- Stems % tells the truth now (no freeze at 72): it can move down as
+  more song is captured, QUEUED/SLOW/HELD show plain on the bottom line.
+  100% only when stems are really ready.
 
 ## v1.0.40 fixes
 - Stem buttons LATCH: each stays lit until you click it again,
