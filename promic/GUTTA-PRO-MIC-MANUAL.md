@@ -31,3 +31,23 @@ distance, room, or singer.
   AU + VST3, universal (Intel + Apple Silicon).
 - Windows: run Setup.exe, restart your DAW, rescan. VST3.
 - Any DAW that takes AU (Mac) or VST3 (Mac/Windows).
+
+## Why it makes each move (the lesson)
+1. **Undertone/body (~150 Hz)** — kept or gently trimmed, never gutted:
+   chest stays so the vocal still sounds like you, not thin.
+2. **Mud (~250 Hz)** — cut where room/proximity piles up: words stop
+   sounding buried and boxy-front.
+3. **Box (~500 Hz)** — cut where small-room cardboard lives: the vocal
+   opens up instead of sounding trapped in a closet.
+4. **Harshness/squeak (~3.2 kHz)** — narrow cut only when that band
+   measures hot: polish without brittle, squeaky edges.
+5. **Presence (~4.5 kHz)** — lifted so words sit forward in the beat
+   and stay clear on small speakers.
+6. **Air (12 kHz shelf)** — open top/sheen, capped so it never turns
+   fizzy; sibilance (6–9 kHz) is ducked dynamically only on S sounds.
+7. **Level** — gentle levelling + makeup, ceiling at −1 dB: steady,
+   loud enough, not squashed.
+LEARN measures your actual voice/mic/room — any voice, any language,
+imperfect take included — and only moves what measures off. Clean
+areas are left alone. That is the whole lesson: fix what is wrong,
+keep what is right.

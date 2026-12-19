@@ -84,6 +84,7 @@ struct Correction {
     float airDb = 0;      // 12 kHz high shelf (open top, expensive sheen)
     float bodyDb = 0;     // 150 Hz low shelf (chest, kept under control)
     float deEssDb = 0;    // max dynamic cut 6-9 kHz, >= 0
+    float harshDb = 0;    // ~3.2 kHz peaking, <= 0 (harshness/squeak control)
     float compThreshDb = -18.0f;
     float compRatio = 2.5f;
     float makeupDb = 0;
@@ -96,7 +97,7 @@ struct Correction {
 inline Correction defaultCorrection() {
     Correction c;
     c.mudDb = -1.5f; c.boxDb = -1.0f; c.presenceDb = 2.0f;
-    c.airDb = 2.5f; c.bodyDb = 0.5f; c.deEssDb = 3.0f;
+    c.airDb = 2.5f; c.bodyDb = 0.5f; c.deEssDb = 3.0f; c.harshDb = -1.0f;
     c.compThreshDb = -18.0f; c.compRatio = 2.5f; c.makeupDb = 1.5f;
     return c;
 }
@@ -167,6 +168,10 @@ struct Analyzer {
         c.mudDb      = cutStrong(1, 7.0f);
         c.boxDb      = cutStrong(2, 5.5f);
         c.presenceDb = boostStrong(5, 1.4f, 5.0f);
+        // Harshness/squeak: 4 kHz hot vs 2 kHz -> narrow 3.2 kHz cut, so
+        // presence/air can polish without turning brittle. Any voice.
+        c.harshDb = clampf(-1.7f * (dev[5] - dev[4]) - 0.5f, -6.0f, 0.0f);
+        c.presenceDb = clampf(c.presenceDb + 0.45f * c.harshDb, 0.0f, 5.0f);
         c.airDb      = boostStrong(7, 2.4f, 6.5f);
         // Sibilance: 8 kHz hotter than expected vs presence -> deeper de-ess.
         float sib = dev[6] - dev[5];
@@ -186,8 +191,8 @@ struct Processor {
     double sr = 48000;
     Correction corr = defaultCorrection();
     float amount = 0.65f;
-    // per-channel filters: hpf, body, mud, box, presence, air
-    Biquad filt[2][6];
+    // per-channel filters: hpf, body/undertone, mud, box, harsh, presence, air
+    Biquad filt[2][7];
     Biquad deEssBand[2];
     float compEnv = 0, deEssEnv = 0, gainSmooth = 1.0f;
 
@@ -199,11 +204,12 @@ struct Processor {
         float a = std::pow(amount, 0.7f); // knob 65 lands ~74% of correction
         for (int ch = 0; ch < 2; ++ch) {
             filt[ch][0].setHighPass(sr, 70.0f);
-            filt[ch][1].setLowShelf(sr, 150.0f, corr.bodyDb * a);
-            filt[ch][2].setPeaking(sr, 250.0f, 1.0f, corr.mudDb * a);
-            filt[ch][3].setPeaking(sr, 500.0f, 1.1f, corr.boxDb * a);
-            filt[ch][4].setPeaking(sr, 4000.0f, 0.9f, corr.presenceDb * a);
-            filt[ch][5].setHighShelf(sr, 12000.0f, corr.airDb * a);
+            filt[ch][1].setLowShelf(sr, 120.0f, corr.bodyDb * a);
+            filt[ch][2].setPeaking(sr, 260.0f, 1.25f, corr.mudDb * a);
+            filt[ch][3].setPeaking(sr, 500.0f, 1.3f, corr.boxDb * a);
+            filt[ch][4].setPeaking(sr, 3200.0f, 1.4f, corr.harshDb * a);
+            filt[ch][5].setPeaking(sr, 4500.0f, 0.9f, corr.presenceDb * a);
+            filt[ch][6].setHighShelf(sr, 12000.0f, corr.airDb * a);
             deEssBand[ch].setBandPass(sr, 7500.0f, 0.8f);
         }
     }
@@ -227,7 +233,7 @@ struct Processor {
             float x[2] = {dryL, dryR};
             float sib = 0;
             for (int ch = 0; ch < 2; ++ch) {
-                for (int f = 0; f < 6; ++f) x[ch] = filt[ch][f].process(x[ch]);
+                for (int f = 0; f < 7; ++f) x[ch] = filt[ch][f].process(x[ch]);
                 sib = std::max(sib, std::abs(deEssBand[ch].process(x[ch])));
             }
             // dynamic de-ess: duck the whole signal a touch only on sibilance
