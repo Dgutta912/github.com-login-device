@@ -58,6 +58,17 @@ ProMicEditor::ProMicEditor(ProMicProcessor& p) : AudioProcessorEditor(&p), proc(
     polisherGlow = loadPngBase64(BinaryData::polisherglowPart1);
     polisherDim = loadPngBase64(BinaryData::polisherdimPart1);
 
+    {   // Pre-clip each letter P-o-l-i-s-h-e-r from the neon masks.
+        static constexpr int bounds[9] = {854, 932, 968, 998, 1020,
+                                          1042, 1068, 1090, 1108};
+        for (int i = 0; i < 8; ++i) {
+            juce::Rectangle<int> clip(bounds[i] - 840, 0,
+                                      bounds[i + 1] - bounds[i], 130);
+            polisherGlowLetters[i] = polisherGlow.getClippedImage(clip);
+            polisherDimLetters[i] = polisherDim.getClippedImage(clip);
+        }
+    }
+
     knob.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     knob.setRotaryParameters(juce::degreesToRadians(-135.0f),
                              juce::degreesToRadians(135.0f), true);
@@ -167,21 +178,19 @@ void ProMicEditor::paint(juce::Graphics& g) {
         float sy = (float) getHeight() / 1104.0f;
         for (int i = 0; i < 8; ++i) {
             float fill = juce::jlimit(0.0f, 1.0f, prog * 8.0f - (float) i);
-            int srcX = (int) (bounds[i] - 840.0f);
-            int srcW = (int) (bounds[i + 1] - bounds[i]);
             juce::Rectangle<float> dst(bounds[i] * sx, 355.0f * sy,
                                        (bounds[i + 1] - bounds[i]) * sx, 130.0f * sy);
             if (fill < 1.0f) { // unfilled letter stays dim/off
                 g.setOpacity(0.88f * (1.0f - fill));
-                g.drawImage(polisherDim, dst, juce::RectanglePlacement::stretchToFit,
-                            false, srcX, 0, srcW, 130);
+                g.drawImage(polisherDimLetters[i], dst,
+                            juce::RectanglePlacement::stretchToFit);
             }
             if (fill > 0.0f) { // filled letter glows; full word = polished
                 g.setOpacity(0.80f * fill);
-                g.drawImage(polisherGlow, dst, juce::RectanglePlacement::stretchToFit,
-                            false, srcX, 0, srcW, 130);
-                g.drawImage(polisherGlow, dst, juce::RectanglePlacement::stretchToFit,
-                            false, srcX, 0, srcW, 130);
+                g.drawImage(polisherGlowLetters[i], dst,
+                            juce::RectanglePlacement::stretchToFit);
+                g.drawImage(polisherGlowLetters[i], dst,
+                            juce::RectanglePlacement::stretchToFit);
             }
         }
         g.setOpacity(1.0f);

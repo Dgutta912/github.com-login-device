@@ -26,6 +26,7 @@ private:
     juce::Image knobClean;   // patch erasing the printed knob underneath
     juce::Image polisherGlow; // neon mask: filled letters glow
     juce::Image polisherDim;  // neon mask: unfilled letters dim
+    juce::Image polisherGlowLetters[8], polisherDimLetters[8];
     juce::Slider knob;       // invisible, seated over the picture's knob
     juce::TextButton learnBtn, zeroBtn, aBtn, bBtn; // invisible hit areas
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> knobAtt;
