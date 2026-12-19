@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.19 — plain English
+# GUTTA PRECISE CUT v1.0.20 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -60,7 +60,7 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.19 copy is yours only - no try copy in this delivery.
+This v1.0.20 copy is yours only - no try copy in this delivery.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
 ## v1.0.11 new — PRODUCER BOX YOU CAN READ

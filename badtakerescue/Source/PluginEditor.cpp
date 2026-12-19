@@ -79,7 +79,48 @@ BadTakeRescueEditor::BadTakeRescueEditor(BadTakeRescueProcessor& p)
     };
     startTimerHz(20);
 }
-BadTakeRescueEditor::~BadTakeRescueEditor() { stopTimer(); }
+BadTakeRescueEditor::~BadTakeRescueEditor() {
+    stopTimer();
+    juce::PopupMenu::dismissAllActiveMenus(); // window-fix: preset menu never hangs on screen after us
+}
+
+// window-fix (bench): LUNA owns the plugin window -- the editor cannot
+// close itself on a song switch. What it CAN do: stop its timer, drop
+// its popup and stop repainting the moment the host hides/detaches it,
+// and come back with fresh numbers (no stale skin) when shown again.
+void BadTakeRescueEditor::syncTimerToVisibility() {
+    // Host told JUCE we are gone (own visibility off, or detached with
+    // no peer): stop + drop popup. Re-show then MUST come back through
+    // setVisible/attach, which fires these hooks and restarts us.
+    if (!isVisible() || (getParentComponent() == nullptr && getPeer() == nullptr)) {
+        editorShowing = false;
+        stopTimer();
+        juce::PopupMenu::dismissAllActiveMenus(); // preset menu dies with the window
+        dragKnob = -1; learnArmed = false;         // no stuck drag/LEARN across songs
+        return;
+    }
+    // Attached + visible flag on: timer runs; the isShowing() gate in
+    // timerCallback covers peer-not-created-yet / peer-only-hidden, so
+    // a later native re-show (no JUCE event) can never freeze the face.
+    if (!isTimerRunning()) startTimerHz(20);
+    if (isShowing() && !editorShowing) {
+        editorShowing = true;
+        // Back on screen: reset every cached readout so the next tick
+        // dirty-repaints anything that changed while hidden, plus one
+        // full repaint now. Conditional on re-show, never idle/hidden.
+        lastLearnState = -1; lastProgress = -1; lastSideB = -1;
+        lastPreset = -1; lastMute = -1; lastStemState = -1;
+        lastStemProg = -1; lastSoloClean = -1; lastStemSolo = -99;
+        lastSmartTag = -99;
+        for (auto& v : lastKnob) v = 999.0f;
+        wasUnlocked = !proc.unlocked.load(); // force unlock-box resync
+        repaint();
+    } else if (!isShowing()) {
+        editorShowing = false;
+    }
+}
+void BadTakeRescueEditor::visibilityChanged() { syncTimerToVisibility(); }
+void BadTakeRescueEditor::parentHierarchyChanged() { syncTimerToVisibility(); }
 
 // design-space (1000x620) boxes, scaled
 static juce::Rectangle<float> scaled(juce::Rectangle<float> r, float sx, float sy) {
@@ -184,6 +225,13 @@ void BadTakeRescueEditor::setKnob(int i, float v) {
 }
 
 void BadTakeRescueEditor::timerCallback() {
+    // window-fix paint gate: host may hide the native window without
+    // telling JUCE (peer-only hide) -- then no poll, no repaint, no
+    // state advance while hidden. Do NOT stopTimer() here: a peer-only
+    // re-show fires no JUCE event to restart it and the face would
+    // freeze. visibilityChanged/parentHierarchyChanged stop/start it
+    // whenever the host does tell JUCE.
+    if (!isShowing()) return;
     bool un = proc.unlocked.load();
     if (un != wasUnlocked) { wasUnlocked = un; unlockBox.setVisible(!un); unlockBtn.setVisible(!un); repaint(); }
     smoothIn = std::max(proc.inLevel.load(), smoothIn * 0.82f);

@@ -17,6 +17,8 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void visibilityChanged() override;       // window-fix: host hid/showed us
+    void parentHierarchyChanged() override;  // window-fix: host attached/detached us
     float producerScrollOffset() const { return producerScroll; }
     bool producerManualHold() const { return producerManual; }
     static constexpr float producerFontHeight() { return 15.5f; }
@@ -34,6 +36,8 @@ public:
     void resetRepaintCountersForTest() { paintCount = paintClipArea = repaintReqCount = repaintReqArea = 0; }
 private:
     void timerCallback() override;
+    void syncTimerToVisibility(); // window-fix: timer+popup follow isShowing()
+    bool editorShowing = false;   // window-fix: last synced visibility
     void syncChildState();   // ALL child mutation lives here, never paint()
     void refreshFace();      // sync + full repaint (clicks only)
     struct FaceState {

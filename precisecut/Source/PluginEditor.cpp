@@ -218,10 +218,56 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
 }
 
 GuttaPreciseCutEditor::~GuttaPreciseCutEditor()
-{ proc.setSolo (-1); setLookAndFeel (nullptr); } // closing face clears solo, never saved
+{ // window-fix: stopTimer() was missing here (Rescue had it) -- timer
+  // first, preset popup down, then the shipped solo/look cleanup.
+    stopTimer();
+    presetBox.hidePopup();
+    proc.setSolo (-1); setLookAndFeel (nullptr); // closing face clears solo, never saved
+}
+
+// window-fix (bench): LUNA owns the plugin window -- the editor cannot
+// close itself on a song switch. What it CAN do: stop its timer, drop
+// its preset popup and stop repainting the moment the host
+// hides/detaches it, and come back fresh (no stale skin) when shown.
+void GuttaPreciseCutEditor::syncTimerToVisibility()
+{
+    // Host told JUCE we are gone (own visibility off, or detached with
+    // no peer): stop + drop popup. Re-show then MUST come back through
+    // setVisible/attach, which fires these hooks and restarts us.
+    if (! isVisible() || (getParentComponent() == nullptr && getPeer() == nullptr))
+    {
+        editorShowing = false;
+        stopTimer();
+        presetBox.hidePopup(); // preset list dies with the window
+        producerDragging = false; producerDragMoved = false;
+        return;
+    }
+    // Attached + visible flag on: timer runs; the isShowing() gate in
+    // timerCallback covers peer-not-created-yet / peer-only-hidden, so
+    // a later native re-show (no JUCE event) can never freeze the face.
+    if (! isTimerRunning()) startTimerHz (20);
+    if (isShowing() && ! editorShowing)
+    {
+        editorShowing = true;
+        faceValid = false; // next tick: ONE full repaint, then dirty-only
+    }
+    else if (! isShowing())
+    {
+        editorShowing = false;
+    }
+}
+void GuttaPreciseCutEditor::visibilityChanged() { syncTimerToVisibility(); }
+void GuttaPreciseCutEditor::parentHierarchyChanged() { syncTimerToVisibility(); }
 
 void GuttaPreciseCutEditor::timerCallback()
 {
+    // window-fix paint gate: host may hide the native window without
+    // telling JUCE (peer-only hide) -- then no poll, no child mutation,
+    // no repaint, no lesson/quiz advance while hidden. Do NOT
+    // stopTimer() here: a peer-only re-show fires no JUCE event to
+    // restart it and the face would freeze. visibilityChanged /
+    // parentHierarchyChanged stop/start it when the host tells JUCE.
+    if (! isShowing()) return;
     int preset = (int) proc.apvts.getRawParameterValue ("preset")->load();
     if (preset != lastPreset)
     {

@@ -16,7 +16,7 @@
 class BadTakeRescueProcessor : public juce::AudioProcessor,
                                private juce::AsyncUpdater, private juce::Timer {
 public:
-    static constexpr const char* version = "1.0.44-bench";
+    static constexpr const char* version = "1.0.45";
     BadTakeRescueProcessor();
     ~BadTakeRescueProcessor() override;
     void prepareToPlay(double, int) override;

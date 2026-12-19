@@ -11,8 +11,12 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
+    void visibilityChanged() override;       // window-fix: host hid/showed us
+    void parentHierarchyChanged() override;  // window-fix: host attached/detached us
 private:
     void timerCallback() override;
+    void syncTimerToVisibility(); // window-fix: timer+popups follow isShowing()
+    bool editorShowing = false;   // window-fix: last synced visibility
     int waveTick = 0;
     juce::Rectangle<float> knobBounds(int i) const;
     juce::Rectangle<float> knobCellBounds(int i) const; // knob + ticks + name + number + sub
