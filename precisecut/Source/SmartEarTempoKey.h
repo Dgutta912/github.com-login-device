@@ -1,6 +1,9 @@
 #pragma once
 #ifndef GUTTA_SMART_EAR_TEMPO_KEY_V3_H
 #define GUTTA_SMART_EAR_TEMPO_KEY_V3_H
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 // GUTTA SMART EAR tempo+key v3 (BENCH ONLY, shared detector).
 // One detector for Rescue/Precise/Pressure/Boss/Timer: same header,
 // same capture policy, same words. Drop-in for v1 (TempoKey /
