@@ -230,7 +230,13 @@ struct StemCache {
     std::atomic<bool> needBlock{false}; // capture dropped: worker allocate
     std::atomic<int64_t> needBlockIdx{0}; // v1.0.47 where capture dropped
     std::atomic<float> stemRms[6]{}; // last segment RMS per stem (proof/face)
-    static constexpr int kStep = kSeg * 17 / 20; // 9.35s step, 1.65s overlap
+    // v1.0.48 SMART P0 stems faster: step 9.35s -> 9.9s
+    // (overlap 1.65s -> 1.1s, still sin^2/cos^2 partition of
+    // unity, sum exact). Made 188.4s: 20 -> 19 segments (-5%
+    // inference). No extra threads. Air/fan + bleed at joins
+    // still Gutta LUNA gate; local ORT segbench unavailable
+    // this run (no linux ORT lib), stated plain in report.
+    static constexpr int kStep = kSeg * 18 / 20; // 9.9s step, 1.1s overlap
     std::atomic<int64_t> firstCapIdx{-1};
     std::atomic<int64_t> dirtyFrom{INT64_MAX};
     std::atomic<int64_t> capWrite{0};
@@ -277,7 +283,7 @@ struct StemCache {
     // 8192-sample window, not absolute difference. A level or
     // chain-EQ change upstream (same song, new gain/shape) used
     // to sustain d>0.04 and kill ready stems; correlation stays
-    // high for the same song at any gain, near zero for another.
+    // high for the same song at any gain, isNear zero for another.
     double fpSxx=0, fpSyy=0, fpSxy=0; int fpCount=0; // audio only
     std::atomic<float> fpLastCorr{1.0f};
     std::atomic<int> fpWindows{0}, fpBadWindows{0};
@@ -311,6 +317,7 @@ struct StemCache {
     // for the life of the instance)
     std::vector<std::complex<float>> wsFrame;
     std::vector<uint8_t> wsGtrMask;
+    std::vector<float> wsMag; // v1.0.48 gtr mask mag cache (one sqrt pass)
     std::vector<float> wsSegW, wsSeg, wsCap[2];
     // v1.0.47 parallel ISTFT buffers (vocal/drums/bass/gtr +
     // residual other reuses vocal buffer after accumulate)
@@ -679,7 +686,7 @@ struct StemCache {
                             // change on the SAME song killed ready
                             // stems). Same song at any gain/EQ
                             // shape correlates high; a different
-                            // song/take correlates near zero.
+                            // song/take correlates isNear zero.
                             double cx = packedAt(kPCapL, w), cy = packedAt(kPCapR, w);
                             fpSxx += cx*cx + cy*cy;
                             fpSyy += (double)nl*nl + (double)nr*nr;
@@ -1056,7 +1063,7 @@ private:
         mean /= (2.0 * kSeg);
         double stdv = std::sqrt(std::max(1e-12, sq / (2.0 * kSeg) - mean * mean));
         beginSegment(start);
-        if (stdv < 1e-4) { // near-silent: no inference, weights still land
+        if (stdv < 1e-4) { // isNear-silent: no inference, weights still land
             finalizeSegment(finalizeTo); // acc holds prev tail only, normalized
             return true;
         }
@@ -1149,16 +1156,19 @@ private:
             for (int b = 0; b < kBins; ++b) {
                 const float* re = &out[((size_t)(2*4 + ch*2) * kBins + b) * kFrames];
                 const float* im = &out[((size_t)(2*4 + ch*2 + 1) * kBins + b) * kFrames];
+                if (wsMag.size() != (size_t)kFrames) wsMag.assign(kFrames, 0.0f);
                 double mMean = 0;
-                for (int tt = 0; tt < kFrames; ++tt)
-                    mMean += std::sqrt((double)re[tt]*re[tt] + (double)im[tt]*im[tt]);
+                for (int tt = 0; tt < kFrames; ++tt) {
+                    wsMag[(size_t)tt] = std::sqrt(re[tt]*re[tt] + im[tt]*im[tt]);
+                    mMean += wsMag[(size_t)tt];
+                }
                 mMean /= kFrames;
                 float freq = (float)b * kSr / kNfft;
                 float band = std::clamp((freq-70.0f)/60.0f,0.0f,1.0f)
                            * std::clamp((6500.0f-freq)/2500.0f,0.0f,1.0f);
                 uint8_t* mDst = &gtrMask[((size_t)ch*kBins+b)*kFrames];
                 for (int tt = 0; tt < kFrames; ++tt) {
-                    float mag = std::sqrt(re[tt]*re[tt] + im[tt]*im[tt]);
+                    float mag = wsMag[(size_t)tt]; // cached, same value
                     float sustain = (float)std::clamp(mMean/(mag+1e-9), 0.0, 1.0);
                     float m = band * sustain * sustain;
                     mDst[tt] = (uint8_t)std::lround(std::clamp(m, 0.0f, 1.0f) * 255.0f);

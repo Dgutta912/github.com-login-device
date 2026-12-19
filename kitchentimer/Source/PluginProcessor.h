@@ -6,6 +6,7 @@
 #include "SmartEarTempoKey.h"
 #include "SmartAnalyzeWorker.h"
 #include "BundleHandshake.h"
+#include "CanonicalMeasure.h"
 
 // GUTTA KITCHEN TIMER v1.0.1 - Gutta's idea, Muse design (2026-12-16).
 // v1.0.1: WHY teaching tied to the learned numbers (tap OPEN, tap the
@@ -30,7 +31,7 @@ class GuttaKitchenTimerProcessor : public juce::AudioProcessor,
                                    private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.6";
+    static constexpr const char* version = "1.0.7";
     GuttaKitchenTimerProcessor();
     ~GuttaKitchenTimerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -177,8 +178,31 @@ private:
     juce::String buildTeacher (float peakDb, float stage, float bpmEst, int src,
         const float set[NumKnobs], float decay, float predelay, float delayMs,
         float duck, const juce::String& smart, int flavor) const;
+    // SMART P0 v1.0.7 (face untouched): publish timer{}+tempo only,
+    // never genre; preset/ZERO = zero memory + retract timer{}.
     void publishHandshake (int src, float bpmEst);
-    bool consumeHandshake (float& bpmEst, juce::String& note);
+    void clearLearnMemory();
+    float lastLowRatio = 0, lastCrest = 0, lastTrans = 0;
+    // INTEGRATION (SMART P0): THE fingerprint is the trio
+    // CanonicalMeasure.h maths (byte-identical copy here): 7-band
+    // shares, fpLow fourth-root, fpHigh/fpMud shares, fpSide,
+    // fpCrest origCrest. Timer feeds it read-only from its LEARN
+    // capture and snapshots at freeze; timer{}/tempo publish that
+    // fp and brother-tempo adoption matches on it in full (was a
+    // lowRatio+crest partial whose low scale, 0.765 on Made, never
+    // matched Precise canonical low 0.889). Timer numbers/face/DSP
+    // untouched: lowRatio/crest still drive its own read as before.
+    gutta_canon::Measure canonFp; // audio thread only
+    std::atomic<float> canonFpLow{-1}, canonFpHigh{-1}, canonFpMud{-1},
+                       canonFpSide{-1}, canonFpCrest{0};
+    std::atomic<bool> canonFpPresent{false};
+    gutta_hs::Fingerprint canonFingerprint() const {
+        return { canonFpLow.load(), canonFpHigh.load(), canonFpMud.load(),
+                 canonFpSide.load(), canonFpCrest.load(),
+                 canonFpPresent.load() };
+    }
+    void snapshotCanonFp(); // audio thread, at LEARN freeze
+    int lastBlockN = 0;
     mutable juce::CriticalSection teacherLock;
     juce::String teacher { "GAIN STAGE first: peak sits about -12 before any space. Hit LEARN from the start or the middle hard part, I clock a full 25 seconds." };
     std::atomic<float>* pSpace=nullptr; std::atomic<float>* pTime=nullptr;

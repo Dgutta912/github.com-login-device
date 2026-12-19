@@ -228,6 +228,7 @@ void GuttaKitchenTimerProcessor::prepareToPlay (double sampleRate, int)
     }
     frameLen = std::max (16, (int) std::lround (sr * 512.0 / 44100.0));
     tempoEar.prepare (sr);
+    canonFp.prepare (sr); // canonical fingerprint measure (read-only)
     if (! preparedOnce)
     {
         snapSmoothToParams();
@@ -259,6 +260,22 @@ bool GuttaKitchenTimerProcessor::pollSmart()
     finishLearnWithTk (tk);
     return true;
 }
+void GuttaKitchenTimerProcessor::clearLearnMemory()
+{
+    // ZERO/preset memory law: repeat sigs, smart read, stage/duck/
+    // predelay/source all cleared - old numbers cannot resurrect.
+    for (auto& sig : sigs) sig = LearnSig {};
+    { const juce::ScopedLock sl (teacherLock); whyValid = false; }
+    clearSmart();
+    bpm = 90.0f; smartDisplayBpm = 0; keyRoot = -1;
+    bpmUnsure = memberUnsure = keyUnsure = true;
+    stageDb = 0.0f; stageSmoothDb = 0.0f; autoPeakHoldDb = -60.0f;
+    duckDb = 5.0f; predelayMs = 30.0f; decaySec = 1.2f;
+    detectedSource = 1; learnPeakDb = -60.0f;
+    lastLowRatio = lastCrest = lastTrans = 0;
+    canonFpPresent = false; // ZERO/preset: no fingerprint identity held
+    gutta_hs::retractGroup ("timer"); // brothers go solo
+}
 void GuttaKitchenTimerProcessor::zeroAll()
 {
     for (int k = 0; k < NumKnobs; ++k)
@@ -266,11 +283,9 @@ void GuttaKitchenTimerProcessor::zeroAll()
             par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
     for (const char* id : {"ab","learn","solo"})
         if (auto* par = apvts.getParameter (id)) par->setValueNotifyingHost (0.0f);
-    for (auto& s : sigs) s = LearnSig {};
-    { const juce::ScopedLock sl (teacherLock); whyValid = false; }
     learnWasOn = false;
     pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
-    clearSmart();
+    clearLearnMemory();
     stopTimer(); gliding = false;
     learnState = (int) LearnState::Idle; learnProgress = 0.0f;
     const juce::ScopedLock sl (teacherLock);
@@ -289,10 +304,9 @@ void GuttaKitchenTimerProcessor::applyPreset (int index)
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
     if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
     if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f);
-    { const juce::ScopedLock sl (teacherLock); whyValid = false; }
     learnWasOn = false;
     pendingFinish = false; pendingNoSignal = false; learnResetRequest = false;
-    clearSmart();
+    clearLearnMemory(); // preset = zero memory law (face unchanged)
     stopTimer(); gliding = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
@@ -309,12 +323,14 @@ void GuttaKitchenTimerProcessor::resetLearnCounters()
     frameFill = 0; frPow = frLowSq = 0; frPeak = 0;
     prevFrRms = 0; runMaxFrRms = 0; framesSinceTrans = 99;
     tempoEar.resetForLearn(); smartFeedStarted = false; learnFrozen = false;
+    canonFp.reset(); canonFpPresent = false; // same capture, same window
     learnPresetAtStart = juce::jlimit (0, 4, (int) pPreset->load());
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
 }
 void GuttaKitchenTimerProcessor::startLearn()
 {
+    gutta_hs::retractGroup ("timer"); // new LEARN retracts own group
     if (auto* par = apvts.getParameter ("solo")) par->setValueNotifyingHost (0.0f);
     pendingFinish = false; pendingNoSignal = false;
     clearSmart();
@@ -380,75 +396,41 @@ juce::String GuttaKitchenTimerProcessor::buildTeacher (float peakDb, float stage
         "Tap a knob NAME to SOLO that one job, tap again off.";
 }
 
-// Bundle hand-to-hand: consume the shared song read Rescue published
-// (fresh <10 min). Linked, never separate: if our own ears are unsure
-// or only member-unsure inside the same family, the bundle read wins;
-// a confident conflict keeps our own ears and says so. Absent/stale
-// handshake = solo-safe, audio-only exactly as before.
-bool GuttaKitchenTimerProcessor::consumeHandshake (float& bpmEst, juce::String& note)
-{
-    auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
-                 .getChildFile ("gutta-bundle-handshake.json");
-    if (! f.existsAsFile()) return false;
-    auto v = juce::JSON::parse (f.loadFileAsString());
-    if (! v.isObject()) return false;
-    double ts = (double) v.getProperty ("ts", 0.0);
-    double now = juce::Time::currentTimeMillis() / 1000.0;
-    if (ts <= 0 || now - ts > 600.0 || now - ts < -60.0) return false;
-    float handBpm = (float) v.getProperty ("bpm", 0.0);
-    int handKey = (int) v.getProperty ("keyRoot", -1);
-    bool handMinor = (bool) v.getProperty ("minor", false);
-    auto genre = v.getProperty ("genre", "").toString();
-    bool used = false;
-    bool handBpmUnsure = (bool) v.getProperty ("bpmUnsure", false);
-    bool handKeyUnsure = (bool) v.getProperty ("keyUnsure", false);
-    if (handBpm > 20.0f && ! handBpmUnsure)
-    {
-        double ratio = handBpm / std::max (1.0f, bpmEst);
-        bool family = false;
-        for (double t : {0.5, 2.0/3, 0.75, 1.0, 4.0/3, 1.5, 2.0})
-            if (std::abs (ratio - t) / t < 0.03) family = true;
-        if (bpmUnsure.load() || (memberUnsure.load() && family))
-        { bpmEst = std::round (handBpm); bpmUnsure = false; memberUnsure = false; used = true; }
-        else if (! family)
-            note += " Bundle read " + juce::String (handBpm, 0)
-                  + " BPM conflicts with my ears; keeping my read.";
-    }
-    if (keyUnsure.load() && ! handKeyUnsure && handKey >= 0 && handKey < 12)
-    { keyRoot = handKey; keyMinor = handMinor; keyUnsure = false; used = true; }
-    if (used) note += " Linked hand-to-hand with the bundle song read"
-        + (genre.isNotEmpty() && genre != "UNKNOWN" ? " (genre " + genre + ")" : juce::String()) + ".";
-    return used;
-}
-
+// SMART P0 handshake v2: Timer publishes timer{}+tempo only and
+// NEVER writes genre (Precise is sole genre publisher).
+// INTEGRATION: timer{} and tempo now carry the canonical
+// fingerprint (trio CanonicalMeasure maths from this capture), so
+// fingerprint-mandatory brothers can adopt Timer tempo, and Timer
+// adopts a brother tempo only on a full canonical fpMatch (below).
 void GuttaKitchenTimerProcessor::publishHandshake (int src, float bpmEst)
 {
-    juce::DynamicObject* obj = nullptr;
-    auto v = gutta_hs::loadForPublish (obj); // merge, preserve brothers
-    double now = juce::Time::currentTimeMillis() / 1000.0;
-    double ts = (double) obj->getProperty ("ts");
-    bool fresh = ts > 0 && now - ts <= 600.0 && now - ts >= -60.0;
-    if (! fresh || ! obj->hasProperty ("origRel"))
-    {   // solo Timer: publish our read alone (Precise stays tolerant-absent)
-        obj->setProperty ("v", 1); obj->setProperty ("ts", now);
-        obj->setProperty ("bpm", bpmEst);
-        obj->setProperty ("keyRoot", keyRoot.load());
-        if (keyRoot.load() >= 0) obj->setProperty ("minor", keyMinor.load());
-        obj->setProperty ("genre", presetName (src));
-        obj->setProperty ("src", "TIMER");
-    }
-    // merge Timer's read without touching Rescue's fingerprint/ts
-    obj->setProperty ("timerBpm", bpmEst);
-    obj->setProperty ("timerKeyRoot", keyRoot.load());
-    obj->setProperty ("timerMinor", keyMinor.load());
-    obj->setProperty ("timerGenre", presetName (src));
-    obj->setProperty ("timerTs", now);
-    obj->setProperty ("timerBpmUnsure", bpmUnsure.load());
-    obj->setProperty ("timerMemberUnsure", memberUnsure.load());
-    if (lastTk.valid) gutta_hs::setTempo (obj, lastTk, "TIMER");
-    gutta_hs::save (v);
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("source", presetName (src)); // VOCAL/HOOK/BEAT/HALL, not genre
+    o->setProperty ("bpm", (double) bpmEst);
+    o->setProperty ("keyRoot", keyRoot.load());
+    o->setProperty ("keyMinor", keyMinor.load());
+    o->setProperty ("bpmUnsure", bpmUnsure.load());
+    o->setProperty ("memberUnsure", memberUnsure.load());
+    o->setProperty ("keyUnsure", keyUnsure.load());
+    o->setProperty ("lowRatio", (double) lastLowRatio);
+    o->setProperty ("crest", (double) lastCrest);
+    o->setProperty ("transPerSec", (double) lastTrans);
+    auto fp = canonFingerprint();
+    if (fp.present) o->setProperty ("fp", gutta_hs::fpVar (fp));
+    gutta_hs::publishGroup ("timer", o); // timer{} only, ts seconds
+    if (lastTk.valid) gutta_hs::setTempo (lastTk, "TIMER", fp);
 }
 
+void GuttaKitchenTimerProcessor::snapshotCanonFp()
+{
+    // Audio thread at LEARN freeze: canonical fp of this capture.
+    auto r = canonFp.read();
+    canonFpLow = r.fpLow; canonFpHigh = r.fpHigh; canonFpMud = r.fpMud;
+    canonFpSide = r.fpSide; canonFpCrest = r.fpCrest;
+    canonFpPresent = r.valid && r.signalSec >= 4.0
+        && r.fpLow >= 0 && r.fpHigh >= 0 && r.fpMud >= 0 && r.fpSide >= 0
+        && std::isfinite (r.fpCrest);
+}
 void GuttaKitchenTimerProcessor::finishLearn()
 {
     // Numbers depend on BPM: freeze stats + capture prefix, worker
@@ -472,34 +454,16 @@ void GuttaKitchenTimerProcessor::finishLearnWithTk (gutta::TempoKey tkIn)
     // Shared V2 smart ears: family folding + UNSURE, never fake exact.
     // Day fault was 90 (dotted-family member of ~120) from a crude
     // onset-gap median; V2 reads the family and flags member doubt.
-    // Hand-to-hand reconcile (shared law): fingerprint = orig crest
-    // proximity when the set published it; else no adoption.
+    // Hand-to-hand reconcile (SMART P0): adopt brother tempo only
+    // when its canonical fingerprint fully matches this capture's
+    // canonical fingerprint (fresh via readGroup). No orig-stat
+    // substitution: numbers read the audio in front of Timer, solo
+    // and chain alike.
     bool fpOk = false;
     {
-        juce::DynamicObject* obj = nullptr;
-        auto v = gutta_hs::loadForPublish (obj);
-        float oc = (float) obj->getProperty ("origCrest");
-        float oLow = -1.0f, oTrans = -1.0f;
-        if (obj->hasProperty ("pressureOrig"))
-            if (auto* po = obj->getProperty ("pressureOrig").getDynamicObject())
-            {
-                if (oc <= 0) oc = (float) po->getProperty ("crest");
-                oLow = (float) po->getProperty ("lowRatio");
-                oTrans = (float) po->getProperty ("transPerSec");
-            }
-        double pts = (double) obj->getProperty ("pressureTs");
-        fpOk = oc > 3.0f && std::abs (crest - oc) <= 6.0f
-            && gutta_hs::fresh (pts);
-        if (fpOk)
-        {
-            // Linked original-song stats: SPACE/src read the song
-            // Rescue heard, not chain EQ/dynamics (Smoke/Game/
-            // Bounce chain SPACE flips). Stage/peak stay local:
-            // gain staging must match the audio in front of Timer.
-            crest = oc;
-            if (oLow >= 0.0f) lowRatio = oLow;
-            if (oTrans >= 0.0f) transPerSec = oTrans;
-        }
+        auto tg = gutta_hs::readGroup ("tempo");
+        if (tg.isObject())
+            fpOk = gutta_hs::fpMatch (gutta_hs::fpFrom (tg), canonFingerprint());
     }
     auto hs = gutta_hs::readTempo (fpOk);
     auto tk = gutta::reconcileTempoKey (tkIn, hs, gutta_hs::nowSec(), "TIMER");
@@ -558,6 +522,7 @@ void GuttaKitchenTimerProcessor::finishLearnWithTk (gutta::TempoKey tkIn)
             if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
             learnWasOn = false; learnProgress = 1.0f;
             learnState = (int) LearnState::Learned;
+            lastLowRatio = s.lowRatio; lastCrest = s.crest; lastTrans = s.transPerSec;
             const juce::ScopedLock sl (teacherLock);
             teacher = buildTeacher (s.peakDb, s.stage, s.bpmEst, s.src, s.set, decay,
                                     s.predelay, delayMs, duck, s.smart, flavor)
@@ -610,6 +575,7 @@ void GuttaKitchenTimerProcessor::finishLearnWithTk (gutta::TempoKey tkIn)
         s.teacher = line;
         sigs[0] = s;
     }
+    lastLowRatio = lowRatio; lastCrest = crest; lastTrans = transPerSec;
     { const juce::ScopedLock sl (teacherLock); teacher = line; }
     publishHandshake (src, bpmEst);
 }
@@ -665,22 +631,37 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     learnWasOn = learnOn;
     if ((pendingFinish.load() || pendingNoSignal.load()) && ! isNonRealtime())
         triggerAsyncUpdate();
-    if (auto* ph = getPlayHead())
-        if (auto pos = ph->getPosition())
-        {
-            int64_t p = pos->getTimeInSamples().orFallback (INT64_MIN);
-            if (! pos->getIsPlaying()) wasStopped = true;
-            else {
-                if (wasStopped && learnState.load() == (int) LearnState::Learning
-                    && lastPlayPos != INT64_MIN && p < lastPlayPos - (int64_t) (2.0 * sr))
-                    learnResetRequest = true;
-                wasStopped = false;
+    // TRANSPORT ARM (SMART P0): LEARN press arms; capture ONLY while
+    // playhead playing+advancing. No playhead/position = not playing
+    // (progress 0). Discontinuity >0.5s either direction (seek/loop/
+    // song-switch) resets capture cleanly; pause/resume continues.
+    bool transportCapture = false;
+    {
+        bool playing = false; int64_t p = INT64_MIN;
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+            {
+                p = pos->getTimeInSamples().orFallback (INT64_MIN);
+                playing = pos->getIsPlaying() && p != INT64_MIN;
             }
-            if (p != INT64_MIN) lastPlayPos = p;
+        if (learnState.load() == (int) LearnState::Learning && playing && ! offline)
+        {
+            if (lastPlayPos != INT64_MIN && lastBlockN > 0
+                && std::llabs (p - (lastPlayPos + lastBlockN)) > (int64_t) (0.5 * sr)
+                && ! pendingFinish.load())
+            {
+                learnResetRequest = true; // reset next block, skip this one
+                learnProgress = 0.0f;
+            }
+            else transportCapture = true;
         }
+        wasStopped = ! playing;
+        if (p != INT64_MIN) lastPlayPos = p;
+        lastBlockN = n;
+    }
     bool learning = learnState.load() == (int) LearnState::Learning
                     && ! pendingFinish.load() && ! pendingNoSignal.load()
-                    && ! learnFrozen.load() && ! offline;
+                    && ! learnFrozen.load() && ! offline && transportCapture;
     if (learning)
     {   // shared V3 capture: first programme block starts 25s window
         float pk = 0;
@@ -689,6 +670,10 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         if (smartFeedStarted.load())
             tempoEar.feedBlock (buffer.getReadPointer (0),
                                 chs > 1 ? buffer.getReadPointer (1) : nullptr, n);
+        // Canonical fingerprint: read-only raw-input feed under the
+        // exact LEARN gate. Never touches audio/numbers/face.
+        canonFp.feed (buffer.getReadPointer (0),
+                      chs > 1 ? buffer.getReadPointer (1) : nullptr, n);
     }
 
     const float tgtSpace = sane (pSpace->load()), tgtTime = sane (pTime->load());
@@ -746,6 +731,13 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const float envAtk = 1.0f - std::exp (-1.0f / (0.003f * (float) sr));
     const float envRel = 1.0f - std::exp (-1.0f / (0.120f * (float) sr));
 
+    // exp() hoist (fan/CPU): comb feedback gains + learn low-pole
+    // are block-constant; same expression/order, bit-identical DSP.
+    float combG[2][8];
+    for (int c = 0; c < 2; ++c)
+        for (int k = 0; k < 8; ++k)
+            combG[c][k] = std::exp (-6.9078f * (float) combs[c][k].buf.size() / (decay * (float) sr));
+    const float learnLowA = onePole (200.0f);
     float blockPeakIn = 0, blockPeakOut = 0, blockPeakWet = 0;
     double sumIn = 0, sumOut = 0;
 
@@ -783,8 +775,7 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             // left-only samples made numbers jump tenths and more).
             float raw = 0.5f * (orig[0] + orig[1]);
             frPow += (double) raw * raw;
-            float a = onePole (200.0f);
-            lowState += a * (raw - lowState);
+            lowState += learnLowA * (raw - lowState);
             frLowSq += (double) lowState * lowState;
             frPeak = juce::jmax (frPeak, std::abs (raw));
             if (++frameFill >= frameLen)
@@ -831,8 +822,7 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 auto& comb = combs[c][k];
                 float out = comb.buf[(size_t) comb.idx];
                 comb.lp += (1.0f - damp) * (out - comb.lp);       // damping: highs die first
-                float g = std::exp (-6.9078f * (float) comb.buf.size() / (decay * (float) sr));
-                comb.buf[(size_t) comb.idx] = sane (roomIn + comb.lp * juce::jmin (0.96f, g));
+                comb.buf[(size_t) comb.idx] = sane (roomIn + comb.lp * juce::jmin (0.96f, combG[c][k]));
                 comb.idx = (comb.idx + 1) % (int) comb.buf.size();
                 room += out;
             }
@@ -905,10 +895,10 @@ void GuttaKitchenTimerProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         if (learnSignal > 0) learnTotal += n; // wait-for-play
         learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignal / (learnSeconds * sr));
         if (learnSignal >= learnSeconds * sr)
-        { learnFrozen = true; pendingFinish = true; triggerAsyncUpdate(); }
+        { learnFrozen = true; snapshotCanonFp(); pendingFinish = true; triggerAsyncUpdate(); }
         else if ((learnSignal < 0.5 * sr && learnTotal >= 75.0 * sr) || learnTotal >= 75.0 * sr)
         {
-            learnFrozen = true;
+            learnFrozen = true; snapshotCanonFp();
             if (learnSignal >= 5.0 * sr) pendingFinish = true; else pendingNoSignal = true;
             triggerAsyncUpdate();
         }

@@ -48,7 +48,7 @@ const juce::Rectangle<float> kOpenPill { 712, 457, 110, 34 };
 
 void GuttaKitchenTimerEditor::requestRepaint (juce::Rectangle<float> logical)
 {
-    if (! isShowing()) return; // v1.0.6: never repaint a hidden face
+    if (! wasShowing) return; // close-all: never repaint a hidden face
     float sc = getWidth() / 840.0f;
     auto r = (logical * sc).toNearestInt();
     ++repaintReqCount;
@@ -57,7 +57,7 @@ void GuttaKitchenTimerEditor::requestRepaint (juce::Rectangle<float> logical)
 }
 void GuttaKitchenTimerEditor::requestRepaint()
 {
-    if (! isShowing()) return; // v1.0.6: never repaint a hidden face
+    if (! wasShowing) return; // close-all: never repaint a hidden face
     ++repaintReqCount;
     repaintReqArea += (long long) getWidth() * getHeight();
     repaint();
@@ -192,7 +192,11 @@ GuttaKitchenTimerEditor::GuttaKitchenTimerEditor (GuttaKitchenTimerProcessor& p)
     setResizeLimits (672, 420, 1050, 656); // shrink to see DAW, grow but still fit 1280x800 + host chrome
     setSize (840, 525); // default leaves DAW visible, no dragging owed
     setOpaque (true);
-    startTimerHz (20);
+    // Close-all: no ctor timer - a host may create the editor hidden
+    // (created-hidden hole). Hooks start it on show.
+    wasShowing = isShowing();
+    if (wasShowing)
+        startTimerHz (20);
 }
 GuttaKitchenTimerEditor::~GuttaKitchenTimerEditor()
 {
@@ -203,17 +207,36 @@ GuttaKitchenTimerEditor::~GuttaKitchenTimerEditor()
 // reason for it to stay - hidden = timer stopped, preset desktop
 // popup dismissed, zero repaint/state mutation. Re-show = full
 // repaint so no stale skin survives a song switch.
-void GuttaKitchenTimerEditor::updateVisibility()
+void GuttaKitchenTimerEditor::handleShowingChanged (bool showing)
 {
-    if (isShowing()) { startTimerHz (20); requestRepaint(); }
-    else { stopTimer(); presetBox.hidePopup(); }
+    if (showing)
+    {
+        wasShowing = true;
+        lastFaceHash = lastLevelHash = lastLearnHash = LLONG_MIN;
+        lastKnobHash = lastWetHash = LLONG_MIN; // no stale skin
+        startTimerHz (20);
+        requestRepaint(); // ONE full clean repaint
+    }
+    else
+    {
+        wasShowing = false; // unconditional: also covers created-hidden
+        stopTimer();
+        presetBox.hidePopup(); // preset menu dies with the window
+    }
 }
-void GuttaKitchenTimerEditor::visibilityChanged()      { updateVisibility(); }
-void GuttaKitchenTimerEditor::parentHierarchyChanged() { updateVisibility(); }
+void GuttaKitchenTimerEditor::visibilityChanged()
+{ if (! showingForTest) handleShowingChanged (isShowing()); }
+void GuttaKitchenTimerEditor::parentHierarchyChanged()
+{ if (! showingForTest) handleShowingChanged (isShowing()); }
+void GuttaKitchenTimerEditor::setEditorShowingForTest (bool showing)
+{ showingForTest = showing; handleShowingChanged (showing); }
 
 void GuttaKitchenTimerEditor::timerCallback()
 {
-    if (! isShowing()) return; // belt-and-braces: host hid native view, no JUCE hook
+    ++timerTicks;
+    // Ancestor/peer hide fires neither JUCE hook: self-stop here so
+    // timer + preset popup + repaints all die within one tick.
+    if (! isShowing() && ! showingForTest) { handleShowingChanged (false); return; }
     int preset = (int) proc.apvts.getRawParameterValue ("preset")->load();
     if (preset != lastPreset)
     {
@@ -464,6 +487,7 @@ void GuttaKitchenTimerEditor::paint (juce::Graphics& g)
     // text/gradient layout entirely (Boss pattern). Same pixels:
     // every section's ink bounds are inside its guard rect, and the
     // bg/border underlay always paints (raster is clip-bound).
+    if (! wasShowing) return; // paint gate: never paint a hidden face
     ++paintCount;
     float s = getWidth() / 840.0f;
     auto clip = g.getClipBounds().toFloat() / s;

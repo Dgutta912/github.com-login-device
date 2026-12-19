@@ -171,7 +171,11 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
     setSize (840, 525); // default leaves DAW visible, no dragging owed
     syncChildState();
     lastFace = makeFaceState(); faceValid = true; lastWidth = getWidth();
-    startTimerHz (20); // poll only: repaint() below is dirty-rect, never full-face
+    // Close-all: do not start the poll in the ctor - a host may create
+    // the editor hidden. Hooks start it on show.
+    wasShowing = isShowing();
+    if (wasShowing)
+        startTimerHz (20); // poll only: repaint() below is dirty-rect, never full-face
 }
 
 GuttaPressureCookerEditor::~GuttaPressureCookerEditor()
@@ -181,27 +185,38 @@ GuttaPressureCookerEditor::~GuttaPressureCookerEditor()
     setLookAndFeel (nullptr);
 }
 
-void GuttaPressureCookerEditor::visibilityChanged()
+// Close-all window law (mirrors MIXTAPE5/Timer): hidden /
+// parent-hidden / created-hidden = timer stopped, preset popup
+// dismissed, zero repaint requests, zero paint. Re-show = ONE full
+// repaint from a clean surface (old paint removed).
+void GuttaPressureCookerEditor::handleShowingChanged (bool showing)
 {
-    // The host owns the plugin window; we cannot close it on a song
-    // change. What we own: no timer, no popup, no repaint while hidden.
-    if (isVisible())
+    if (showing)
     {
+        wasShowing = true;
         faceValid = false; // state may have moved while hidden: full refresh
         startTimerHz (20);
-        repaint();
+        requestFullRepaint();
     }
     else
     {
+        wasShowing = false; // unconditional: also covers created-hidden
         stopTimer();
-        presetBox.hidePopup();
+        presetBox.hidePopup(); // preset menu dies with the window
     }
 }
+void GuttaPressureCookerEditor::visibilityChanged()
+{ if (! showingForTest) handleShowingChanged (isShowing()); }
+void GuttaPressureCookerEditor::parentHierarchyChanged()
+{ if (! showingForTest) handleShowingChanged (isShowing()); }
+void GuttaPressureCookerEditor::setEditorShowingForTest (bool showing)
+{ showingForTest = showing; handleShowingChanged (showing); }
 
 void GuttaPressureCookerEditor::timerCallback()
 {
-    if (isShowing()) everShown = true;
-    else if (everShown) return; // hidden by host (ancestor/peer): no child mutation, no repaint
+    ++timerTicks;
+    // Ancestor/peer hide fires neither JUCE hook: self-stop here.
+    if (! isShowing() && ! showingForTest) { handleShowingChanged (false); return; }
     int preset = (int) proc.apvts.getRawParameterValue ("preset")->load();
     if (preset != lastPreset)
     {
@@ -540,7 +555,7 @@ void GuttaPressureCookerEditor::toggleQuiz()
 }
 void GuttaPressureCookerEditor::paint (juce::Graphics& g)
 {
-    if (everShown && ! isShowing()) return; // never paint a hidden face
+    if (! wasShowing) return; // paint gate: never paint a hidden face
     ++paintCount; paintClipArea += (long long) g.getClipBounds().getWidth() * g.getClipBounds().getHeight();
     float s = getWidth() / 840.0f;
     g.addTransform (juce::AffineTransform::scale (s));

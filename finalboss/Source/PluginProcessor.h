@@ -5,6 +5,7 @@
 #include "SmartEarTempoKey.h"
 #include "SmartAnalyzeWorker.h"
 #include "BundleHandshake.h"
+#include "CanonicalMeasure.h"
 
 // GUTTA FINAL BOSS v2 — GOD MODE blueprint engine:
 // 1 MASTER ENGINEER  2 MIXING ENGINEER  3 PRODUCER  4 FINAL MASTER
@@ -12,7 +13,7 @@
 class FinalBossProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
-    static constexpr const char* version = "3.3.30";
+    static constexpr const char* version = "3.3.31";
     FinalBossProcessor();
     ~FinalBossProcessor() override;
     // Message-thread service: applies LEARN result + knob glide.
@@ -47,20 +48,21 @@ public:
     // song numbers as auto, flavor only colours internal pocket/
     // weight/color on the learned B side. -1 = no flavor held.
     std::atomic<int> flavorPreset{-1};
-    // v3.3.27 bench LINKED-FUNCTION bundle handshake: shared song
-    // read in temp/gutta-bundle-handshake.json {v,ts,origRel[7],
-    // postRel[7]} (Precise schema, preserved) extended with genre/
-    // bpm/key/fingerprint. Tolerant-absent, stale/fingerprint
-    // guards, solo-safe: no file = Boss reads the song itself.
+    // SMART P0 handshake v2 (v3.3.31, connections only): Precise is
+    // sole genre publisher in precise{ts,genre,genreConf,fp}; Boss
+    // consumes it only fresh+confident+fingerprint-matched, exact
+    // genre strings, and publishes boss{}+tempo only. Absent/stale/
+    // mismatched = solo read, numbers unchanged. DSP/solve untouched.
     static juce::File bundleHandshakeFile();
     void pollBundleHandshake();   // message thread only
     void publishBundleHandshake();// message thread only, at flip
+    bool tryLateGenreRelock();    // message thread: late precise genre
+                                  // before flip re-locks same solve
     std::atomic<int> handshakeGenre{-1}; // 1=RAP 3=R&B, -1 none/stale
-    std::atomic<float> handshakeCrest{-1}; // song crest hand-to-hand (preciseCrest/origCrest)
-    std::atomic<float> handshakeBpm{0};
-    std::atomic<int> handshakeKeyRoot{-1};
-    std::atomic<bool> handshakeKeyMinor{true};
+    std::atomic<float> handshakeCrest{-1}; // precise song crest
     std::atomic<bool> handshakeUsed{false}; // genre came hand-to-hand
+    std::atomic<float> learnProgress{0}; // 0 armed/stopped, 1 learned
+    std::atomic<bool> transportPlaying{false};
     // capture delivery features (same read as genre/words/lights)
     std::atomic<float> reportOnset{0}, reportVoxPeak{0}, reportFluxCV{0},
                        reportSideMove{0}, reportCrestStd{0}, reportModSyll{0};
@@ -213,8 +215,38 @@ private:
     std::vector<int> solveTaken;
     std::vector<double> solveSecSide, solveSecCrest;
     float prevBandAmp[24]={}; bool capPrevValid=false;
-    int hsPollTicks=0; juce::int64 hsSeenTs=0; juce::int64 lastAudioWallMs=0;
-    float hsFpLow=-1, hsFpHigh=-1, hsFpMud=-1, hsFpSide=-1; // fingerprint guard
+    int hsPollTicks=0; juce::int64 lastAudioWallMs=0;
+    float hsFpLow=-1, hsFpHigh=-1, hsFpMud=-1, hsFpSide=-1, hsFpCrest=0;
+    bool hsFpPresent=false; float hsGenreConf=-1; double hsPreciseTs=0;
+    // INTEGRATION (SMART P0): THE fingerprint definition is the trio
+    // CanonicalMeasure.h maths (byte-identical copy in this folder):
+    // 7-band BP shares, fpLow = fourth-root low share, fpHigh/fpMud
+    // band shares, fpSide side share, fpCrest origCrest. Boss feeds
+    // the canonical measure read-only from its own LEARN capture
+    // (same transport gate, same raw input) and snapshots the fp at
+    // solve; handshake match/publish/tempo use ONLY that snapshot.
+    // Boss's own lowR/highR/mudR/sideR/crestRaw still drive the
+    // solve/genre/numbers exactly as before (DSP/solve untouched) -
+    // they are simply no longer the handshake fingerprint (their
+    // scale, low 0.369 on Made, never matched Precise's canonical
+    // low 0.889, so Boss fail-safed solo instead of locking).
+    gutta_canon::Measure canonFp; // audio thread only
+    std::atomic<float> canonFpLow{-1}, canonFpHigh{-1}, canonFpMud{-1},
+                       canonFpSide{-1}, canonFpCrest{0};
+    std::atomic<bool> canonFpPresent{false};
+    gutta_hs::Fingerprint canonFingerprint() const {
+        return { canonFpLow.load(), canonFpHigh.load(), canonFpMud.load(),
+                 canonFpSide.load(), canonFpCrest.load(),
+                 canonFpPresent.load() };
+    }
+    // Solved-capture snapshot (message thread) for late-genre re-lock.
+    // snapLow/snapSide keep Boss-ratio scale (re-lock number logic);
+    // snapFp* is the canonical fingerprint used only for matching.
+    std::atomic<bool> solvedSnapValid{false};
+    float snapLow=0, snapHigh=0, snapMud=0, snapSide=0, snapCrest=0;
+    float snapFpLow=-1, snapFpHigh=-1, snapFpMud=-1, snapFpSide=-1, snapFpCrest=0;
+    bool snapFpPresent=false;
+    int snapGenre=-1; int lastBlockN=0;
     int learnTimeout=0; int learnQuiet=0; // samples since last gated (loud) learn sample
     double learnRecentSq=0; // ~3s EMA mean-square: is the song still building?
     double learnRecent1Sq=0; // ~1s EMA: beat-drop/building detector

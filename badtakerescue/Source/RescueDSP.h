@@ -298,9 +298,9 @@ struct Engine {
         if(learnStarted && frRms>1e-6){
             learnTime+=frameSec; learnBandSamples+=frameLen;
             peakBlk=std::max(peakBlk,(float)frRms);
-            if(frRms>0.0005) learnPeak=std::max(learnPeak,frPeak);
+            learnPeak=std::max(learnPeak,frPeak); // relative gate: quiet programme counts
             double brightR=frRms>1e-9?std::sqrt(frBright/std::max(1,frameLen))/frRms:0;
-            if(frRms>std::max(0.0005,(double)peakBlk*0.10)){
+            if(frRms>(double)peakBlk*0.10){ // voiced relative only (quiet vocal finishes)
                 voicedTime+=frameSec; sumPow+=frPow; sumBox+=frBox;
                 sumHarsh+=frHarsh; sumBright+=frBright; frames+=frameLen;
             } else if(frRms>1e-6 && frRms<peakBlk*0.15

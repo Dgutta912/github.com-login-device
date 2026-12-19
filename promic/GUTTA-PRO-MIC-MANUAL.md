@@ -1,4 +1,4 @@
-# GUTTA PRO MIC DA POLISHER v1.0.6 — Manual
+# GUTTA PRO MIC DA POLISHER v1.0.7 — Manual
 
 One knob. LEARN your voice. Sound pro at home.
 
@@ -12,15 +12,25 @@ microphone; LEARN measures *your* voice, mic, and room every time.
 ## Use it
 1. Put GUTTA PRO MIC DA POLISHER first on your vocal track. Record clean, peaks
    around −12 dB. Leave the mic pad off and low-cut on if your room rumbles.
-2. Press **LEARN** (red → orange). Nothing moves until you press play /
-   sing — it needs about 16 seconds of actual voice (it listens smart, not rushed; silence does not count). Silence teaches it
-   nothing.
+2. Press **LEARN** (red → orange), then press **play**. It only
+   learns while the song is playing — singing with the transport
+   stopped teaches it nothing. It needs about 16 seconds of actual
+   voice (it listens smart, not rushed; silence does not count).
+   Jumping to another spot or another song mid-LEARN restarts the
+   listen clean, so it never learns two songs stitched together.
 3. Watch **Polisher** inside the knob fill letter by letter —
    P-o-l-i-s-h-e-r — like water filling a tube while it learns. When the
-   whole word is full and bright and the LEARN dot turns **green**, it is polished, the PRO knob lands at the sweet
-   spot and the readout shows **+6.0 dB**. Turn PRO up for more pro
-   character, down for more raw you. At ZERO it is your dry take.
-4. Fresh and after **ZERO** you are on **A** (red, original). When **LEARN** finishes it flips to **B** (green, learned) by itself. **A/B** flips original (A, red) vs learned (B, green) to compare. **ZERO** resets everything back to A.
+   whole word is full and bright and the LEARN dot turns **green**,
+   it switches to **B green** by itself so you hear the polish, and
+   the PRO knob lands at the sweet spot. The readout shows the real
+   makeup gain it measured for your voice at that PRO setting — your
+   number, not a fixed picture number. Turn PRO up for more pro
+   character, down for more raw you. Re-LEARN the same vocal and you
+   get the same numbers back.
+4. **A** is your original (red), **B** is the learned polish (green).
+   Flip A/B to compare fair: the readout tells you exactly how much
+   louder B is. **ZERO** resets everything back to A red, PRO 0, dry
+   — a fresh insert opens exactly the same way.
 5. Watch the input/output meters — keep peaks out of the red.
 
 Works on any song: LEARN re-measures each take, so a soft R&B vocal and a
@@ -35,9 +45,9 @@ distance, room, or singer.
 - Any DAW that takes AU (Mac) or VST3 (Mac/Windows).
 
 ## Why it makes each move (the lesson)
-1. **Undertone/body (~150 Hz)** — kept or gently trimmed, never gutted:
+1. **Undertone/body (~120 Hz shelf)** — kept or gently trimmed, never gutted:
    chest stays so the vocal still sounds like you, not thin.
-2. **Mud (~250 Hz)** — cut where room/proximity piles up: words stop
+2. **Mud (~260 Hz)** — cut where room/proximity piles up: words stop
    sounding buried and boxy-front.
 3. **Box (~500 Hz)** — cut where small-room cardboard lives: the vocal
    opens up instead of sounding trapped in a closet.

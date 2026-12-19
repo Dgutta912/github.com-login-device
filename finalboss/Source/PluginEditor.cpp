@@ -41,28 +41,64 @@ FinalBossEditor::FinalBossEditor (FinalBossProcessor& p)
     setResizeLimits (672,378,1152,648);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (16.0/9.0);
     setOpaque(true); // paint fills face; dirty-rect timer
-    startTimerHz (8); // v332 dropout: 8Hz dirty only, EQ 4Hz (2017 Air)
+    // Close-all (Boss31): do not start the poll in the ctor - a host may
+    // create the editor hidden (song switch / session restore).
+    // visibilityChanged/parentHierarchyChanged start it on show.
+    wasShowing = isShowing();
+    if (wasShowing)
+        startTimerHz (8); // v332 dropout: 8Hz dirty only, EQ 4Hz (2017 Air)
 }
 FinalBossEditor::~FinalBossEditor(){ stopTimer(); juce::PopupMenu::dismissAllActiveMenus(); }
-void FinalBossEditor::visibilityChanged()
+// Close-all window law (mirrors MIXTAPE5/Timer): the host owns the
+// plugin window; we cannot close it on a song change. What we own:
+// hidden / parent-hidden / created-hidden = timer stopped, profile
+// menu dismissed, zero repaint requests, zero paint. Re-show = caches
+// reset + ONE full repaint from a clean surface (old paint removed).
+void FinalBossEditor::handleShowingChanged (bool showing)
 {
-    // The host owns the plugin window; we cannot close it on a song
-    // change. What we own: no timer, no popup, no repaint while hidden.
-    if (isVisible()) { startTimerHz (8); repaint(); } // full refresh: state may have moved
-    else { stopTimer(); juce::PopupMenu::dismissAllActiveMenus(); }
+    if (showing)
+    {
+        wasShowing = true;
+        // State may have moved while hidden: no stale skin survives.
+        prevLearnState = -1; prevAb = -1.0f; prevQc = -1;
+        prevFlavor = -2; prevPreset = -2; prevMuteMask = -1;
+        for (auto& v : prevKnobNorm) v = -1.0f;
+        dispTp = -90.0f; dispLufs = -90.0f; dispGr = 0.0f;
+        resized(); // rebuild scaled plate at current size if resized hidden
+        startTimerHz (8);
+        requestRepaint(); // full clean repaint
+    }
+    else
+    {
+        // Unconditional: also covers created-hidden, never shown.
+        wasShowing = false;
+        stopTimer();
+        juce::PopupMenu::dismissAllActiveMenus(); // profile menu dies with window
+        dragKnob = -1; proc.dragFaceKnob.store (-1); // no stuck drag across songs
+    }
 }
+void FinalBossEditor::visibilityChanged()
+{ if (! showingForTest) handleShowingChanged (isShowing()); }
+void FinalBossEditor::parentHierarchyChanged()
+{ if (! showingForTest) handleShowingChanged (isShowing()); }
+void FinalBossEditor::setEditorShowingForTest (bool showing)
+{ showingForTest = showing; handleShowingChanged (showing); }
 void FinalBossEditor::resized(){
     // Cache guard: LUNA can call resized repeatedly; rescaling the
     // 1344px face every call = screen glitch / CPU spike on insert.
-    if(face.isValid() && getWidth()>0 && getHeight()>0
+    // Close-all: hidden resize does no rescale and no repaint; the
+    // plate rebuilds once on re-show (handleShowingChanged).
+    if(wasShowing && face.isValid() && getWidth()>0 && getHeight()>0
        && (scaledFace.getWidth()!=getWidth() || scaledFace.getHeight()!=getHeight()))
         scaledFace = face.rescaled(getWidth(),getHeight(),juce::Graphics::highResamplingQuality);
-    repaint();
+    requestRepaint(); // gated: zero requests while hidden
 }
 void FinalBossEditor::timerCallback()
 {
-    if (isShowing()) everShown = true;
-    else if (everShown) return; // hidden by host (ancestor/peer): no repaint
+    ++timerTicks;
+    // Ancestor/peer hide fires neither JUCE hook: self-stop here so
+    // the timer, menu and repaints all die within one tick.
+    if (! isShowing() && ! showingForTest) { handleShowingChanged (false); return; }
     // Glide/LEARN-apply owned by processor message-thread timer (single
     // owner). Editor only repaints dirty regions: v3.1.0 repainted the
     // whole 1344px face 20x/sec on a 2017 Air = stuck / could not hold up.
@@ -78,28 +114,28 @@ void FinalBossEditor::timerCallback()
     bool abChanged = (abNow>0.5f)!=(prevAb>0.5f); prevAb=abNow;
     int qcNow=proc.qcCount.load(); bool qcChanged=qcNow!=prevQc; prevQc=qcNow;
     if (learnChanged || abChanged || qcChanged || proc.learnReady.load() || lsNow==1)
-        repaint(R(520,40,764,84).toNearestInt()); // pill/LEARN/A-B/FINISH full, no half-button ghost
+        requestRepaint(R(520,40,764,84).toNearestInt()); // pill/LEARN/A-B/FINISH full, no half-button ghost
     ++eqTick;
     if (proc.audioActive.load() || lsNow==1 || dispTp>-80.0f || dispLufs>-80.0f){ // decay meters, never frozen lit
-        if((eqTick&1)==0) repaint(R(90,140,830,330).toNearestInt());   // EQ 4Hz v332
+        if((eqTick&1)==0) requestRepaint(R(90,140,830,330).toNearestInt());   // EQ 4Hz v332
         // Meter box is ONE state at a time: never repaint meters under
         // the black pro box / red numbers box (that was screen glitch /
         // overlay ghosting in LUNA).
         if (!standardsVisible && !drawerOpen)
-            repaint(R(945,138,300,332).toNearestInt());  // meter box only
+            requestRepaint(R(945,138,300,332).toNearestInt());  // meter box only
     }
     {
       int fl=proc.flavorPreset.load(), pr=(int)proc.apvts.getRawParameterValue("preset")->load();
       if(fl!=prevFlavor||pr!=prevPreset){ prevFlavor=fl; prevPreset=pr;
-          repaint(R(520,40,764,84).toNearestInt()); } }
+          requestRepaint(R(520,40,764,84).toNearestInt()); } }
     bool knobsMoved=false;
     for(int i=0;i<6;i++){ float nn=knobNorm(proc,i);
         if(std::abs(nn-prevKnobNorm[i])>0.0005f){ prevKnobNorm[i]=nn; knobsMoved=true; } }
     int muteMask=0;
     for(int i=0;i<6;i++) if(proc.apvts.getRawParameterValue(knobMuteId[i])->load()>0.5f) muteMask|=1<<i;
     if(muteMask!=prevMuteMask){ prevMuteMask=muteMask; knobsMoved=true; }
-    if (knobsMoved) repaint(R(60,530,1180,195).toNearestInt()); // knob row only
-    if (drawerOpen) repaint(R(945,138,300,332).toNearestInt()); // red box numbers, same meter box
+    if (knobsMoved) requestRepaint(R(60,530,1180,195).toNearestInt()); // knob row only
+    if (drawerOpen) requestRepaint(R(945,138,300,332).toNearestInt()); // red box numbers, same meter box
     // standards card is static: no repaint while it sits there
 }
 static void setParam (FinalBossProcessor& p,const char* id,float v){
@@ -115,10 +151,10 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
         if (hit(1155,64,125,44)){ standardsVisible=false; drawerOpen=false; }
         else if (hit(945,138,300,332)){ standardsVisible=false; drawerOpen=true; } // tap card -> drawer
         else { standardsVisible=false; drawerOpen=false; } // tap outside -> gone
-        repaint(); return;
+        requestRepaint(); return;
     }
     if (drawerOpen && !hit(945,138,300,332)){
-        drawerOpen=false; repaint(); return; // tap outside (incl FINISH) closes
+        drawerOpen=false; requestRepaint(); return; // tap outside (incl FINISH) closes
     }
     // drawer rows first. Producer report fills the top of the red
     // box; the tap rows sit under it (same box, no new buttons).
@@ -129,14 +165,14 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
         else if(y>=374&&y<395){
             if(pos.x>sx(1095)){ float c=proc.apvts.getRawParameterValue("ceiling")->load(); c=c>=-0.31f?-2.0f:c+0.3f; setParam(proc,"ceiling",c); }
             else { bool o=proc.apvts.getRawParameterValue("ceiloverride")->load()>0.5f; setParam(proc,"ceiloverride",o?0:1); } }
-        repaint(); return;
+        requestRepaint(); return;
     }
     // v3.3.14 knob MUTE pills under each knob, checked BEFORE knob drag
     // so a mute tap can never grab/turn the knob (Rescue jump lesson).
     for(int i=0;i<6;i++) if(hit(knobX[i]+54,619,44,44)){ // screw-size, outside knob
         bool on=proc.apvts.getRawParameterValue(knobMuteId[i])->load()>0.5f;
         setParam(proc,knobMuteId[i],on?0:1);
-        repaint(R(60,530,1180,220).toNearestInt()); return; }
+        requestRepaint(R(60,530,1180,220).toNearestInt()); return; }
     for(int i=0;i<6;i++) if(hit(knobX[i]-62,585,124,140)){
         dragKnob=i; proc.dragFaceKnob.store(i<5?i:-1); dragStartY=pos.y; dragStartVal=knobNorm(proc,i); return; }
     if(hit(540,64,250,44)){ // profile pill: menu = input type + vibe presets
@@ -155,33 +191,34 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
             [safe](int r){ if(safe==nullptr) return;
                            if(r>=1&&r<=3) setParam(safe->proc,"profile",(float)(r-1));
                            else if(r>=10&&r<=16) safe->proc.applyPreset(r-10);
-                           safe->repaint(); });
+                           safe->requestRepaint(); });
         return; }
-    if(hit(908,60,140,52)){ proc.zeroAll(); drawerOpen=false; standardsVisible=false; repaint(); return; } // ZERO restart (Gutta 2026-12-17)
-    if(hit(796,60,104,52)){ proc.startLearn(); repaint(); return; } // whole painted LEARN button
+    if(hit(908,60,140,52)){ proc.zeroAll(); drawerOpen=false; standardsVisible=false; requestRepaint(); return; } // ZERO restart (Gutta 2026-12-17)
+    if(hit(796,60,104,52)){ proc.startLearn(); requestRepaint(); return; } // whole painted LEARN button
     if(hit(1060,64,92,44)){ bool ab=proc.apvts.getRawParameterValue("ab")->load()>0.5f;
-        setParam(proc,"ab",ab?0:1); repaint(); return; }
+        setParam(proc,"ab",ab?0:1); requestRepaint(); return; }
     if(hit(1155,64,125,44)){ // orange FINISH: the ONLY way the big card appears
         standardsVisible=true; drawerOpen=false;
-        repaint(); return; }
+        requestRepaint(); return; }
     if(hit(182,484,72,38)){ int mon=((int)proc.apvts.getRawParameterValue("monitor")->load()+1)%5;
-        setParam(proc,"monitor",(float)mon); repaint(); return; }
+        setParam(proc,"monitor",(float)mon); requestRepaint(); return; }
     if(hit(1095,484,155,38)){ int d=(int)proc.apvts.getRawParameterValue("delivery")->load();
-        setParam(proc,"delivery",d?0:1); repaint(); return; }
+        setParam(proc,"delivery",d?0:1); requestRepaint(); return; }
 }
 void FinalBossEditor::mouseDoubleClick (const juce::MouseEvent& e){
-    if(R(182,484,72,38).contains(e.position)){ setParam(proc,"monitor",0); repaint(); return; }
+    if(R(182,484,72,38).contains(e.position)){ setParam(proc,"monitor",0); requestRepaint(); return; }
     // TAKE CONTROL: double-click a knob after LEARN keeps it where he
     // put it. A quick twist alone still rolls home (LEARN-LOCK).
     for(int i=0;i<5;i++) if(R(knobX[i]-62,585,124,140).contains(e.position)){
-        if(proc.takeControlKnob(i)){ dragKnob=-1; repaint(); } return; } }
+        if(proc.takeControlKnob(i)){ dragKnob=-1; requestRepaint(); } return; } }
 void FinalBossEditor::mouseDrag (const juce::MouseEvent& e){
-    if(dragKnob>=0){ setKnobNorm(proc,dragKnob,dragStartVal+(dragStartY-e.position.y)/180.0f); repaint(R(60,530,1180,195).toNearestInt()); } } // CLEAN knob row only, not full face per drag event
+    if(dragKnob>=0){ setKnobNorm(proc,dragKnob,dragStartVal+(dragStartY-e.position.y)/180.0f); requestRepaint(R(60,530,1180,195).toNearestInt()); } } // CLEAN knob row only, not full face per drag event
 
 
 void FinalBossEditor::paint (juce::Graphics& g)
 {
-    if (everShown && ! isShowing()) return; // never paint a hidden face
+    if (! wasShowing) return; // paint gate: never paint a hidden face
+    g.fillAll (juce::Colour (0xff14161a)); // clean surface: old paint removed first
     // XEROX: his full picture literal. Live only inside his boxes:
     // EQ curve, meter bars, knob pointers/values, changed-state text.
     { auto clip=g.getClipBounds(); // v3.1.7 paint ONLY dirty clip (full-face repaint = LUNA glitch)
@@ -372,7 +409,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
                 juce::Colour c=sgi>=29?juce::Colour(0xffff3b30)
                               :sgi>=25?juce::Colour(0xfff5a94b)
                               :m.low;
-                if(sgi>=lit) c=juce::Colour(0xff14100e); // unlit near-black, lit pops (photo: all dark brown)
+                if(sgi>=lit) c=juce::Colour(0xff14100e); // unlit isNear-black, lit pops (photo: all dark brown)
                 float cy=427.0f-8.0f*sgi; // his segment centers
                 g.setColour(c);
                 g.fillRoundedRectangle(R(m.x,cy-2.75f,27,5.5f),1.5f*u);
@@ -439,7 +476,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
                          cx+sx(33),by-sy(6.2f));
             g.strokePath(edge,juce::PathStrokeType(1.7f*u,juce::PathStrokeType::curved,
                                                    juce::PathStrokeType::rounded));
-            // hanging hole near handle tip
+            // hanging hole isNear handle tip
             g.setColour(juce::Colour(0xff232529));
             g.fillEllipse(cx+sx(28.5f),by-sy(6.5f),sx(6),sy(6));
             g.setColour(juce::Colour(0xffc9ced6));

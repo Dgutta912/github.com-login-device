@@ -7,6 +7,7 @@
 #include "SmartEarTempoKey.h"
 #include "SmartAnalyzeWorker.h"
 #include "BundleHandshake.h"
+#include "CanonicalMeasure.h"
 #include <atomic>
 #include <array>
 #include <condition_variable>
@@ -16,7 +17,7 @@
 class BadTakeRescueProcessor : public juce::AudioProcessor,
                                private juce::AsyncUpdater, private juce::Timer {
 public:
-    static constexpr const char* version = "1.0.47";
+    static constexpr const char* version = "1.0.49";
     BadTakeRescueProcessor();
     ~BadTakeRescueProcessor() override;
     void prepareToPlay(double, int) override;
@@ -99,7 +100,8 @@ public:
     static constexpr int numPresets = 4;
 private:
     void handleAsyncUpdate() override; // LEARN result -> params, message thread only
-    void publishHandshake(); // bundle hand-to-hand after LEARN, message thread
+    void publishRescueHand(); // rescue{} canonical publish, message thread
+    void retractOwnHand();
     void timerCallback() override; // v1.0.37 posts only; starter thread does the heavy start
     juce::String modelPath() const; // starter thread only (filesystem + copy)
     // v1.0.37 pinwheel fix: ONE background starter owns model
@@ -127,22 +129,21 @@ private:
     std::atomic<bool> smartFeedStarted{false};
     gutta::TempoKey lastTk;
     void clearSmart(); void postSmartAnalyze(int tag); bool pollSmart();
-    void applySmartTk(gutta::TempoKey tk);
-    // Original-dynamics tap (Pressure pressureOrig + Precise origCrest),
-    // audio thread accumulates, message thread publishes at finish.
-    struct OrigTap {
-        std::atomic<bool> active{false}, done{false};
-        double signal=0,sumSq=0,lowSq=0; float peak=0,detEnvSq=0,prevEnv=0,prevSample=0;
-        float lowL=0,lowR=0; long trans=0,zc=0; bool armed=true; long hist[161]={};
-        double crestSignal=0,crestMonoE=0,crestEnergySamples=0; float crestPeak=0;
-        int chunkFill=0; float chunkPeakMono=0,chunkRawPeak=0; double chunkMonoE=0;
-        float crestDb=-1;
-    } tap;
-    std::atomic<bool> tapResetRequest{false};
-    std::atomic<bool> tapPublished{false};
-    int tapGen=0;
-    void tapReset(); void tapFeed(const float* L,const float* R,int n,double sr);
-    void publishTap(); // merge-publish pressureOrig+origCrest
+    void applySmartTk(gutta::TempoKey tk, bool isFinal);
+    // Canonical 25 signal-sec read (SMART P0): same measurement
+    // Precise/Pressure compute solo; published in rescue{} only.
+    gutta_canon::Measure canon;
+    gutta_canon::Read canonSnap, lastCanon;
+    float lastNums[4] {}; bool lastNumsValid = false;
+    // Session same-song identity (see PluginProcessor.cpp).
+    std::atomic<double> learnStartPosSec{-1.0};
+    bool sessionValid = false;
+    double sessionStartSec = -1.0, sessionEndSec = -1.0;
+    float sessionTempoBpm = 0.0f;
+    bool sessionFinishWaiting = false;
+    double sessionFinishDeadlineMs = 0.0;
+    std::atomic<bool> canonResetRequest{false};
+    bool smartFinalReady = false;
     int64_t lastPlayPos=INT64_MIN; bool wasStopped=false;
     int seenSongChangedGen=-1;
     double lastSmartEstimateSec = -1; float pendingBpm = 0; int pendingBpmCount = 0;
