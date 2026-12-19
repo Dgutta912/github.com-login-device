@@ -214,7 +214,11 @@ GuttaPreciseCutEditor::GuttaPreciseCutEditor (GuttaPreciseCutProcessor& p)
     setSize (840, 525); // default leaves DAW visible on 1280x800, no dragging owed
     syncChildState();
     lastFace = makeFaceState(); faceValid = true; lastWidth = getWidth();
-    startTimerHz (20); // poll only: repaint() below is dirty-rect, never full-face
+    // Close-all: no ctor timer - a host may create the editor hidden
+    // (created-hidden hole). Hooks start it on show.
+    wasShowing = isShowing();
+    if (wasShowing)
+        startTimerHz (20); // poll only: repaint() below is dirty-rect, never full-face
 }
 
 GuttaPreciseCutEditor::~GuttaPreciseCutEditor()
@@ -225,49 +229,42 @@ GuttaPreciseCutEditor::~GuttaPreciseCutEditor()
     proc.setSolo (-1); setLookAndFeel (nullptr); // closing face clears solo, never saved
 }
 
-// window-fix (bench): LUNA owns the plugin window -- the editor cannot
-// close itself on a song switch. What it CAN do: stop its timer, drop
-// its preset popup and stop repainting the moment the host
-// hides/detaches it, and come back fresh (no stale skin) when shown.
-void GuttaPreciseCutEditor::syncTimerToVisibility()
+// Close-all window law (mirrors MIXTAPE5/Timer): LUNA owns the plugin
+// window; we cannot close it on a song change. What we own: hidden /
+// parent-hidden / created-hidden = timer stopped, preset popup
+// dismissed, zero repaint requests, zero paint. Re-show = ONE full
+// repaint from a clean surface (old paint removed).
+void GuttaPreciseCutEditor::handleShowingChanged (bool showing)
 {
-    // Host told JUCE we are gone (own visibility off, or detached with
-    // no peer): stop + drop popup. Re-show then MUST come back through
-    // setVisible/attach, which fires these hooks and restarts us.
-    if (! isVisible() || (getParentComponent() == nullptr && getPeer() == nullptr))
+    if (showing)
     {
-        editorShowing = false;
+        wasShowing = true;
+        faceValid = false; // next tick: ONE full repaint, then dirty-only
+        startTimerHz (20);
+        requestFullRepaint();
+    }
+    else
+    {
+        wasShowing = false; // unconditional: also covers created-hidden
         stopTimer();
         presetBox.hidePopup(); // preset list dies with the window
         producerDragging = false; producerDragMoved = false;
-        return;
-    }
-    // Attached + visible flag on: timer runs; the isShowing() gate in
-    // timerCallback covers peer-not-created-yet / peer-only-hidden, so
-    // a later native re-show (no JUCE event) can never freeze the face.
-    if (! isTimerRunning()) startTimerHz (20);
-    if (isShowing() && ! editorShowing)
-    {
-        editorShowing = true;
-        faceValid = false; // next tick: ONE full repaint, then dirty-only
-    }
-    else if (! isShowing())
-    {
-        editorShowing = false;
     }
 }
-void GuttaPreciseCutEditor::visibilityChanged() { syncTimerToVisibility(); }
-void GuttaPreciseCutEditor::parentHierarchyChanged() { syncTimerToVisibility(); }
+void GuttaPreciseCutEditor::visibilityChanged()
+{ if (! showingForTest) handleShowingChanged (isShowing()); }
+void GuttaPreciseCutEditor::parentHierarchyChanged()
+{ if (! showingForTest) handleShowingChanged (isShowing()); }
+void GuttaPreciseCutEditor::setEditorShowingForTest (bool showing)
+{ showingForTest = showing; handleShowingChanged (showing); }
 
 void GuttaPreciseCutEditor::timerCallback()
 {
-    // window-fix paint gate: host may hide the native window without
-    // telling JUCE (peer-only hide) -- then no poll, no child mutation,
-    // no repaint, no lesson/quiz advance while hidden. Do NOT
-    // stopTimer() here: a peer-only re-show fires no JUCE event to
-    // restart it and the face would freeze. visibilityChanged /
-    // parentHierarchyChanged stop/start it when the host tells JUCE.
-    if (! isShowing()) return;
+    ++timerTicks;
+    // Ancestor/peer hide fires neither JUCE hook: self-stop here so
+    // timer + preset popup + repaints all die within one tick
+    // (close-all law, same as MIXTAPE5/Polisher).
+    if (! isShowing() && ! showingForTest) { handleShowingChanged (false); return; }
     int preset = (int) proc.apvts.getRawParameterValue ("preset")->load();
     if (preset != lastPreset)
     {
@@ -623,6 +620,7 @@ void GuttaPreciseCutEditor::mouseWheelMove (const juce::MouseEvent& ev, const ju
 
 void GuttaPreciseCutEditor::paint (juce::Graphics& g)
 {
+    if (! wasShowing) return; // paint gate: never paint a hidden face
     ++paintCount; paintClipArea += (long long) g.getClipBounds().getWidth() * g.getClipBounds().getHeight();
     float s = getWidth() / 840.0f;
     g.addTransform (juce::AffineTransform::scale (s));

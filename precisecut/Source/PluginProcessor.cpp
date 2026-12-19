@@ -25,6 +25,29 @@ float clampLearnedSet (int b, float v)
     int i = juce::jlimit (0, 6, b);
     return std::round (juce::jlimit (lo[i], hi[i], finiteOr (v, 0.0f)) * 10.0f) / 10.0f;
 }
+
+// SESSION SAME-SONG identity (100 NICCO fault, 2026-12-19): a sparse
+// intro section and the full body of the SAME song measure as far
+// apart as two different songs (rel RMS ~4.9, genre ALL->R&B, src
+// BEAT->MIXBUS), so spectral signature alone cannot hold start
+// numbers at the middle. Same instance + signature on file +
+// playhead moved FORWARD in the same timeline (a song switch
+// restarts/seeks back) + tempo family match within 1% (Nicco
+// 113.999->113.582; Made family flip 98.684->148.026 = x1.5 exact)
+// = same song, replay exact. ZERO/preset clears the session.
+static bool sessionTempoMatch (float a, float b)
+{
+    if (! (a > 0.0f) || ! (b > 0.0f)) return false;
+    double r = (double) b / (double) a;
+    for (double t : { 0.5, 2.0/3.0, 0.75, 1.0, 4.0/3.0, 1.5, 2.0 })
+        if (std::abs (r - t) / t <= 0.01) return true;
+    return false;
+}
+static bool sessionPosMatch (double prevStart, double prevEnd, double curStart)
+{
+    return prevStart >= 0.0 && curStart > prevStart + 1.0
+        && curStart >= prevEnd - 2.0 && curStart - prevEnd <= 1200.0;
+}
 float clampLearnedBreathe (float v) // genre target 4/5/6, hot law floor 6
 { return std::round (juce::jlimit (4.0f, 6.0f, finiteOr (v, 4.0f)) * 10.0f) / 10.0f; }
 // Soft ceiling at -1 dB: linear below the knee, never busts, no hard-clip buzz.
@@ -37,102 +60,70 @@ float softCeil (float x)
     float y = 0.75f + (ceil - 0.75f) * std::tanh (over);
     return x < 0.0f ? -y : y;
 }
-// BUNDLE HAND-TO-HAND (own plugins only, local, no audio leaves machine):
-// Rescue publishes temp/gutta-bundle-handshake.json {v,ts,origRel[7],postRel[7]}
-// after LEARN. Precise, hearing the Rescue-cooked song, matches postRel to its
-// measured band shape; on a fresh (<6hr, v1.0.21) close match it computes LEARN from
-// the ORIGINAL song shape, so chain numbers = solo supposed honestly (it knows
-// what upstream did, not faking). No/stale/mismatched handshake = audio-only
-// read exactly as before (solo/other-DAW safe). Multi-instance: last Rescue
-// LEARN wins; fingerprint match guards wrong-song use.
-struct BundleHand { bool ok = false; float origRel[7] {}; float postRel[7] {};
-                    float maxDiff = 99.0f; float origCrest = -1.0f; };
-bool bundleOrigDb (float db[7], BundleHand* hand = nullptr)
+// HANDSHAKE v2 + CANONICAL (SMART P0): Precise computes the identical
+// canonical 25 signal-sec read solo that Rescue publishes in chain.
+// Chain consumption only substitutes that same read, fingerprint
+// present+match mandatory; absent/mismatch = solo measured read.
+gutta_hs::Fingerprint fpOf (const gutta_canon::Read& r)
 {
-    auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
-                 .getChildFile ("gutta-bundle-handshake.json");
-    if (! f.existsAsFile()) return false;
-    auto v = juce::JSON::parse (f.loadFileAsString());
-    if (! v.isObject()) return false;
-    double ts = (double) v.getProperty ("ts", 0.0);
-    double now = juce::Time::currentTimeMillis() / 1000.0;
-    // v1.0.21: 6hr freshness (was 600s - a ~19min gap between Rescue
-    // LEARN and Precise LEARN silently dropped the handshake).
-    // v1.0.22 fingerprint guard: corr >= 0.90, rms <= 1.8, maxDiff <= 3.2. Age alone
-    // never lets a wrong song in.
-    if (ts <= 0 || now - ts > 21600.0 || now - ts < -60.0) return false;
-    auto* orig = v.getProperty ("origRel", {}).getArray();
-    auto* post = v.getProperty ("postRel", {}).getArray();
-    if (orig == nullptr || post == nullptr || orig->size() != 7 || post->size() != 7) return false;
-    float sorted[7]; for (int b = 0; b < 7; ++b) sorted[b] = db[b];
-    std::sort (sorted, sorted + 7); float mid = sorted[3];
-    float maxDiff = 0;
-    double sumSqDiff = 0.0, sumMeas = 0.0, sumPost = 0.0;
-    for (int b = 0; b < 7; ++b) { sumMeas += db[b] - mid; sumPost += (double) (*post)[b]; }
-    const double meanMeas = sumMeas / 7.0, meanPost = sumPost / 7.0;
-    double cov = 0.0, varMeas = 0.0, varPost = 0.0;
-    for (int b = 0; b < 7; ++b)
-    {
-        const double meas = db[b] - mid, postRel = (double) (*post)[b], diff = meas - postRel;
-        maxDiff = juce::jmax (maxDiff, (float) std::abs (diff));
-        sumSqDiff += diff * diff;
-        cov += (meas - meanMeas) * (postRel - meanPost);
-        varMeas += (meas - meanMeas) * (meas - meanMeas);
-        varPost += (postRel - meanPost) * (postRel - meanPost);
-    }
-    const double rms = std::sqrt (sumSqDiff / 7.0);
-    const double corr = (varMeas > 1.0e-9 && varPost > 1.0e-9) ? cov / std::sqrt (varMeas * varPost) : ((varMeas <= 1.0e-9 && varPost <= 1.0e-9) ? 1.0 : 0.0);
-    if (hand != nullptr)
-    {
-        hand->maxDiff = maxDiff;
-        for (int b = 0; b < 7; ++b)
-        { hand->origRel[b] = (float) (*orig)[b]; hand->postRel[b] = (float) (*post)[b]; }
-        // Linked crest: upstream (Rescue) may publish the ORIGINAL
-        // song crest. Chain crest after Rescue dynamics is not the
-        // song's crest (Bounce -12: 18.11 chain vs 15.98 solo), so
-        // the hot-master gate must read the original when the set
-        // hands it over. Absent = robust percentile fallback.
-        if (v.hasProperty ("origCrest"))
-        {
-            float c = (float) (double) v.getProperty ("origCrest", -1.0);
-            if (c > 3.0f && c < 40.0f) hand->origCrest = c;
-        }
-    }
-    if (corr < 0.90 || rms > 1.8 || maxDiff > 3.2f) return false;
-    for (int b = 0; b < 7; ++b) db[b] = mid + (float) (*orig)[b];
-    if (hand != nullptr) hand->ok = true;
-    return true;
+    gutta_hs::Fingerprint f;
+    f.low = r.fpLow; f.high = r.fpHigh; f.mud = r.fpMud;
+    f.side = r.fpSide; f.crest = r.fpCrest;
+    f.present = r.valid && f.low >= 0 && f.high >= 0 && f.mud >= 0 && f.side >= 0
+             && std::isfinite (f.crest);
+    return f;
 }
-// LINKED GENRE HAND-TO-HAND: Precise publishes its song read so Boss/Timer
-// share ONE brain (Christmas fault: Precise R&B vs Boss RAP separate reads).
-void publishGenreHand (int genre, float bpm, int keyRoot, bool minor, const float rel[7],
-                       float crestDb = -1.0f, float sideR = -1.0f,
-                       const gutta::TempoKey* tk = nullptr)
+bool readFromGroup (const juce::var& g, gutta_canon::Read& out)
 {
-    // MERGED: merge-publish, preserve pressureOrig/origCrest/origRel.
-    juce::DynamicObject* obj = nullptr;
-    auto v = gutta_hs::loadForPublish (obj);
-    obj->setProperty ("v", 1);
-    obj->setProperty ("ts", juce::Time::currentTimeMillis() / 1000.0);
-    obj->setProperty ("genre", genre == 1 ? "GUTTA RAP" : genre == 2 ? "GUTTA R&B" : "ALL GENRES");
-    if (bpm > 20.0f) obj->setProperty ("bpm", bpm); // never clobber tempo read
-    if (keyRoot >= 0) obj->setProperty ("keyRoot", keyRoot);
-    if (keyRoot >= 0) { obj->setProperty ("minor", minor);
-                        obj->setProperty ("keyMinor", minor); }
-    obj->setProperty ("src", "PRECISE");
-    obj->removeProperty ("bossTs"); obj->removeProperty ("boss"); obj->removeProperty ("fingerprint");
-    juce::Array<juce::var> r; for (int b = 0; b < 7; ++b) r.add (rel[b]);
-    obj->setProperty ("preciseRel", r);
-    // Song crest as Precise heard it (pre-Precise/Pressure EQ, so
-    // Boss mastered/dynamic class reads the song, not the chain's
-    // RMS-cut crest inflation). Boss consumes when genre locks.
-    if (crestDb > 3.0f && crestDb < 40.0f) obj->setProperty ("preciseCrest", crestDb);
-    // Song side share as Precise heard it (pre-Precise/Pressure):
-    // Boss wide-dynamic tone reads this, not chain-narrowed side
-    // (Stay chain -12 sideR .238 vs solo .415 flipped tone).
-    if (sideR >= 0.0f && sideR <= 1.0f) obj->setProperty ("preciseSideR", sideR);
-    if (tk != nullptr && tk->valid) gutta_hs::setTempo (obj, *tk, "PRECISE");
-    gutta_hs::save (v);
+    if (! g.isObject()) return false;
+    auto fp = gutta_hs::fpFrom (g);
+    if (! fp.present) return false;
+    auto* rel = g.getProperty ("origRel", {}).getArray();
+    if (rel == nullptr) rel = g.getProperty ("rel", {}).getArray();
+    if (rel == nullptr || rel->size() != 7) return false;
+    gutta_canon::Read r;
+    for (int b = 0; b < 7; ++b) r.rel[b] = (float) (double) (*rel)[b];
+    r.crest = (float) (double) g.getProperty ("crestDyn", g.getProperty ("crest", 0.0));
+    r.origCrest = (float) (double) g.getProperty ("origCrest", g.getProperty ("crest", 0.0));
+    r.peakDb = (float) (double) g.getProperty ("peakDb", -60.0);
+    r.rmsDb = (float) (double) g.getProperty ("rmsDb", -60.0);
+    r.sideR = (float) (double) g.getProperty ("sideR", -1.0);
+    r.lowRatio = (float) (double) g.getProperty ("lowRatio", 0.0);
+    r.zcr = (float) (double) g.getProperty ("zcr", 0.0);
+    r.zcrPerSec = (float) (double) g.getProperty ("zcrPerSec", 0.0);
+    r.transPerSec = (float) (double) g.getProperty ("transPerSec", 0.0);
+    r.detP95Staged = (float) (double) g.getProperty ("detP95Staged", -40.0);
+    r.src = juce::jlimit (1, 4, (int) g.getProperty ("srcClass", 1));
+    r.signalSec = (double) g.getProperty ("signalSec", 25.0);
+    r.conf = (double) g.getProperty ("conf", 0.0);
+    r.fpLow = (float) fp.low; r.fpHigh = (float) fp.high; r.fpMud = (float) fp.mud;
+    r.fpSide = (float) fp.side; r.fpCrest = (float) fp.crest;
+    r.valid = true;
+    if (! gutta_canon::readFinite (r)) return false;
+    out = r; return true;
+}
+bool consumeRescueCanon (const gutta_canon::Read& meas, gutta_canon::Read& out)
+{
+    auto g = gutta_hs::readGroup ("rescue");
+    gutta_canon::Read r;
+    if (! readFromGroup (g, r)) return false;
+    if (! gutta_hs::fpMatch (fpOf (meas), fpOf (r))) return false;
+    out = r; return true;
+}
+int genreFromRel (const float rel[7], float& conf)
+{
+    // rel index: 0 mud 1 boxy 2 harsh 3 warmth 4 punch 5 presence 6 air
+    float lowHit = rel[4] + rel[0], smooth = rel[3] - rel[2];
+    bool rapDominant = rel[4] > 4.5f && rel[0] > 1.5f && rel[5] > -6.0f;
+    bool slowRnB = rel[4] < 2.5f && rel[6] > -8.4f && rel[2] < 0.25f && rel[5] > -2.5f;
+    bool brightRnB = rel[4] < -0.5f && rel[0] < 1.0f && rel[5] > 0.5f
+                  && rel[6] > -5.0f && rel[2] < 2.5f;
+    if (rapDominant) { conf = 0.92f; return 1; }
+    if (slowRnB || brightRnB) { conf = 0.85f; return 2; }
+    if (rel[3] > 5.5f && smooth > 2.0f && rel[2] < 1.0f) { conf = 0.75f; return 2; }
+    if (lowHit > 3.0f && rel[5] > -2.0f) { conf = 0.72f; return 1; }
+    if (smooth > 2.0f && rel[2] < 1.0f) { conf = 0.68f; return 2; }
+    conf = 0.55f; return 3;
 }
 }
 
@@ -203,7 +194,7 @@ GuttaPreciseCutProcessor::GuttaPreciseCutProcessor()
     checkTryBinding();
 }
 
-GuttaPreciseCutProcessor::~GuttaPreciseCutProcessor() { smartWorker.stop(); cancelPendingUpdate(); }
+GuttaPreciseCutProcessor::~GuttaPreciseCutProcessor() { smartWorker.stop(); cancelPendingUpdate(); stopTimer(); }
 
 // MERGED smart worker helpers (message thread post/poll/apply).
 void GuttaPreciseCutProcessor::clearSmart()
@@ -212,7 +203,9 @@ void GuttaPreciseCutProcessor::clearSmart()
     smartBpm = 0; smartAltBpm = 0; smartDisplayBpm = 0; smartKeyRoot = -1;
     smartBpmUnsure = smartMemberUnsure = smartKeyUnsure = true;
     smartReady = false; smartWords.clear(); lastTk = {};
+    tempoWaitPosted = false; tempoWaitDone = false;
     smartFeedStarted = false; smartFingerprintOk = false;
+    lastSmartEstimateSec = -1.0;
 }
 void GuttaPreciseCutProcessor::postSmartAnalyze()
 {
@@ -246,16 +239,56 @@ void GuttaPreciseCutProcessor::applySmartTk (gutta::TempoKey tk)
     smartKeyUnsure = tk.keyUnsure;
     smartWords = juce::String (tk.words());
     smartReady = true;
+    if (tk.valid && sessionValid
+        && learnState.load() == (int) LearnState::Learned)
+        sessionTempoBpm = tk.bpm; // final tempo anchors the session
     if (learnState.load() == (int) LearnState::Learned)
     {
-        publishGenreHand (detectedGenre.load(), smartBpm.load(),
-                          tk.keyRoot, tk.minor, lastGenreRel,
-                          lastGenreCrest, lastGenreSideR, &tk);
+        publishPreciseHand();
         const juce::ScopedLock sl (teacherLock);
         int cut = teacher.indexOf (" | SMART EAR");
         juce::String base = cut >= 0 ? teacher.substring (0, cut) : teacher;
         teacher = base + " | " + smartWords;
     }
+}
+void GuttaPreciseCutProcessor::retractOwnHand()
+{
+    gutta_hs::retractGroup ("precise");
+    auto t = gutta_hs::readGroup ("tempo");
+    if (t.isObject() && t.getProperty ("src", "").toString() == "PRECISE")
+        gutta_hs::retractGroup ("tempo");
+}
+void GuttaPreciseCutProcessor::publishPreciseHand()
+{
+    if (! lastFinishRead.valid) return;
+    auto* o = new juce::DynamicObject();
+    auto fp = fpOf (lastFinishRead);
+    if (fp.present) o->setProperty ("fp", gutta_hs::fpVar (fp));
+    o->setProperty ("conf", lastFinishRead.conf);
+    o->setProperty ("genre", detectedGenre.load() == 1 ? "GUTTA RAP"
+                           : detectedGenre.load() == 2 ? "GUTTA R&B" : "ALL GENRES");
+    o->setProperty ("genreConf", (double) genreConf.load());
+    juce::Array<juce::var> rel; for (int b = 0; b < NumBands; ++b) rel.add (lastFinishRead.rel[b]);
+    o->setProperty ("rel", rel);
+    o->setProperty ("origRel", rel);
+    o->setProperty ("crest", (double) lastFinishRead.crest);
+    o->setProperty ("origCrest", (double) lastFinishRead.origCrest);
+    o->setProperty ("crestDyn", (double) lastFinishRead.crest);
+    o->setProperty ("sideR", (double) lastFinishRead.sideR);
+    o->setProperty ("lowRatio", (double) lastFinishRead.lowRatio);
+    o->setProperty ("zcr", (double) lastFinishRead.zcr);
+    o->setProperty ("zcrPerSec", (double) lastFinishRead.zcrPerSec);
+    o->setProperty ("transPerSec", (double) lastFinishRead.transPerSec);
+    o->setProperty ("detP95Staged", (double) lastFinishRead.detP95Staged);
+    o->setProperty ("peakDb", (double) lastFinishRead.peakDb);
+    o->setProperty ("rmsDb", (double) lastFinishRead.rmsDb);
+    o->setProperty ("srcClass", lastFinishRead.src);
+    o->setProperty ("signalSec", lastFinishRead.signalSec);
+    juce::Array<juce::var> nums; for (int b = 0; b < NumBands; ++b) nums.add (lastSet[b]);
+    nums.add (lastBreathe);
+    o->setProperty ("numbers", nums);
+    gutta_hs::publishGroup ("precise", o);
+    if (lastTk.valid) gutta_hs::setTempo (lastTk, "PRECISE", fp);
 }
 bool GuttaPreciseCutProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -311,7 +344,7 @@ void GuttaPreciseCutProcessor::prepareToPlay (double sampleRate, int)
     }
     sc1Env = sc2Env = inEnv = outEnv = 0;
     sc1LevelDb = sc2LevelDb = inLevelDb = outLevelDb = -60.0f;
-    tempoEar.prepare (sr); // preallocate capture off-audio (merged)
+    tempoEar.prepare (sr); canon.prepare (sr); lastBlockEnd = INT64_MIN;
     syncAudioState();
     setLatencySamples (0);
 }
@@ -381,7 +414,9 @@ void GuttaPreciseCutProcessor::applyPreset (int index)
     relearnFromZero = false;
     solo = SoloNone; // solo is a listen tool, never part of a preset/learn
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
-    clearSmart();
+    finishWaiting = false; stopTimer(); retractOwnHand();
+    detectedGenre = 3; genreConf = 0.0f; handshakeUsed = false;
+    clearSmart(); sessionValid = false;
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
     // Auto gain stage STAYS (never cleared): beat already sits right.
@@ -414,9 +449,12 @@ void GuttaPreciseCutProcessor::zeroAll()
     learnArm = false;
     relearnFromZero = true;
     for (auto& s : sigs) s.valid = false; // old numbers gone, relearn fresh
+    sessionValid = false;
     for (int b = 0; b < NumBands; ++b) learnedRelDb[b] = 0.0f;
     solo = SoloNone;
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
+    finishWaiting = false; stopTimer(); retractOwnHand();
+    detectedGenre = 3; genreConf = 0.0f; handshakeUsed = false;
     clearSmart();
     learnState = (int) LearnState::Idle;
     learnProgress = 0.0f;
@@ -438,6 +476,8 @@ void GuttaPreciseCutProcessor::startLearn()
     learnPresetAtStart = juce::jlimit (0, 3, (int) paramOr (presetParam, 0.0f));
     solo = SoloNone; // LEARN hears the whole song, solo cleared, numbers clean
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
+    finishWaiting = false; stopTimer(); retractOwnHand();
+    detectedGenre = 3; genreConf = 0.0f; handshakeUsed = false;
     clearSmart();
     learnProgress = 0.0f;
     learnState = (int) LearnState::Learning;
@@ -452,7 +492,7 @@ void GuttaPreciseCutProcessor::startLearn()
         if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
         if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
         const juce::ScopedLock sl (teacherLock);
-        teacher = "RELEARNING FROM ZERO on A... give me at least 40 seconds - numbers build fresh from zero, B lands when I finish.";
+        teacher = "RELEARNING FROM ZERO on A... give me 25 seconds of signal - numbers build fresh from zero, B lands when I finish.";
         return;
     }
     // B goes LIVE at LEARN start (slow pop-free crossfade in process):
@@ -460,23 +500,22 @@ void GuttaPreciseCutProcessor::startLearn()
     // learns, not only after. A stays one press away for compare.
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
     const juce::ScopedLock sl (teacherLock);
-    teacher = "LEARNING on B... give me at least 40 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
+    teacher = "LEARNING on B... give me 25 seconds of signal - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
 }
 
 void GuttaPreciseCutProcessor::snapshotLearn()
 {
-    for (int b = 0; b < NumBands; ++b)
-        snapEnergy[b] = std::isfinite (learnEnergy[b]) ? learnEnergy[b] : 0.0;
-    snapSignalSamples = learnSignalSamples;
-    snapPeak = finiteOr (learnPeak, 0.0f); snapMonoEnergy = learnMonoEnergy; snapEnergySamples = learnEnergySamples;
-    snapMidSq = learnMidSq; snapSideSq = learnSideSq;
-    for (int i = 0; i < histBins; ++i) { snapHistPeak[i] = learnHistPeak[i]; snapHistRms[i] = learnHistRms[i]; }
-    snapHistBlocks = learnHistBlocks;
+    canonSnap = canon.read();
+    snapSignalSamples = canonSnap.signalSec * sr;
+    snapPeak = juce::Decibels::decibelsToGain (canonSnap.peakDb);
+    snapMonoEnergy = 0; snapEnergySamples = snapSignalSamples.load();
+    snapMidSq = 0; snapSideSq = 0;
+    for (int b = 0; b < NumBands; ++b) snapEnergy[b] = 0;
 }
-
 void GuttaPreciseCutProcessor::finishLearnNowForTest()
 {
     snapshotLearn();
+    finishRead = canonSnap; handshakeUsed = false;
     finishLearn();
 }
 
@@ -554,64 +593,25 @@ float GuttaPreciseCutProcessor::robustCrestDb (float rmsDb) const
     return histPercentileDb (snapHistPeak, 0.995) - rmsDb;
 }
 
-float GuttaPreciseCutProcessor::gateCrestDb (const float dbIn[NumBands], float absCrestDb, float rmsDb) const
+float GuttaPreciseCutProcessor::gateCrestDb (const float*, float absCrestDb, float) const
 {
-    // HOT-MASTER GATE CREST (chainfix3): the gate reads the SONG's
-    // crest, not the chain's. Priority:
-    // 1. Linked origCrest handed over by upstream (Rescue) when the
-    //    bundle fingerprint matches -- exact original-song crest.
-    // 2. Bundle-matched fallback (older upstream, no origCrest):
-    //    Rescue transient boost inflates absolute crest at low
-    //    staging (Bounce -12 chain 18.20 vs solo 16.01) while the
-    //    robust p99.5 block-peak crest stays song-true (16.50).
-    //    Robust crest alone cannot gate (Game dynamic R&B p99.5
-    //    16.19, sparse peaks), so it must be confirmed by mastered
-    //    low-end weight (PUNCH excess >= +2.5: Bounce +3.35, Game
-    //    -0.97, Day 0.00, Stay -1.53) and absolute crest within
-    //    upstream-inflation range (<=19; Rise dynamic chain 19.87
-    //    stays un-hot). All features gain-invariant ratios.
-    // 3. Solo: absolute crest exactly as before.
-    float db[NumBands]; for (int b = 0; b < NumBands; ++b) db[b] = dbIn[b];
-    BundleHand hand;
-    if (! bundleOrigDb (db, &hand)) return absCrestDb;
-    if (hand.origCrest > 0.0f) return hand.origCrest;
-    float robust = robustCrestDb (rmsDb);
-    if (robust < 90.0f && robust <= 16.75f && absCrestDb <= 19.0f
-        && hand.origRel[Punch] >= 2.5f)
-        return juce::jmin (robust, 16.5f); // bin-centre robust at the hot threshold
-    return absCrestDb;
+    return canonSnap.valid ? canonSnap.origCrest : absCrestDb;
 }
-
 void GuttaPreciseCutProcessor::provisionalLearn()
 {
-    // Turtle LEARN, gradual numbers: while listening, the knobs glide
-    // part-way toward what the ears hear so far. Final numbers at the
-    // end are still exact (repeat LEARN = exact same numbers).
     if (learnState.load() != (int) LearnState::Learning) return;
-    double signal = snapSignalSamples.load();
-    if (signal < 1.5 * sr) return;
-    float db[NumBands];
-    for (int b = 0; b < NumBands; ++b)
-    {
-        double mean = snapEnergy[b].load() / juce::jmax (1.0, snapEnergySamples.load());
-        db[b] = (float) (10.0 * std::log10 (juce::jmax (0.0, mean) + 1e-12));
-        if (! std::isfinite (db[b])) return;
-    }
-    int key = learnPresetAtStart.load();
+    // Provisional tempo estimate (mirror Rescue): session identity
+    // at finish needs this capture's tempo, not the last song's.
+    if (canonSnap.signalSec >= 15.0
+        && (lastSmartEstimateSec < 0.0
+            || canonSnap.signalSec - lastSmartEstimateSec >= 10.0))
+    { lastSmartEstimateSec = canonSnap.signalSec; postSmartAnalyze(); }
+    if (! canonSnap.valid && canonSnap.signalSec < 1.5) return;
+    float db[NumBands]; for (int b = 0; b < NumBands; ++b) db[b] = canonSnap.rel[b];
+    float gconf = 0; int genre = genreFromRel (canonSnap.rel, gconf);
     float set[NumBands], breatheTgt = 0.0f;
-    float peakDb = juce::Decibels::gainToDecibels (finiteOr (snapPeak.load(), 0.0f), -60.0f);
-    double rms = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapSignalSamples.load())); // v1.0.14 signal-only crest
-    float rmsDb = juce::Decibels::gainToDecibels ((float) rms, -60.0f);
-    float crestDb = gateCrestDb (db, peakDb - rmsDb, rmsDb); // same gate read as finish, no glide overshoot
-    // v1.0.21: glide toward the SAME handshake-corrected original
-    // shape finishLearn() uses. Before, gate crest saw the handshake
-    // (inside gateCrestDb's copy) but computeSet got the raw
-    // chain-measured shape, so knobs glided wrong all LEARN then
-    // jumped at the finish. Crest first (it fingerprint-matches the
-    // measured shape), then swap db to the original shape.
-    bundleOrigDb (db);
-    computeSet (db, detectedGenre.load(), crestDb, set, breatheTgt); // PRESET LAW: flavor only, numbers from song
-    const float glide = 0.35f; // turtle steps, B live: no audible step/pop
+    computeSet (db, genre, canonSnap.origCrest, set, breatheTgt);
+    const float glide = 0.35f;
     for (int b = 0; b < NumBands; ++b)
     {
         float cur = paramOr (bandParam[b], 0.0f);
@@ -624,14 +624,13 @@ void GuttaPreciseCutProcessor::provisionalLearn()
     if (auto* par = apvts.getParameter ("breathe"))
         par->setValueNotifyingHost (par->convertTo0to1 (nextB));
 }
-
 void GuttaPreciseCutProcessor::handleAsyncUpdate()
 {
     // Message thread: every host notification / String / lock lives here.
     if (isNonRealtime()) return; // bounce freeze: no flip/publish mid-bounce
     pollSmart();
     if (pendingFinish.exchange (false))
-    { pendingProvisional = false; pendingStarted = false; finishLearn(); return; }
+    { pendingProvisional = false; pendingStarted = false; attemptFinish(); return; }
     if (pendingNoSignal.exchange (false))
     {
         pendingProvisional = false; pendingStarted = false;
@@ -654,14 +653,14 @@ void GuttaPreciseCutProcessor::handleAsyncUpdate()
             if (auto* par = apvts.getParameter ("breathe")) par->setValueNotifyingHost (par->convertTo0to1 (0.0f));
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (0.0f);
             const juce::ScopedLock sl (teacherLock);
-            teacher = "RELEARNING FROM ZERO on A... give me at least 40 seconds - numbers build fresh from zero, B lands when I finish.";
+            teacher = "RELEARNING FROM ZERO on A... give me 25 seconds of signal - numbers build fresh from zero, B lands when I finish.";
         }
         else
         {
             // Host-automation LEARN: B live too (message thread notify).
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
             const juce::ScopedLock sl (teacherLock);
-            teacher = "LEARNING on B... give me at least 40 seconds - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
+            teacher = "LEARNING on B... give me 25 seconds of signal - start or the middle hard part, not half the song. Sidechains carve live while I learn.";
         }
     }
     if (pendingProvisional.exchange (false)) provisionalLearn();
@@ -671,72 +670,147 @@ juce::String GuttaPreciseCutProcessor::smartEarLine()
 {
     return smartWords; // V3 words: displayBpm + family + unsure truth
 }
+void GuttaPreciseCutProcessor::timerCallback()
+{
+    if (finishWaiting) attemptFinish();
+    else stopTimer();
+}
+void GuttaPreciseCutProcessor::attemptFinish()
+{
+    if (pollSmart() && tempoWaitPosted) tempoWaitDone = true;
+    // Chain coherence: all three finish the canonical window at the
+    // same song point, so a brother's publish may land a beat after
+    // ours. Wait briefly for a fingerprint-matched Rescue read;
+    // absent/mismatch after the wait = solo measured read, exact.
+    gutta_canon::Read sub;
+    if (consumeRescueCanon (canonSnap, sub))
+    {
+        finishRead = sub; handshakeUsed = true; smartFingerprintOk = true;
+        finishWaiting = false; stopTimer(); finishLearn(); return;
+    }
+    // Knobs/stems moved between LEARNs: measured input may be a
+    // stem solo whose shape cannot fingerprint-match the song.
+    // If our signature recognises the handshake read as the same
+    // song we already learned, replay those exact numbers.
+    if (sigs[0].valid && sigs[0].sigVersion == sigVersionCurrent)
+    {
+        gutta_canon::Read hr;
+        if (readFromGroup (gutta_hs::readGroup ("rescue"), hr))
+        {
+            double rmsD = 0; float maxDiff = 0;
+            for (int b = 0; b < NumBands; ++b)
+            { double e = hr.rel[b] - sigs[0].rel[b]; rmsD += e * e;
+              maxDiff = juce::jmax (maxDiff, std::abs (hr.rel[b] - sigs[0].rel[b])); }
+            rmsD = std::sqrt (rmsD / NumBands);
+            if (rmsD <= 0.35 && maxDiff <= 0.6f
+                && std::abs (sigs[0].fpLow - hr.fpLow) <= 0.03f)
+            {
+                finishRead = hr; handshakeUsed = true; smartFingerprintOk = true;
+                finishWaiting = false; stopTimer(); finishLearn(); return;
+            }
+        }
+    }
+    // Session candidate with no SURE tempo yet: provisional tempo
+    // can family-match a wrong song (Daija provisional 76 unsure =
+    // Nicco 114 x 2/3). Wait for the final full-capture tempo
+    // (max 3 s) before identity decides.
+    if (! tempoWaitDone && sigs[0].valid && sessionValid
+        && sessionPosMatch (sessionStartSec, sessionEndSec,
+                            learnStartPosSec.load())
+        && (smartBpm.load() <= 0.0f || smartBpmUnsure.load()))
+    {
+        double tnow = juce::Time::getMillisecondCounterHiRes();
+        if (! tempoWaitPosted)
+        {
+            tempoWaitPosted = true;
+            tempoWaitDeadlineMs = tnow + 3000.0;
+            postSmartAnalyze();
+            finishWaiting = true; startTimer (50);
+            return;
+        }
+        if (tnow < tempoWaitDeadlineMs) return;
+        tempoWaitDone = true; // deadline: decide on best tempo held
+    }
+    double now = juce::Time::getMillisecondCounterHiRes();
+    if (! finishWaiting) { finishWaiting = true; finishDeadlineMs = now + 900.0; startTimer (50); return; }
+    if (now < finishDeadlineMs) return;
+    finishRead = canonSnap; handshakeUsed = false; smartFingerprintOk = false;
+    finishWaiting = false; stopTimer(); finishLearn();
+}
 void GuttaPreciseCutProcessor::finishLearn()
 {
-    // Message thread only. Reads the atomic snapshot, never audio state.
-    // v1.0.15: a provisional queued before the finish must never
-    // glide the finished numbers afterwards (stale-provisional race).
     pendingProvisional = false;
     pendingStarted = false;
-    postSmartAnalyze(); // worker; numbers land now, words/publish follow
-    float db[NumBands], sorted[NumBands];
-    double signal = snapSignalSamples.load();
-    for (int b = 0; b < NumBands; ++b)
-    {
-        double mean = snapEnergy[b].load() / juce::jmax (1.0, snapEnergySamples.load());
-        db[b] = (float) (10.0 * std::log10 (juce::jmax (0.0, mean) + 1e-12));
-        if (! std::isfinite (db[b])) db[b] = -120.0f;
-        sorted[b] = db[b];
-    }
-    std::sort (sorted, sorted + NumBands);
-    float mid = sorted[NumBands / 2];
-    float measRel[NumBands]; for (int b = 0; b < NumBands; ++b) measRel[b] = db[b] - mid;
-    float measDb[NumBands]; for (int b = 0; b < NumBands; ++b) measDb[b] = db[b];
-    BundleHand hand;
-    bool bundleHand = bundleOrigDb (db, &hand); // chain: compute from original song shape
-    smartFingerprintOk = bundleHand;
-    if (bundleHand) { for (int b = 0; b < NumBands; ++b) sorted[b] = db[b];
-        std::sort (sorted, sorted + NumBands); mid = sorted[NumBands / 2]; }
-    float rel[NumBands]; for (int b = 0; b < NumBands; ++b) rel[b] = db[b] - mid;
-    float peakDbNow = juce::Decibels::gainToDecibels (finiteOr (snapPeak.load(), 0.0f), -60.0f);
-    int key = 0; // PRESET LAW: signature/numbers preset-independent; preset = flavor only
-    // Repeat LEARN, same song + same preset: EXACT same numbers held.
-    // No drift, no restage, no volume cut.
+    postSmartAnalyze();
+    const gutta_canon::Read& rd = finishRead.valid ? finishRead : canonSnap;
+    float db[NumBands], rel[NumBands];
+    for (int b = 0; b < NumBands; ++b) { db[b] = rd.rel[b]; rel[b] = rd.rel[b]; }
+    float peakDbNow = rd.peakDb;
+    int key = 0;
+    // Tight signature: fingerprint match + rel within 0.35 dB, else
+    // recompute exact. Replay exact or recompute exact, never a tenth.
     if (sigs[key].valid && sigs[key].sigVersion == sigVersionCurrent)
     {
-        // Defence in depth: even a current-stamp signature is
-        // clamped to legitimate learned bounds before replay.
         for (int b = 0; b < NumBands; ++b)
             sigs[key].set[b] = clampLearnedSet (b, sigs[key].set[b]);
         sigs[key].breathe = clampLearnedBreathe (sigs[key].breathe);
-        float maxDiff = 0;
-        double sumSqDiff = 0.0;
+        gutta_hs::Fingerprint sf; sf.low = sigs[key].fpLow; sf.high = sigs[key].fpHigh;
+        sf.mud = sigs[key].fpMud; sf.side = sigs[key].fpSide; sf.crest = sigs[key].fpCrest;
+        sf.present = sf.low >= 0 && sf.high >= 0 && sf.mud >= 0 && sf.side >= 0;
+        float maxDiff = 0; double rmsD = 0, ma = 0, mb = 0;
         for (int b = 0; b < NumBands; ++b)
-        {
-            const double diff = (double) rel[b] - (double) sigs[key].rel[b];
-            maxDiff = juce::jmax (maxDiff, (float) std::abs (diff));
-            sumSqDiff += diff * diff;
-        }
-        const double rms = std::sqrt (sumSqDiff / (double) NumBands);
-        if (maxDiff <= 2.2f && rms <= 1.2) // v1.0.22 signature guard: maxDiff <= 2.2, rms <= 1.2
+        { maxDiff = juce::jmax (maxDiff, std::abs (rel[b] - sigs[key].rel[b]));
+          double e = rel[b] - sigs[key].rel[b]; rmsD += e * e; ma += sigs[key].rel[b]; mb += rel[b]; }
+        rmsD = std::sqrt (rmsD / NumBands); ma /= NumBands; mb /= NumBands;
+        double cov = 0, va = 0, vb = 0;
+        for (int b = 0; b < NumBands; ++b)
+        { cov += (sigs[key].rel[b] - ma) * (rel[b] - mb);
+          va += (sigs[key].rel[b] - ma) * (sigs[key].rel[b] - ma);
+          vb += (rel[b] - mb) * (rel[b] - mb); }
+        double corr = (va > 0 && vb > 0) ? cov / std::sqrt (va * vb) : 0;
+        // Same-song section identity: Mud/Boxy rel shifts ~0.6 dB
+        // start->middle (the live tenth), so replay must recognise
+        // the same song across sections. Measured separation: Made
+        // mid60/mid90 fpLow diff .054/.077, rel RMS .78/1.07, corr
+        // .996/.992; wrong songs fpLow/side/crest diffs far larger,
+        // rel RMS >5. Tight enough to reject wrong song, loose
+        // enough to hold the same song exact.
+        auto rf = fpOf (rd);
+        bool sameSong = sf.present && rf.present
+            && std::abs (sf.low - rf.low) <= 0.10 && std::abs (sf.high - rf.high) <= 0.04
+            && std::abs (sf.mud - rf.mud) <= 0.05 && std::abs (sf.side - rf.side) <= 0.03
+            && std::abs (sf.crest - rf.crest) <= 3.0
+            && corr >= 0.95 && rmsD <= 1.25 && maxDiff <= 2.0f;
+        // Session identity: intro-vs-body sections of one song can
+        // fail every spectral term above (100 NICCO). Forward
+        // playhead + tempo family + signature on file = same song.
+        if (! sameSong && sessionValid
+            && sessionPosMatch (sessionStartSec, sessionEndSec,
+                                learnStartPosSec.load())
+            && sessionTempoMatch (sessionTempoBpm, smartBpm.load()))
+            sameSong = true;
+        if (sameSong)
         {
             for (int b = 0; b < NumBands; ++b)
                 if (auto* par = apvts.getParameter (bandId (b)))
                     par->setValueNotifyingHost (par->convertTo0to1 (sigs[key].set[b]));
             if (auto* par = apvts.getParameter ("breathe"))
                 par->setValueNotifyingHost (par->convertTo0to1 (sigs[key].breathe));
+            sessionValid = true;
+            if (sessionStartSec < 0.0) sessionStartSec = learnStartPosSec.load();
+            sessionEndSec = std::max (sessionEndSec,
+                lastBlockEnd == INT64_MIN ? sessionEndSec
+                                          : (double) lastBlockEnd / sr);
+            if (smartBpm.load() > 0.0f) sessionTempoBpm = smartBpm.load();
             stageDb = sigs[key].stage; learnPeakDb = sigs[key].peakDb;
             learnCrestDb = sigs[key].crestDb;
-            for (int b = 0; b < NumBands; ++b) learnedRelDb[b] = sigs[key].rel[b];
+            for (int b = 0; b < NumBands; ++b) { learnedRelDb[b] = sigs[key].rel[b]; lastSet[b] = sigs[key].set[b]; }
+            lastBreathe = sigs[key].breathe;
+            lastFinishRead = sessionRead.valid ? sessionRead : rd;
             stageAcquired = true;
             detectedGenre = sigs[key].genre;
-            // Repeat LEARN still hands genre/crest to the set:
-            // Boss must never read a stale song's genre because
-            // Precise replayed its signature instead of publishing.
-            for (int b = 0; b < NumBands; ++b) lastGenreRel[b] = sigs[key].rel[b];
-            lastGenreCrest = sigs[key].crestDb; lastGenreSideR = sigs[key].sideR;
-            publishGenreHand (sigs[key].genre, smartBpm.load(), smartKeyRoot.load(),
-                              smartKeyMinor.load(), sigs[key].rel, sigs[key].crestDb, sigs[key].sideR);
+            float gc = 0; genreFromRel (sigs[key].rel, gc); genreConf = gc;
+            publishPreciseHand();
             if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
             if (auto* par = apvts.getParameter ("learn")) par->setValueNotifyingHost (0.0f);
             learnWasOn = false; learnProgress = 1.0f; relearnFromZero = false;
@@ -746,83 +820,27 @@ void GuttaPreciseCutProcessor::finishLearn()
             return;
         }
     }
-    // Smart ears read the genre/vibe through the dynamics.
-    int genre;
-    {
-        auto excess = [&] (int b) { return db[b] - mid; };
-        float lowHit = excess (Punch) + excess (Mud), smooth = excess (Warmth) - excess (Harsh);
-        // RAP before R&B when punch+mud dominate, regardless of the
-        // warmth bed (a hot rap master read R&B on warmth alone).
-        // Presence guard is -6, not -4: Smoke That's middle section
-        // (punch +4.88, mud +2.76, presence -4.65) is still rap -
-        // buried words do not turn a punch/mud song into R&B.
-        bool rapDominant = excess (Punch) > 4.5f && excess (Mud) > 1.5f
-                        && excess (Presence) > -6.0f;
-        // Slow R&B, light-low + bright sheen (Game On Me, like the
-        // Final Boss fix): light kick (punch excess low), air sheen
-        // present instead of buried dark, harsh not stabbing over
-        // the middle, words up front. Its warmth sits AT the middle
-        // (excess 0), so the old warmth/smooth rule never fired and
-        // it read ALL GENRES. Checked before the smooth rule, after
-        // rap-dominant: a heavy punch/mud song can never be stolen.
-        // Balanced ALL material fails it (harsh over the middle,
-        // sheen weaker) and still reads ALL GENRES.
-        bool slowRnB = excess (Punch) < 2.5f && excess (Air) > -8.4f
-                    && excess (Harsh) < 0.25f && excess (Presence) > -2.5f;
-        // Rescue-brightened R&B (Stay after Bad Take Rescue v1.0.37
-        // CLEAN+1.5/DE-BOX+2/CLEAR+0.9): Rescue lifts harsh/presence/
-        // air and cuts mud/punch, so slowRnB's harsh guard fails and
-        // it fell to ALL GENRES (BREATHE 5, WARMTH +0.8). Light low
-        // end + words up front + sheen present is still R&B even when
-        // harsh rides over the middle from the rescue. Balanced ALL
-        // material has punch/mud near the middle, not under it.
-        bool brightRnB = excess (Punch) < -0.5f && excess (Mud) < 1.0f
-                    && excess (Presence) > 0.5f && excess (Air) > -5.0f
-                    && excess (Harsh) < 2.5f;
-        genre = rapDominant ? 1
-              : (slowRnB || brightRnB) ? 2
-              : (excess (Warmth) > 5.5f && smooth > 2.0f && excess (Harsh) < 1.0f) ? 2
-              : (lowHit > 3.0f && excess (Presence) > -2.0f) ? 1
-              : (smooth > 2.0f && excess (Harsh) < 1.0f) ? 2 : 3;
-        detectedGenre = genre; // genre read separate from flavor preset; preset param stays his pick
-    }
+    float gconf = 0;
+    int genre = genreFromRel (rel, gconf);
+    detectedGenre = genre; genreConf = gconf;
     float set[NumBands], breatheSet = 0.0f;
-    double rmsF = std::sqrt (snapMonoEnergy.load() / juce::jmax (1.0, snapSignalSamples.load())); // v1.0.14 crest over signal only: silence-before-play must not un-hot a hot master
-    float rmsDbF = juce::Decibels::gainToDecibels ((float) rmsF, -60.0f);
-    float crestDbF = peakDbNow - rmsDbF;
-    float gateCrest = gateCrestDb (measDb, crestDbF, rmsDbF); // song crest, not chain crest
-    double midSideTot = snapMidSq.load() + snapSideSq.load();
-    float songSideR = midSideTot > 0 ? (float) (snapSideSq.load() / midSideTot) : -1.0f;
-    computeSet (db, genre, gateCrest, set, breatheSet); // PRESET LAW
+    float gateCrest = rd.origCrest;
+    float songSideR = rd.sideR;
+    computeSet (db, genre, gateCrest, set, breatheSet);
     if (auto* par = apvts.getParameter ("breathe"))
         par->setValueNotifyingHost (par->convertTo0to1 (breatheSet));
-    // Under-hood gain staging first: pull the raw peak to about -12
-    // before the EQ works. Makeup after the EQ keeps B level with A,
-    // so staging teaches headroom without a volume cut.
     float peakDb = peakDbNow;
-    float stage = juce::jlimit (-18.0f, 18.0f, -12.0f - peakDb);
-    stage = std::round (stage * 10.0f) / 10.0f;
-    learnPeakDb = peakDb; learnCrestDb = crestDbF;
+    float stage = std::round (juce::jlimit (-18.0f, 18.0f, -12.0f - peakDb) * 10.0f) / 10.0f;
+    learnPeakDb = peakDb; learnCrestDb = gateCrest;
     stageDb = stage;
     stageAcquired = true;
-    if (std::getenv ("GUTTA_TRACE")) { fprintf (stderr, "TRACE PRECISE genre=%d crest=%.2f peak=%.2f rel=", genre, crestDbF, peakDbNow);
-        for (int b = 0; b < NumBands; ++b) fprintf (stderr, "%.3f ", rel[b]);
-        fprintf (stderr, "rawSet="); for (int b = 0; b < NumBands; ++b) fprintf (stderr, "%.4f ", set[b]);
-        fprintf (stderr, "breathe=%.2f bundle=%d gateCrest=%.2f sideR=%.3f maxDiff=%.3f origCrest=%.2f measRel=", breatheSet, (int) bundleHand, gateCrest, songSideR, hand.maxDiff, hand.origCrest);
-        for (int b = 0; b < NumBands; ++b) fprintf (stderr, "%.3f ", measRel[b]);
-        fprintf (stderr, "pkCrest p90=%.2f p95=%.2f p99=%.2f p995=%.2f rmsCrest p50=%.2f p90=%.2f p95=%.2f p99=%.2f histBlk=%ld\n",
-            histPercentileDb (snapHistPeak, 0.90) - rmsDbF, histPercentileDb (snapHistPeak, 0.95) - rmsDbF,
-            histPercentileDb (snapHistPeak, 0.99) - rmsDbF, histPercentileDb (snapHistPeak, 0.995) - rmsDbF,
-            histPercentileDb (snapHistRms, 0.50) - rmsDbF, histPercentileDb (snapHistRms, 0.90) - rmsDbF,
-            histPercentileDb (snapHistRms, 0.95) - rmsDbF, histPercentileDb (snapHistRms, 0.99) - rmsDbF,
-            snapHistBlocks); }
     juce::String line = "GAIN STAGED: peak " + juce::String (peakDb, 1)
         + " pulled " + (stage >= 0 ? "+" : "") + juce::String (stage, 1)
         + " to about -12 before EQ, makeup brings B back under the red | CUT FIRST: ";
     for (int b = 0; b < NumBands; ++b)
     {
         set[b] = std::round (set[b] * 10.0f) / 10.0f;
-        if (set[b] == 0.0f) set[b] = 0.0f; // never teach -0.0
+        if (set[b] == 0.0f) set[b] = 0.0f;
         if (auto* par = apvts.getParameter (bandId (b)))
             par->setValueNotifyingHost (par->convertTo0to1 (set[b]));
         line += juce::String (bandName (b)) + " " + (set[b] >= 0 ? "+" : "") + juce::String (set[b], 1)
@@ -832,11 +850,12 @@ void GuttaPreciseCutProcessor::finishLearn()
         line += " | HOT MASTER LAW: hot master, no presence/air boost, cut first - "
                 "PRESENCE/AIR/WARMTH/PUNCH held at zero or under, BREATHE 6+ carves. "
                 "Seasoning a burn makes it worse; cuts make room.";
-    if (bundleHand) line += " | HAND TO HAND: Rescue told me the original song shape, numbers sit solo-right in the chain.";
+    if (handshakeUsed.load()) line += " | HAND TO HAND: Rescue told me the original song shape, numbers sit solo-right in the chain.";
     line += " | 6 RULES: 1 cut before boost 2 cut narrow, boost wide "
             "3 small moves win 4 fix mud/boxy/harsh first "
             "5 season last, taste it 6 A/B it, trust your ear.";
-    for (int b = 0; b < NumBands; ++b) learnedRelDb[b] = rel[b];
+    for (int b = 0; b < NumBands; ++b) { learnedRelDb[b] = rel[b]; lastSet[b] = set[b]; }
+    lastBreathe = breatheSet; lastFinishRead = rd;
     if (smartBpm.load() > 0) line += " | " + smartEarLine();
     line += " | STEP-BY-STEP: tap the producer box - each step says what I did, why right then, and the next step. No why saved for the end.";
     if (auto* par = apvts.getParameter ("ab")) par->setValueNotifyingHost (1.0f);
@@ -846,16 +865,24 @@ void GuttaPreciseCutProcessor::finishLearn()
     relearnFromZero = false;
     learnState = (int) LearnState::Learned;
     {
-        LearnSig s; s.valid = true; s.sigVersion = sigVersionCurrent;
-        s.peakDb = peakDb; s.stage = stage;
-        s.genre = genre; s.teacher = line; s.breathe = breatheSet; s.crestDb = gateCrest; s.sideR = songSideR;
-        for (int b = 0; b < NumBands; ++b) { s.rel[b] = rel[b]; s.set[b] = clampLearnedSet (b, set[b]); }
-        s.breathe = clampLearnedBreathe (s.breathe);
-        sigs[0] = s; // one song signature, every flavor
+        LearnSig sg; sg.valid = true; sg.sigVersion = sigVersionCurrent;
+        sg.peakDb = peakDb; sg.stage = stage;
+        sg.genre = genre; sg.teacher = line; sg.breathe = breatheSet;
+        sg.crestDb = gateCrest; sg.sideR = songSideR;
+        sg.fpLow = rd.fpLow; sg.fpHigh = rd.fpHigh; sg.fpMud = rd.fpMud;
+        sg.fpSide = rd.fpSide; sg.fpCrest = rd.fpCrest;
+        for (int b = 0; b < NumBands; ++b) { sg.rel[b] = rel[b]; sg.set[b] = clampLearnedSet (b, set[b]); }
+        sg.breathe = clampLearnedBreathe (sg.breathe);
+        sigs[0] = sg;
     }
-    for (int b = 0; b < NumBands; ++b) lastGenreRel[b] = rel[b];
-    lastGenreCrest = gateCrest; lastGenreSideR = songSideR;
-    publishGenreHand (genre, smartBpm.load(), smartKeyRoot.load(), smartKeyMinor.load(), rel, gateCrest, songSideR);
+    // Anchor the session: this learn's timeline + tempo.
+    sessionValid = true;
+    sessionStartSec = learnStartPosSec.load();
+    sessionEndSec = lastBlockEnd == INT64_MIN ? sessionStartSec
+                                              : (double) lastBlockEnd / sr;
+    sessionTempoBpm = smartBpm.load();
+    sessionRead = rd;
+    publishPreciseHand();
     const juce::ScopedLock sl (teacherLock);
     teacher = line;
 }
@@ -930,7 +957,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     if (tryBlocked.load()) return; // try copy on wrong Mac: original passes, no carve
 
     const bool offline = isNonRealtime();
-    bool learnOn = paramOr (learnParam, 0.0f) > 0.5f && ! offline; // bounce freeze
+    bool learnOn = paramOr (learnParam, 0.0f) > 0.5f; // offline bounce capture allowed, flip deferred
     if (learnOn && ! learnWasOn.load()
         && learnState.load() != (int) LearnState::Learning)
     {
@@ -946,38 +973,47 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         triggerAsyncUpdate();
     }
     learnWasOn = learnOn;
+    // TRANSPORT LEARN law: arm on press, capture ONLY while playhead
+    // playing+advancing (offline bounce allowed); no playhead = not
+    // playing. Any discontinuity >0.5s either direction (seek/loop/
+    // song-switch) resets capture cleanly. Stopped+audio = progress 0.
+    bool playing = offline, advancing = offline;
+    int64_t posSamp = INT64_MIN;
+    if (! offline)
+    {
+        playing = false; advancing = false;
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+            {
+                playing = pos->getIsPlaying();
+                if (pos->getTimeInSamples()) posSamp = *pos->getTimeInSamples();
+                else if (pos->getTimeInSeconds()) posSamp = (int64_t) (*pos->getTimeInSeconds() * sr);
+            }
+        if (playing && posSamp != INT64_MIN)
+        {
+            advancing = lastBlockEnd == INT64_MIN || posSamp != lastBlockEnd - n;
+            if (learnState.load() == (int) LearnState::Learning
+                && lastBlockEnd != INT64_MIN
+                && std::llabs (posSamp - lastBlockEnd) > (int64_t) (0.5 * sr))
+                learnArm = true; // discontinuity: recapture clean
+        }
+        if (posSamp != INT64_MIN) lastBlockEnd = posSamp + n;
+    }
+    const bool captureLive = playing && advancing;
+    if ((pendingFinish.load() || pendingNoSignal.load()) && ! offline)
+        triggerAsyncUpdate();
     if (learnArm.exchange (false))
     {
+        learnStartPosSec = posSamp != INT64_MIN ? (double) posSamp / sr : -1.0;
+        canon.reset(); learnProgress = 0.0f;
         learnSignalSamples = learnTotalSamples = 0;
-        learnPeak = 0.0f; learnMonoEnergy = 0; learnEnergySamples = 0; learnMidSq = learnSideSq = 0;
-        for (int i = 0; i < histBins; ++i) learnHistPeak[i] = learnHistRms[i] = 0;
-        learnHistBlocks = 0;
         lastProvisionalSamples = 0;
-        for (int b = 0; b < NumBands; ++b)
-        { learnEnergy[b] = 0; ears[b].reset(); earEnv[b] = 0; }
+        for (int b = 0; b < NumBands; ++b) { ears[b].reset(); earEnv[b] = 0; }
         tempoEar.resetForLearn(); smartFeedStarted = false;
-        chunkFill = 0; chunkMono = chunkMid = chunkSide = 0;
-        chunkPeakMono = chunkRawPeak = 0;
-        for (int b = 0; b < NumBands; ++b) chunkEnergy[b] = 0;
     }
-    // Stop -> restart song -> play mid-LEARN = recapture fresh
-    // (merged learn-restart law; continuous loop never resets).
-    if (auto* ph = getPlayHead())
-        if (auto pos = ph->getPosition())
-        {
-            int64_t p = pos->getTimeInSamples().orFallback (INT64_MIN);
-            if (! pos->getIsPlaying()) wasStopped = true;
-            else {
-                if (wasStopped && learnState.load() == (int) LearnState::Learning
-                    && lastPlayPos != INT64_MIN && p < lastPlayPos - (int64_t) (2.0 * sr))
-                    learnArm = true;
-                wasStopped = false;
-            }
-            if (p != INT64_MIN) lastPlayPos = p;
-        }
     const bool learning = learnState.load() == (int) LearnState::Learning
                        && ! pendingFinish.load() && ! pendingNoSignal.load()
-                       && ! offline;
+                       && captureLive;
 
     // Sidechain bus pointers (enabled buses only; silence = internal ears).
     const float* scPtr[2][2] = {};
@@ -1004,9 +1040,7 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     const float dynAtkK = 1.0f - std::exp (-1.0f / (0.030f * (float) sr));
     const float dynRelK = 1.0f - std::exp (-1.0f / (0.180f * (float) sr));
 
-    // Smart-ear feed: first programme block starts the shared
-    // 25 programme-second tempo/key window (words law, unchanged);
-    // the band LEARN window below is 40 signal-seconds (v1.0.21).
+    // Smart-ear + canonical feed: only while transport truly plays.
     if (learning)
     {
         float pk = 0;
@@ -1016,6 +1050,28 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         if (smartFeedStarted.load())
             tempoEar.feedBlock (mainBus.getReadPointer (0),
                                 chs > 1 ? mainBus.getReadPointer (1) : nullptr, n);
+        bool canonDone = canon.feed (mainBus.getReadPointer (0),
+                                     chs > 1 ? mainBus.getReadPointer (1) : nullptr, n);
+        learnProgress = (float) canon.progress();
+        if (canonDone)
+        {
+            snapshotLearn();
+            pendingFinish = true;
+            triggerAsyncUpdate();
+        }
+        else if (canon.attemptSec() >= 90.0 && canon.signalSec() < 1.0)
+        {
+            pendingNoSignal = true;
+            triggerAsyncUpdate();
+        }
+        else if (canon.signalSec() >= 1.5
+                 && canon.signalSec() * sr - lastProvisionalSamples >= 1.0 * sr)
+        {
+            lastProvisionalSamples = canon.signalSec() * sr;
+            snapshotLearn();
+            pendingProvisional = true;
+            triggerAsyncUpdate();
+        }
     }
     // ---- Ears pass: mono sum, band envelopes, SC envelopes, LEARN ----
     double blockEnergy[NumBands] {}; double blockMonoEnergy = 0;
@@ -1043,69 +1099,6 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             float a = std::abs (y);
             earEnv[b] += (a > earEnv[b] ? atkK : relK) * (a - earEnv[b]);
             if (! std::isfinite (earEnv[b])) earEnv[b] = 0.0f;
-        }
-        if (learning && ! pendingFinish.load())
-        {
-            float rawS = 0;
-            for (int cc = 0; cc < chs; ++cc)
-                rawS = juce::jmax (rawS, std::abs (finiteOr (mainBus.getSample (cc, i), 0.0f)));
-            for (int b = 0; b < NumBands; ++b) chunkEnergy[b] += (double) bandY[b] * bandY[b];
-            chunkMono += (double) mono * mono;
-            if (chs >= 2)
-            {
-                float side = 0.5f * (finiteOr (mainBus.getSample (0, i), 0.0f)
-                                   - finiteOr (mainBus.getSample (1, i), 0.0f));
-                chunkMid += (double) mono * mono; chunkSide += (double) side * side;
-            }
-            chunkPeakMono = juce::jmax (chunkPeakMono, std::abs (mono));
-            chunkRawPeak = juce::jmax (chunkRawPeak, rawS);
-            if (++chunkFill >= 512)
-            {
-                // Commit one canonical chunk: clock/hist/energy.
-                learnPeak = juce::jmax (learnPeak, chunkRawPeak);
-                const float progFloor = 1.0e-6f;
-                const float sigGate = juce::jmax (progFloor, learnPeak * 3.1623e-5f);
-                if (learnSignalSamples > 0 || chunkPeakMono > progFloor)
-                    learnTotalSamples += 512;
-                for (int b = 0; b < NumBands; ++b) { learnEnergy[b] += chunkEnergy[b]; chunkEnergy[b] = 0; }
-                learnMonoEnergy += chunkMono; learnEnergySamples += 512;
-                learnMidSq += chunkMid; learnSideSq += chunkSide;
-                if (chunkPeakMono > sigGate) learnSignalSamples += 512;
-                if (learnTotalSamples > 0)
-                {
-                    auto histBin = [] (float db) {
-                        return juce::jlimit (0, histBins - 1, (int) std::floor ((db + 90.0f) * 2.0f)); };
-                    float blkPeakDb = juce::Decibels::gainToDecibels (chunkRawPeak, -90.0f);
-                    float blkRmsDb = (float) (10.0 * std::log10 (chunkMono / 512.0 + 1e-18));
-                    learnHistPeak[histBin (blkPeakDb)]++;
-                    learnHistRms[histBin (blkRmsDb)]++;
-                    learnHistBlocks++;
-                }
-                chunkFill = 0; chunkMono = chunkMid = chunkSide = 0;
-                chunkPeakMono = chunkRawPeak = 0;
-                // v1.0.21: 40 signal-seconds (was 25 - too short,
-                // numbers landed before the song showed itself).
-                learnProgress = (float) juce::jlimit (0.0, 1.0, learnSignalSamples / (40.0 * sr));
-                if (learnSignalSamples >= 40.0 * sr && learnPeak > 0.00003f)
-                {
-                    snapshotLearn();
-                    pendingFinish = true;
-                    triggerAsyncUpdate();
-                }
-                else if (learnTotalSamples >= 120.0 * sr) // no-signal timeout scaled with 40s window (was 75)
-                {
-                    pendingNoSignal = true;
-                    triggerAsyncUpdate();
-                }
-                else if (learnSignalSamples - lastProvisionalSamples >= 1.0 * sr
-                         && learnSignalSamples >= 1.5 * sr)
-                {
-                    lastProvisionalSamples = learnSignalSamples;
-                    snapshotLearn();
-                    pendingProvisional = true;
-                    triggerAsyncUpdate();
-                }
-            }
         }
         for (int bus = 0; bus < 2; ++bus)
         {
@@ -1455,6 +1448,7 @@ void GuttaPreciseCutProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("learnState", ls, nullptr);
     state.setProperty ("teacher", teacherLine(), nullptr);
     state.setProperty ("detectedGenre", detectedGenre.load(), nullptr);
+    state.setProperty ("genreConf", genreConf.load(), nullptr);
     state.setProperty ("stageDb", stageDb.load(), nullptr);
     state.setProperty ("learnPeakDb", learnPeakDb.load(), nullptr);
     state.setProperty ("editorCovered", editorCovered.load(), nullptr);
@@ -1464,6 +1458,10 @@ void GuttaPreciseCutProcessor::getStateInformation (juce::MemoryBlock& destData)
     // v1.0.15 signature stamp: pre-v1.0.15 state has no stamp and
     // its signatures are invalidated on restore (see setState).
     state.setProperty ("sigVersion", sigVersionCurrent, nullptr);
+    state.setProperty ("sessionValid", sessionValid, nullptr);
+    state.setProperty ("sessionStartSec", sessionStartSec, nullptr);
+    state.setProperty ("sessionEndSec", sessionEndSec, nullptr);
+    state.setProperty ("sessionTempoBpm", sessionTempoBpm, nullptr);
     for (int k = 0; k < numPresets; ++k)
         if (sigs[k].valid && sigs[k].sigVersion == sigVersionCurrent)
     {
@@ -1471,6 +1469,10 @@ void GuttaPreciseCutProcessor::getStateInformation (juce::MemoryBlock& destData)
             + "," + juce::String (sigs[k].breathe, 3) + "," + juce::String (sigs[k].genre);
         for (int b = 0; b < NumBands; ++b) s += "," + juce::String (sigs[k].rel[b], 3);
         for (int b = 0; b < NumBands; ++b) s += "," + juce::String (sigs[k].set[b], 3);
+        s += "," + juce::String (sigs[k].fpLow,5) + "," + juce::String (sigs[k].fpHigh,5)
+           + "," + juce::String (sigs[k].fpMud,5) + "," + juce::String (sigs[k].fpSide,5)
+           + "," + juce::String (sigs[k].fpCrest,4) + "," + juce::String (sigs[k].crestDb,4)
+           + "," + juce::String (sigs[k].sideR,5);
         state.setProperty ("sig" + juce::String (k), s + "\n" + sigs[k].teacher, nullptr);
     }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
@@ -1484,9 +1486,9 @@ void GuttaPreciseCutProcessor::setStateInformation (const void* data, int sizeIn
         {
             apvts.replaceState (state);
             int ls = (int) state.getProperty ("learnState", (int) LearnState::Idle);
+            if (ls == (int) LearnState::Learning) ls = (int) LearnState::Idle; // mid-LEARN restore = Idle, never mixed window
             learnState = juce::jlimit (0, 3, ls);
-            if (ls == (int) LearnState::Learning)
-            { clearSmart(); learnArm = true; pendingFinish = pendingNoSignal = false; }
+            genreConf = juce::jlimit (0.0f, 1.0f, finiteOr ((float) state.getProperty ("genreConf", 0.0), 0.0f));
             learnProgress = ls == (int) LearnState::Learned ? 1.0f : 0.0f;
             detectedGenre = juce::jlimit (1, 3, (int) state.getProperty ("detectedGenre", 1));
             stageDb = juce::jlimit (-18.0f, 18.0f,
@@ -1522,9 +1524,29 @@ void GuttaPreciseCutProcessor::setStateInformation (const void* data, int sizeIn
                 for (int b = 0; b < NumBands; ++b) s.rel[b] = finiteOr (parts[4 + b].getFloatValue(), 0.0f);
                 for (int b = 0; b < NumBands; ++b)
                     s.set[b] = clampLearnedSet (b, parts[4 + NumBands + b].getFloatValue());
+                if (parts.size() >= 4 + 2 * NumBands + 7)
+                {
+                    int o = 4 + 2 * NumBands;
+                    s.fpLow = juce::jlimit (-1.0f, 1.0f, finiteOr (parts[o].getFloatValue(), -1.0f));
+                    s.fpHigh = juce::jlimit (-1.0f, 1.0f, finiteOr (parts[o+1].getFloatValue(), -1.0f));
+                    s.fpMud = juce::jlimit (-1.0f, 1.0f, finiteOr (parts[o+2].getFloatValue(), -1.0f));
+                    s.fpSide = juce::jlimit (-1.0f, 1.0f, finiteOr (parts[o+3].getFloatValue(), -1.0f));
+                    s.fpCrest = juce::jlimit (0.0f, 45.0f, finiteOr (parts[o+4].getFloatValue(), 0.0f));
+                    s.crestDb = juce::jlimit (0.0f, 45.0f, finiteOr (parts[o+5].getFloatValue(), 99.0f));
+                    s.sideR = juce::jlimit (-1.0f, 1.0f, finiteOr (parts[o+6].getFloatValue(), -1.0f));
+                }
                 s.teacher = raw.fromFirstOccurrenceOf ("\n", false, false);
                 sigs[k] = s;
             }
+            sessionValid = (bool) state.getProperty ("sessionValid", false)
+                        && sigs[0].valid;
+            sessionStartSec = juce::jlimit<double> (-1.0, 86400.0,
+                finiteOr ((float) state.getProperty ("sessionStartSec", -1.0), -1.0f));
+            sessionEndSec = juce::jlimit<double> (-1.0, 86400.0,
+                finiteOr ((float) state.getProperty ("sessionEndSec", -1.0), -1.0f));
+            sessionTempoBpm = juce::jlimit (0.0f, 300.0f,
+                finiteOr ((float) state.getProperty ("sessionTempoBpm", 0.0), 0.0f));
+            if (! (sessionTempoBpm > 0.0f)) sessionValid = false;
             learnWasOn = paramOr (learnParam, 0.0f) > 0.5f;
             learnArm = false;
             pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;

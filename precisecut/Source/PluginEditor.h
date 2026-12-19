@@ -17,8 +17,13 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
-    void visibilityChanged() override;       // window-fix: host hid/showed us
-    void parentHierarchyChanged() override;  // window-fix: host attached/detached us
+    void visibilityChanged() override;       // close-all: host hid/showed us
+    void parentHierarchyChanged() override;  // close-all: host attached/detached us
+    void setEditorShowingForTest (bool showing); // bench only; host never sets it
+    void releaseEditorShowingForTest() { showingForTest = false; } // bench: hand back to real hooks
+    bool timerRunningForTest() const { return isTimerRunning(); }
+    long long timerTicksForTest() const { return timerTicks; }
+    void resetWindowCountersForTest() { timerTicks = 0; resetRepaintCountersForTest(); }
     float producerScrollOffset() const { return producerScroll; }
     bool producerManualHold() const { return producerManual; }
     static constexpr float producerFontHeight() { return 15.5f; }
@@ -36,8 +41,10 @@ public:
     void resetRepaintCountersForTest() { paintCount = paintClipArea = repaintReqCount = repaintReqArea = 0; }
 private:
     void timerCallback() override;
-    void syncTimerToVisibility(); // window-fix: timer+popup follow isShowing()
-    bool editorShowing = false;   // window-fix: last synced visibility
+    void handleShowingChanged (bool showing); // close-all window law
+    bool wasShowing = false; // true only while actually on screen
+    bool showingForTest = false; // bench only; host never sets it
+    long long timerTicks = 0;
     void syncChildState();   // ALL child mutation lives here, never paint()
     void refreshFace();      // sync + full repaint (clicks only)
     struct FaceState {
@@ -53,7 +60,7 @@ private:
     int lastLearnTextState = -1, lastLearnTextPct = -1;
     juce::Rectangle<int> rect840 (int x, int y, int w, int h) const;
     long long paintCount = 0, paintClipArea = 0, repaintReqCount = 0, repaintReqArea = 0;
-    void requestRepaint (juce::Rectangle<int> r) { ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
+    void requestRepaint (juce::Rectangle<int> r) { if (! wasShowing) return; ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
     void requestFullRepaint() { requestRepaint (getLocalBounds()); }
     GuttaPreciseCutProcessor& proc;
     juce::Slider knobs[GuttaPreciseCutProcessor::NumBands];

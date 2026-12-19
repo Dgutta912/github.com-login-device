@@ -45,6 +45,13 @@ jobs:
           codesign --force --deep -s - "dist/AU/GUTTA PRECISE CUT.component"
           codesign --verify --deep --strict "dist/AU/GUTTA PRECISE CUT.component"
           codesign --verify --deep --strict "dist/VST3/GUTTA PRECISE CUT.vst3"
+          pkgutil --payload-files "dist/GUTTA PRECISE CUT Installer.pkg" | tee payload.txt
+          grep -q "Components/GUTTA PRECISE CUT.component" payload.txt
+          grep -q "VST3/GUTTA PRECISE CUT.vst3" payload.txt
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/AU/GUTTA PRECISE CUT.component/Contents/Info.plist" | grep -qx "1.0.24"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/Info.plist" | grep -qx "1.0.24"
+          head -1 precisecut/PRECISE-CUT-MANUAL.md | grep -q "v1.0.24"
+          ls -lh "dist/GUTTA PRECISE CUT Installer.pkg"
           shasum -a 256 "dist/GUTTA PRECISE CUT Installer.pkg"
           find dist -maxdepth 3 -print
       - uses: actions/upload-artifact@v4

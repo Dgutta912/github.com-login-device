@@ -1,9 +1,6 @@
 #pragma once
 #ifndef GUTTA_SMART_EAR_TEMPO_KEY_V3_H
 #define GUTTA_SMART_EAR_TEMPO_KEY_V3_H
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
 // GUTTA SMART EAR tempo+key v3 (BENCH ONLY, shared detector).
 // One detector for Rescue/Precise/Pressure/Boss/Timer: same header,
 // same capture policy, same words. Drop-in for v1 (TempoKey /
@@ -62,6 +59,9 @@
 // message thread. MERGED: capture cap 25 programme s every plugin.
 #include <algorithm>
 #include <cmath>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #include <complex>
 #include <cstdint>
 #include <cstdio>
@@ -138,22 +138,23 @@ inline bool sameFamilyBpm(float a, float b) {
     return false;
 }
 
-// Shared adoption rule. nowSec/selfSrc from caller. See header comment.
+// Shared adoption rule (P0 documented law): adopt only a sure
+// publisher, or when local is unsure and same family; confident
+// different-family/key = conflict flag + keep local; unsure never
+// overrides confident. Freshness 3600s, fingerprint mandatory.
 inline TempoKey reconcileTempoKey(const TempoKey& local, const TempoKeyHandshake& hs,
                                   double nowSec, const char* selfSrc) {
     if (!hs.present || !hs.read.valid || !hs.fingerprintOk) return local;
-    if (hs.ts <= 0 || nowSec - hs.ts > 21600.0 || hs.ts - nowSec > 60.0) return local; // v1.0.21: 6hr, fingerprintOk still required above
+    if (hs.ts <= 0 || nowSec - hs.ts > 3600.0 || hs.ts - nowSec > 60.0) return local;
     if (selfSrc && hs.src == selfSrc) return local;
-    // MERGED linked-function law: fingerprintOk is song-identity proof
-    // and the publisher heard the ORIGINAL (upstream), while local
-    // ears hear chain-processed audio. Adopt the publisher read
-    // EXACTLY (words/family/alt/unsure flags) so the set speaks one
-    // BPM/key sentence hand-to-hand. Solo (no fingerprint) keeps the
-    // local read untouched; unsure stays flagged, never faked sure.
-    TempoKey out = hs.read;
-    out.source = 1;
-    out.conflict = false;
-    return out;
+    const bool pubSure = !hs.read.bpmUnsure && !hs.read.keyUnsure;
+    const bool locSure = local.valid && !local.bpmUnsure && !local.keyUnsure;
+    if (locSure && pubSure && !sameFamilyBpm(local.bpm, hs.read.bpm)) {
+        TempoKey out = local; out.conflict = true; return out;
+    }
+    if (!pubSure && locSure) return local;
+    if (!pubSure && local.valid && !sameFamilyBpm(local.bpm, hs.read.bpm)) return local;
+    TempoKey out = hs.read; out.source = 1; out.conflict = false; return out;
 }
 
 class SmartEarTempoKey {
@@ -367,9 +368,9 @@ public:
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b){ return a.score > b.score; });
         std::vector<Cand> top;
         for (auto& c : cands) {
-            bool isNear = false;
-            for (auto& t : top) if (std::abs(std::log2(c.bpm / t.bpm)) <= 0.06) isNear = true;
-            if (!isNear) top.push_back(c);
+            bool near = false;
+            for (auto& t : top) if (std::abs(std::log2(c.bpm / t.bpm)) <= 0.06) near = true;
+            if (!near) top.push_back(c);
             if (top.size() >= 16) break;
         }
         for (auto& c : top) c.score += altBonus(c.bpm);

@@ -6,6 +6,7 @@
 #include "SmartEarTempoKey.h"
 #include "SmartAnalyzeWorker.h"
 #include "BundleHandshake.h"
+#include "CanonicalMeasure.h"
 
 // GUTTA PRECISE CUT - simple learning EQ.
 // Cut before boost, in order. Dynamics breathes. Two sidechains,
@@ -21,15 +22,15 @@
 // restart / restore fades with state sync, sidechain hysteresis,
 // NaN guards, per-sample smoothing of every audible gain.
 class GuttaPreciseCutProcessor : public juce::AudioProcessor,
-                                 private juce::AsyncUpdater
+                                 private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.22";
+    static constexpr const char* version = "1.0.24";
     // v1.0.15: LEARN signature stamp. Signatures saved before
     // v1.0.15 (no stamp) are invalid on restore - a stale stored
     // set (e.g. HARSH -6.3, which fresh LEARN can never produce)
     // must never snap back on repeat LEARN.
-    static constexpr int sigVersionCurrent = 1021; // v1.0.21: 40s LEARN window - v1.0.20 (25s) sigs must relearn, never replay old numbers
+    static constexpr int sigVersionCurrent = 1023; // v1.0.23 SMART P0: canonical 25 signal-sec read - older sigs must relearn, never replay old numbers
     GuttaPreciseCutProcessor();
     ~GuttaPreciseCutProcessor() override;
 
@@ -86,7 +87,9 @@ public:
     std::atomic<float> bandLevelDb[NumBands];
     std::atomic<float> sc1LevelDb { -60.0f }, sc2LevelDb { -60.0f };
     std::atomic<float> inLevelDb { -60.0f }, outLevelDb { -60.0f };
-    std::atomic<int> detectedGenre { 1 }; // 1 RAP, 2 R&B, 3 ALL GENRES
+    std::atomic<int> detectedGenre { 3 }; // 1 RAP, 2 R&B, 3 ALL/unknown until LEARN lands
+    std::atomic<float> genreConf { 0.0f }; // sole genre publisher confidence
+    std::atomic<bool> handshakeUsed { false }; // canonical read substituted from Rescue
     std::atomic<float> stageDb { 0.0f };       // AUTO gain stage under hood, beat sits about -12 before EQ
     std::atomic<float> autoPeakDb { -60.0f };  // raw peak auto-stage heard
     std::atomic<float> learnPeakDb { -60.0f }; std::atomic<float> learnCrestDb { 99.0f }; // raw peak LEARN heard
@@ -145,6 +148,10 @@ private:
     void setShelf (Biquad& f, float freq, float gainDb, bool high);
     void setBandpass (Biquad& f, float freq, float q);
     void finishLearn();                 // message thread only
+    void attemptFinish();               // wait-for-brother then finish
+    void timerCallback() override;      // finish-wait poll only
+    void publishPreciseHand();          // precise{} owner group + tempo
+    void retractOwnHand();              // ZERO/preset/new LEARN tombstone
     void provisionalLearn();            // message thread only, gradual numbers
     void handleAsyncUpdate() override;  // message thread only
     void snapshotLearn();               // audio thread: atomics only
@@ -221,9 +228,20 @@ private:
     // LEARN TRUTH: song+preset signature. Repeat LEARN same song+preset
     // returns EXACT stored numbers/stage - no drift, no volume cut.
     struct LearnSig { bool valid=false; int sigVersion=0; float rel[NumBands]{}; float peakDb=-60;
-        float set[NumBands]{}; float breathe=0, stage=0; int genre=3; float crestDb=99.0f; float sideR=-1.0f; juce::String teacher; };
+        float set[NumBands]{}; float breathe=0, stage=0; int genre=3; float crestDb=99.0f; float sideR=-1.0f; float fpLow=-1,fpHigh=-1,fpMud=-1,fpSide=-1,fpCrest=0; juce::String teacher; };
     LearnSig sigs[numPresets];
     std::atomic<int> learnPresetAtStart { 0 };
+    // Session same-song identity (see PluginProcessor.cpp): capture
+    // start playhead (audio thread) + last learned session anchor
+    // (message thread). ZERO/preset clears sessionValid.
+    std::atomic<double> learnStartPosSec { -1.0 };
+    bool sessionValid = false;
+    double sessionStartSec = -1.0, sessionEndSec = -1.0;
+    float sessionTempoBpm = 0.0f;
+    gutta_canon::Read sessionRead; // song read behind the numbers
+    bool tempoWaitPosted = false, tempoWaitDone = false;
+    double tempoWaitDeadlineMs = 0.0;
+    double lastSmartEstimateSec = -1.0;
     float autoPeakHoldDb = -60.0f;
     bool stageAcquired = false;      // first strong peak stages at once (makeup hides it)
     // Cached raw parameter pointers: no map lookup / String alloc on audio thread.
@@ -232,6 +250,13 @@ private:
     std::atomic<float>* abParam = nullptr, *presetParam = nullptr;
     std::atomic<float>* sc1Param = nullptr, *sc2Param = nullptr;
     std::atomic<float>* learnParam = nullptr;
+    gutta_canon::Measure canon;         // canonical 25 signal-sec read (audio thread)
+    gutta_canon::Read canonSnap;        // snapshot at finish/provisional
+    gutta_canon::Read finishRead;       // measured or handshake-substituted canonical
+    gutta_canon::Read lastFinishRead;
+    float lastSet[NumBands] {}; float lastBreathe = 0;
+    bool finishWaiting = false; double finishDeadlineMs = 0;
+    int64_t lastBlockEnd = INT64_MIN;
     juce::CriticalSection teacherLock; // message thread only, never audio
     juce::String teacher { "PRODUCER IN THE ROOM: auto gain-stage first, beat sits about -12, then I cut, then I season." };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaPreciseCutProcessor)

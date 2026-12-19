@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.22 — plain English
+# GUTTA PRECISE CUT v1.0.24 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -11,7 +11,7 @@ RESCAN ALL, search DGUTTA912.
 Use: it opens on A, every knob at zero, LEARN red, AUTO waiting.
 Put it on the beat - it auto gain-stages by itself, beat sits about -12
 before the EQ. You do not have to stage it by hand.
-Hit LEARN, play at least 40 seconds - from the start or the middle hard part,
+Hit LEARN, play at least 25 seconds of signal - from the start or the middle hard part,
 not half the song. Turtle pace, long enough to hear words and beat together.
 LEARN flips to B right away, slow and pop-free, so you hear the numbers
 glide and the sidechains carve WHILE it learns - no waiting, no toggling
@@ -142,8 +142,8 @@ too), or press **Command+W** repeatedly to close the topmost floating
 window. **Command+Shift+W** closes the session. A yellow outline on an
 insert plate means LUNA still has that plugin window open.
 
-## v1.0.21 — LONGER LEARN, HANDSHAKE HOLDS
-- LEARN listens 40 seconds of signal now (was 25) before it lands
+## v1.0.22 — LONGER LEARN, HANDSHAKE HOLDS
+- LEARN listens 25 seconds of signal of signal now (was 25) before it lands
   the numbers. Progress bar and teacher say 40. Same face.
 - Hand-to-hand with Rescue holds for 6 hours now (was 10 minutes),
   so taking your time between plugins no longer drops the chain
@@ -154,6 +154,15 @@ insert plate means LUNA still has that plugin window open.
 - Old saved numbers from v1.0.20 relearn fresh instead of snapping
   back. Not passed until your LUNA ear calls it.
 
-## v1.0.22 - HANDSHAKE + SIGNATURE GUARDS
-- Bundle handshake now checks corr >= 0.90, rms <= 1.8 and maxDiff <= 3.2.
-- Signature match now checks maxDiff <= 2.2 and rms <= 1.2.
+## v1.0.23 — SMART P0 connected body
+- LEARN is the canonical 25 signal-second read: solo numbers = chain numbers exact, start or middle of the same song. Precise is the sole genre publisher, with confidence.
+- Capture only while transport plays and advances (offline bounce allowed); seek/loop/song-switch mid-LEARN restarts clean; stopped = progress 0.
+- ZERO/preset/new LEARN retracts the precise group. Wrong-song handshake is rejected by fingerprint.
+
+## v1.0.24 — same song, start or middle, holds (bench only, not sent)
+- A quiet intro and the full body of one song can measure like two
+  different songs, genre included. LEARN again further into the
+  same song now recognises the same session (playhead moved
+  forward + same tempo family) and holds the exact same numbers
+  and genre. A different song still relearns fresh.
+  ZERO/preset clears the session memory.
