@@ -364,7 +364,7 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     outputAtt  = std::make_unique<SAttach> (proc.apvts, "output",  outputKnob);
 
     resized();
-    startTimerHz (30);
+    startTimerHz (animationHz);
 }
 
 GuttaHeatClipEditor::~GuttaHeatClipEditor()
@@ -398,9 +398,40 @@ int GuttaHeatClipEditor::knobIndex (juce::Slider* slider) const
 
 void GuttaHeatClipEditor::repaintManLane()
 {
-    repaint (mascotDirtyRect());
-    manOverlay.repaint (mascotDirtyRect());
+    const auto dirty = mascotDirtyRect();
+    repaint (dirty);
+    manOverlay.repaint (dirty);
     ++repaintRequests;
+    paintedManX = manX;
+    paintedManKnob = manKnob;
+}
+
+void GuttaHeatClipEditor::handleShowingChanged (bool showing)
+{
+    if (showing)
+    {
+        wasShowing = true;
+        lastTimerMs = 0.0; // no dt jump after hidden/song switch
+        timerFast = false;
+        startTimerHz (idlePollHz);
+        repaint();
+        manOverlay.repaint();
+    }
+    else if (wasShowing)
+    {
+        // Hidden / song switched away: animation timer OFF.
+        // No idle repaint loop burning CPU/RAM in background.
+        wasShowing = false;
+        activeKnob = -1;
+        manGlow = 0.0f;
+        timerFast = false;
+        stopTimer();
+    }
+}
+
+void GuttaHeatClipEditor::setEditorShowingForTest (bool showing)
+{
+    handleShowingChanged (showing);
 }
 
 void GuttaHeatClipEditor::sendManToKnob (int knobIdx, bool dragging)
@@ -411,7 +442,7 @@ void GuttaHeatClipEditor::sendManToKnob (int knobIdx, bool dragging)
     manTargetX = manSeatX (knobIdx);
     activeKnob = dragging ? knobIdx : -1;
     manGlow = dragging ? 1.0f : 0.55f;
-    if (! timerFast) { timerFast = true; startTimerHz (30); }
+    if (! timerFast) { timerFast = true; startTimerHz (animationHz); }
     repaintManLane();
 }
 
@@ -513,12 +544,26 @@ juce::Rectangle<int> GuttaHeatClipEditor::mascotDirtyRect() const
 {
     const float sx = (float) getWidth() / (float) faceW;
     const float sy = (float) getHeight() / (float) faceH;
-    // Whole walking lane + active knob glow ring: one bounded
-    // band across the knob row, never the full face. The plate
-    // is redrawn under it first, so no ghost man survives.
-    juce::Rectangle<float> lane (292.0f * sx, 486.0f * sy, 592.0f * sx, 176.0f * sy);
-    return lane.expanded (6.0f).getSmallestIntegerContainer()
-               .getIntersection (getLocalBounds());
+    // CPU guard: dirty = union of where the man WAS last paint
+    // and where he IS now, plus the lit knob's glow ring.
+    // Never the whole lane, never the full face. Plate is
+    // redrawn under it first, so no ghost man survives.
+    auto manBox = [sx, sy] (float centreX)
+    {
+        return juce::Rectangle<float> ((centreX - 62.0f) * sx, 488.0f * sy,
+                                       124.0f * sx, 172.0f * sy);
+    };
+    static constexpr float knobCx[3] = { 448.0f, 626.0f, 804.0f };
+    auto glowBox = [sx, sy] (int knob)
+    {
+        const float cx = knobCx[(size_t) juce::jlimit (0, 2, knob)];
+        return juce::Rectangle<float> ((cx - 84.0f) * sx, 488.0f * sy,
+                                       168.0f * sx, 172.0f * sy);
+    };
+    juce::Rectangle<float> u = manBox (paintedManX).getUnion (manBox (manX));
+    u = u.getUnion (glowBox (paintedManKnob)).getUnion (glowBox (manKnob));
+    return u.expanded (4.0f).getSmallestIntegerContainer()
+            .getIntersection (getLocalBounds());
 }
 
 // Animated background band only (notes+lights inside the
@@ -535,6 +580,11 @@ juce::Rectangle<int> GuttaHeatClipEditor::backgroundDirtyRect() const
 
 void GuttaHeatClipEditor::timerCallback()
 {
+    if (wasShowing && ! isShowing())
+    {
+        handleShowingChanged (false);
+        return;
+    }
     if (proc.getInLevel() < 1.0e-3f) ++idleFrames; else idleFrames = 0;
     liveIn  = juce::jmax (proc.getInLevel(),  liveIn  * 0.87f);
     liveOut = juce::jmax (proc.getOutLevel(), liveOut * 0.87f);
@@ -630,7 +680,7 @@ void GuttaHeatClipEditor::timerCallback()
     {
         ++skippedFrames; // idle/still: paint nothing, free the thread
         if (! signal && activeKnob < 0 && ! isManWalking() && timerFast)
-        { timerFast = false; startTimerHz (4); }
+        { timerFast = false; startTimerHz (idlePollHz); }
         lastDrive = drive; lastWarmth = warmth; lastOutput = output;
         lastBypassed = bypassed; lastSignal = signal;
         lastFaceState = faceState; lastDotX = dotX; lastDotY = dotY;
@@ -639,7 +689,7 @@ void GuttaHeatClipEditor::timerCallback()
         return;
     }
     if ((signal || activeKnob >= 0 || isManWalking()) && ! timerFast)
-    { timerFast = true; startTimerHz (30); }
+    { timerFast = true; startTimerHz (animationHz); }
     if (needWindow) { repaint (win); ++repaintRequests; }
     if (faceChanged || needMan) repaintManLane();
     if (needBg) { repaint (backgroundDirtyRect()); ++repaintRequests; }
@@ -1000,8 +1050,16 @@ void GuttaHeatClipEditor::clampOversizedOnOpen()
         setSize (juce::jmax (minW, getWidth()), juce::jmax (minH, getHeight()));
 }
 
-void GuttaHeatClipEditor::visibilityChanged() { clampOversizedOnOpen(); }
-void GuttaHeatClipEditor::parentHierarchyChanged() { clampOversizedOnOpen(); }
+void GuttaHeatClipEditor::visibilityChanged()
+{
+    clampOversizedOnOpen();
+    handleShowingChanged (isShowing());
+}
+void GuttaHeatClipEditor::parentHierarchyChanged()
+{
+    clampOversizedOnOpen();
+    handleShowingChanged (isShowing());
+}
 
 void GuttaHeatClipEditor::rebuildScaledCache()
 {
@@ -1162,23 +1220,20 @@ void GuttaHeatClipEditor::paint (juce::Graphics& g)
         || clip.intersects (screwRect (71.0f, 616.0f))
         || clip.intersects (screwRect (1193.0f, 616.0f)))
         drawBackgroundFX (g);
+    if (clip.intersects (mascotDirtyRect()))
+    {
+        // GHOST FIX: redraw plate over the man dirty union
+        // before the new panel - old alpha never survives.
+        const auto md = mascotDirtyRect();
+        drawPlate (g, md);
+        drawKnobGlow (g); // figure rides manOverlay, above knobs
+    }
+    // Window drawn ONCE, after the man plate (CPU guard: the
+    // old order redrew the whole curve twice per man frame).
     if (clip.intersects (windowDirtyRect()))
     {
         { juce::Graphics::ScopedSaveState ss (g); drawWindow (g); }
         drawReadouts (g);
-    }
-    if (clip.intersects (mascotDirtyRect()))
-    {
-        // GHOST FIX (Gutta video 2026-12-11: thumb + OH hands
-        // visible together): redraw the boombox plate over the
-        // FULL mascot union rect before the new panel, even if
-        // the host clipped this paint smaller - old panel alpha
-        // can never survive under the new face. drawPlate keeps
-        // the background around the crown all black.
-        const auto md = mascotDirtyRect();
-        drawPlate (g, md);
-        if (md.intersects (windowDirtyRect())) { drawWindow (g); drawReadouts (g); }
-        drawKnobGlow (g); // figure rides manOverlay, above knobs
     }
 }
 

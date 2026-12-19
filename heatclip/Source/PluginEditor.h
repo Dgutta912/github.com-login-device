@@ -59,6 +59,14 @@ public:
     float getManGlow() const { return manGlow; }
     void walkToKnobForTest (int idx, bool dragging);
     void advanceManForTest (float seconds);
+    // CPU guard (2017 8GB Air): animation throttled, hidden
+    // editor pauses its timer entirely.
+    static constexpr int animationHz = 20;
+    static constexpr int idlePollHz = 4;
+    bool isAnimationTimerRunningForTest() const { return isTimerRunning(); }
+    int getManDirtyAreaForTest() const
+    { const auto r = mascotDirtyRect(); return r.getWidth() * r.getHeight(); }
+    void setEditorShowingForTest (bool showing);
     void resized() override;
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
@@ -129,6 +137,7 @@ private:
     void drawKnobGlow (juce::Graphics& g);
     void drawManFigure (juce::Graphics& g);
     void repaintManLane();
+    void handleShowingChanged (bool showing);
     // Transparent overlay ABOVE the knob children so the man
     // walks in front of the knobs, never hidden behind them.
     struct ManOverlay : public juce::Component
@@ -180,6 +189,9 @@ private:
     int activeKnob = -1, manKnob = 0;
     float lastManX = -9999.0f, lastManGlow = -1.0f;
     int lastActiveKnob = -2;
+    float paintedManX = 356.0f;
+    int paintedManKnob = 0;
+    bool wasShowing = false;
     void rebuildScaledCache();
     juce::Rectangle<int> windowDirtyRect() const;
     juce::Rectangle<int> mascotDirtyRect() const;
