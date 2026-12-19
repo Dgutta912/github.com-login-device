@@ -1,4 +1,4 @@
-# GUTTA PRO MIC DA POLISHER v1.0.7 — Manual
+# GUTTA PRO MIC DA POLISHER v1.0.8 — Manual
 
 One knob. LEARN your voice. Sound pro at home.
 
@@ -36,6 +36,20 @@ microphone; LEARN measures *your* voice, mic, and room every time.
 Works on any song: LEARN re-measures each take, so a soft R&B vocal and a
 loud rap vocal each get their own numbers. Re-LEARN when you change mic
 distance, room, or singer.
+
+## Connected to the set (v1.0.8)
+Da Polisher now hears with the same smart ears as the rest of the
+Gutta Cooking Lessons set. While LEARN listens, it also clocks the
+song's tempo/key and fingerprints the song the same way its brothers
+do, then hands its numbers to the set. If a brother (Precise Cut,
+Final Boss, Timer) already read the same song, Da Polisher locks to
+that tempo and genre — hand to hand, same song only; a different
+song's read is refused and it works solo. Solo or in the chain, the
+LEARN numbers for your vocal are the same. ZERO clears its hand-off
+so the set goes back to solo reads.
+It is still a vocal-track plugin first. If you LEARN it on a whole
+finished mix or a beat instead of a vocal, a guard holds the
+harsh/air moves gentle so it cannot carve a whole song like a voice.
 
 ## Install (when built)
 - Mac: open the Installer.pkg (right-click → Open, or Privacy & Security →

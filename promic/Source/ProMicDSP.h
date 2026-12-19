@@ -138,7 +138,13 @@ struct Analyzer {
         return clampf(float(voiced / std::max(1.0, sr * needSeconds)), 0.0f, 1.0f);
     }
 
-    Correction finish() const {
+    // v1.0.8 vocal-only guard: whole-mix/beat reads (canonical src
+    // mixbus or wide-stereo non-vocal, decided by the processor from
+    // the shared canonical measure) must not saturate the harsh/air
+    // floors the way a vocal correction can. Guard caps only those
+    // floors; a vocal read (guard=false) is byte-for-byte the v1.0.7
+    // numbers. Solo = chain: guard reads this plugin's own input.
+    Correction finish(bool vocalGuard = false) const {
         Correction c = defaultCorrection();
         if (voiced < (long long)(sr * 2.0)) return c; // not enough voice: stay honest
         std::array<float, kBands> dev;
@@ -152,7 +158,7 @@ struct Analyzer {
         };
         // Da Polisher correction: firmer de-mud/de-box + clarity/air than
         // v1.0.1 (Gutta A/B: still muddy) ONLY where measured excess/deficit
-        // is real; isNear-target bands move gently so clean takes stay full.
+        // is real; near-target bands move gently so clean takes stay full.
         auto cutStrong = [&](int i, float cap) {
             float excess = dev[i] - kDesired[i];
             float f = excess > 1.5f ? 1.05f : 0.6f;
@@ -179,6 +185,12 @@ struct Analyzer {
         c.compThreshDb = clampf(c.inputRmsDb + 4.0f, -30.0f, -8.0f);
         c.compRatio = 2.5f;
         c.makeupDb = clampf(-11.0f - c.inputRmsDb, 0.0f, 9.0f) * 0.65f + 4.6f; // polished lift; user gain-stages fader down
+        if (vocalGuard) {
+            // Not a vocal in front of it: gentle, no floor saturation.
+            c.harshDb = clampf(c.harshDb, -2.5f, 0.0f);
+            c.airDb = clampf(c.airDb, 0.0f, 2.5f);
+            c.presenceDb = clampf(c.presenceDb, 0.0f, 2.5f);
+        }
         c.learned = true;
         return c;
     }
