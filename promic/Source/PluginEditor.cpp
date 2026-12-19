@@ -381,7 +381,7 @@ void ProMicEditor::paint(juce::Graphics& g) {
         g.fillEllipse(cx - r, cy - r, r * 2, r * 2);
     }
 
-    // A/B active side. Picture shows A lit; only overlay when B is active.
+    // A/B active side. Picture shows A lit red (B dark); only overlay when B is active: A dark, B green. Clicking A/B flips.
     if (bSide && clip.intersects(abRect())) {
         auto ab = rel(face::abX, face::btnY, face::abW, face::btnH).reduced(1.5f);
         auto aHalf = ab.withWidth(ab.getWidth() * 0.5f);
@@ -394,9 +394,9 @@ void ProMicEditor::paint(juce::Graphics& g) {
                                   bHalf.getHeight(), rad, rad, false, true, false, true);
         g.setColour(juce::Colour(0xff17181a));
         g.fillPath(aPath);
-        juce::ColourGradient red(juce::Colour(0xffc01420), bHalf.getX(), bHalf.getY(),
-                                 juce::Colour(0xff6d0a12), bHalf.getX(), bHalf.getBottom(), false);
-        g.setGradientFill(red);
+        juce::ColourGradient green(juce::Colour(0xff23b954), bHalf.getX(), bHalf.getY(),
+                                 juce::Colour(0xff0d6e2e), bHalf.getX(), bHalf.getBottom(), false);
+        g.setGradientFill(green);
         g.fillPath(bPath);
         g.setFont(juce::Font(juce::FontOptions(ab.getHeight() * 0.42f)));
         g.setColour(juce::Colour(0xffd8c9a8));
