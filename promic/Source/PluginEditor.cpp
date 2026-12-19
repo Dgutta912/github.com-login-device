@@ -167,14 +167,22 @@ void ProMicEditor::paint(juce::Graphics& g) {
         float cx = face::knobCx * (float) getWidth();
         float cy = face::knobCy * (float) getHeight();
         float r  = face::discR * (float) getWidth();
+        { // no long red pointer: mask it, leave only a short outer tick
+            float a = proToAngleRad(pro) - juce::MathConstants<float>::halfPi;
+            g.setColour(juce::Colour(0xff141518));
+            g.drawLine(cx, cy, cx + std::cos(a) * r * 0.82f, cy + std::sin(a) * r * 0.82f, r * 0.045f);
+            g.setColour(juce::Colour(0xffe01e2b));
+            g.drawLine(cx + std::cos(a) * r * 0.86f, cy + std::sin(a) * r * 0.86f,
+                       cx + std::cos(a) * r * 0.98f, cy + std::sin(a) * r * 0.98f, r * 0.03f);
+        }
         float prog = learn == 3 ? 1.0f : proc.learnProgress.load();
         if (learn == 0) prog = 0.0f;
         const char* word = "Polisher";
-        auto font = juce::Font(juce::FontOptions(r * 0.26f).withStyle("Bold Italic"));
+        auto font = juce::Font(juce::FontOptions(r * 0.30f).withStyle("Bold Italic"));
         g.setFont(font);
-        float totalW = juce::GlyphArrangement::getStringWidth(font, word);
-        float x = cx - totalW * 0.5f + r * 0.06f; // centred: P and R equal from circle edges
-        float y = cy + r * 0.28f;
+        float totalW = juce::GlyphArrangement::getStringWidth(font, word) * 0.92f + r * 0.028f;
+        float x = cx - totalW * 0.5f + r * 0.02f; // centred: P and R equal from circle edges
+        float y = cy + r * 0.30f; // lower, below pointer, not middle
         for (int i = 0; i < 8; ++i) {
             juce::String ch = juce::String::charToString(word[i]);
             float w = juce::GlyphArrangement::getStringWidth(font, ch) * 0.92f; // letters touch closer
