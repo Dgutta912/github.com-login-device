@@ -1,0 +1,17 @@
+#!/bin/sh
+# GUTTA MIXTAPE v1.0.4: clear quarantine + AU cache.
+set -u
+for target in "/Library/Audio/Plug-Ins/Components/GUTTA MIXTAPE.component" \
+              "/Library/Audio/Plug-Ins/VST3/GUTTA MIXTAPE.vst3"; do
+  if [ -e "$target" ]; then
+    xattr -dr com.apple.quarantine "$target" 2>/dev/null || true
+    chmod -R a+rX "$target" 2>/dev/null || true
+  fi
+done
+for home in /Users/*; do
+  [ -d "$home" ] || continue
+  rm -rf "$home/Library/Caches/AudioUnitCache" 2>/dev/null || true
+  rm -f "$home/Library/Caches/com.apple.audiounits.cache" 2>/dev/null || true
+done
+killall -9 AudioComponentRegistrar 2>/dev/null || true
+exit 0

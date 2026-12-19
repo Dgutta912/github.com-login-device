@@ -1,6 +1,7 @@
 #pragma once
 #include "PluginProcessor.h"
 #include <array>
+#include <cmath>
 #include <memory>
 
 //==============================================================================
@@ -8,7 +9,7 @@
 // "This is how I want it no more excuses" / "Mixtape is the heat
 // clip"). Transparent red boombox, handle inside the frame,
 // BOUTIQUE AUDIO pill, LED GUTTA MIXTAPE, crowned cassette
-// mascot top-left, cassette window centre (live transfer curve
+// man walking knob to knob (v1.0.4), cassette window centre (live transfer curve
 // over the reels, SAT/BIAS readouts), speakers, three knobs
 // DRIVE / WARMTH / OUT with screwed name plates. No presets,
 // no menus, no extra words. Boxes first, artwork around them:
@@ -26,7 +27,9 @@ public:
 
 
 //==============================================================================
-class GuttaHeatClipEditor : public juce::AudioProcessorEditor, private juce::Timer
+class GuttaHeatClipEditor : public juce::AudioProcessorEditor,
+                           private juce::Timer,
+                           private juce::Slider::Listener
 {
 public:
     explicit GuttaHeatClipEditor (GuttaHeatClipProcessor&);
@@ -46,6 +49,16 @@ public:
     int getRepaintRequestCount() const { return repaintRequests; }
     int getSkippedFrameCount() const { return skippedFrames; }
     long long getPaintedPixels() const { return paintedPixels; }
+    // v1.0.4 walking man (harness/proof): plate-px centre,
+    // which knob he is turning, and whether he is still walking.
+    float getManX() const { return manX; }
+    float getManTargetX() const { return manTargetX; }
+    int getActiveKnob() const { return activeKnob; }
+    int getManKnob() const { return manKnob; }
+    bool isManWalking() const { return std::abs (manTargetX - manX) > 1.0f; }
+    float getManGlow() const { return manGlow; }
+    void walkToKnobForTest (int idx, bool dragging);
+    void advanceManForTest (float seconds);
     void resized() override;
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
@@ -102,9 +115,29 @@ public:
 
 private:
     void timerCallback() override;
+    void sliderValueChanged (juce::Slider*) override;
+    void sliderDragStarted (juce::Slider*) override;
+    void sliderDragEnded (juce::Slider*) override;
+    int knobIndex (juce::Slider*) const;
+    static float manSeatX (int knobIdx);
+    void sendManToKnob (int knobIdx, bool dragging);
+    bool updateMan (float dtSeconds);
+    juce::Rectangle<float> manRectPlate (int panel) const;
     void drawWindow (juce::Graphics& g);   // live curve in cassette window
     void drawReadouts (juce::Graphics& g); // knob numbers inside tape screen
-    void drawMascotPanel (juce::Graphics& g); // Gutta's own 5-panel mascot art
+    void drawMascotPanel (juce::Graphics& g); // glow + figure
+    void drawKnobGlow (juce::Graphics& g);
+    void drawManFigure (juce::Graphics& g);
+    void repaintManLane();
+    // Transparent overlay ABOVE the knob children so the man
+    // walks in front of the knobs, never hidden behind them.
+    struct ManOverlay : public juce::Component
+    {
+        GuttaHeatClipEditor& owner;
+        explicit ManOverlay (GuttaHeatClipEditor& o) : owner (o)
+        { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics& g) override { owner.drawManFigure (g); }
+    };
     // v1.0.1: all-black background, boombox plate clipped to
     // its own silhouette (same red/black boombox), red screws,
     // black/red notes + mood lights dancing in the black band
@@ -139,6 +172,14 @@ private:
     float beatPulse = 0.0f, onsetEnv = 0.0f;
     bool beatLocked = false;
     int lastAnimBucket = -9999;
+    // v1.0.4 walking man state (editor only, DSP untouched).
+    // He stands left of the knob he is turning, feet on the
+    // knob-row floor; dragging a knob sends him walking to it.
+    float manX = 356.0f, manTargetX = 356.0f;
+    float manWalkPhase = 0.0f, manGlow = 0.0f, manTurnPhase = 0.0f;
+    int activeKnob = -1, manKnob = 0;
+    float lastManX = -9999.0f, lastManGlow = -1.0f;
+    int lastActiveKnob = -2;
     void rebuildScaledCache();
     juce::Rectangle<int> windowDirtyRect() const;
     juce::Rectangle<int> mascotDirtyRect() const;
@@ -151,6 +192,7 @@ private:
     HeatKnobLookAndFeel knobLnf;
 
     juce::Slider driveKnob, warmthKnob, outputKnob;
+    ManOverlay manOverlay;
 
     using SAttach = juce::AudioProcessorValueTreeState::SliderAttachment;
     std::unique_ptr<SAttach> driveAtt, warmthAtt, outputAtt;

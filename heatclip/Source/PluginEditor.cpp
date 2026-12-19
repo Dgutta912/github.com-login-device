@@ -13,8 +13,12 @@
 //   rings erased from the plate, live knobs seat exactly there.
 //   cassette window interior: (408,278)-(858,500); live plot
 //   inside it, SAT printed bottom-left, BIAS right.
-//   mascot seat (193,68)-(330,356): Gutta's OWN 5-panel art
-//   (MascotData.h); baked mascot erased from the plate.
+//   v1.0.4 WALKING MAN (Gutta 2026-12-18): the crowned
+//   cassette man is OFF the speaker/top of the radio. He
+//   stands on the knob-row floor left of DRIVE/WARMTH/OUT,
+//   walks to whichever knob is dragged, turns it with you,
+//   lights up while working, and his mood face shows when
+//   the setting is not right. Same panels, same DSP.
 // Burnt tape-out amount: 0 until WARMTH (2nd knob) passes
 // -28 dB (spiral territory), full burnt by pepper's measured
 // end -51.8 dB, stays burnt to the -60 stop.
@@ -316,7 +320,7 @@ void HeatKnobLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int
 
 //==============================================================================
 GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
-    : AudioProcessorEditor (&p), proc (p)
+    : AudioProcessorEditor (&p), proc (p), manOverlay (*this)
 {
     face = juce::ImageFileFormat::loadFrom (mixtapeFace, (size_t) mixtapeFaceSize);
     mascotPanels[0] = juce::ImageFileFormat::loadFrom (mascotPanel1, (size_t) mascotPanel1Size);
@@ -346,6 +350,11 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     setupKnob (driveKnob);
     setupKnob (warmthKnob);
     setupKnob (outputKnob);
+    driveKnob.addListener (this);
+    warmthKnob.addListener (this);
+    outputKnob.addListener (this);
+    addAndMakeVisible (manOverlay);
+    manOverlay.setAlwaysOnTop (true);
 
     // No bypass button on the face (Gutta 2026-12-11: pepper
     // has none). Host bypass + the session parameter still work.
@@ -360,9 +369,121 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
 
 GuttaHeatClipEditor::~GuttaHeatClipEditor()
 {
+    driveKnob.removeListener (this);
+    warmthKnob.removeListener (this);
+    outputKnob.removeListener (this);
     driveKnob.setLookAndFeel (nullptr);
     warmthKnob.setLookAndFeel (nullptr);
     outputKnob.setLookAndFeel (nullptr);
+}
+
+//==============================================================================
+// v1.0.4 walking man helpers. Plate-px seats: man centre sits
+// 92 px left of each knob centre, feet at y=648, height 150,
+// so his hand side meets the knob's left edge and he never
+// covers the knob, its label, or the readouts.
+float GuttaHeatClipEditor::manSeatX (int knobIdx)
+{
+    static constexpr float seatsX[3] = { 356.0f, 534.0f, 712.0f };
+    return seatsX[(size_t) juce::jlimit (0, 2, knobIdx)];
+}
+
+int GuttaHeatClipEditor::knobIndex (juce::Slider* slider) const
+{
+    if (slider == &driveKnob)  return 0;
+    if (slider == &warmthKnob) return 1;
+    if (slider == &outputKnob) return 2;
+    return -1;
+}
+
+void GuttaHeatClipEditor::repaintManLane()
+{
+    repaint (mascotDirtyRect());
+    manOverlay.repaint (mascotDirtyRect());
+    ++repaintRequests;
+}
+
+void GuttaHeatClipEditor::sendManToKnob (int knobIdx, bool dragging)
+{
+    if (knobIdx < 0 || knobIdx > 2)
+        return;
+    manKnob = knobIdx;
+    manTargetX = manSeatX (knobIdx);
+    activeKnob = dragging ? knobIdx : -1;
+    manGlow = dragging ? 1.0f : 0.55f;
+    if (! timerFast) { timerFast = true; startTimerHz (30); }
+    repaintManLane();
+}
+
+void GuttaHeatClipEditor::sliderValueChanged (juce::Slider* slider)
+{
+    // Turning: keep him lit at the knob being moved. Mood
+    // face itself is read from knob heat in paint/timer.
+    const int idx = knobIndex (slider);
+    if (idx >= 0 && activeKnob == idx)
+        manGlow = 1.0f;
+}
+
+void GuttaHeatClipEditor::sliderDragStarted (juce::Slider* slider)
+{
+    sendManToKnob (knobIndex (slider), true);
+}
+
+void GuttaHeatClipEditor::sliderDragEnded (juce::Slider* slider)
+{
+    const int idx = knobIndex (slider);
+    if (idx >= 0 && activeKnob == idx)
+        activeKnob = -1;
+    manGlow = juce::jmax (manGlow, 0.65f);
+    repaintManLane();
+}
+
+void GuttaHeatClipEditor::walkToKnobForTest (int idx, bool dragging)
+{
+    sendManToKnob (idx, dragging);
+}
+
+void GuttaHeatClipEditor::advanceManForTest (float seconds)
+{
+    updateMan (seconds);
+}
+
+bool GuttaHeatClipEditor::updateMan (float dtSeconds)
+{
+    const float dt = juce::jlimit (0.0f, 0.10f, dtSeconds);
+    bool moved = false;
+    const float dx = manTargetX - manX;
+    if (std::abs (dx) > 0.5f)
+    {
+        const float step = juce::jmin (std::abs (dx), 460.0f * dt);
+        manX += dx > 0.0f ? step : -step;
+        manWalkPhase += dt * 11.0f;
+        moved = true;
+    }
+    if (activeKnob >= 0)
+    {
+        manGlow = juce::jmin (1.0f, manGlow + dt * 5.0f);
+        manTurnPhase += dt * 7.0f;
+        moved = true;
+    }
+    else if (manGlow > 0.0f)
+    {
+        manGlow = juce::jmax (0.0f, manGlow - dt * 1.1f);
+        moved = true;
+    }
+    return moved;
+}
+
+juce::Rectangle<float> GuttaHeatClipEditor::manRectPlate (int panel) const
+{
+    const auto& img = mascotPanels[(size_t) juce::jlimit (0, 5, panel)];
+    const float h = 150.0f;
+    const float aspect = img.isValid() && img.getHeight() > 0
+        ? (float) img.getWidth() / (float) img.getHeight() : 0.61f;
+    const float w = h * aspect;
+    const bool walking = std::abs (manTargetX - manX) > 1.0f;
+    const float bob = walking ? std::abs (std::sin (manWalkPhase)) * -5.0f : 0.0f;
+    return { manX - w * 0.5f, 648.0f - h + bob, w, h };
 }
 
 // PLAY WELL WITH OTHERS (blueprint 19b, Gutta 2026-12-11):
@@ -392,11 +513,12 @@ juce::Rectangle<int> GuttaHeatClipEditor::mascotDirtyRect() const
 {
     const float sx = (float) getWidth() / (float) faceW;
     const float sy = (float) getHeight() / (float) faceH;
-    juce::Rectangle<float> u;
-    for (const auto& r : mascotPanelRect)
-        u = u.getUnion ({ r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy });
-    return u.expanded (8.0f).getSmallestIntegerContainer() // full union + margin: no ghost limbs
-            .getIntersection (getLocalBounds());
+    // Whole walking lane + active knob glow ring: one bounded
+    // band across the knob row, never the full face. The plate
+    // is redrawn under it first, so no ghost man survives.
+    juce::Rectangle<float> lane (292.0f * sx, 486.0f * sy, 592.0f * sx, 176.0f * sy);
+    return lane.expanded (6.0f).getSmallestIntegerContainer()
+               .getIntersection (getLocalBounds());
 }
 
 // Animated background band only (notes+lights inside the
@@ -422,8 +544,11 @@ void GuttaHeatClipEditor::timerCallback()
     const float output  = proc.apvts.getRawParameterValue ("output")->load();
     const bool bypassed = proc.apvts.getRawParameterValue ("bypass")->load() > 0.5f;
     const bool signal   = proc.getSignalPresent() && idleFrames <= 10;
-    const int faceState = (bypassed || ! signal) ? 1
-                                                  : juce::jlimit (1, 6, proc.getFaceState());
+    // v1.0.4 mood: the man shows the SETTING, knob-heat law,
+    // the instant a knob moves - even in silence while he is
+    // turning it. Bypassed = cool/dim. DSP/face law unchanged.
+    const int faceState = bypassed ? 1
+        : GuttaHeatClipProcessor::faceForKnobs (drive, warmth);
     const bool paramsChanged = drive != lastDrive || warmth != lastWarmth
                             || output != lastOutput || bypassed != lastBypassed;
     const bool faceChanged = faceState != lastFaceState;
@@ -445,6 +570,19 @@ void GuttaHeatClipEditor::timerCallback()
     const double dt = lastTimerMs > 0.0
         ? juce::jlimit (0.0, 0.10, (nowMs - lastTimerMs) / 1000.0) : 1.0 / 30.0;
     lastTimerMs = nowMs;
+    // Host/automation knob moves send him walking too (a drag
+    // already sent him via the slider listener).
+    if (paramsChanged && activeKnob < 0 && lastDrive < 1.0e8f)
+    {
+        if (drive != lastDrive)       sendManToKnob (0, false);
+        else if (warmth != lastWarmth) sendManToKnob (1, false);
+        else if (output != lastOutput) sendManToKnob (2, false);
+    }
+    const bool manMoved = updateMan ((float) dt);
+    const bool needMan = manMoved || faceChanged
+                      || activeKnob != lastActiveKnob
+                      || std::abs (manX - lastManX) > 0.5f
+                      || std::abs (manGlow - lastManGlow) > 0.03f;
     const float inLevel = proc.getInLevel();
     if (signal && inLevel > 0.18f && inLevel > onsetEnv * 1.55f + 0.06f
         && nowMs - lastOnsetMs > 220.0)
@@ -488,20 +626,28 @@ void GuttaHeatClipEditor::timerCallback()
 
     const bool needWindow = paramsChanged || dotMoved || flickerChanged
                          || signal != lastSignal;
-    if (! needWindow && ! faceChanged && ! needBg)
+    if (! needWindow && ! faceChanged && ! needBg && ! needMan)
     {
         ++skippedFrames; // idle/still: paint nothing, free the thread
-        if (! signal && timerFast) { timerFast = false; startTimerHz (4); }
+        if (! signal && activeKnob < 0 && ! isManWalking() && timerFast)
+        { timerFast = false; startTimerHz (4); }
+        lastDrive = drive; lastWarmth = warmth; lastOutput = output;
+        lastBypassed = bypassed; lastSignal = signal;
+        lastFaceState = faceState; lastDotX = dotX; lastDotY = dotY;
+        flickerBucket = bucket; lastAnimBucket = animBucket;
+        lastManX = manX; lastManGlow = manGlow; lastActiveKnob = activeKnob;
         return;
     }
-    if (signal && ! timerFast) { timerFast = true; startTimerHz (30); }
+    if ((signal || activeKnob >= 0 || isManWalking()) && ! timerFast)
+    { timerFast = true; startTimerHz (30); }
     if (needWindow) { repaint (win); ++repaintRequests; }
-    if (faceChanged) { repaint (mascotDirtyRect()); ++repaintRequests; }
+    if (faceChanged || needMan) repaintManLane();
     if (needBg) { repaint (backgroundDirtyRect()); ++repaintRequests; }
     lastDrive = drive; lastWarmth = warmth; lastOutput = output;
     lastBypassed = bypassed; lastSignal = signal;
     lastFaceState = faceState; lastDotX = dotX; lastDotY = dotY;
     flickerBucket = bucket; lastAnimBucket = animBucket;
+    lastManX = manX; lastManGlow = manGlow; lastActiveKnob = activeKnob;
 }
 
 
@@ -515,16 +661,24 @@ void GuttaHeatClipEditor::timerCallback()
 //   3 TEETH = panel3 grin flames 4 WORRIED = panel4 angry
 //   5 SPIRAL/BURNT (2nd knob WARMTH to the end) = panel5
 //   burnt spiral tongue tape-out 6 FIRE = panel4 angry fire
-// No drawing over his art. Bypassed = panel1 dimmed (off).
+// v1.0.4: same panels, man off the speaker, walking the
+// knob row. No drawing over his art. Bypassed = dimmed.
 void GuttaHeatClipEditor::drawMascotPanel (juce::Graphics& g)
 {
+    drawKnobGlow (g);
+    drawManFigure (g);
+}
+
+void GuttaHeatClipEditor::drawKnobGlow (juce::Graphics& g)
+{
     const bool bypassed = proc.apvts.getRawParameterValue ("bypass")->load() > 0.5f;
-    // Processor is the face authority; editor must not let
-    // knob position alone cycle faces in silence (dancing
-    // with no music). Idle / stopped transport = face 1 cool.
-    const bool idle = ! proc.getSignalPresent() || idleFrames > 10;
-    const int state = (bypassed || idle) ? 1 : juce::jlimit (1, 6, proc.getFaceState());
-    const int panel = state - 1; // 1 cool 2 smirk 3 OH 4 grin 5 angry 6 burnt
+    const float drive  = proc.apvts.getRawParameterValue ("drive")->load();
+    const float warmth = proc.apvts.getRawParameterValue ("warmth")->load();
+    // Mood face = knob-heat law: right = cool, not right =
+    // smirk/OH/grin/angry/burnt, shown while he turns it.
+    const int state = bypassed ? 1
+        : GuttaHeatClipProcessor::faceForKnobs (drive, warmth);
+    const int panel = state - 1;
     const auto& img = scaledPanels[(size_t) panel].isValid()
                           ? scaledPanels[(size_t) panel]
                           : mascotPanels[(size_t) panel];
@@ -532,13 +686,98 @@ void GuttaHeatClipEditor::drawMascotPanel (juce::Graphics& g)
         return;
     const float sx = (float) getWidth() / (float) faceW;
     const float sy = (float) getHeight() / (float) faceH;
-    // Standing on the radio (Gutta 2026-12-11: likes this
-    // version, no black box; his framed-box variants are on
-    // standby, see REPORT). His panel over intact radio.
-    const auto& r = mascotPanelRect[panel];
+    const bool walking = isManWalking();
+    const float dir = manTargetX >= manX ? 1.0f : -1.0f;
+    const auto rectPlate = manRectPlate (panel);
+    const juce::Rectangle<float> rect (rectPlate.getX() * sx, rectPlate.getY() * sy,
+                                       rectPlate.getWidth() * sx, rectPlate.getHeight() * sy);
+    const auto& mood = bgfx::moodForFace (state);
+
+    // Active knob lights up: mood-colour glow ring behind the
+    // knob child component, pulsing while he turns it.
+    if (manGlow > 0.01f && ! bypassed)
+    {
+        static constexpr float knobCx[3] = { 448.0f, 626.0f, 804.0f };
+        const juce::Point<float> kc (knobCx[(size_t) manKnob] * sx, 572.0f * sy);
+        const float pulse = (activeKnob >= 0
+            ? 0.75f + 0.25f * std::sin (manTurnPhase) : 0.8f)
+            * (walking ? 0.30f : 1.0f);
+        for (int i = 3; i >= 1; --i)
+        {
+            const float r = (52.0f + 9.0f * (float) i) * sx;
+            g.setColour (mood.colour.withAlpha (0.10f * manGlow * pulse * (float) (4 - i)));
+            g.fillEllipse (kc.x - r, kc.y - r * (sy / sx), r * 2.0f, r * 2.0f * (sy / sx));
+        }
+        g.setColour (mood.colour.withAlpha (0.85f * manGlow * pulse));
+        g.drawEllipse (kc.x - 54.0f * sx, kc.y - 54.0f * sy,
+                       108.0f * sx, 108.0f * sy, 3.0f * sx);
+        // Turning spark at his hand side of the knob.
+        const float sa = manTurnPhase;
+        const juce::Point<float> spark (kc.x + std::cos (sa) * 58.0f * sx,
+                                        kc.y + std::sin (sa) * 58.0f * sy);
+        g.setColour (juce::Colour (0xffffe2b0).withAlpha (0.9f * manGlow));
+        g.fillEllipse (spark.x - 4.0f * sx, spark.y - 4.0f * sy,
+                       8.0f * sx, 8.0f * sy);
+    }
+
+}
+
+void GuttaHeatClipEditor::drawManFigure (juce::Graphics& g)
+{
+    const bool bypassed = proc.apvts.getRawParameterValue ("bypass")->load() > 0.5f;
+    const float drive  = proc.apvts.getRawParameterValue ("drive")->load();
+    const float warmth = proc.apvts.getRawParameterValue ("warmth")->load();
+    const int state = bypassed ? 1
+        : GuttaHeatClipProcessor::faceForKnobs (drive, warmth);
+    const int panel = state - 1;
+    const auto& img = scaledPanels[(size_t) panel].isValid()
+                          ? scaledPanels[(size_t) panel]
+                          : mascotPanels[(size_t) panel];
+    if (! img.isValid())
+        return;
+    const float sx = (float) getWidth() / (float) faceW;
+    const float sy = (float) getHeight() / (float) faceH;
+    const bool walking = isManWalking();
+    const float dir = manTargetX >= manX ? 1.0f : -1.0f;
+    const auto rectPlate = manRectPlate (panel);
+    const juce::Rectangle<float> rect (rectPlate.getX() * sx, rectPlate.getY() * sy,
+                                       rectPlate.getWidth() * sx, rectPlate.getHeight() * sy);
+    const auto& mood = bgfx::moodForFace (state);
+    // Floor shadow + step marks while walking.
+    g.setColour (juce::Colours::black.withAlpha (0.45f));
+    g.fillEllipse (rect.getCentreX() - rect.getWidth() * 0.42f, 642.0f * sy,
+                   rect.getWidth() * 0.84f, 12.0f * sy);
+    if (walking && ! bypassed)
+    {
+        g.setColour (mood.colour.withAlpha (0.55f));
+        for (int i = 0; i < 3; ++i)
+        {
+            const float fx = rect.getCentreX() - dir * (18.0f + 16.0f * (float) i) * sx;
+            const float fy = (640.0f - (i % 2) * 5.0f) * sy;
+            g.drawLine (fx, fy, fx - dir * 10.0f * sx, fy, 2.4f * sx);
+        }
+    }
+
+    // He lights up while working: warm halo behind his panel.
+    if (manGlow > 0.01f && ! bypassed)
+    {
+        juce::ColourGradient halo (mood.colour.withAlpha (0.38f * manGlow),
+                                   rect.getCentreX(), rect.getCentreY(),
+                                   mood.colour.withAlpha (0.0f),
+                                   rect.getX() - 26.0f * sx, rect.getCentreY(), true);
+        g.setGradientFill (halo);
+        g.fillEllipse (rect.expanded (30.0f * sx, 18.0f * sy));
+    }
+
+    // Walk lean + bob, or a small turning rock at the knob.
+    const float lean = walking ? dir * 0.07f * std::sin (manWalkPhase)
+                     : activeKnob >= 0 ? 0.035f * std::sin (manTurnPhase)
+                                       : 0.0f;
+    juce::Graphics::ScopedSaveState ss (g);
+    g.addTransform (juce::AffineTransform::rotation (
+        lean, rect.getCentreX(), rect.getBottom()));
     g.setOpacity (bypassed ? 0.45f : 1.0f);
-    g.drawImage (img, juce::Rectangle<float> (r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy),
-                 juce::RectanglePlacement::stretchToFit);
+    g.drawImage (img, rect, juce::RectanglePlacement::stretchToFit);
     g.setOpacity (1.0f);
 }
 
@@ -775,10 +1014,16 @@ void GuttaHeatClipEditor::rebuildScaledCache()
     const float sy = (float) getHeight() / (float) faceH;
     for (int i = 0; i < 6; ++i)
         if (mascotPanels[(size_t) i].isValid())
+        {
+            const float aspect = mascotPanels[(size_t) i].getHeight() > 0
+                ? (float) mascotPanels[(size_t) i].getWidth()
+                      / (float) mascotPanels[(size_t) i].getHeight()
+                : 0.61f;
             scaledPanels[(size_t) i] = mascotPanels[(size_t) i].rescaled (
-                juce::jmax (1, (int) (mascotPanelRect[i][2] * sx)),
-                juce::jmax (1, (int) (mascotPanelRect[i][3] * sy)),
-                juce::Graphics::mediumResamplingQuality);
+                juce::jmax (1, (int) (150.0f * aspect * sx)),
+                juce::jmax (1, (int) (150.0f * sy)),
+                juce::Graphics::highResamplingQuality);
+        }
     strandCache.reset();
     lastFaceState = -1; lastDrive = 1.0e9f; // force one full refresh
 }
@@ -932,12 +1177,15 @@ void GuttaHeatClipEditor::paint (juce::Graphics& g)
         // the background around the crown all black.
         const auto md = mascotDirtyRect();
         drawPlate (g, md);
-        drawMascotPanel (g);
+        if (md.intersects (windowDirtyRect())) { drawWindow (g); drawReadouts (g); }
+        drawKnobGlow (g); // figure rides manOverlay, above knobs
     }
 }
 
 void GuttaHeatClipEditor::resized()
 {
+    manOverlay.setBounds (getLocalBounds());
+    manOverlay.toFront (false);
     const double W = (double) getWidth(), H = (double) getHeight();
     const int kw = (int) (seats::knobW * W), kh = (int) (seats::knobH * H);
 
