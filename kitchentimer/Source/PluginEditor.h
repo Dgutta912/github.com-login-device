@@ -19,6 +19,12 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void toggleQuiz(); void answerQuiz (int picked);
     bool quizActive() const { return quizFace; }
+    // v1.0.5 CPU: repaint request counters (same test hooks Precise
+    // Cut ships) so bench can prove dirty-rect rates, idle = 0.
+    long long paintCountForTest() const { return paintCount; }
+    long long repaintReqCountForTest() const { return repaintReqCount; }
+    long long repaintReqAreaForTest() const { return repaintReqArea; }
+    void resetRepaintCountersForTest() { paintCount = repaintReqCount = repaintReqArea = 0; }
     int quizAnswerState() const { return quizAnswered; }
     // Answer fades out pending, then pops back RIGHT/WRONG + why.
     // OPEN stays locked until the reveal lands.
@@ -40,7 +46,15 @@ public:
     void knobDoubleTapForTest (int k) { unlockKnob (k); }
 private:
     void timerCallback() override;
-    long long lastFaceHash = LLONG_MIN;
+    // v1.0.5 CPU dirty-rect hashes, split by what each rect shows:
+    // levels (meters + wet-lit arcs/bars), learn (dial + LEARN pill),
+    // knobs (main panel readouts), face (learnState/preset = full).
+    // Same quantization as v1.0.4, so same pixels, fewer redraws.
+    long long lastFaceHash = LLONG_MIN, lastLevelHash = LLONG_MIN;
+    long long lastLearnHash = LLONG_MIN, lastKnobHash = LLONG_MIN, lastWetHash = LLONG_MIN;
+    long long paintCount = 0, repaintReqCount = 0, repaintReqArea = 0;
+    void requestRepaint (juce::Rectangle<float> logical);
+    void requestRepaint();
     void quizTick(); void cycleWhyPage(); void resetQuizFace();
     void applyQuizButtonBounds();
     GuttaKitchenTimerProcessor& proc;

@@ -30,7 +30,7 @@ class GuttaKitchenTimerProcessor : public juce::AudioProcessor,
                                    private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.4-bench";
+    static constexpr const char* version = "1.0.5";
     GuttaKitchenTimerProcessor();
     ~GuttaKitchenTimerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
