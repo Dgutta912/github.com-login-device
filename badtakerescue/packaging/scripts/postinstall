@@ -2,9 +2,53 @@
 # Permissions, quarantine clear, AU cache reset, user model backup.
 # Shared ORT/model must be world-readable for the AU/VST3 loader.
 # Never fail the install.
+# Wipe/relocation: if installer put AU/VST3 in user domain, move to system and wipe user duplicate.
+SYS_AU="/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
+SYS_VST3="/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
+U="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+if [ -n "$U" ] && [ "$U" != "root" ]; then
+  H="$(dscl . -read "/Users/$U" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+  if [ -n "$H" ]; then
+    USER_AU="$H/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
+    USER_VST3="$H/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
+    if [ ! -d "$SYS_AU" ] && [ -d "$USER_AU" ]; then mkdir -p "/Library/Audio/Plug-Ins/Components"; mv "$USER_AU" "$SYS_AU"; fi
+    if [ ! -d "$SYS_AU" ] && [ -d "$USER_AU" ]; then cp -R "$USER_AU" "$SYS_AU"; fi
+    if [ ! -d "$SYS_VST3" ] && [ -d "$USER_VST3" ]; then mkdir -p "/Library/Audio/Plug-Ins/VST3"; mv "$USER_VST3" "$SYS_VST3"; fi
+    if [ ! -d "$SYS_VST3" ] && [ -d "$USER_VST3" ]; then cp -R "$USER_VST3" "$SYS_VST3"; fi
+    if [ -d "$SYS_AU" ]; then rm -rf "$USER_AU"; fi
+    if [ -d "$SYS_VST3" ]; then rm -rf "$USER_VST3"; fi
+  fi
+fi
+# Pkg payload rescue: if installer skipped/relocated AU or VST3, extract from this pkg ($1) to system.
+if [ ! -d "$SYS_AU" ] || [ ! -d "$SYS_VST3" ]; then
+  PKG_PATH="${1:-}"
+  if [ -n "$PKG_PATH" ] && [ -f "$PKG_PATH" ]; then
+    EXPAND="$(mktemp -d /tmp/rescue-pkg-expand.XXXXXX)"
+    if pkgutil --expand-full "$PKG_PATH" "$EXPAND/pkg" 2>/dev/null; then
+      if [ ! -d "$SYS_AU" ]; then
+        FOUND_AU="$(find "$EXPAND" -type d -name 'GUTTA BAD TAKE RESCUE.component' 2>/dev/null | head -n 1)"
+        if [ -n "$FOUND_AU" ] && [ -d "$FOUND_AU" ]; then mkdir -p "/Library/Audio/Plug-Ins/Components"; cp -R "$FOUND_AU" "$SYS_AU"; fi
+      fi
+      if [ ! -d "$SYS_VST3" ]; then
+        FOUND_VST3="$(find "$EXPAND" -type d -name 'GUTTA BAD TAKE RESCUE.vst3' 2>/dev/null | head -n 1)"
+        if [ -n "$FOUND_VST3" ] && [ -d "$FOUND_VST3" ]; then mkdir -p "/Library/Audio/Plug-Ins/VST3"; cp -R "$FOUND_VST3" "$SYS_VST3"; fi
+      fi
+    fi
+    rm -rf "$EXPAND"
+  fi
+fi
+# Rescue search: installer relocation can land AU/VST3 elsewhere under /Users or /tmp.
+if [ ! -d "$SYS_AU" ]; then
+  FOUND_AU="$(find /Users /private/tmp /tmp -type d -name 'GUTTA BAD TAKE RESCUE.component' 2>/dev/null | head -n 1)"
+  if [ -n "$FOUND_AU" ] && [ -d "$FOUND_AU" ]; then mkdir -p "/Library/Audio/Plug-Ins/Components"; cp -R "$FOUND_AU" "$SYS_AU"; fi
+fi
+if [ ! -d "$SYS_VST3" ]; then
+  FOUND_VST3="$(find /Users /private/tmp /tmp -type d -name 'GUTTA BAD TAKE RESCUE.vst3' 2>/dev/null | head -n 1)"
+  if [ -n "$FOUND_VST3" ] && [ -d "$FOUND_VST3" ]; then mkdir -p "/Library/Audio/Plug-Ins/VST3"; cp -R "$FOUND_VST3" "$SYS_VST3"; fi
+fi
 chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
-              "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
-              "/Library/Application Support/DGUTTA912" 2>/dev/null
+  "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
+  "/Library/Application Support/DGUTTA912" 2>/dev/null
 xattr -dr com.apple.quarantine \
   "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
   "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
@@ -15,10 +59,10 @@ if [ -n "$U" ] && [ "$U" != "root" ]; then
   if [ -n "$H" ]; then
     mkdir -p "$H/Library/Application Support/DGUTTA912" 2>/dev/null
     cp "/Library/Application Support/DGUTTA912/scnet.int8.onnx" \
-       "$H/Library/Application Support/DGUTTA912/scnet.int8.onnx" 2>/dev/null
+      "$H/Library/Application Support/DGUTTA912/scnet.int8.onnx" 2>/dev/null
     chown -R "$U" "$H/Library/Application Support/DGUTTA912" 2>/dev/null
     rm -rf "$H/Library/Caches/AudioUnitCache" \
-           "$H/Library/Caches/com.apple.audiounits.cache"
+      "$H/Library/Caches/com.apple.audiounits.cache"
   fi
 fi
 touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
