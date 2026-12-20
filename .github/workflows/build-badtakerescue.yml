@@ -56,7 +56,7 @@ jobs:
           PKG="build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg"
           cp "$PKG" /tmp/rescue-installer.pkg
           PKG=/tmp/rescue-installer.pkg
-          mkdir -p /tmp/artefact-backup && cp -RL "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component" /tmp/artefact-backup/ && cp -RL "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" /tmp/artefact-backup/ "$HOME/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" "$HOME/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
+          rm -rf "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component" "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" "$HOME/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" "$HOME/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
           sudo installer -pkg "$PKG" -target /
           set -x
           ls -la "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" "/Library/Application Support/DGUTTA912" "/Library/Application Support/DGUTTA912/Frameworks" || true
@@ -79,8 +79,8 @@ jobs:
           cp "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg" dist/
           cp badtakerescue/BAD-TAKE-RESCUE-MANUAL.md dist/
           cp auval.log payload.txt pkg-build.log dist/
-          cp -R "/tmp/artefact-backup/GUTTA BAD TAKE RESCUE.component" dist/AU/
-          cp -R "/tmp/artefact-backup/GUTTA BAD TAKE RESCUE.vst3" dist/VST3/
+          cp -R "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" dist/AU/
+          cp -R "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" dist/VST3/
           codesign --force --deep -s - "dist/AU/GUTTA BAD TAKE RESCUE.component"
           codesign --force --deep -s - "dist/VST3/GUTTA BAD TAKE RESCUE.vst3"
           codesign --verify --deep --strict "dist/AU/GUTTA BAD TAKE RESCUE.component"
