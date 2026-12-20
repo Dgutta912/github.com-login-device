@@ -212,8 +212,8 @@ void FinalBossEditor::paint (juce::Graphics& g)
     if (ls == 0 || pressed == 21) g.drawImageAt (zeroBright, 908, 60);
     // A/B: active pictured box bright, inactive dim. A red at zero.
     { bool b = param ("ab") > 0.5f;
-      g.drawImage (b ? aDim : aBright, 1064, 62);
-      g.drawImage (b ? bBright : bDim, 1110, 62); }
+      g.drawImageAt (b ? aDim : aBright, 1064, 62);
+      g.drawImageAt (b ? bBright : bDim, 1110, 62); }
     // FINISH bright while why open / pressed; pictured else.
     if (producerOpen || pressed == 24) g.drawImageAt (finishBright, 1165, 62);
 
@@ -247,7 +247,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
           juce::jlimit (0.0f, 1.0f, (proc.outLevel.load() + 12.0f) / 12.0f),
           juce::jlimit (0.0f, 1.0f, (proc.lufs.load() + 24.0f) / 18.0f) };
       for (int i = 0; i < 3; ++i)
-      { g.drawImage (meterDim[i], mx[i], 168);
+      { g.drawImageAt (meterDim[i], mx[i], 168);
         int h = (int) std::round (frac[i] * 284.0f);
         if (h <= 0) continue;
         if (i == 0) g.drawImage (meterBright[i], mx[i], 168, 28, h, 0, 0, 28, h);
