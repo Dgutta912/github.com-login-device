@@ -1,4 +1,4 @@
-name: Extract MP3 Polisher Exact Pixels
+name: Extract MP3 Polisher Audited
 on:
   workflow_dispatch:
   push:
@@ -13,92 +13,90 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Inspect and extract MP3 source preserving workflows
+      - name: Inspect and extract audited MP3 source preserving workflows
         run: |
           python3 - <<'PY'
           import hashlib, zipfile, pathlib, re, shutil, sys
-          zp = pathlib.Path('mp3-incoming-20261220/mp3polisher-exact-pixels-source.zip')
+          zp = pathlib.Path('mp3-incoming-audited-20261220/mp3polisher-exact-pixels-source.zip')
           data = zp.read_bytes()
           sha = hashlib.sha256(data).hexdigest()
           print('ZIP', zp, 'bytes', len(data), 'sha256', sha)
-          assert sha.startswith('8ccf9c33'), 'SHA prefix mismatch'
-          assert len(data) == 182921, 'size mismatch'
+          assert sha == 'c92f7f229401df49c2bd3a6755c89e55d7e48ca05ef15b7f6bf98f83fd940045', 'audited SHA mismatch'
+          assert len(data) == 183580, 'size mismatch'
+          print('BLUEPRINT_TOP')
+          bp = pathlib.Path('GUTTA-BLUEPRINT.md')
+          if bp.exists():
+              for l in bp.read_text('utf-8','replace').splitlines()[:25]: print(' BP', l)
           z = zipfile.ZipFile(zp)
           names = [n for n in z.namelist() if not n.endswith('/') and '__MACOSX' not in n and '.DS_Store' not in n]
           print('FILES', len(names))
-          for n in sorted(names):
-              print(' ', n, z.getinfo(n).file_size)
-          print('TOPS', sorted(set(n.split('/')[0] for n in names)))
+          for n in sorted(names): print(' ', n, z.getinfo(n).file_size)
           print('GITHUB_IN_ZIP', [n for n in names if '.github' in n.split('/')])
           cmakes = [n for n in names if n.endswith('CMakeLists.txt')]
-          print('CMAKES', cmakes)
           chosen = None
           for c in sorted(cmakes, key=lambda x: x.count('/')):
-              txt = z.read(c).decode('utf-8', 'replace')
+              txt = z.read(c).decode('utf-8','replace')
               print('---', c)
               for line in txt.splitlines():
-                  if any(k in line for k in ['project(', 'VERSION', 'FORMATS', 'PRODUCT_NAME', 'PLUGIN_NAME', 'COMPANY_NAME', 'BUNDLE_ID', 'PLUGIN_MANUFACTURER_CODE', 'PLUGIN_CODE']):
-                      print('   ', line.strip())
-              if chosen is None and ('GuttaMp3Polisher' in txt or 'MP3 POLISHER' in txt):
-                  chosen = c
-          if chosen is None:
-              print('NO MP3 POLISHER CMAKE FOUND'); sys.exit(2)
-          root = chosen.rsplit('/', 1)[0] if '/' in chosen else ''
+                  if any(k in line for k in ['project(','VERSION','FORMATS','PRODUCT_NAME','COMPANY_NAME','BUNDLE_ID','PLUGIN_MANUFACTURER_CODE','PLUGIN_CODE']): print('   ', line.strip())
+              if chosen is None and ('GuttaMp3Polisher' in txt or 'MP3 POLISHER' in txt): chosen = c
+          if chosen is None: print('NO MP3 CMAKE'); sys.exit(2)
+          root = chosen.rsplit('/',1)[0] if '/' in chosen else ''
           print('SOURCE_ROOT', repr(root))
-          def has(rel):
-              p = (root + '/' + rel) if root else rel
-              return p in names
-          for rel in ['CMakeLists.txt', 'Source/PluginProcessor.cpp', 'Source/PluginEditor.cpp', 'GUTTA-MP3-POLISHER-MANUAL.md']:
-              print('REQUIRED', rel, has(rel))
-              if not has(rel):
-                  print('MISSING REQUIRED', rel); sys.exit(3)
-          cmake_txt = z.read(chosen).decode('utf-8', 'replace')
+          def read(rel):
+              p = (root+'/'+rel) if root else rel
+              return z.read(p).decode('utf-8','replace') if p in names else None
+          for rel in ['CMakeLists.txt','Source/PluginProcessor.cpp','Source/PluginEditor.cpp','GUTTA-MP3-POLISHER-MANUAL.md']:
+              ok = read(rel) is not None
+              print('REQUIRED', rel, ok)
+              if not ok: sys.exit(3)
+          cmake_txt = read('CMakeLists.txt')
           m = re.search(r'VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)', cmake_txt)
           ver = m.group(1) if m else 'NONE'
           print('CMAKE_VERSION', ver)
           fmt = [l for l in cmake_txt.splitlines() if 'FORMATS' in l]
           print('FORMATS_LINES', fmt)
-          if not any('AU' in l and 'VST3' in l for l in fmt):
-              print('FORMATS AU+VST3 NOT CONFIRMED'); sys.exit(4)
-          if ver != '1.0.0':
-              print('VERSION MISMATCH vs preserved workflows 1.0.0 - stopping before commit')
-              sys.exit(5)
+          if not any('AU' in l and 'VST3' in l for l in fmt): print('FORMATS FAIL'); sys.exit(4)
+          if ver != '1.0.1': print('VERSION NOT 1.0.1 - stopping'); sys.exit(5)
+          proc = read('Source/PluginProcessor.cpp'); ed = read('Source/PluginEditor.cpp'); man = read('GUTTA-MP3-POLISHER-MANUAL.md')
+          print('MANUAL_HEAD')
+          for l in man.splitlines()[:12]: print(' MAN', l)
+          print('MANUAL_HAS_1.0.1', '1.0.1' in man)
+          print('APVTS', 'AudioProcessorValueTreeState' in proc)
+          if 'AudioProcessorValueTreeState' not in proc: sys.exit(6)
+          ids = re.findall(r'ParameterID\s*\(\s*"([^"]+)"', proc) + re.findall(r'\{\s*"([a-zA-Z][a-zA-Z0-9_]*)"\s*,\s*1\s*\}', proc)
+          print('APVTS_PARAM_IDS', ids)
+          for k in ['BinaryData','std::atomic','isfinite','isnan','stopTimer','createParameterLayout']:
+              print('CHECK', k, 'proc', proc.count(k), 'editor', ed.count(k))
           dest = pathlib.Path('/tmp/mp3-unzip')
           if dest.exists(): shutil.rmtree(dest)
           dest.mkdir(parents=True)
           for n in names:
-              if n.startswith('/') or '..' in pathlib.PurePosixPath(n).parts:
-                  print('SKIP UNSAFE', n); continue
-              out = dest / n
-              out.parent.mkdir(parents=True, exist_ok=True)
-              out.write_bytes(z.read(n))
-          src = dest / root if root else dest
-          print('EXTRACTED_SRC', src)
-          for p in sorted(src.rglob('*')):
-              if p.is_file(): print(' SRC', p.relative_to(src), p.stat().st_size)
+              if n.startswith('/') or '..' in pathlib.PurePosixPath(n).parts: continue
+              out = dest/n; out.parent.mkdir(parents=True, exist_ok=True); out.write_bytes(z.read(n))
+          src = dest/root if root else dest
           target = pathlib.Path('mp3polisher')
           if target.exists(): shutil.rmtree(target)
-          shutil.copytree(src, target, ignore=shutil.ignore_patterns('.github', '__MACOSX', '.DS_Store'))
+          shutil.copytree(src, target, ignore=shutil.ignore_patterns('.github','__MACOSX','.DS_Store'))
           print('MP3POLISHER_AFTER')
           for p in sorted(target.rglob('*')):
               if p.is_file(): print(' MP3', p, p.stat().st_size)
-          print('EXTRACT OK preserve workflows - .github untouched by this script')
+          print('EXTRACT OK audited, designs untouched, workflows preserved except version gates')
           PY
-      - name: Commit extracted MP3 Polisher source only
+      - name: Bump MP3 build version gates to 1.0.1 and commit
         run: |
+          sed -i 's/1\.0\.0/1.0.1/g; s/1\\.0\\.0/1\\.0\\.1/g' .github/workflows/build-mp3polisher.yml .github/workflows/build-mp3polisher-windows.yml
+          grep -n "1.0." .github/workflows/build-mp3polisher.yml .github/workflows/build-mp3polisher-windows.yml || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          echo "WORKFLOWS DIFF (must be empty):"
-          git diff -- .github/workflows || true
-          git add mp3polisher
+          git add mp3polisher .github/workflows/build-mp3polisher.yml .github/workflows/build-mp3polisher-windows.yml
           git diff --cached --stat
-          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract MP3 Polisher exact pixels source preserve workflows [skip ci]"; for i in 1 2 3; do git push && break || { git pull --rebase origin main; sleep 3; }; done; fi
+          if git diff --cached --quiet; then echo "NO CHANGES"; else git commit -m "Extract audited MP3 Polisher c92f7f22 v1.0.1 preserve workflows [skip ci]"; for i in 1 2 3; do git push && break || { git pull --rebase origin main; sleep 3; }; done; fi
           git log -1 --oneline
-      - name: Dispatch Mac and Windows MP3 Polisher builds
+      - name: Dispatch Mac MP3 Polisher build first one at a time
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh workflow run build-mp3polisher.yml --ref main
-          gh workflow run build-mp3polisher-windows.yml --ref main
           sleep 8
-          gh run list --limit 8
+          gh run list --limit 6
