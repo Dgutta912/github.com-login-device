@@ -55,6 +55,10 @@ jobs:
           set -o pipefail
           PKG="build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg"
           sudo installer -pkg "$PKG" -target /
+          set -x
+          ls -la "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" "/Library/Application Support/DGUTTA912" "/Library/Application Support/DGUTTA912/Frameworks" || true
+          ls -la "$HOME/Library/Audio/Plug-Ins/Components" "$HOME/Library/Application Support/DGUTTA912" || true
+          pkgutil --files com.dgutta912.guttabadtakerescue || true
           test -d "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
           test -d "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
           test -f "/Library/Application Support/DGUTTA912/scnet.int8.onnx"
