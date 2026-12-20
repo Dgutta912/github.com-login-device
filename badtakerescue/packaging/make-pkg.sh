@@ -34,28 +34,48 @@ codesign --force --deep -s - "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA BAD 
 codesign --force -s - "$STAGE/root/Library/Application Support/DGUTTA912/Frameworks/"libonnxruntime*.dylib
 codesign --verify --deep --strict "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
 codesign --verify --deep --strict "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
-STAGE_MB=$(du -sm "$STAGE/root" | cut -f1)
-echo "Stage size: ${STAGE_MB}MB (law: under 100MB)"
-[ "$STAGE_MB" -lt 100 ] || { echo "FAILED: stage ${STAGE_MB}MB >= 100MB"; exit 1; }
-# Non-relocatable + upgrade for EVERY bundle: 'update' let the
-# installer skip/relocate the AU when a same-version copy was
-# found elsewhere (flaky missing-AU installs). Upgrade always
-# installs AU+VST3 at the payload paths; preinstall wipes old.
-pkgbuild --analyze --root "$STAGE/root" "$STAGE/component.plist"
-python3 - "$STAGE/component.plist" <<'PY'
-import plistlib, sys
-p = sys.argv[1]
-with open(p, 'rb') as f:
-    data = plistlib.load(f)
-for b in data:
-    b['BundleIsRelocatable'] = False
-    b['BundleOverwriteAction'] = 'upgrade'
-with open(p, 'wb') as f:
-    plistlib.dump(data, f)
-print(data)
-PY
-pkgbuild --root "$STAGE/root" --component-plist "$STAGE/component.plist" \
-  --identifier com.GuttaMusic.GuttaBadTakeRescue \
-  --version "$VERSION" --install-location / \
-  --scripts "$PACKAGING/scripts" "$OUT"
-ls -lh "$OUT"
+# No duplicate model/ORT may sneak back into a bundle.
+find "$STAGE/root/Library/Audio" \( -name '*.onnx' -o -name 'libonnxruntime*' \) | grep . \
+  && { echo "FAILED: duplicate model/ORT inside a bundle"; exit 1; } || true
+# Exactly ONE shared model + ONE shared ORT in the whole payload.
+[ "$(find "$STAGE/root" -name 'scnet.int8.onnx' | wc -l | tr -d ' ')" = "1" ] \
+  || { echo "FAILED: shared model count != 1"; exit 1; }
+[ "$(find "$STAGE/root" -name 'libonnxruntime*.dylib' | wc -l | tr -d ' ')" = "1" ] \
+  || { echo "FAILED: shared ORT count != 1"; exit 1; }
+SIZE_KB=$(du -sk "$STAGE/root" | awk '{print $1}')
+SIZE_MB=$(awk -v kb="$SIZE_KB" 'BEGIN { printf "%.1f", kb/1024 }')
+echo "PAYLOAD UNCOMPRESSED: ${SIZE_MB}MB (${SIZE_KB}KB, limit 100MB)"
+[ "$SIZE_KB" -lt 102400 ] || { echo "FAILED: payload ${SIZE_MB}MB >= 100MB Drive-scan limit"; exit 1; }
+echo "PAYLOAD GATE PASS: ${SIZE_MB}MB < 100MB, one shared ORT + one shared model"
+cat > "$STAGE/components.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+	<dict>
+		<key>BundleHasStrictIdentifier</key><true/>
+		<key>BundleIsRelocatable</key><false/>
+		<key>BundleIsVersionChecked</key><false/>
+		<key>BundleOverwriteAction</key><string>upgrade</string>
+		<key>RootRelativeBundlePath</key>
+		<string>Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component</string>
+	</dict>
+	<dict>
+		<key>BundleHasStrictIdentifier</key><true/>
+		<key>BundleIsRelocatable</key><false/>
+		<key>BundleIsVersionChecked</key><false/>
+		<key>BundleOverwriteAction</key><string>upgrade</string>
+		<key>RootRelativeBundlePath</key>
+		<string>Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3</string>
+	</dict>
+</array>
+</plist>
+PLIST
+chmod +x "$PACKAGING/scripts/preinstall" "$PACKAGING/scripts/postinstall"
+pkgbuild --ownership recommended --root "$STAGE/root" \
+         --identifier "com.dgutta912.badtakerescue.pkg" \
+         --version "$VERSION" --install-location "/" \
+         --component-plist "$STAGE/components.plist" \
+         --scripts "$PACKAGING/scripts" "$OUT"
+echo "PKG BUILT: $OUT"
+pkgutil --payload-files "$OUT" | head -20

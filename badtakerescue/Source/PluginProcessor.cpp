@@ -1005,6 +1005,11 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
             engineSub.pSm = beatP;
         }
         // Pass 2: full-level sum of whatever is latched.
+        // GLITCH FIX 2026-12-20 (tap-tap jumping in LUNA): hoist
+        // param lookups OUT of the per-sample loop — gp() string
+        // lookups 8x/sample/block starved his 2017 Air audio thread.
+        const bool zeroKnobs = gp("clean") == 0.0f && gp("debox") == 0.0f
+            && gp("clear") == 0.0f && gp("level") == 0.0f;
         for (int i = 0; i < n; ++i) {
             float gC = gainBuf.getSample(0, i);
             float gV = gainBuf.getSample(1, i);
@@ -1015,8 +1020,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
                         + gB * beatBuf.getSample(c, i) * rescue::kSoloBeatGain
                         + altBuf.getSample(2 + c, i);
                 bool zeroCombined = gV == 0.0f && gB == 0.0f && maxSubGain == 0.0f
-                    && gp("clean") == 0.0f && gp("debox") == 0.0f
-                    && gp("clear") == 0.0f && gp("level") == 0.0f;
+                    && zeroKnobs;
                 wetBuf.setSample(c, i, zeroCombined ? v
                     : rescue::flushTiny(rescue::softCeiling(v)));
             }
@@ -1057,11 +1061,17 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // raw sin/cos overshot the ceiling to 1.22 mid-fade on a
         // delayed kick (measured pop delta 1.09). Sum=1 keeps the
         // fade smooth and the ceiling honest.
-        float sWet = std::sin(wetMix * juce::MathConstants<float>::halfPi);
-        float sDry = std::cos(wetMix * juce::MathConstants<float>::halfPi);
-        float gWet = sWet / (sWet + sDry);
-        float gDry = sDry / (sWet + sDry);
-        float gFade = std::sin(fadeIn * juce::MathConstants<float>::halfPi);
+        // GLITCH FIX: no trig per sample once settled (steady B
+        // playback was sin+cos+sin every sample for nothing).
+        const bool settled = fadeIn >= 1.0f && (wetMix >= 1.0f || wetMix <= 0.0f);
+        float gWet = 0.0f, gDry = 0.0f, gFade = 1.0f;
+        if (!settled) {
+            float sWet = std::sin(wetMix * juce::MathConstants<float>::halfPi);
+            float sDry = std::cos(wetMix * juce::MathConstants<float>::halfPi);
+            gWet = sWet / (sWet + sDry);
+            gDry = sDry / (sWet + sDry);
+            gFade = std::sin(fadeIn * juce::MathConstants<float>::halfPi);
+        }
         for (int c = 0; c < ch; ++c) {
             float dry = delayedDry ? scratch.getSample(c, i) : inBuf.getSample(c, i);
             float wet = wetBuf.getSample(c, i);
@@ -1069,8 +1079,7 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
             float v = (fadeIn >= 1.0f && wetMix >= 1.0f) ? wet
                     : (fadeIn >= 1.0f && wetMix <= 0.0f) ? dry
                     : (gDry * dry + gWet * wet) * gFade;
-            buffer.setSample(c, i, (fadeIn >= 1.0f && (wetMix >= 1.0f || wetMix <= 0.0f))
-                ? v : rescue::flushTiny(v));
+            buffer.setSample(c, i, settled ? v : rescue::flushTiny(v));
         }
     }
     for (int c = 0; c < ch; ++c) {

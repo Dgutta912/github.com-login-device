@@ -36,15 +36,15 @@ private:
         { return { x * getWidth() / 1280.0f, y * getHeight() / 793.0f,
                    w * getWidth() / 1280.0f, h * getHeight() / 793.0f }; }
     juce::Rectangle<float> knobBounds(int i) const;
-    juce::Rectangle<float> learnBounds() const { return scaled(0.452f, 0.454f, 0.096f, 0.157f); }
-    juce::Rectangle<float> presetBounds() const { return scaled(0.169f, 0.147f, 0.307f, 0.071f); }
+    juce::Rectangle<float> learnBounds() const { return scaled(0.452f, 0.455f, 0.096f, 0.155f); }
+    juce::Rectangle<float> presetBounds() const { return scaled(0.169f, 0.146f, 0.302f, 0.061f); }
     juce::Rectangle<float> abBounds(bool b) const
-        { return b ? scaled(0.583f, 0.147f, 0.067f, 0.071f)
-                   : scaled(0.511f, 0.147f, 0.067f, 0.071f); }
+        { return b ? scaled(0.580f, 0.146f, 0.066f, 0.061f)
+                   : scaled(0.509f, 0.146f, 0.066f, 0.061f); }
     juce::Rectangle<float> waveBounds(bool after) const
-        { return after ? scaled(0.506f, 0.699f, 0.413f, 0.174f)
-                       : scaled(0.081f, 0.700f, 0.412f, 0.173f); }
-    int hitAt(juce::Point<float>) const; // 0..3 knobs,4 learn,5 A,6 B,7 preset,8/9 waves,-1 none
+        { return after ? scaled(0.509f, 0.668f, 0.411f, 0.177f)
+                       : scaled(0.080f, 0.668f, 0.411f, 0.177f); }
+    int hitAt(juce::Point<float>) const; // 0..3 knobs,4 learn,5 A,6 B,7 preset,8/9 waves,10 sideBEAT,11 sideVOCAL,12 ZERO,20..25 stem pills,-1 none
     void applyPresetPick(int idx);
     void setParam(const char* pid, float v);
     float getParam(const char* pid) const
