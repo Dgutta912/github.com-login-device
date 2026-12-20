@@ -1,0 +1,106 @@
+name: Extract Boss Exact Pixels
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/boss-extract.yml']
+permissions:
+  contents: write
+  actions: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Inspect and extract Boss source preserving workflows
+        run: |
+          python3 - <<'PY'
+          import hashlib, zipfile, pathlib, re, shutil, sys
+          zp = pathlib.Path('boss-incoming-20261220/boss-exact-pixels-source.zip')
+          data = zp.read_bytes()
+          sha = hashlib.sha256(data).hexdigest()
+          print('ZIP', zp, 'bytes', len(data), 'sha256', sha)
+          assert sha.startswith('7ffe7217'), 'SHA prefix mismatch'
+          assert len(data) == 235894, 'size mismatch'
+          z = zipfile.ZipFile(zp)
+          names = [n for n in z.namelist() if not n.endswith('/') and '__MACOSX' not in n and '.DS_Store' not in n]
+          print('FILES', len(names))
+          for n in sorted(names):
+              print(' ', n, z.getinfo(n).file_size)
+          print('TOPS', sorted(set(n.split('/')[0] for n in names)))
+          print('GITHUB_IN_ZIP', [n for n in names if '.github' in n.split('/')])
+          cmakes = [n for n in names if n.endswith('CMakeLists.txt')]
+          print('CMAKES', cmakes)
+          chosen = None
+          for c in sorted(cmakes, key=lambda x: x.count('/')):
+              txt = z.read(c).decode('utf-8', 'replace')
+              print('---', c)
+              for line in txt.splitlines():
+                  if any(k in line for k in ['project(', 'VERSION', 'FORMATS', 'PRODUCT_NAME', 'PLUGIN_NAME', 'COMPANY_NAME', 'BUNDLE_ID', 'PLUGIN_MANUFACTURER_CODE', 'PLUGIN_CODE']):
+                      print('   ', line.strip())
+              if chosen is None and ('FinalBoss' in txt or 'Final Boss' in txt):
+                  chosen = c
+          if chosen is None:
+              print('NO FINALBOSS CMAKE FOUND'); sys.exit(2)
+          root = chosen.rsplit('/', 1)[0] if '/' in chosen else ''
+          print('SOURCE_ROOT', repr(root))
+          def has(rel):
+              p = (root + '/' + rel) if root else rel
+              return p in names
+          for rel in ['CMakeLists.txt', 'Source/PluginProcessor.cpp', 'Source/PluginEditor.cpp']:
+              print('REQUIRED', rel, has(rel))
+              if not has(rel):
+                  print('MISSING REQUIRED', rel); sys.exit(3)
+          manuals = [n for n in names if n.upper().endswith('.TXT') and 'MANUAL' in n.upper()]
+          print('MANUALS', manuals)
+          cmake_txt = z.read(chosen).decode('utf-8', 'replace')
+          m = re.search(r'VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)', cmake_txt)
+          ver = m.group(1) if m else 'NONE'
+          print('CMAKE_VERSION', ver)
+          fmt = [l for l in cmake_txt.splitlines() if 'FORMATS' in l]
+          print('FORMATS_LINES', fmt)
+          if not any('AU' in l and 'VST3' in l for l in fmt):
+              print('FORMATS AU+VST3 NOT CONFIRMED'); sys.exit(4)
+          if ver != '3.3.32':
+              print('VERSION MISMATCH vs preserved workflows 3.3.32 - stopping before commit')
+              sys.exit(5)
+          dest = pathlib.Path('/tmp/boss-unzip')
+          if dest.exists(): shutil.rmtree(dest)
+          dest.mkdir(parents=True)
+          for n in names:
+              if n.startswith('/') or '..' in pathlib.PurePosixPath(n).parts:
+                  print('SKIP UNSAFE', n); continue
+              out = dest / n
+              out.parent.mkdir(parents=True, exist_ok=True)
+              out.write_bytes(z.read(n))
+          src = dest / root if root else dest
+          print('EXTRACTED_SRC', src)
+          for p in sorted(src.rglob('*')):
+              if p.is_file(): print(' SRC', p.relative_to(src), p.stat().st_size)
+          target = pathlib.Path('finalboss')
+          if target.exists(): shutil.rmtree(target)
+          shutil.copytree(src, target, ignore=shutil.ignore_patterns('.github', '__MACOSX', '.DS_Store'))
+          print('FINALBOSS_AFTER')
+          for p in sorted(target.rglob('*')):
+              if p.is_file(): print(' FB', p, p.stat().st_size)
+          print('EXTRACT OK preserve workflows - .github untouched by this script')
+          PY
+      - name: Commit extracted Final Boss source only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "WORKFLOWS DIFF (must be empty):"
+          git diff -- .github/workflows || true
+          git add finalboss
+          git diff --cached --stat
+          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract Boss exact pixels source preserve workflows [skip ci]"; git push; fi
+          git log -1 --oneline
+      - name: Dispatch Mac and Windows Final Boss builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run build-finalboss.yml --ref main
+          gh workflow run build-finalboss-windows.yml --ref main
+          sleep 8
+          gh run list --limit 8
