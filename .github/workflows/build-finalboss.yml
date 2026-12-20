@@ -105,6 +105,8 @@ jobs:
         run: |
           set -euo pipefail
           PKG="dist/GUTTA FINAL BOSS Installer.pkg"
+          find build -name "GUTTA FINAL BOSS.component" -o -name "GUTTA FINAL BOSS.vst3" | xargs -I{} rm -rf "{}"
+          rm -rf "$HOME/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component" "$HOME/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"
           sudo installer -pkg "$PKG" -target /
           test -d "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component"
           test -d "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"

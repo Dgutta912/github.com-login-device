@@ -26,7 +26,6 @@ cat > "$STAGE/components.plist" <<'PLIST'
 PLIST
 pkgbuild --ownership recommended --root "$STAGE/root" \
   --identifier "com.dgutta912.guttapromic.pkg" --version "$VERSION" \
-  --install-location "/" --component-plist "$STAGE/components.plist" \
   --scripts "$PACKAGING/scripts" "$OUT"
 echo "PKG BUILT: $OUT"
 if command -v xar >/dev/null 2>&1; then
