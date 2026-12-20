@@ -147,6 +147,64 @@ public:
     void setListenB (bool listenToB);
     bool listeningB() const;
 
+    //======================================================================
+    // Silver-face controls (2026-12-19 art): every pictured knob/button
+    // is real. Pictured values ARE the fresh-insert defaults:
+    // RATE 1/8, REPEATS 4, MIX 65%, LENGTH 250ms, DECAY 85%, OUTPUT +0.0.
+    // Rate/Repeats/Length/Decay re-render locked chop-family voices;
+    // Mix is the dry/wet crossfade under a firing voice; Output is the
+    // final trim. Nothing here touches caption reading.
+    //======================================================================
+    void   setRateDivision (int index);   // 0=1/32 1=1/16 2=1/8 3=1/4 4=1/2 5=1/1
+    int    rateDivision() const;
+    double rateBeats() const;             // slice length in beats
+    juce::String rateText() const;        // "1/8" etc.
+    void   setRepeats (int repeats);      // 1..16
+    int    repeats() const;
+    void   setMixPercent (double percent);    // 0..100, wet share
+    double mixPercent() const;
+    void   setKnobLengthMs (double ms);       // 50..1000, word size cap
+    double knobLengthMs() const;
+    void   setDecayPercent (double percent);  // 0..100, per-repeat falloff
+    double decayPercent() const;
+    void   setOutputDb (double db);           // -12..+12 final trim
+    double outputDb() const;
+    void   resetKnobsToPictured();            // double-tap-a-knob law
+
+    // Preset box (AUTO - VOCAL dropdown): click cycles AUTO -> presets
+    // -> AUTO. Closed (OPEN off) cycles the 12 VOCAL presets only, as
+    // pictured; OPEN on cycles all 24 (VOCAL + BEAT). Cycling with a
+    // word marked locks that preset into the word (AUTO locks the
+    // Smart Ear suggestion); cycling with no word marked arms the
+    // preset so the next marked word locks it. Shift/right-click in
+    // the editor cycles backwards.
+    int  cyclePresetBox (bool forward = true); // returns selected index, -1 = AUTO
+    int  selectedPresetIndex() const;          // -1 = AUTO
+    juce::String presetBoxText() const;        // "AUTO - VOCAL" / preset name
+
+    // FREEZE: loops the marked word's locked chop (or its raw front
+    // slice at LENGTH if nothing is locked) until pushed again.
+    // Needs a marked word; returns the new frozen state.
+    bool toggleFreeze();
+    bool frozen() const;
+    // SOLO CHOP: while on, a firing chop ducks the dry song to silence
+    // and plays at full level (Mix bypassed). Pushing it with a marked
+    // word previews the chop solo; a marked-but-unlocked word locks
+    // CHOP first. Returns the new solo state.
+    bool toggleSoloChop();
+    bool soloChop() const;
+    // AUTO: pictured AUTO: OFF. While on, every newly marked word
+    // auto-locks the Smart Ear suggestion (an armed preset still wins)
+    // and LEARN finishing auto-locks the marked word. Turning it on
+    // with a marked unlocked word locks the suggestion right away.
+    bool toggleAutoMode();
+    bool autoMode() const;
+    // OPEN: opens the full preset box (all 24 cycle, BEAT included)
+    // and the expanded Class Is In Session producer steps. Closed =
+    // VOCAL-only cycle + short producer line, as pictured.
+    bool toggleOpenMode();
+    bool openMode() const;
+
     int activeVoiceCount() const; // queued/playing auto-fire + preview voices
     juce::String handshakeGenre() const; // read-only brother genre (fp/fresh), "" = solo
     bool handshakeTempoUsed() const;     // LEARN adopted brother tempo (fp/fresh)
@@ -210,6 +268,7 @@ private:
         bool   preview = false;
         float  gain = 1.0f;            // pop fade: A/stop ramps this to 0, never a hard cut
         bool   dying = false;
+        bool   freezeLoop = false;     // FREEZE voice: loops freezeRendered
     };
 
     struct Snapshot
@@ -296,6 +355,24 @@ private:
     double estimateBpmFromCapture() const;
     bool captureFingerprint (double out[5]) const; // caller holds lock
     void fadeVoicesOut (bool previewsToo);          // caller holds lock
+
+    // --- silver-face controls: pictured defaults, atomics read live ---
+    std::atomic<int>    knobRateIdx { 2 };        // 1/8
+    std::atomic<int>    knobRepeats { 4 };
+    std::atomic<double> knobMixPct { 65.0 };
+    std::atomic<double> knobLengthMsVal { 250.0 };
+    std::atomic<double> knobDecayPct { 85.0 };
+    std::atomic<double> knobOutputDbVal { 0.0 };
+    double outputGainCur = 1.0;                   // smoothed final trim
+    int  selectedPreset = -1;                     // -1 = AUTO (caller holds lock)
+    std::atomic<bool> freezeOn { false };
+    std::atomic<bool> soloChopOn { false };
+    std::atomic<bool> autoModeOn { false };
+    std::atomic<bool> openModeOn { false };
+    std::vector<float> freezeRendered;            // interleaved stereo loop
+    void rerenderAllLocked();                     // caller holds lock
+    void stopFreezeLocked();                      // caller holds lock
+    void maybeAutoLockMarked();                   // caller holds lock
 
     // --- levels / A-B ---
     std::atomic<float> inDb { -100.0f }, outDb { -100.0f };

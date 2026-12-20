@@ -19,8 +19,17 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     g.drawImage(face, getLocalBounds().toFloat());
 }
 juce::Rectangle<float> BadTakeRescueEditor::knobBounds(int i) const {
-    static const float cx[4] = {0.156f, 0.367f, 0.582f, 0.797f};
-    return scaled(cx[i] - 0.066f, 0.252f, 0.132f, 0.214f);
+    // Pictured knob centres x200/380/620/800 per 1000, y268-466.
+    static const float cx[4] = {0.200f, 0.380f, 0.620f, 0.800f};
+    return scaled(cx[i] - 0.066f, 0.262f, 0.132f, 0.210f);
+}
+void BadTakeRescueEditor::applyPresetPick(int idx) {
+    setParam("preset", (float)idx); setParam("presetLocked", 0.0f);
+    setParam("sideB", 0.0f); setParam("muteBeat", 0.0f); setParam("muteWords", 0.0f);
+    setParam("stemSolo", -1.0f); setParam("stemEngaged", 0.0f);
+    for (int k = 0; k < 4; ++k) setParam(knobIds[k], 0.0f);
+    proc.engineCombined.cancelLearn(); proc.engineCombined.learnState = 0;
+    proc.engine.cancelLearn(); proc.cancelLearnForPreset();
 }
 void BadTakeRescueEditor::setParam(const char* pid, float v) {
     if (auto* par = proc.apvts.getParameter(pid))
@@ -46,22 +55,44 @@ void BadTakeRescueEditor::mouseDown(const juce::MouseEvent& e) {
     if (abBounds(false).contains(pos) || abBounds(true).contains(pos)) {
         setParam("sideB", abBounds(true).contains(pos) ? 1.0f : 0.0f); return;
     }
+    if (waveBounds(false).contains(pos) || waveBounds(true).contains(pos)) {
+        setParam("sideB", waveBounds(true).contains(pos) ? 1.0f : 0.0f); return;
+    }
     if (presetBounds().contains(pos)) {
-        int idx = ((int)getParam("preset") + 1) % BadTakeRescueProcessor::numPresets;
-        setParam("preset", (float)idx); setParam("presetLocked", 0.0f);
-        setParam("sideB", 0.0f); setParam("muteBeat", 0.0f); setParam("muteWords", 0.0f);
-        setParam("stemSolo", -1.0f); setParam("stemEngaged", 0.0f);
-        for (int k = 0; k < 4; ++k) setParam(knobIds[k], 0.0f);
-        proc.engineCombined.cancelLearn(); proc.engineCombined.learnState = 0;
-        proc.engine.cancelLearn(); proc.cancelLearnForPreset();
+        // Pictured preset box: real pick menu (functional popup, the
+        // face itself stays the single drawImage). Same reset law
+        // as the old blind cycle, now choosing by name.
+        juce::PopupMenu menu;
+        for (int i = 0; i < BadTakeRescueProcessor::numPresets; ++i)
+            menu.addItem(i + 1, BadTakeRescueProcessor::presetNames(i),
+                         true, (int)getParam("preset") == i);
+        juce::Component::SafePointer<BadTakeRescueEditor> self(this);
+        menu.showMenuAsync(juce::PopupMenu::Options()
+                               .withTargetComponent(this)
+                               .withTargetScreenArea(localAreaToGlobal(
+                                   presetBounds().toNearestInt())),
+            [self](int picked) {
+                if (self != nullptr && picked > 0)
+                    self->applyPresetPick(picked - 1);
+            });
+    }
+}
+void BadTakeRescueEditor::mouseWheelMove(const juce::MouseEvent& e,
+                                         const juce::MouseWheelDetails& w) {
+    for (int i = 0; i < 4; ++i) if (knobBounds(i).contains(e.position)) {
+        setParam(knobIds[i], juce::jlimit(-5.0f, 5.0f,
+            getParam(knobIds[i]) + (float)w.deltaY * 2.5f));
+        return;
     }
 }
 void BadTakeRescueEditor::mouseDrag(const juce::MouseEvent& e) {
     if (dragKnob < 0) return;
     // Bench note: direct combined-knob write; stem-column routing of
     // the old editor is not reproduced on this artwork face.
+    // Full -5..+5 travel over ~28% of face height at any window size.
     setParam(knobIds[dragKnob],
-             juce::jlimit(-5.0f, 5.0f, dragStartVal + (dragStartY - e.position.y) * 0.045f));
+             juce::jlimit(-5.0f, 5.0f, dragStartVal
+                 + (dragStartY - e.position.y) * 10.0f / (0.28f * (float)getHeight())));
 }
 void BadTakeRescueEditor::mouseDoubleClick(const juce::MouseEvent& e) {
     for (int i = 0; i < 4; ++i)

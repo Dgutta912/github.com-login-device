@@ -2,7 +2,7 @@
 
 **Pick a word. Push a preset. It fires on that word every play.**
 
-No knobs. Three moves, that's the whole plugin:
+Silver face: mark the word on the waveform, push CHOP, DOUBLE CHOP or REVERSE, then set the chop with the knobs.
 
 1. **PICK WORD** — click a caption word box, it turns **yellow**
 2. **PUSH PRESET** — click a preset, it pops into the box and **locks** (REV / RR↑ / CHOP / UNDR / SCRW / SPIN)
@@ -105,6 +105,36 @@ The bottom line always tells you the truth: which word is selected, what
 mode you're in, and the **OUT** level meter.
 
 ---
+
+## Silver-face controls
+
+Fresh insert opens at the pictured numbers: **RATE 1/8, REPEATS 4,
+MIX 65%, LENGTH 250ms, DECAY 85%, OUTPUT +0.0**. Drag a knob up/down
+(Shift = fine, mouse wheel works), double-tap a knob to put its
+pictured number back.
+
+- **RATE** — chop slice speed: 1/32, 1/16, 1/8, 1/4, 1/2, 1/1.
+- **REPEATS** — how many hits, 1 to 16.
+- **MIX** — how much chop vs song under the word. 0% = song only,
+  100% = chop only, 65% = both sitting together.
+- **LENGTH** — word size the move works on, 50 to 1000ms. Clicking
+  the waveform marks one LENGTH-sized word; dragging stretches it.
+- **DECAY** — how fast repeats fade out.
+- **OUTPUT** — final trim, -12 to +12 dB. +0.0 is untouched.
+- **Preset box (AUTO - VOCAL)** — click to cycle presets, each click
+  locks it into your marked word (Shift-click goes backwards).
+  Closed it cycles the 12 VOCAL presets; push **OPEN** for all 24
+  including BEAT, plus the Class Is In Session steps.
+- **FREEZE** — loops your marked chop until you push it again.
+- **SOLO CHOP** — hear the chop alone, song silent under the word.
+- **AUTO** — on: every word you mark locks the Smart Ear pick by
+  itself. Off: you push every move.
+- **A** = song untouched. **B** = chopped. **LEARN** reads the song.
+  Double-click the waveform to unlock the marked word.
+
+The face is Gutta's exact art, so the printed numbers on the picture
+stay the pictured defaults even after you turn a knob — trust your
+ears and the sound changing, the knobs are real.
 
 ## Quick fixes
 

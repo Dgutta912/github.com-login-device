@@ -31,15 +31,19 @@ namespace {
 constexpr float kArtW = 1280.0f, kArtH = 800.0f;
 // Knob centres read off Gutta's art (INPUT..TASTE). MIX/TASTE sit
 // close together in the art, so their hits are narrower.
-constexpr float kKnobCx[9] = { 92, 230, 383, 532, 672, 798, 926, 1090, 1153 };
-constexpr float kKnobCy = 568.0f;
+// Pictured centres measured off the art (1280x800). SOLO pills sit
+// at their own centres (MIX pill left of its knob, TASTE pill right
+// of its knob) and at y625-652; the old hits sat below the pills.
+constexpr float kKnobCx[9] = { 91, 202, 366, 535, 655, 777, 914, 1107, 1157 };
+constexpr float kSoloCx[9] = { 91, 230, 368, 507, 646, 785, 922, 1062, 1201 };
+constexpr float kKnobCy = 570.0f;
 juce::Rectangle<float> knobHit (int k)
 {
-    float w = (k >= 7) ? 58.0f : 118.0f;
+    float w = (k >= 7) ? 48.0f : 100.0f;
     return { kKnobCx[k] - w * 0.5f, kKnobCy - 42.0f, w, 84.0f };
 }
 juce::Rectangle<float> soloHit (int k)
-{ return { kKnobCx[k] - 42.0f, 648.0f, 84.0f, 42.0f }; }
+{ return { kSoloCx[k] - 42.0f, 622.0f, 84.0f, 36.0f }; }
 } // namespace
 
 GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcessor& p)
@@ -53,7 +57,7 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
     {
         auto& s = knobs[k];
         s.setName (GuttaPressureCookerProcessor::knobId (k));
-        s.setSliderStyle (juce::Slider::LinearHorizontal);
+        s.setSliderStyle (juce::Slider::RotaryVerticalDrag); // pictured knobs drag up/down
         s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         s.setDoubleClickReturnValue (false, 0.0);
         s.setSliderSnapsToMousePosition (false); // click never jumps; drag relative
@@ -328,7 +332,7 @@ void GuttaPressureCookerEditor::mouseDown (const juce::MouseEvent& ev)
     for (int k = 0; k < GuttaPressureCookerProcessor::NumKnobs; ++k)
         if (soloHit (k).contains (p)) { toggleSolo (k); return; }
     // GAIN MATCH baked label/dot area: click toggles (art stays OFF).
-    if (juce::Rectangle<float> (720, 140, 220, 40).contains (p))
+    if (juce::Rectangle<float> (720, 163, 190, 36).contains (p))
     {
         bool on = proc.apvts.getRawParameterValue ("gainmatch")->load() > 0.5f;
         if (auto* par = proc.apvts.getParameter ("gainmatch"))
@@ -342,6 +346,14 @@ void GuttaPressureCookerEditor::mouseDown (const juce::MouseEvent& ev)
         if (auto* par = proc.apvts.getParameter ("delta"))
             par->setValueNotifyingHost (on ? 0.0f : 1.0f);
         refreshFace();
+    }
+    // Producer box / COVERED pill / Class plaque: same toggle as the
+    // pictured OPEN button (covered state; text cannot show on art).
+    if (juce::Rectangle<float> (26, 714, 796, 70).contains (p))
+    {
+        if (! openLocked() && proc.learnState.load() == 2)
+        { covered = ! covered; refreshFace(); }
+        return;
     }
     // NOTE: no quiz trigger hit - quiz/WHY text cannot show on baked
     // art, so LEVELS click must not lock OPEN behind invisible answers.

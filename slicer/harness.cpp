@@ -878,6 +878,185 @@ int main (int argc, char** argv)
         hsFile.deleteFile();
     }
 
+    // Silver face (2026-12-19 art): every pictured control real.
+    {
+        auto sp = makeProcessor (brainFile);
+        check (sp->rateText() == "1/8" && sp->repeats() == 4
+               && std::abs (sp->mixPercent() - 65.0) < 0.001
+               && std::abs (sp->knobLengthMs() - 250.0) < 0.001
+               && std::abs (sp->decayPercent() - 85.0) < 0.001
+               && std::abs (sp->outputDb()) < 0.001
+               && sp->selectedPresetIndex() == -1
+               && sp->presetBoxText() == "AUTO - VOCAL"
+               && ! sp->frozen() && ! sp->soloChop() && ! sp->autoMode()
+               && ! sp->openMode(),
+               "silver: fresh insert = pictured 1/8,4,65%,250ms,85%,+0.0,AUTO,all off");
+        feed (*sp, 0.0, 5.0, songSample);
+        sp->selectWordAtSongTime (1.0, 400.0, true);
+        sp->applyMoveToMarkedWord ((int) SlicerMove::Chop);
+        const int framesDefault = sp->rememberedRenderedFrames (0);
+        check (framesDefault > (int) (0.9 * SR),
+               "silver CHOP: 1/8 x4 repeats renders ~1s at 120 fallback");
+        sp->setRepeats (2);
+        check (sp->rememberedRenderedFrames (0) < framesDefault,
+               "silver REPEATS: 4->2 shortens rendered chop");
+        sp->setRepeats (4); sp->setRateDivision (1); // 1/16
+        check (sp->rememberedRenderedFrames (0) < framesDefault,
+               "silver RATE: 1/8->1/16 shortens rendered chop");
+        sp->setRateDivision (2);
+        auto len250 = feed (*sp, 0.9, 2.2, songSample);
+        sp->setKnobLengthMs (100.0);
+        auto len100 = feed (*sp, 0.9, 2.2, songSample);
+        double lenDiff = 0.0;
+        for (size_t i = 0; i < std::min (len250.out.size(), len100.out.size()); ++i)
+            lenDiff = std::max (lenDiff, (double) std::abs (len250.out[i] - len100.out[i]));
+        check (lenDiff > 0.05,
+               "silver LENGTH: 250->100ms changes chopped word window audibly");
+        sp->setKnobLengthMs (250.0);
+        // DECAY: last repeat level follows the knob (rendered peak tail).
+        auto tailPeak = [&sp] {
+            auto before = feed (*sp, 6.0, 6.2, songSample); (void) before;
+            return sp->rememberedRenderedFrames (0);
+        };
+        (void) tailPeak;
+        sp->setDecayPercent (10.0);
+        auto decayed = feed (*sp, 0.9, 2.2, songSample);
+        sp->setDecayPercent (100.0);
+        auto full = feed (*sp, 0.9, 2.2, songSample);
+        check (full.rms (1.75, 2.0) > decayed.rms (1.75, 2.0) * 1.5,
+               "silver DECAY: 100% tail louder than 10% tail");
+        sp->setDecayPercent (85.0);
+        // MIX 0 = chop inaudible, MIX 100 = dry ducked out under word.
+        sp->setMixPercent (0.0);
+        auto mix0 = feed (*sp, 0.9, 1.6, songSample);
+        check (mix0.maxDiffFromDry (1.0, 1.25, songSample) < 0.01,
+               "silver MIX 0%: dry untouched under word");
+        sp->setMixPercent (100.0);
+        auto mix100 = feed (*sp, 0.9, 1.6, songSample);
+        check (mix100.maxDiffFromDry (1.0, 1.25, songSample) > 0.05,
+               "silver MIX 100%: chop replaces dry under word");
+        sp->setMixPercent (65.0);
+        // OUTPUT trim scales everything, +0.0 back to unity.
+        sp->setOutputDb (-12.0);
+        auto quiet = feed (*sp, 4.0, 4.5, songSample);
+        sp->setOutputDb (0.0);
+        auto unity = feed (*sp, 4.0, 4.5, songSample);
+        check (quiet.rms (4.1, 4.5) < unity.rms (4.1, 4.5) * 0.4,
+               "silver OUTPUT: -12dB trims output, +0.0 restores");
+        // DOUBLE CHOP + REVERSE still lock/fire with knob numbers.
+        sp->applyMoveToMarkedWord ((int) SlicerMove::Double);
+        auto dbl = feed (*sp, 0.9, 2.2, songSample);
+        check (dbl.maxDiffFromDry (1.0, 1.6, songSample) > 0.05,
+               "silver DOUBLE CHOP: fires with REPEATS/RATE spacing");
+        sp->applyMoveToMarkedWord ((int) SlicerMove::Reverse);
+        auto rev = feed (*sp, 0.9, 1.6, songSample);
+        check (rev.maxDiffFromDry (1.0, 1.25, songSample) > 0.05,
+               "silver REVERSE: fires in word spot");
+        // Preset box cycle: VOCAL only closed, locks into marked word,
+        // knobs sync; OPEN adds BEAT; wrap returns to AUTO.
+        sp->unlockMarkedWord();
+        const int firstPreset = sp->cyclePresetBox (true);
+        check (firstPreset == 0 && sp->rememberedPreset (0) == 0,
+               "silver preset box: AUTO->first VOCAL preset locks marked word");
+        bool sawBeatClosed = false;
+        for (int i = 0; i < 12; ++i)
+        {
+            const int idx = sp->cyclePresetBox (true);
+            if (idx >= 0 && sp->presetCategory (idx) == "BEAT") sawBeatClosed = true;
+        }
+        check (! sawBeatClosed && sp->selectedPresetIndex() == -1,
+               "silver preset box closed: VOCAL only, wraps to AUTO");
+        check (sp->toggleOpenMode() && sp->producerLine().contains ("OPEN"),
+               "silver OPEN: opens all-24 cycle + class steps");
+        bool sawBeatOpen = false;
+        for (int i = 0; i < 26; ++i)
+        {
+            const int idx = sp->cyclePresetBox (true);
+            if (idx >= 0 && sp->presetCategory (idx) == "BEAT") sawBeatOpen = true;
+        }
+        check (sawBeatOpen, "silver OPEN: BEAT presets reachable in cycle");
+        sp->toggleOpenMode();
+        check (sp->selectedPresetIndex() == -1 || sp->presetCategory (sp->selectedPresetIndex()) == "VOCAL",
+               "silver OPEN close: box back to VOCAL/AUTO, never lies");
+        // FREEZE loops while stopped, releases clean.
+        sp->applyMoveToMarkedWord ((int) SlicerMove::Chop);
+        feed (*sp, 6.0, 6.5, songSample, false);
+        check (sp->toggleFreeze() && sp->frozen() && sp->activeVoiceCount() > 0,
+               "silver FREEZE: marked chop loops");
+        auto frozenOut = feed (*sp, 6.5, 7.5, songSample, false);
+        check (frozenOut.rms (7.0, 7.5) > 0.01,
+               "silver FREEZE: still sounding a second later (loop, stopped)");
+        check (! sp->toggleFreeze() && ! sp->frozen(),
+               "silver FREEZE: second push releases");
+        feed (*sp, 7.5, 8.0, songSample, false);
+        check (sp->activeVoiceCount() == 0,
+               "silver FREEZE: voice gone after release fade");
+        // SOLO CHOP ducks dry to silence under the word.
+        check (sp->toggleSoloChop() && sp->soloChop(),
+               "silver SOLO CHOP: toggles on + previews");
+        feed (*sp, 8.0, 9.5, songSample, false); // let preview finish
+        auto soloOut = feed (*sp, 0.9, 1.6, songSample);
+        check (soloOut.maxDiffFromDry (1.0, 1.25, songSample) > 0.05,
+               "silver SOLO CHOP: chop alone under word, dry silent");
+        sp->toggleSoloChop();
+        // AUTO locks suggestion on a fresh mark; armed preset wins.
+        auto ap = makeProcessor (brainFile);
+        feed (*ap, 0.0, 5.0, songSample);
+        check (ap->toggleAutoMode() && ap->autoMode(), "silver AUTO: toggles on");
+        ap->selectWordAtSongTime (1.0, 400.0, true);
+        check (ap->rememberedMove (ap->markedIndex()) >= 0,
+               "silver AUTO: fresh mark auto-locks Smart Ear move");
+        ap->toggleAutoMode();
+        ap->unlockMarkedWord();
+        ap->selectWordAtSongTime (3.0, 400.0, true);
+        check (ap->rememberedMove (ap->markedIndex()) == -1,
+               "silver AUTO off: fresh mark stays unlocked (manual)");
+        // State recalls knobs/modes; ZERO returns to pictured.
+        sp->setRateDivision (3); sp->setRepeats (8); sp->setMixPercent (40.0);
+        sp->setKnobLengthMs (500.0); sp->setDecayPercent (50.0);
+        sp->setOutputDb (3.0); sp->toggleAutoMode();
+        juce::MemoryBlock silverState;
+        sp->getStateInformation (silverState);
+        auto sp2 = makeProcessor (brainFile);
+        sp2->setStateInformation (silverState.getData(), (int) silverState.getSize());
+        check (sp2->rateText() == "1/4" && sp2->repeats() == 8
+               && std::abs (sp2->mixPercent() - 40.0) < 0.001
+               && std::abs (sp2->knobLengthMs() - 500.0) < 0.001
+               && std::abs (sp2->decayPercent() - 50.0) < 0.001
+               && std::abs (sp2->outputDb() - 3.0) < 0.001
+               && sp2->autoMode() && ! sp2->frozen(),
+               "silver state: knobs+AUTO recall, FREEZE never recalls sounding");
+        sp->zeroAll();
+        check (sp->rateText() == "1/8" && sp->repeats() == 4
+               && std::abs (sp->mixPercent() - 65.0) < 0.001
+               && std::abs (sp->outputDb()) < 0.001 && ! sp->autoMode()
+               && sp->selectedPresetIndex() == -1 && ! sp->listeningB(),
+               "silver ZERO: pictured defaults, AUTO box, A lit");
+        // Editor hits land on the pictured controls (native size).
+        std::unique_ptr<juce::AudioProcessorEditor> edp (sp->createEditor());
+        auto& ed = dynamic_cast<GuttaSlicerAudioProcessorEditor&> (*edp);
+        ed.setSize (1279, 800);
+        check (ed.regionAtForTest ({ 200, 100 }) == 1
+               && ed.regionAtForTest ({ 495, 115 }) == 2
+               && ed.regionAtForTest ({ 557, 115 }) == 3
+               && ed.regionAtForTest ({ 1100, 115 }) == 4
+               && ed.regionAtForTest ({ 400, 260 }) == 5
+               && ed.regionAtForTest ({ 320, 650 }) == 6
+               && ed.regionAtForTest ({ 540, 650 }) == 7
+               && ed.regionAtForTest ({ 740, 650 }) == 8
+               && ed.regionAtForTest ({ 100, 650 }) == 9
+               && ed.regionAtForTest ({ 950, 650 }) == 10
+               && ed.regionAtForTest ({ 1150, 650 }) == 11
+               && ed.regionAtForTest ({ 1130, 735 }) == 12
+               && ed.regionAtForTest ({ 75, 545 }) == 20
+               && ed.regionAtForTest ({ 295, 545 }) == 21
+               && ed.regionAtForTest ({ 560, 545 }) == 22
+               && ed.regionAtForTest ({ 775, 545 }) == 23
+               && ed.regionAtForTest ({ 1000, 545 }) == 24
+               && ed.regionAtForTest ({ 1215, 545 }) == 25,
+               "silver editor: all 18 pictured hits land on their controls");
+    }
+
     std::printf ("\n%d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

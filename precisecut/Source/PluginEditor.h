@@ -20,6 +20,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void setEditorShowingForTest (bool showing);
     void releaseEditorShowingForTest() { showingForTest = false; }
     bool timerRunningForTest() const { return false; }

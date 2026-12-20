@@ -36,8 +36,10 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
       setP (proc,"profile",(float)((cur+1)%3)); return; }
     if (hit (908,60,140,52)) { proc.zeroAll(); return; }
     if (hit (796,60,104,52)) { proc.startLearn(); return; }
-    if (hit (1060,64,92,44)) { bool ab=proc.apvts.getRawParameterValue("ab")->load()>0.5f;
-        setP (proc,"ab",ab?0:1); return; }
+    // A/B split-hit: pictured A (left) sets A/original, pictured B
+    // (right) sets B/learned. Idempotent - tapping A never flips to B.
+    if (hit (1064,62,46,48)) { setP (proc,"ab",0); return; }
+    if (hit (1110,62,46,48)) { setP (proc,"ab",1); return; }
     if (hit (182,484,72,38)) { int m=((int)proc.apvts.getRawParameterValue("monitor")->load()+1)%5;
         setP (proc,"monitor",(float)m); return; }
     if (hit (1095,484,155,38)) { int d=(int)proc.apvts.getRawParameterValue("delivery")->load();
