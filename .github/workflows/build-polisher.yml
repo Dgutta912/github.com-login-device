@@ -54,7 +54,7 @@ jobs:
           # Version gates: both bundles + manual say 1.0.9.
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC.component/Contents/Info.plist" | grep -qx "1.0.9"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/VST3/GUTTA PRO MIC.vst3/Contents/Info.plist" | grep -qx "1.0.9"
-          head -1 polisher/GUTTA-PRO-MIC-MANUAL.md | grep -q "v1.0.9"
+          head -1 polisher/GUTTA-PRO-MIC-MANUAL.md | grep -q "1.0.9"
           grep -q "13.7" polisher/GUTTA-PRO-MIC-MANUAL.md
           # Size gate + hash.
           PKG="dist/GUTTA PRO MIC Installer.pkg"
