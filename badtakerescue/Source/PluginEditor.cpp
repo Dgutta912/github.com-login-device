@@ -58,7 +58,7 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
         auto r = dr(224, 122, 378, 46);
         g.setColour(juce::Colour(0xff1a1408));
         g.fillRoundedRectangle(r, 8.0f * sx);
-        if (pressed == 7) { g.setColour(red().withAlpha(0.85f));
+        if (pressed == 7) { g.setColour(gold().withAlpha(0.9f));
                             g.drawRoundedRectangle(r, 8.0f * sx, 3.0f * sx); }
         g.setColour(gold()); g.setFont(font(30, true));
         g.drawText(BadTakeRescueProcessor::presetNames((int)getParam("preset")),
@@ -68,11 +68,11 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     for (int b = 0; b < 2; ++b) {
         auto r = dr(b ? 748 : 656, 119, 82, 52);
         const bool active = (getParam("sideB") > 0.5f) == (b == 1);
-        g.setColour(active ? red() : juce::Colour(0xff8a7648));
+        g.setColour(active ? (b ? red() : juce::Colour(0xffd8b878)) : juce::Colour(0xff6e5c38));
         g.fillRoundedRectangle(r, 10.0f * sx);
         if (pressed == 5 + b) { g.setColour(juce::Colours::white);
                                 g.drawRoundedRectangle(r, 10.0f * sx, 3.0f * sx); }
-        g.setColour(active ? juce::Colours::white : juce::Colour(0xff241c0c));
+        g.setColour(active && b ? juce::Colours::white : juce::Colour(0xff241c0c));
         g.setFont(font(30, true));
         g.drawText(b ? "B" : "A", r, juce::Justification::centred, false);
     }
@@ -94,24 +94,26 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     for (int i = 0; i < 4; ++i) {
         const float v = juce::jlimit(-5.0f, 5.0f, getParam(knobIds[i]));
         auto c = dr(knobCx[i], knobCy, 0, 0).getTopLeft();
-        const float rIn = 50.0f * sx;
-        g.setColour(juce::Colour(0xff101010));
+        // Exact-face: cover only baked pointer area with knob-dark disc
+        // inside gold ring, then his thin short red segment + small tick.
+        const float rIn = 58.0f * sx;
+        g.setColour(juce::Colour(0xff1e1e1e));
         g.fillEllipse(c.x - rIn, c.y - rIn, rIn * 2, rIn * 2);
         const float ang = juce::degreesToRadians(v / 5.0f * 135.0f);
-        juce::Point<float> tip(c.x + std::sin(ang) * 42.0f * sx,
-                               c.y - std::cos(ang) * 42.0f * sx);
-        g.setColour(red());
-        g.drawLine({c, tip}, 6.0f * sx);
-        g.setColour(gold());
-        g.fillEllipse(c.x - 7.0f * sx, c.y - 7.0f * sx, 14.0f * sx, 14.0f * sx);
-        if (dragKnob == i || pressed == i) {
-            g.setColour(red().withAlpha(0.9f));
-            g.drawEllipse(c.x - 72.0f * sx, c.y - 72.0f * sx,
-                          144.0f * sx, 144.0f * sx, 3.0f * sx);
-        }
-        auto nr = dr(knobCx[i] - 45, 412, 90, 30);
-        g.setColour(panel()); g.fillRect(nr);
-        g.setColour(gold()); g.setFont(font(28, true));
+        juce::Point<float> base(c.x + std::sin(ang) * 20.0f * sx,
+                                c.y - std::cos(ang) * 20.0f * sx);
+        juce::Point<float> tip(c.x + std::sin(ang) * 46.0f * sx,
+                               c.y - std::cos(ang) * 46.0f * sx);
+        juce::Point<float> tickA(c.x + std::sin(ang) * 50.0f * sx,
+                                 c.y - std::cos(ang) * 50.0f * sx);
+        juce::Point<float> tickB(c.x + std::sin(ang) * 56.0f * sx,
+                                 c.y - std::cos(ang) * 56.0f * sx);
+        g.setColour(juce::Colour(0xffe5483c));
+        g.drawLine({base, tip}, juce::jmax(1.5f, 3.0f * sx));
+        g.drawLine({tickA, tickB}, juce::jmax(1.5f, 3.0f * sx));
+        auto nr = dr(knobCx[i] - 40, 414, 80, 26);
+        g.setColour(juce::Colour(0xff242424)); g.fillRect(nr);
+        g.setColour(gold()); g.setFont(font(24, true));
         g.drawText(juce::String(v, 1), nr, juce::Justification::centred, false);
     }
     // --- LEARN lifesaver progress ring + pressed glow ---
@@ -126,19 +128,15 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
                               -juce::MathConstants<float>::halfPi,
                               -juce::MathConstants<float>::halfPi
                                   + prog * juce::MathConstants<float>::twoPi, true);
-            g.setColour(ls == 2 ? juce::Colour(0xff37d67a) : red());
-            g.strokePath(arc, juce::PathStrokeType(6.0f * sx));
+            g.setColour(gold());
+            g.strokePath(arc, juce::PathStrokeType(juce::jmax(1.0f,2.0f * sx)));
         }
-        if (pressed == 4) {
-            g.setColour(juce::Colours::white.withAlpha(0.35f));
-            g.fillEllipse(c.x - 62.0f * sx, c.y - 62.0f * sx,
-                          124.0f * sx, 124.0f * sx);
-        }
+
     }
     // --- live BEFORE / AFTER waveforms (pictured displays) ---
     for (int w = 0; w < 2; ++w) {
         auto r = dr(w ? 658 : 112, 560, 510, 128);
-        g.setColour(w ? juce::Colour(0xff180505) : juce::Colour(0xff06121a));
+        g.setColour(w ? juce::Colour(0xff120606) : juce::Colour(0xff0a1116));
         g.fillRoundedRectangle(r, 10.0f * sx);
         const auto& wave = w ? proc.waveOut : proc.waveIn;
         const int pos = proc.wavePos.load();
@@ -151,13 +149,9 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
             p.startNewSubPath(x, r.getCentreY() - half);
             p.lineTo(x, r.getCentreY() + half);
         }
-        g.setColour(w ? red() : juce::Colour(0xffbfe6ff));
-        g.strokePath(p, juce::PathStrokeType(juce::jmax(1.0f, 2.0f * sx)));
-        const bool activeSide = (getParam("sideB") > 0.5f) == (w == 1);
-        if (activeSide || pressed == 8 + w) {
-            g.setColour(activeSide ? red() : juce::Colours::white);
-            g.drawRoundedRectangle(r, 10.0f * sx, 3.0f * sx);
-        }
+        g.setColour(w ? juce::Colour(0xffe5483c) : juce::Colour(0xffd9eef7));
+        g.strokePath(p, juce::PathStrokeType(juce::jmax(1.0f, 1.5f * sx)));
+
     }
 }
 juce::Rectangle<float> BadTakeRescueEditor::knobBounds(int i) const {

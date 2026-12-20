@@ -88,7 +88,7 @@ public:
         if (done || L == nullptr || n <= 0) return false;
         const float detAtk = 1.0f - std::exp(-1.0f / (0.008f * (float)sr));
         const float detRel = 1.0f - std::exp(-1.0f / (0.040f * (float)sr));
-        const float lowA = 1.0f - std::exp(-2.0f * (float)3.14159265358979323846 * 200.0f / (float)sr);
+        const float lowA = 1.0f - std::exp(-2.0f * (float)M_PI * 200.0f / (float)sr);
         // Transient envelope per-second (was 0.02/sample at 44.1k:
         // tau = -1/(44100*ln(0.98)) s, identical rate at any SR).
         const float envK = 1.0f - std::exp(-1.0f / (0.001123f * (float)sr));
@@ -217,7 +217,7 @@ private:
         void set(const double c[5]){b0=(float)c[0];b1=(float)c[1];b2=(float)c[2];a1=(float)c[3];a2=(float)c[4];}
     };
     static void coeffsBP(double sr,double f,double q,double c[5]){
-        double w=2*3.14159265358979323846*f/sr,cw=std::cos(w),sw=std::sin(w),al=sw/(2*q),a0=1+al;
+        double w=2*M_PI*f/sr,cw=std::cos(w),sw=std::sin(w),al=sw/(2*q),a0=1+al;
         c[0]=al/a0;c[1]=0;c[2]=-al/a0;c[3]=(-2*cw)/a0;c[4]=(1-al)/a0;
     }
     static constexpr double kBandFreq[7] = {300,800,4500,160,90,3000,14000};
