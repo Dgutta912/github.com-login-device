@@ -2,9 +2,23 @@
 # Permissions, quarantine clear, AU cache reset, user model backup.
 # Shared ORT/model must be world-readable for the AU/VST3 loader.
 # Never fail the install.
+# Wipe/relocation: if installer put AU/VST3 in user domain, move to system and wipe user duplicate.
+SYS_AU="/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
+SYS_VST3="/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
+U="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+if [ -n "$U" ] && [ "$U" != "root" ]; then
+  H="$(dscl . -read "/Users/$U" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+  if [ -n "$H" ]; then
+    USER_AU="$H/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
+    USER_VST3="$H/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
+    if [ ! -d "$SYS_AU" ] && [ -d "$USER_AU" ]; then mkdir -p "/Library/Audio/Plug-Ins/Components"; mv "$USER_AU" "$SYS_AU"; fi
+    if [ ! -d "$SYS_VST3" ] && [ -d "$USER_VST3" ]; then mkdir -p "/Library/Audio/Plug-Ins/VST3"; mv "$USER_VST3" "$SYS_VST3"; fi
+    rm -rf "$USER_AU" "$USER_VST3"
+  fi
+fi
 chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
-              "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
-              "/Library/Application Support/DGUTTA912" 2>/dev/null
+  "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
+  "/Library/Application Support/DGUTTA912" 2>/dev/null
 xattr -dr com.apple.quarantine \
   "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
   "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
@@ -15,10 +29,10 @@ if [ -n "$U" ] && [ "$U" != "root" ]; then
   if [ -n "$H" ]; then
     mkdir -p "$H/Library/Application Support/DGUTTA912" 2>/dev/null
     cp "/Library/Application Support/DGUTTA912/scnet.int8.onnx" \
-       "$H/Library/Application Support/DGUTTA912/scnet.int8.onnx" 2>/dev/null
+      "$H/Library/Application Support/DGUTTA912/scnet.int8.onnx" 2>/dev/null
     chown -R "$U" "$H/Library/Application Support/DGUTTA912" 2>/dev/null
     rm -rf "$H/Library/Caches/AudioUnitCache" \
-           "$H/Library/Caches/com.apple.audiounits.cache"
+      "$H/Library/Caches/com.apple.audiounits.cache"
   fi
 fi
 touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
