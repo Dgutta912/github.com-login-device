@@ -41,7 +41,7 @@ jobs:
           mkdir -p dist
           cp "build/GuttaBpmKeyFinder_artefacts/Release/AU/GUTTA BPM KEY FINDER Installer.pkg" dist/
           cp guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md dist/
-          cp auval.log dist/
+          # auval.log stays in job log only; box is installer+manual only
           # One box only: no loose AU/VST3 in the artifact.
           if find dist \( -name "*.component" -o -name "*.vst3" \) | grep -q .; then echo "LOOSE PLUGIN IN DIST"; exit 1; fi
           # Payload: both formats at exact LUNA scan paths + executables.
@@ -59,7 +59,7 @@ jobs:
           PKG="dist/GUTTA BPM KEY FINDER Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
           test "$SIZE" -gt 500000 && test "$SIZE" -lt 104857600
-          ls -lh "$PKG"; shasum -a 256 "$PKG"
+          ls -lh "$PKG"; shasum -a 256 "$PKG"; find dist -type f -print; test "$(find dist -type f | wc -l | tr -d ' ')" = "2"; echo "BOX OK installer+manual only under 100MB"
           find dist -maxdepth 2 -print
       - uses: actions/upload-artifact@v4
         with:
