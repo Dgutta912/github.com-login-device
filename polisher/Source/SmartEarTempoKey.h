@@ -1,4 +1,7 @@
 #pragma once
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #ifndef GUTTA_SMART_EAR_TEMPO_KEY_V3_H
 #define GUTTA_SMART_EAR_TEMPO_KEY_V3_H
 // GUTTA SMART EAR tempo+key v3 (BENCH ONLY, shared detector).
@@ -365,9 +368,9 @@ public:
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b){ return a.score > b.score; });
         std::vector<Cand> top;
         for (auto& c : cands) {
-            bool near = false;
-            for (auto& t : top) if (std::abs(std::log2(c.bpm / t.bpm)) <= 0.06) near = true;
-            if (!near) top.push_back(c);
+            bool isNear = false;
+            for (auto& t : top) if (std::abs(std::log2(c.bpm / t.bpm)) <= 0.06) isNear = true;
+            if (!isNear) top.push_back(c);
             if (top.size() >= 16) break;
         }
         for (auto& c : top) c.score += altBonus(c.bpm);

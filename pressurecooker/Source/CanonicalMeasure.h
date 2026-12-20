@@ -1,4 +1,7 @@
 #pragma once
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #ifndef GUTTA_CANONICAL_MEASURE_H
 #define GUTTA_CANONICAL_MEASURE_H
 // CANONICAL MEASUREMENT (SMART P0, 2026-12-19): ONE song read for
