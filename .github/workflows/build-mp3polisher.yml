@@ -3,7 +3,7 @@ on:
   push:
     paths:
       - ".github/workflows/build-mp3polisher.yml"
-      - "mp3mp3polisher/**"
+      - "mp3polisher/**"
   workflow_dispatch:
 jobs:
   build:
@@ -40,8 +40,8 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           cp "build/GuttaMp3Polisher_artefacts/Release/AU/GUTTA MP3 POLISHER Installer.pkg" dist/
-          cp mp3mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md dist/
-          cp auval.log dist/
+          cp mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md dist/
+          # auval.log stays in job log only; box is installer+manual only
           # One box only: no loose AU/VST3 in the artifact.
           if find dist \( -name "*.component" -o -name "*.vst3" \) | grep -q .; then echo "LOOSE PLUGIN IN DIST"; exit 1; fi
           # Payload: both formats at exact LUNA scan paths + executables.
@@ -54,12 +54,12 @@ jobs:
           # Version gates: both bundles + manual say 1.0.0.
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMp3Polisher_artefacts/Release/AU/GUTTA MP3 POLISHER.component/Contents/Info.plist" | grep -qx "1.0.0"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3/Contents/Info.plist" | grep -qx "1.0.0"
-          head -1 mp3mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md | grep -q "v1.0.0"
+          head -1 mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md | grep -q "v1.0.0"
           # Size gate + hash.
           PKG="dist/GUTTA MP3 POLISHER Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
           test "$SIZE" -gt 500000 && test "$SIZE" -lt 104857600
-          ls -lh "$PKG"; shasum -a 256 "$PKG"
+          ls -lh "$PKG"; shasum -a 256 "$PKG"; find dist -type f -print; test "$(find dist -type f | wc -l | tr -d ' ')" = "2"; echo "BOX OK installer+manual only under 100MB"
           find dist -maxdepth 2 -print
       - uses: actions/upload-artifact@v4
         with:
