@@ -41,23 +41,18 @@ GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
 {
     jassert (face.isValid());
     // Image prep ONCE (glitch/CPU: paint is blits only).
-    cleanFace = face.duplicateIfShared();
-    redFace = face.duplicateIfShared();
-    {
-        juce::Image::BitmapData bd (redFace, juce::Image::BitmapData::readWrite);
-        for (int y = 0; y < bd.height; ++y)
+    cleanFace = face;
+    cleanFace.duplicateIfShared();
+    redFace = face;
+    redFace.duplicateIfShared();
+    for (int y = 0; y < redFace.getHeight(); ++y)
+        for (int x = 0; x < redFace.getWidth(); ++x)
         {
-            auto* row = reinterpret_cast<juce::PixelARGB*> (bd.getLinePointer (y));
-            for (int x = 0; x < bd.width; ++x)
-            {
-                auto c = juce::Colour (row[x].getARGB());
-                if (isRed (c)) row[x].setARGB (255, litRed (c).getRed(),
-                                               litRed (c).getGreen(),
-                                               litRed (c).getBlue());
-            }
+            auto c = redFace.getPixelAt (x, y);
+            if (isRed (c))
+                redFace.setPixelAt (x, y, litRed (c));
         }
-    }
-    for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 3; ++i)
     {
         const float cx = knobCx[i], cy = knobCy;
         // Erase baked pointer: sector filled by blending his knob
