@@ -85,12 +85,12 @@ jobs:
               byname = {}
               for p in allfiles: byname.setdefault(p.name, []).append(p)
               brain_hdrs = ('BundleHandshake.h','CanonicalMeasure.h','SmartEarTempoKey.h')
-              src_files = [p for p in allfiles if p.suffix in ('.cpp','.h','.hpp','.mm') and p.name not in brain_hdrs]
+              src_files = [p for p in allfiles if p.suffix in ('.cpp','.h','.hpp','.mm')]
               src_text = {str(p): p.read_text(errors='ignore') for p in src_files}
               brain_text = ''
               for hdr in brain_hdrs:
                   ps = byname.get(hdr, [])
-                  refs = [k for k,v in src_text.items() if hdr in v]
+                  refs = [k for k,v in src_text.items() if hdr in v and not k.endswith('/'+hdr)]
                   print(' brain header', hdr, [str(p) for p in ps], 'referenced_in', refs)
                   assert ps, (target, hdr)
                   assert refs, (target, hdr, 'not referenced in source')
