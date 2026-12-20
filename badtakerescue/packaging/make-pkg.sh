@@ -56,7 +56,7 @@ cat > "$STAGE/components.plist" <<'PLIST'
 		<key>BundleHasStrictIdentifier</key><true/>
 		<key>BundleIsRelocatable</key><false/>
 		<key>BundleIsVersionChecked</key><false/>
-		<key>BundleOverwriteAction</key><string>upgrade</string>
+		<key>BundleOverwriteAction</key><string>update</string>
 		<key>RootRelativeBundlePath</key>
 		<string>Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component</string>
 	</dict>
@@ -64,7 +64,7 @@ cat > "$STAGE/components.plist" <<'PLIST'
 		<key>BundleHasStrictIdentifier</key><true/>
 		<key>BundleIsRelocatable</key><false/>
 		<key>BundleIsVersionChecked</key><false/>
-		<key>BundleOverwriteAction</key><string>upgrade</string>
+		<key>BundleOverwriteAction</key><string>update</string>
 		<key>RootRelativeBundlePath</key>
 		<string>Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3</string>
 	</dict>

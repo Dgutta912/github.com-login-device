@@ -2,48 +2,135 @@
 #include "BinaryData.h"
 #include <cmath>
 #include "StemLatch.h"
-// Live-overlay fix (2026-12-20): his JPG drawn first, byte-identical
-// file; overlays only where the picture already shows the control:
-// knob pointers + numbers, preset name, A/B, 48.0kHz/READY status,
-// lifesaver LEARN ring, BEFORE/AFTER waveforms, pressed highlights.
-// Gutta design 2026-12-20 (shared_image_2_tfxw.jpg, byte-identical):
-// top stem boxes VOC/BEAT/DRM/BAS/OTH/GTR + side BEAT/VOCAL pictured,
-// all live latch doors into StemLatch; ZERO pictured live. Off stem
-// boxes are NOT painted over — his art shows exact; lit = glow fill.
+// Gutta exact picture (shared_image_2_tfxw.jpg, byte-identical file).
+// HIS PIXELS ONLY: no drawn lines/boxes/knobs over his art.
+//  - knob pointers: his pictured red pointers extracted, rotated
+//  - clean face: baked pointers/numbers/preset/status erased with
+//    his own neighbouring pixels (sector edge-blend kills remnant)
+//  - lit boxes: his pixels brightened inside his pictured boxes
+//  - waveforms/meters: his pictured waveform/meter pixels, clipped
+//    and scrolled/revealed by live level
+//  - only live text (numbers/preset/status) in his spots/colours
+// Opens ZERO: A red lit, all numbers 0.0, pointers up lined at 0.
 static const char* knobIds[4] = {"clean", "debox", "clear", "level"};
 static const char* vocalIds[4] = {"vocalClean","vocalDebox","vocalClear","vocalLevel"};
 static const char* beatIds[4] = {"beatClean","beatDebox","beatClear","beatLevel"};
-static const float knobCx[4] = {256.0f, 486.0f, 794.0f, 1024.0f};
-static constexpr float knobCy = 290.0f;
+static const float knobCx[4] = {255.5f, 485.5f, 793.0f, 1023.5f};
+static constexpr float knobCy = 287.0f;
+static const float bakedVal[4] = {1.3f, 2.4f, 0.9f, 0.5f};
+static const float bakedAng[4] = {40.19f, 72.9f, 28.11f, 10.31f};
 namespace {
-juce::Colour gold()  { return juce::Colour(0xffd8b878); }
-juce::Colour red()   { return juce::Colour(0xffff3b30); }
-juce::Colour panel() { return juce::Colour(0xff141414); }
+juce::Colour gold() { return juce::Colour(0xffd8b878); }
+float angDiff(float a, float b) {
+    float d = std::fmod(a - b + 540.0f, 360.0f) - 180.0f; return d;
+}
+juce::Image variantOf(const juce::Image& src, int mode) { //0 green 1 red 2 dim
+    juce::Image out = src.duplicateIfShared();
+    juce::Image::BitmapData bd(out, juce::Image::BitmapData::readWrite);
+    for (int y = 0; y < bd.height; ++y) {
+        auto* row = reinterpret_cast<juce::PixelARGB*>(bd.getLinePointer(y));
+        for (int x = 0; x < bd.width; ++x) {
+            auto& p = row[x];
+            float r = p.getRed(), g = p.getGreen(), b = p.getBlue();
+            if (mode == 0) { r = juce::jmin(255.0f, r*1.1f+14); g = juce::jmin(255.0f, g*1.9f+52); b = juce::jmin(255.0f, b*1.1f+14); }
+            else if (mode == 1) { r = juce::jmin(255.0f, r*1.9f+52); g = juce::jmin(255.0f, g*0.75f+6); b = juce::jmin(255.0f, b*0.75f+6); }
+            else { r *= 0.42f; g *= 0.42f; b *= 0.42f; }
+            p.setARGB(255, (juce::uint8)r, (juce::uint8)g, (juce::uint8)b);
+        }
+    }
+    return out;
+}
+void patchRect(juce::Image& img, const juce::Image& orig,
+               int x0, int y0, int x1, int y1) {
+    for (int y = y0; y < y1; ++y) {
+        auto l = orig.getPixelAt(juce::jmax(0, x0-3), y);
+        auto r = orig.getPixelAt(juce::jmin(orig.getWidth()-1, x1+2), y);
+        for (int x = x0; x < x1; ++x) {
+            float t = (float)(x - x0 + 3) / (float)((x1 - x0) + 5);
+            img.setPixelAt(x, y, l.interpolatedWith(r, t));
+        }
+    }
+}
 } // namespace
 BadTakeRescueEditor::BadTakeRescueEditor(BadTakeRescueProcessor& p)
     : AudioProcessorEditor(&p), proc(p) {
     face = juce::ImageCache::getFromMemory(BinaryData::facecanonicalgutta_jpg,
-                                           BinaryData::facecanonicalgutta_jpgSize);
+                                           BinaryData::facecanonicalgutta_jpgSize)
+               .convertedToFormat(juce::Image::ARGB);
+    greenFace = variantOf(face, 0);
+    redFace = variantOf(face, 1);
+    dimFace = variantOf(face, 2);
+    cleanFace = face.duplicateIfShared();
+    // erase baked pointers: sector filled by blending his knob pixels
+    // at both sector edges, same radius (remnant dot killed, r>=2)
+    for (int i = 0; i < 4; ++i) {
+        const float cx = knobCx[i], cy = knobCy, actual = bakedAng[i];
+        for (int y = (int)cy - 72; y < (int)cy + 72; ++y)
+            for (int x = (int)cx - 72; x < (int)cx + 72; ++x) {
+                float dx = x - cx, dy = y - cy;
+                float r = std::sqrt(dx*dx + dy*dy);
+                if (r < 2.0f || r >= 70.0f) continue;
+                float ang = juce::radiansToDegrees(std::atan2(dx, -dy));
+                if (std::abs(angDiff(ang, actual)) >= 30.0f) continue;
+                float off = r < 38.0f ? 52.0f : 34.0f;
+                auto sample = [&](float deg) {
+                    float a = juce::degreesToRadians(deg);
+                    return face.getPixelAt(
+                        juce::jlimit(0, face.getWidth()-1, (int)std::round(cx + r*std::sin(a))),
+                        juce::jlimit(0, face.getHeight()-1, (int)std::round(cy - r*std::cos(a))));
+                };
+                float t = juce::jlimit(0.0f, 1.0f, (angDiff(ang, actual) + off) / (2.0f*off));
+                cleanFace.setPixelAt(x, y, sample(actual-off).interpolatedWith(sample(actual+off), t));
+            }
+        // his pointer sprite: only his red pointer pixels
+        pointerImg[i] = juce::Image(juce::Image::ARGB, 160, 160, true);
+        for (int y = 0; y < 160; ++y)
+            for (int x = 0; x < 160; ++x) {
+                int fx = (int)cx - 80 + x, fy = (int)cy - 80 + y;
+                float dx = fx - cx, dy = fy - cy;
+                float r = std::sqrt(dx*dx + dy*dy);
+                float ang = juce::radiansToDegrees(std::atan2(dx, -dy));
+                auto c = face.getPixelAt(fx, fy);
+                if (r > 7.0f && r < 62.0f && std::abs(angDiff(ang, bakedAng[i])) < 16.0f
+                    && c.getRed() > 85 && (int)c.getRed() - (int)c.getGreen() > 38)
+                    pointerImg[i].setPixelAt(x, y, c);
+            }
+        patchRect(cleanFace, face, (int)knobCx[i]-30, 418, (int)knobCx[i]+30, 443);
+    }
+    patchRect(cleanFace, face, 232, 128, 586, 154);   // preset words
+    patchRect(cleanFace, face, 1008, 172, 1246, 192); // status words
+    for (int w = 0; w < 2; ++w) {
+        auto r = juce::Rectangle<int>(w ? 652 : 102, 530, 526, 140);
+        waveImg[w] = face.getClippedImage(r);
+        patchRect(cleanFace, face, r.getX()+6, r.getY()+6, r.getRight()-6, r.getBottom()-6);
+        auto mr = juce::Rectangle<int>(w ? 1202 : 58, 530, 20, 140);
+        meterImg[w] = face.getClippedImage(mr);
+        patchRect(cleanFace, face, mr.getX()+2, mr.getY()+2, mr.getRight()-2, mr.getBottom()-2);
+    }
     setOpaque(true);
     setResizable(true, true);
     setResizeLimits(768, 476, 1280, 793);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio(1280.0 / 793.0);
     setSize(1024, 634);
     lastSig = displaySignature();
-    startTimerHz(15); // GLITCH FIX: full-face repaint 30->15Hz, audio first on his Air
+    startTimerHz(15); // GLITCH FIX: repaint 15Hz, audio first on his Air
 }
 juce::String BadTakeRescueEditor::displaySignature() const {
     juce::String s;
     for (auto* id : knobIds) s << juce::String(getParam(id), 2) << '|';
+    for (auto* id : vocalIds) s << juce::String(getParam(id), 2) << '|';
+    for (auto* id : beatIds) s << juce::String(getParam(id), 2) << '|';
     s << (int)getParam("preset") << '|' << (int)getParam("sideB") << '|'
       << proc.learnState.load() << '|'
-      << juce::String(proc.learnProgress.load(), 3) << '|'
-      << juce::String(proc.stemProgressUi.load(), 3) << '|'
-      << proc.stemStateUi.load() << '|' << getParam("stemSolo") << '|' << getParam("muteBeat") << '|' << getParam("muteWords") << '|' << proc.stemEtaUi.load() << '|' << pressed << '|' << dragKnob << '|'
+      << juce::String(proc.learnProgress.load(), 2) << '|'
+      << juce::String(proc.stemProgressUi.load(), 2) << '|'
+      << proc.stemStateUi.load() << '|' << getParam("stemSolo") << '|'
+      << getParam("muteBeat") << '|' << getParam("muteWords") << '|'
+      << proc.stemEtaUi.load() << '|' << pressed << '|'
       << juce::String(proc.getSampleRate(), 0) << '|'
-      << proc.wavePos.load() << '|'
-      << juce::String(proc.inLevel.load(), 2) << '|'
-      << juce::String(proc.outLevel.load(), 2);
+      << (proc.wavePos.load() / 4) << '|'
+      << juce::String(proc.inLevel.load(), 1) << '|'
+      << juce::String(proc.outLevel.load(), 1);
     return s;
 }
 void BadTakeRescueEditor::timerCallback() {
@@ -52,164 +139,121 @@ void BadTakeRescueEditor::timerCallback() {
     if (sig != lastSig) { lastSig = sig; ++repaintReqs; repaint(); }
 }
 void BadTakeRescueEditor::paint(juce::Graphics& g) {
-    g.drawImage(face, getLocalBounds().toFloat());
     const float sx = (float)getWidth() / 1280.0f;
+    const float sy = (float)getHeight() / 793.0f;
+    g.drawImage(cleanFace, getLocalBounds().toFloat());
     auto font = [&](float px, bool bold) {
         return juce::Font(juce::FontOptions(px * sx)
                               .withStyle(bold ? "Bold" : "Regular"));
     };
-    // --- preset name (pictured preset box) ---
+    // his pixels brightened/dimmed inside his pictured box only
+    auto clipBox = [&](const juce::Image& img, float x, float y, float w, float h,
+                       float alpha = 1.0f) {
+        auto r = dr(x + 2, y + 2, w - 4, h - 4);
+        juce::Path clip; clip.addRoundedRectangle(r, 7.0f * sx);
+        juce::Graphics::ScopedSaveState save(g);
+        g.reduceClipRegion(clip);
+        g.setOpacity(alpha);
+        g.drawImage(img, getLocalBounds().toFloat());
+        g.setOpacity(1.0f);
+    };
+    stemlatch::State ls{juce::jmax(0,(int)getParam("stemSolo")),
+                        getParam("muteBeat")>0.5f, getParam("muteWords")>0.5f};
+    const bool sideB = getParam("sideB") > 0.5f;
+    // A red lit at zero/original, B his orange lit when rescued
+    clipBox(sideB ? dimFace : redFace, 652, 116, 84, 48);
+    clipBox(sideB ? redFace : dimFace, 742, 116, 84, 48);
+    if (pressed == 12) clipBox(redFace, 837, 116, 94, 48);
+    // stem boxes pictured: off = his art exact, lit = his pixels lit
     {
-        auto r = dr(216, 116, 386, 48);
-        g.setColour(juce::Colour(0xff100d08));
-        g.fillRoundedRectangle(r, 8.0f * sx);
-        if (pressed == 7) { g.setColour(gold().withAlpha(0.9f));
-                            g.drawRoundedRectangle(r, 8.0f * sx, 3.0f * sx); }
-        g.setColour(gold()); g.setFont(font(30, true));
-        g.drawText(BadTakeRescueProcessor::presetNames((int)getParam("preset")),
-                   r, juce::Justification::centred, false);
-    }
-    // --- A / B lights (pictured buttons) ---
-    for (int b = 0; b < 2; ++b) {
-        auto r = dr(b ? 742 : 652, 116, 84, 48);
-        const bool active = (getParam("sideB") > 0.5f) == (b == 1);
-        g.setColour(active ? (b ? juce::Colour(0xffff8c2e) : juce::Colour(0xffd8b878)) : juce::Colour(0xff8a7648));
-        g.fillRoundedRectangle(r, 10.0f * sx);
-        if (pressed == 5 + b) { g.setColour(juce::Colours::white);
-                                g.drawRoundedRectangle(r, 10.0f * sx, 3.0f * sx); }
-        g.setColour(active && b ? juce::Colours::white : juce::Colour(0xff241c0c));
-        g.setFont(font(30, true));
-        g.drawText(b ? "B" : "A", r, juce::Justification::centred, false);
-    }
-    // --- sample rate / status (pictured top-right) ---
-    {
-        auto r = dr(1010, 170, 212, 24);
-        g.setColour(panel()); g.fillRect(r);
-        const int ls = proc.learnState.load();
-        juce::String status = ls == 1 ? "LEARNING " + juce::String(
-                                          juce::roundToInt(proc.learnProgress.load() * 100.0f)) + "%"
-                              : ls == 2 ? "LEARNED" : "READY";
-        const double sr = proc.getSampleRate();
-        g.setColour(gold()); g.setFont(font(17, false));
-        g.drawText((sr > 0 ? juce::String(sr / 1000.0, 1) + " kHz  " : juce::String())
-                       + status,
-                   r, juce::Justification::centredRight, false);
-    }
-    // --- knob pointers + live numbers (pictured knobs/numbers) ---
-    for (int i = 0; i < 4; ++i) {
-        stemlatch::State ls{juce::jmax(0,(int)getParam("stemSolo")), getParam("muteBeat")>0.5f, getParam("muteWords")>0.5f};
-        int col = stemlatch::knobColumn(ls);
-        const float v = juce::jlimit(-5.0f, 5.0f, getParam(col==1?vocalIds[i]:col==2?beatIds[i]:knobIds[i]));
-        auto c = dr(knobCx[i], knobCy, 0, 0).getTopLeft();
-        // His glowing red line, lined up: cover only baked pointer
-        // inside gold ring with knob-dark disc, redraw same thick
-        // glowing segment at live angle (27 deg per unit, -5..+5).
-        const float rIn = 56.0f * sx;
-        juce::ColourGradient kg(juce::Colour(0xff2b2b2b), c.x, c.y - rIn,
-                                juce::Colour(0xff101010), c.x, c.y + rIn, false);
-        g.setGradientFill(kg);
-        g.fillEllipse(c.x - rIn, c.y - rIn, rIn * 2, rIn * 2);
-        const float ang = juce::degreesToRadians(v * 27.0f);
-        juce::Point<float> base(c.x + std::sin(ang) * 16.0f * sx,
-                                c.y - std::cos(ang) * 16.0f * sx);
-        juce::Point<float> tip(c.x + std::sin(ang) * 50.0f * sx,
-                               c.y - std::cos(ang) * 50.0f * sx);
-        g.setColour(juce::Colour(0x40ff2a1e));
-        g.drawLine({base, tip}, juce::jmax(3.0f, 11.0f * sx));
-        g.setColour(juce::Colour(0x80ff2a1e));
-        g.drawLine({base, tip}, juce::jmax(2.0f, 7.0f * sx));
-        g.setColour(juce::Colour(0xffff3524));
-        g.drawLine({base, tip}, juce::jmax(1.5f, 4.5f * sx));
-        auto nr = dr(knobCx[i] - 40, 414, 80, 26);
-        g.setColour(juce::Colour(0xff191919)); g.fillRect(nr);
-        g.setColour(juce::Colour(0xffff4a3a)); g.setFont(font(22, true));
-        g.drawText((v > 0.0f ? "+" : "") + juce::String(v, 1), nr, juce::Justification::centred, false);
-    }
-    // --- LEARN lifesaver progress ring + pressed glow ---
-    {
-        auto c = dr(640, 420, 0, 0).getTopLeft();
-        const int ls = proc.learnState.load();
-        if (ls == 1 || ls == 2 || pressed == 4) {
-            const float prog = ls == 2 ? 1.0f
-                               : juce::jlimit(0.0f, 1.0f, proc.learnProgress.load());
-            juce::Path arc;
-            arc.addCentredArc(c.x, c.y, 68.0f * sx, 68.0f * sx, 0.0f,
-                              -juce::MathConstants<float>::halfPi,
-                              -juce::MathConstants<float>::halfPi
-                                  + prog * juce::MathConstants<float>::twoPi, true);
-            g.setColour(gold());
-            g.strokePath(arc, juce::PathStrokeType(juce::jmax(1.0f,2.0f * sx)));
-        }
-
-    }
-    // --- live BEFORE / AFTER waveforms (pictured displays) ---
-    for (int w = 0; w < 2; ++w) {
-        auto r = dr(w ? 652 : 102, 530, 526, 140);
-        g.setColour(juce::Colour(0xff111111));
-        g.fillRoundedRectangle(r, 10.0f * sx);
-        const auto& wave = w ? proc.waveOut : proc.waveIn;
-        const int pos = proc.wavePos.load();
-        juce::Path p;
-        for (int i = 0; i < 160; ++i) {
-            const float a = juce::jlimit(0.0f, 1.0f,
-                                         wave[(size_t)((pos + i) % 160)].load());
-            const float x = r.getX() + r.getWidth() * (float)i / 159.0f;
-            const float half = a * r.getHeight() * 0.46f;
-            p.startNewSubPath(x, r.getCentreY() - half);
-            p.lineTo(x, r.getCentreY() + half);
-        }
-        g.setColour(w ? juce::Colour(0xff2ecc71) : juce::Colour(0xffe5483c));
-        g.strokePath(p, juce::PathStrokeType(juce::jmax(1.0f, 1.5f * sx)));
-
-    }
-    // --- stem boxes pictured: top VOC/BEAT/DRM/BAS/OTH/GTR +
-    // side BEAT (left) / VOCAL (right). Off = his art untouched.
-    // Lit latch: VOC/VOCAL green, BEAT/subs red, white words.
-    {
-        stemlatch::State ls{juce::jmax(0,(int)getParam("stemSolo")), getParam("muteBeat")>0.5f, getParam("muteWords")>0.5f};
-        const char* names[6]={"VOC","BEAT","DRM","BAS","OTH","GTR"};
-        const float xs[3]={950.0f,1043.0f,1136.0f};
-        for(int i=0;i<6;++i){
-            auto r=dr(xs[i%3], i<3?113.0f:143.0f, 86, 26);
+        const float xs[3] = {950.0f, 1043.0f, 1136.0f};
+        for (int i = 0; i < 6; ++i) {
             bool on = i==0 ? stemlatch::vocalOn(ls)
                     : i==1 ? stemlatch::beatOn(ls)
-                           : stemlatch::subOn(ls,i);
-            if(!on && pressed!=20+i) continue;
-            g.setColour(on ? (i==0?juce::Colour(0xff2e9e4f):juce::Colour(0xffc62828))
-                           : juce::Colour(0xff3a3a3a));
-            g.fillRoundedRectangle(r,6.0f*sx);
-            g.setColour(juce::Colours::white); g.setFont(font(15,true));
-            g.drawText(names[i],r,juce::Justification::centred,false);
+                           : stemlatch::subOn(ls, i);
+            if (on || pressed == 20 + i)
+                clipBox(i==0 ? greenFace : redFace,
+                        xs[i%3], i<3 ? 113.0f : 143.0f, 86, 26);
         }
-        // side doors, same two selections as VOC / BEAT pills
-        for(int b=0;b<2;++b){ // 0 BEAT left, 1 VOCAL right
-            auto r=dr(b?1158:40,474,82,32);
-            bool on=b?stemlatch::vocalOn(ls):stemlatch::beatOn(ls);
-            if(!on && pressed!=10+b) continue;
-            g.setColour(on?(b?juce::Colour(0xff2e9e4f):juce::Colour(0xffc62828)):juce::Colour(0xff3a3a3a));
-            g.fillRoundedRectangle(r,7.0f*sx);
-            g.setColour(juce::Colours::white); g.setFont(font(17,true));
-            g.drawText(b?"VOCAL":"BEAT",r,juce::Justification::centred,false);
+        if (stemlatch::beatOn(ls) || pressed == 10) clipBox(redFace, 40, 474, 82, 32);
+        if (stemlatch::vocalOn(ls) || pressed == 11) clipBox(greenFace, 1158, 474, 82, 32);
+    }
+    // LEARN lifesaver: his pixels lit, no ring drawn over
+    {
+        const int lst = proc.learnState.load();
+        if (lst == 1 || lst == 2 || pressed == 4) {
+            auto c = dr(640, 418, 0, 0).getTopLeft();
+            juce::Path clip;
+            clip.addEllipse(c.x - 62*sx, c.y - 62*sy, 124*sx, 124*sy);
+            juce::Graphics::ScopedSaveState save(g);
+            g.reduceClipRegion(clip);
+            g.setOpacity(lst == 2 ? 0.55f
+                         : 0.3f + 0.7f * juce::jlimit(0.0f, 1.0f, proc.learnProgress.load()));
+            g.drawImage(lst == 2 ? greenFace : redFace, getLocalBounds().toFloat());
+            g.setOpacity(1.0f);
         }
-        if(pressed==12){ auto r=dr(837,116,94,48);
-            g.setColour(red()); g.drawRoundedRectangle(r,9.0f*sx,3.0f*sx); }
-        // STEMS % ~seconds / READY in centre gap under lifesaver
-        int ss=proc.stemStateUi.load();
-        if(ss==1||ss==4||ss==5||ss==2){
-            auto r=dr(552,500,176,24); g.setColour(panel()); g.fillRect(r);
-            g.setColour(gold()); g.setFont(font(15,true));
-            juce::String t = ss==2 ? "STEMS READY" : "STEMS "+juce::String(juce::roundToInt(proc.stemProgressUi.load()*100.0f))+"%";
-            if(ss!=2 && proc.stemEtaUi.load()>=0) t += " ~"+juce::String(proc.stemEtaUi.load())+"s";
-            g.drawText(t,r,juce::Justification::centred,false);
+    }
+    // his pointers rotated + live numbers in his spots
+    const int col = stemlatch::knobColumn(ls);
+    for (int i = 0; i < 4; ++i) {
+        const float v = juce::jlimit(-5.0f, 5.0f,
+            getParam(col==1 ? vocalIds[i] : col==2 ? beatIds[i] : knobIds[i]));
+        const float ang = juce::degreesToRadians(v * 27.0f - bakedAng[i]);
+        auto t = juce::AffineTransform::translation(knobCx[i]-80.0f, knobCy-80.0f)
+                     .followedBy(juce::AffineTransform::rotation(ang, knobCx[i], knobCy))
+                     .followedBy(juce::AffineTransform::scale(sx, sy));
+        g.drawImageTransformed(pointerImg[i], t);
+        auto nr = dr(knobCx[i] - 40, 414, 80, 26);
+        g.setColour(juce::Colour(0xffe8342c)); g.setFont(font(19, true));
+        g.drawText(v == 0.0f ? "0.0" : (v > 0.0f ? "+" : "") + juce::String(v, 1),
+                   nr, juce::Justification::centred, false);
+    }
+    // preset + status words in his spots
+    g.setColour(gold()); g.setFont(font(25, true));
+    g.drawText(BadTakeRescueProcessor::presetNames((int)getParam("preset")),
+               dr(216, 116, 386, 48), juce::Justification::centred, false);
+    {
+        const int lst = proc.learnState.load();
+        const int ss = proc.stemStateUi.load();
+        juce::String status = lst == 1 ? "LEARNING " + juce::String(
+                                          juce::roundToInt(proc.learnProgress.load() * 100.0f)) + "%"
+                              : lst == 2 ? "LEARNED" : "READY";
+        if (ss == 1 || ss == 4 || ss == 5)
+            status = "STEMS " + juce::String(juce::roundToInt(proc.stemProgressUi.load()*100.0f)) + "%"
+                   + (proc.stemEtaUi.load() >= 0 ? " ~" + juce::String(proc.stemEtaUi.load()) + "s" : "");
+        else if (ss == 2) status = "STEMS READY";
+        const double sr = proc.getSampleRate();
+        g.setFont(font(16, false));
+        g.drawText((sr > 0 ? juce::String(sr / 1000.0, 1) + " kHz  " : juce::String()) + status,
+                   dr(1008, 170, 232, 24), juce::Justification::centredRight, false);
+    }
+    // his waveform pixels scrolled/clipped in his boxes + his meters
+    for (int w = 0; w < 2; ++w) {
+        auto r = dr(w ? 652 : 102, 530, 526, 140);
+        const auto& wave = w ? proc.waveOut : proc.waveIn;
+        float peak = 0.0f;
+        for (int i = 0; i < 160; ++i)
+            peak = juce::jmax(peak, wave[(size_t)i].load());
+        const float vscale = juce::jlimit(0.18f, 1.0f, 0.25f + peak);
+        const float scroll = (float)(proc.wavePos.load() % 160) / 160.0f * r.getWidth();
+        juce::Graphics::ScopedSaveState save(g);
+        juce::Path clip; clip.addRoundedRectangle(r.reduced(5*sx, 5*sy), 9.0f*sx);
+        g.reduceClipRegion(clip);
+        for (int k = -1; k < 2; ++k) {
+            auto dest = juce::Rectangle<float>(
+                r.getX() + k * r.getWidth() - scroll,
+                r.getCentreY() - r.getHeight()*vscale/2.0f,
+                r.getWidth(), r.getHeight()*vscale);
+            g.drawImage(waveImg[w], dest);
         }
-        // IN / OUT meters pictured
-        for(int m=0;m<2;++m){
-            auto r=dr(m?1202:58,530,20,140);
-            g.setColour(juce::Colour(0xff111111)); g.fillRect(r);
-            float lv=juce::jlimit(0.0f,1.0f,m?proc.outLevel.load():proc.inLevel.load());
-            g.setColour(juce::Colour(0xff39d353));
-            g.fillRect(r.getX(), r.getBottom()-r.getHeight()*lv, r.getWidth(), r.getHeight()*lv);
-        }
+    }
+    for (int m = 0; m < 2; ++m) {
+        auto r = dr(m ? 1202 : 58, 530, 20, 140);
+        const float lv = juce::jlimit(0.0f, 1.0f,
+                                       m ? proc.outLevel.load() : proc.inLevel.load());
+        juce::Graphics::ScopedSaveState save(g);
+        g.reduceClipRegion(r.withTop(r.getBottom() - r.getHeight() * lv).toNearestInt());
+        g.drawImage(meterImg[m], r);
     }
 }
 juce::Rectangle<float> BadTakeRescueEditor::knobBounds(int i) const {

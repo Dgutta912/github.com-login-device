@@ -50,7 +50,10 @@ private:
     float getParam(const char* pid) const
         { return proc.apvts.getRawParameterValue(pid)->load(); }
     BadTakeRescueProcessor& proc;
-    juce::Image face;
+    // His pixels only: clean/green/red/dim faces + his pointer,
+    // waveform and meter sprites, all derived from his exact JPG.
+    juce::Image face, cleanFace, greenFace, redFace, dimFace;
+    juce::Image pointerImg[4], waveImg[2], meterImg[2];
     int dragKnob = -1; float dragStartY = 0, dragStartVal = 0;
     int pressed = -1;
     juce::String lastSig;
