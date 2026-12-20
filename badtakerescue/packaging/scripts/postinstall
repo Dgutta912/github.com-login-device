@@ -19,6 +19,24 @@ if [ -n "$U" ] && [ "$U" != "root" ]; then
     if [ -d "$SYS_VST3" ]; then rm -rf "$USER_VST3"; fi
   fi
 fi
+# Pkg payload rescue: if installer skipped/relocated AU or VST3, extract from this pkg ($1) to system.
+if [ ! -d "$SYS_AU" ] || [ ! -d "$SYS_VST3" ]; then
+  PKG_PATH="${1:-}"
+  if [ -n "$PKG_PATH" ] && [ -f "$PKG_PATH" ]; then
+    EXPAND="$(mktemp -d /tmp/rescue-pkg-expand.XXXXXX)"
+    if pkgutil --expand-full "$PKG_PATH" "$EXPAND/pkg" 2>/dev/null; then
+      if [ ! -d "$SYS_AU" ]; then
+        FOUND_AU="$(find "$EXPAND" -type d -name 'GUTTA BAD TAKE RESCUE.component' 2>/dev/null | head -n 1)"
+        if [ -n "$FOUND_AU" ] && [ -d "$FOUND_AU" ]; then mkdir -p "/Library/Audio/Plug-Ins/Components"; cp -R "$FOUND_AU" "$SYS_AU"; fi
+      fi
+      if [ ! -d "$SYS_VST3" ]; then
+        FOUND_VST3="$(find "$EXPAND" -type d -name 'GUTTA BAD TAKE RESCUE.vst3' 2>/dev/null | head -n 1)"
+        if [ -n "$FOUND_VST3" ] && [ -d "$FOUND_VST3" ]; then mkdir -p "/Library/Audio/Plug-Ins/VST3"; cp -R "$FOUND_VST3" "$SYS_VST3"; fi
+      fi
+    fi
+    rm -rf "$EXPAND"
+  fi
+fi
 # Rescue search: installer relocation can land AU/VST3 elsewhere under /Users or /tmp.
 if [ ! -d "$SYS_AU" ]; then
   FOUND_AU="$(find /Users /private/tmp /tmp -type d -name 'GUTTA BAD TAKE RESCUE.component' 2>/dev/null | head -n 1)"
