@@ -19,7 +19,7 @@ jobs:
           set -euo pipefail
           grep -n "1.0.4" .github/workflows/build-heatclip.yml .github/workflows/build-heatclip-windows.yml || true
           grep -n "VERSION 1.0.5" heatclip/CMakeLists.txt
-          head -3 heatclip/MANUAL.md
+          head -3 heatclip/MIXTAPE-MANUAL.md
           python3 - <<'PY'
           import pathlib
           for name in ['.github/workflows/build-heatclip.yml', '.github/workflows/build-heatclip-windows.yml']:
