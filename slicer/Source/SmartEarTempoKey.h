@@ -1,4 +1,7 @@
 #pragma once
+#ifndef M_PI
+#define M_PI 3.14159265358979323846 // GUTTA_M_PI_FALLBACK
+#endif
 #ifndef GUTTA_SMART_EAR_TEMPO_KEY_V3_H
 #define GUTTA_SMART_EAR_TEMPO_KEY_V3_H
 // GUTTA SMART EAR tempo+key v3 (BENCH ONLY, shared detector).
@@ -66,9 +69,6 @@
 #include <functional>
 #include <string>
 #include <vector>
-#ifndef M_PI
-#define M_PI 3.14159265358979323846 // GUTTA_M_PI_FALLBACK
-#endif
 
 namespace gutta {
 
