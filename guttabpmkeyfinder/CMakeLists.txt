@@ -24,14 +24,19 @@ target_compile_definitions(GuttaBpmKeyFinder PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_
 target_link_libraries(GuttaBpmKeyFinder PRIVATE GuttaBpmKeyFinderFace juce::juce_audio_utils juce::juce_dsp
     juce::juce_recommended_config_flags)
 
+# One-box packaging inside the build (Mac pkg AU+VST3, Windows Setup VST3).
 if(APPLE)
-    add_custom_target(GuttaBpmKeyFinderPkg ALL
-        DEPENDS GuttaBpmKeyFinder_AU GuttaBpmKeyFinder_VST3
+    add_custom_target(GuttaBpmKeyFinderPackage ALL
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/packaging/make-pkg.sh"
-                "${CMAKE_BINARY_DIR}/GuttaBpmKeyFinder_artefacts/$<CONFIG>"
-                "${PROJECT_VERSION}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/packaging"
-        COMMENT "Building GUTTA BPM KEY FINDER Installer.pkg"
-        VERBATIM)
+                "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/dist"
+        DEPENDS GuttaBpmKeyFinder_AU GuttaBpmKeyFinder_VST3
+        COMMENT "Packaging GUTTA BPM KEY FINDER Mac installer" VERBATIM)
+elseif(WIN32)
+    add_custom_target(GuttaBpmKeyFinderPackage ALL
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+                -File "${CMAKE_CURRENT_SOURCE_DIR}/packaging/make-windows-setup.ps1"
+                -BuildDir "${CMAKE_CURRENT_BINARY_DIR}"
+                -SourceDir "${CMAKE_CURRENT_SOURCE_DIR}"
+        DEPENDS GuttaBpmKeyFinder_VST3
+        COMMENT "Packaging GUTTA BPM KEY FINDER Windows Setup" VERBATIM)
 endif()
-

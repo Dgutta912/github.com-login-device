@@ -3,6 +3,8 @@
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
 #include <cmath>
+#include "BundleHandshake.h"
+#include "CanonicalMeasure.h"
 
 //==============================================================================
 // GUTTA MIXTAPE - soft clipper (formerly Heat Clip; AU code/bundle kept).
@@ -250,8 +252,33 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+    // BRAIN (2026-12-20): handshake read/adopt only. Canonical
+    // fingerprint measured read-only off the raw input; tempo/key
+    // adopted from the bundle handshake and genre from Precise
+    // (sole genre publisher) ONLY on fingerprint match. Adoption
+    // never moves a knob or touches DSP: solo sound is identical
+    // with or without brothers in the chain.
+    void checkBrainAdoption(); // message thread (editor timer)
+    std::atomic<bool> brainAdopted { false };
+    std::atomic<int> brainBpm { 0 }, brainKeyRoot { -1 };
+    std::atomic<bool> brainKeyMinor { true }, brainUnsure { true };
+    std::atomic<int> brainGenre { 0 }; // 0 none 1 RAP 2 R&B 3 ALL
+    juce::String brainGenreName() const
+    { return brainGenre.load() == 1 ? "GUTTA RAP"
+           : brainGenre.load() == 2 ? "GUTTA R&B"
+           : brainGenre.load() == 3 ? "ALL GENRES" : ""; }
+    gutta_hs::Fingerprint brainFingerprint() const
+    { return { fpLow.load(), fpHigh.load(), fpMud.load(),
+               fpSide.load(), fpCrest.load(), fpPresent.load() }; }
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParams();
+    gutta_canon::Measure canonFp; // audio thread only, read-only tap
+    double canonSr = 0.0;
+    long long canonSnapSamples = 0, silenceSamples = 0;
+    std::atomic<float> fpLow{-1}, fpHigh{-1}, fpMud{-1}, fpSide{-1}, fpCrest{0};
+    std::atomic<bool> fpPresent { false };
+    void snapshotCanonFp();
 
     // FIR halfband oversampling: the IIR polyphase variant rings several
     // dB past the bound on square/hot programme when it decimates; the

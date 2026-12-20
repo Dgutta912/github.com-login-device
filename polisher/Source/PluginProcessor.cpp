@@ -15,6 +15,11 @@ static juce::AudioProcessorValueTreeState::ParameterLayout layout() {
         juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f)); // fresh = ZERO
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"ab", 1}, "A/B (on = B learned)", false)); // fresh = A red
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"power", 1}, "POWER", true));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"preset", 1}, "PRESET",
+        juce::StringArray{"Kitchen Vocal"}, 0));
     return {p.begin(), p.end()};
 }
 
@@ -185,7 +190,24 @@ void ProMicProcessor::prepareToPlay(double sr, int) {
     }
 }
 
+bool ProMicProcessor::powerOn() const {
+    return apvts.getRawParameterValue("power")->load() > 0.5f;
+}
+void ProMicProcessor::togglePower() {
+    if (auto* p = apvts.getParameter("power"))
+        p->setValueNotifyingHost(powerOn() ? 0.0f : 1.0f);
+}
+void ProMicProcessor::cyclePreset(int delta) {
+    if (auto* p = dynamic_cast<juce::AudioParameterChoice*>(
+            apvts.getParameter("preset"))) {
+        const int n = p->choices.size();
+        const int next = ((p->getIndex() + delta) % n + n) % n;
+        p->setValueNotifyingHost(p->convertTo0to1((float)next));
+    }
+}
+
 void ProMicProcessor::armLearn() {
+    if (!powerOn()) return; // pictured power off: no LEARN
     // Message thread: retract own group (new LEARN = brothers solo
     // until we publish fresh), flag the audio-thread capture clear.
     clearSmartState();
@@ -319,7 +341,8 @@ void ProMicProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuff
         finalizePending.store(true);
     }
 
-    if (playing && (state == 1 || state == 2 || tailCapture)) {
+    const bool powered = powerOn();
+    if (playing && powered && (state == 1 || state == 2 || tailCapture)) {
         // Smart ears read the RAW input, same gate as LEARN, before
         // any DSP touches the buffer. Read-only: audio/numbers/face
         // untouched by the capture itself.
@@ -332,7 +355,7 @@ void ProMicProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuff
         }
     }
 
-    if (playing && (state == 1 || state == 2)) {
+    if (playing && powered && (state == 1 || state == 2)) {
         bool done = false;
         for (int i = 0; i < n && !done; ++i) {
             float mono = ch > 1 ? 0.5f * (L[i] + R[i]) : L[i];
@@ -376,7 +399,7 @@ void ProMicProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuff
 
     float pro = apvts.getRawParameterValue("pro")->load() / 100.0f;
     bool bSide = apvts.getRawParameterValue("ab")->load() > 0.5f;
-    dsp.setAmount(bSide && corr.learned ? pro : 0.0f); // A = original; B pre-LEARN = dry, no hidden default
+    dsp.setAmount(bSide && corr.learned && powered ? pro : 0.0f); // A/power-off = original; B pre-LEARN = dry, no hidden default
 
     // Meter taps (display only; audio unchanged).
     float inPeak = 0.0f;

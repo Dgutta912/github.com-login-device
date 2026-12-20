@@ -53,10 +53,3 @@ if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE
 $setup = Join-Path $distFull "GUTTA-MIXTAPE-v$Version-Windows-Setup.exe"
 if (-not (Test-Path $setup)) { throw "Setup.exe not produced" }
 Get-FileHash $setup -Algorithm SHA256
-# Artifact transport: existing workflow uploads only the VST3
-# bundle, so ride Setup.exe inside its Resources. The Setup
-# payload was built BEFORE this copy, so the installed
-# plugin never contains Setup.exe.
-$res = Join-Path $vst3 "Contents\Resources"
-New-Item -ItemType Directory -Force -Path $res | Out-Null
-Copy-Item $setup -Destination (Join-Path $res "GUTTA-MIXTAPE-Setup.exe") -Force

@@ -55,6 +55,9 @@ void GuttaHeatClipProcessor::prepareToPlay (double sampleRate, int samplesPerBlo
     // reset(), which clears the filter state and re-opens the hole
     // (measured 38 samples). processBlock already chunks oversize
     // blocks down to preparedMaxBlock, so nothing needs to grow.
+    if (canonSr != sampleRate) // brain tap only; DSP state untouched
+    { canonFp.prepare (sampleRate); canonSr = sampleRate;
+      fpPresent.store (false); brainAdopted.store (false); brainGenre.store (0); }
     if (preparedSampleRate > 0.0 && sampleRate == preparedSampleRate
         && preparedMaxBlock > 0)
         return; // latency unchanged, state preserved, no hole
@@ -312,6 +315,31 @@ void GuttaHeatClipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     for (int ch = 0; ch < numCh; ++ch)
         inputPeak = juce::jmax (inputPeak, buffer.getMagnitude (ch, 0, total));
 
+    // BRAIN tap: canonical fingerprint off raw input, read-only,
+    // stops once the canonical window completes. Long silence =
+    // next song: re-measure, drop stale adoption.
+    if (inputPeak < 1.0e-4f)
+    {
+        silenceSamples += total;
+        if (canonSr > 0 && silenceSamples > (long long) (8.0 * canonSr)
+            && (fpPresent.load() || canonFp.signalSec() > 0.0))
+        { canonFp.reset(); fpPresent.store (false);
+          brainAdopted.store (false); brainGenre.store (0); }
+    }
+    else
+    {
+        silenceSamples = 0;
+        if (canonSr > 0 && ! canonFp.isDone())
+        {
+            canonFp.feed (buffer.getReadPointer (0),
+                          numCh > 1 ? buffer.getReadPointer (1) : nullptr,
+                          total);
+            canonSnapSamples += total;
+            if (canonSnapSamples >= (long long) canonSr) // ~1 s
+            { canonSnapSamples = 0; snapshotCanonFp(); }
+        }
+    }
+
     // Bypass is a true bypass: the buffer leaves exactly as it arrived.
     // The mascot still watches: no bend is happening, so the activity
     // decays and the state falls back toward CLEAN / IDLE on its own.
@@ -564,4 +592,46 @@ juce::AudioProcessorEditor* GuttaHeatClipProcessor::createEditor()
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new GuttaHeatClipProcessor();
+}
+
+// BRAIN: fingerprint snapshot (audio thread, ~1 s cadence) and
+// handshake adoption (message thread). Neither writes audio,
+// parameters, or another owner's handshake group.
+void GuttaHeatClipProcessor::snapshotCanonFp()
+{
+    auto r = canonFp.read();
+    fpLow.store (r.fpLow); fpHigh.store (r.fpHigh);
+    fpMud.store (r.fpMud); fpSide.store (r.fpSide);
+    fpCrest.store (r.fpCrest);
+    fpPresent.store (r.valid && r.signalSec >= 4.0
+        && r.fpLow >= 0 && r.fpHigh >= 0 && r.fpMud >= 0 && r.fpSide >= 0
+        && std::isfinite (r.fpCrest));
+}
+void GuttaHeatClipProcessor::checkBrainAdoption()
+{
+    auto fp = brainFingerprint();
+    if (! fp.present) { brainAdopted.store (false); return; }
+    bool fpOk = false;
+    if (auto tg = gutta_hs::readGroup ("tempo"); tg.isObject())
+        fpOk = gutta_hs::fpMatch (gutta_hs::fpFrom (tg), fp);
+    auto hs = gutta_hs::readTempo (fpOk);
+    gutta::TempoKey local; // no local detector: MIXTAPE adopts or solo
+    auto tk = gutta::reconcileTempoKey (local, hs, gutta_hs::nowSec(), "MIXTAPE");
+    if (tk.valid && tk.source == 1)
+    {
+        brainBpm.store (tk.displayBpm); brainKeyRoot.store (tk.keyRoot);
+        brainKeyMinor.store (tk.minor);
+        brainUnsure.store (tk.bpmUnsure || tk.keyUnsure);
+        brainAdopted.store (true);
+    }
+    else brainAdopted.store (false);
+    int genre = 0; // Precise is sole genre publisher; read-only here
+    if (auto pg = gutta_hs::readGroup ("precise"); pg.isObject()
+        && gutta_hs::fpMatch (gutta_hs::fpFrom (pg), fp))
+    {
+        auto g = pg.getProperty ("genre", "").toString();
+        genre = g == "GUTTA RAP" ? 1 : g == "GUTTA R&B" ? 2
+              : g == "ALL GENRES" ? 3 : 0;
+    }
+    brainGenre.store (genre);
 }

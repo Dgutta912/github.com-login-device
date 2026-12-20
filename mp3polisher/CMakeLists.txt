@@ -34,4 +34,3 @@ if(APPLE)
         COMMENT "Building GUTTA MP3 POLISHER Installer.pkg"
         VERBATIM)
 endif()
-

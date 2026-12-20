@@ -31,9 +31,3 @@ pkgbuild --root "${STAGE}" --scripts "${SCRIPTS}" \
   --identifier "com.dgutta912.mixtape" --version "${VERSION}" \
   --install-location "/" "${PKG}"
 echo "Built: ${PKG}"
-# Artifact transport: the existing workflow uploads only the
-# AU/VST3 bundles, so ride the finished pkg inside VST3
-# Resources. The pkg payload above was staged BEFORE this
-# copy, so the installed plugin never contains the pkg.
-mkdir -p "${VST3}/Contents/Resources"
-cp "${PKG}" "${VST3}/Contents/Resources/GUTTA-MIXTAPE-Installer.pkg"

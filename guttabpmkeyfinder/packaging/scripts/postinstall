@@ -1,11 +1,17 @@
-#!/bin/bash
-chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA BPM KEY FINDER.component" "/Library/Audio/Plug-Ins/VST3/GUTTA BPM KEY FINDER.vst3" 2>/dev/null
-xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/Components/GUTTA BPM KEY FINDER.component" "/Library/Audio/Plug-Ins/VST3/GUTTA BPM KEY FINDER.vst3" 2>/dev/null
-CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
-  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
-  [ -n "$USER_HOME" ] && rm -rf "$USER_HOME/Library/Caches/AudioUnitCache" "$USER_HOME/Library/Caches/com.apple.audiounits.cache"
-fi
-touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
-killall -9 AudioComponentRegistrar 2>/dev/null
+#!/bin/sh
+# GUTTA BPM KEY FINDER v1.0.0: clear quarantine + AU cache.
+set -u
+for target in "/Library/Audio/Plug-Ins/Components/GUTTA BPM KEY FINDER.component" \
+              "/Library/Audio/Plug-Ins/VST3/GUTTA BPM KEY FINDER.vst3"; do
+  if [ -e "$target" ]; then
+    xattr -dr com.apple.quarantine "$target" 2>/dev/null || true
+    chmod -R a+rX "$target" 2>/dev/null || true
+  fi
+done
+for home in /Users/*; do
+  [ -d "$home" ] || continue
+  rm -rf "$home/Library/Caches/AudioUnitCache" 2>/dev/null || true
+  rm -f "$home/Library/Caches/com.apple.audiounits.cache" 2>/dev/null || true
+done
+killall -9 AudioComponentRegistrar 2>/dev/null || true
 exit 0

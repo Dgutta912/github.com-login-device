@@ -1,23 +1,17 @@
 # GUTTA MIXTAPE — manual
 
 Version 1.0.4. Same boombox, same sound, same three knobs.
-New: the crowned cassette man is off the speaker. He stands
-on the knob row, walks to whichever knob you drag, turns it
-with you, and lights up while he works. His mood face shows
-when the setting is not right. Sound/DSP untouched.
+The pictured knobs are live: pointers move, the tick ring lights
+to your setting, and the numbers in the tape screen top strip —
+DRIVE, WARMTH, OUT — read your real settings as you turn.
+Drag a knob, scroll the wheel over it, or double-click it back
+to factory. The SAT curve lights with your output level.
+Sound/DSP untouched.
 
-Ready-go, every song: the knob numbers live inside the tape
-screen, top strip — DRIVE, WARMTH, OUT.
-
-## The walking man
-
-1. Drag **DRIVE**, **WARMTH**, or **OUT** — he walks over
-   to that knob and turns it with you.
-2. He and the knob light up in the mood colour while he works.
-3. Cool face = right. Smirk / OH / grin / angry / burnt =
-   not right, too hot. Back the knob down and he calms.
-4. OUT never moves the face. He still walks to OUT and
-   lights up; the face keeps showing DRIVE/WARMTH heat.
+Brain connected: in a chain with the other Gutta plugins,
+MIXTAPE recognises the same song and adopts the set's tempo/key
+and genre read (the notes glow). Solo it sounds exactly the
+same — adoption never moves a knob.
 
 ## The three knobs
 

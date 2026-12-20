@@ -38,7 +38,7 @@ target_sources(GuttaMixtape PRIVATE
 # Bench face 2026-12-19: Gutta's exact artwork, embedded
 # byte-for-byte. The only image in the build.
 juce_add_binary_data(GuttaMixtapeFaceData
-    SOURCES artwork/GuttaMixtapeFace.jpg
+    SOURCES artwork/gutta-mixtape-face.jpg
 )
 
 target_compile_definitions(GuttaMixtape PUBLIC

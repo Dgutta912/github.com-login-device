@@ -70,6 +70,14 @@ public:
     }
     void armLearn();
     void zeroAll();
+    // Pictured preset box / power button (2026-12-19 control audit):
+    // real host parameters, invisible hits on the artwork. The face
+    // pictures one preset ("Kitchen Vocal"), so cycling re-selects
+    // it; no other preset flavour exists and none is faked. Power
+    // off = dry (amount 0, same path as A), LEARN capture paused.
+    bool powerOn() const;
+    void togglePower();
+    void cyclePreset(int delta);
     // Message thread only: LEARN-finish PRO/B switch, polisher{}
     // publish, brother tempo/genre consume, tempo worker poll.
     void servicePendingParams();

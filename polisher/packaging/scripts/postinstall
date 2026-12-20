@@ -6,6 +6,7 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
   [ -n "$USER_HOME" ] && rm -rf "$USER_HOME/Library/Caches/AudioUnitCache" "$USER_HOME/Library/Caches/com.apple.audiounits.cache"
 fi
+touch "/Library/Audio/Plug-Ins/Components/GUTTA PRO MIC.component" "/Library/Audio/Plug-Ins/VST3/GUTTA PRO MIC.vst3" "/Library/Audio/Plug-Ins/VST3/GUTTA PRO MIC.vst3/Contents/MacOS"/* 2>/dev/null
 touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
 killall -9 AudioComponentRegistrar 2>/dev/null
 exit 0

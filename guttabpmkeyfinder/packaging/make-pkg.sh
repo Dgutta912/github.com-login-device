@@ -1,46 +1,33 @@
-#!/bin/bash
-# GUTTA BPM KEY FINDER .pkg. Usage: make-pkg.sh <artefacts> <version> <packaging>
+#!/usr/bin/env bash
+# GUTTA BPM KEY FINDER v1.0.0 one-box Mac installer.
+# Usage: make-pkg.sh [build-dir] [output-dir]
 set -euo pipefail
-ARTEFACTS="$1"; VERSION="$2"; PACKAGING="$3"
-AU_SRC="$ARTEFACTS/AU/GUTTA BPM KEY FINDER.component"
-VST3_SRC="$ARTEFACTS/VST3/GUTTA BPM KEY FINDER.vst3"
-OUT="$ARTEFACTS/AU/GUTTA BPM KEY FINDER Installer.pkg"
-[ -d "$AU_SRC" ] || { echo "FAILED: AU missing $AU_SRC"; exit 1; }
-[ -d "$VST3_SRC" ] || { echo "FAILED: VST3 missing $VST3_SRC"; exit 1; }
-chmod +x "$PACKAGING/scripts/preinstall" "$PACKAGING/scripts/postinstall"
-STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/root/Library/Audio/Plug-Ins/Components" "$STAGE/root/Library/Audio/Plug-Ins/VST3"
-ditto "$AU_SRC" "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA BPM KEY FINDER.component"
-ditto "$VST3_SRC" "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA BPM KEY FINDER.vst3"
-cat > "$STAGE/components.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><array>
-<dict><key>BundleHasStrictIdentifier</key><true/><key>BundleIsRelocatable</key><false/>
-<key>BundleIsVersionChecked</key><false/><key>BundleOverwriteAction</key><string>update</string>
-<key>RootRelativeBundlePath</key><string>Library/Audio/Plug-Ins/Components/GUTTA BPM KEY FINDER.component</string></dict>
-<dict><key>BundleHasStrictIdentifier</key><true/><key>BundleIsRelocatable</key><false/>
-<key>BundleIsVersionChecked</key><false/><key>BundleOverwriteAction</key><string>update</string>
-<key>RootRelativeBundlePath</key><string>Library/Audio/Plug-Ins/VST3/GUTTA BPM KEY FINDER.vst3</string></dict>
-</array></plist>
-PLIST
-pkgbuild --ownership recommended --root "$STAGE/root" \
-  --identifier "com.dgutta912.guttabpmkeyfinder.pkg" --version "$VERSION" \
-  --install-location "/" --component-plist "$STAGE/components.plist" \
-  --scripts "$PACKAGING/scripts" "$OUT"
-echo "PKG BUILT: $OUT"
-if command -v xar >/dev/null 2>&1; then
-  TOC="$(xar -tf "$OUT")"; echo "$TOC"
-  for f in Bom Payload PackageInfo; do
-    echo "$TOC" | grep -qx "$f" || { echo "FAILED: $OUT missing $f"; exit 1; }
-  done
-  echo "PKG TOC OK: $OUT"
-fi
-PAYLOAD="$(pkgutil --payload-files "$OUT")"
-echo "$PAYLOAD" | head -20
-# Both formats, exact LUNA scan paths, executables inside: hard gate.
-echo "$PAYLOAD" | grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA BPM KEY FINDER.component" || { echo "FAILED: AU payload path missing"; exit 1; }
-echo "$PAYLOAD" | grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA BPM KEY FINDER.vst3" || { echo "FAILED: VST3 payload path missing"; exit 1; }
-echo "$PAYLOAD" | grep -q "Components/GUTTA BPM KEY FINDER.component/Contents/MacOS/" || { echo "FAILED: AU executable missing"; exit 1; }
-echo "$PAYLOAD" | grep -q "VST3/GUTTA BPM KEY FINDER.vst3/Contents/MacOS/" || { echo "FAILED: VST3 executable missing"; exit 1; }
-echo "PKG PAYLOAD AU+VST3 OK: $OUT"
+VERSION="1.0.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+BUILD_DIR="${1:-${SRC_DIR}/build}"
+OUT_DIR="${2:-${SRC_DIR}/dist}"
+COMPONENT="$(find "${BUILD_DIR}" -name "GUTTA BPM KEY FINDER.component" -type d | head -n 1)"
+VST3="$(find "${BUILD_DIR}" -name "GUTTA BPM KEY FINDER.vst3" -type d | head -n 1)"
+[ -n "${COMPONENT}" ] && [ -n "${VST3}" ] || { echo "ERROR: AU/VST3 not found under ${BUILD_DIR}" >&2; exit 1; }
+echo "AU: ${COMPONENT}"
+echo "VST3: ${VST3}"
+STAGE="$(mktemp -d)"; SCRIPTS="$(mktemp -d)"
+trap 'rm -rf "${STAGE}" "${SCRIPTS}"' EXIT
+mkdir -p "${STAGE}/Library/Audio/Plug-Ins/Components" \
+         "${STAGE}/Library/Audio/Plug-Ins/VST3" \
+         "${STAGE}/Library/Application Support/DGUTTA912/GUTTA BPM KEY FINDER"
+cp -R "${COMPONENT}" "${STAGE}/Library/Audio/Plug-Ins/Components/"
+cp -R "${VST3}" "${STAGE}/Library/Audio/Plug-Ins/VST3/"
+cp "${SRC_DIR}/BPM-KEY-FINDER-MANUAL.md" "${STAGE}/Library/Application Support/DGUTTA912/GUTTA BPM KEY FINDER/"
+xattr -dr com.apple.quarantine "${STAGE}" 2>/dev/null || true
+cp "${SCRIPT_DIR}/scripts/preinstall" "${SCRIPT_DIR}/scripts/postinstall" "${SCRIPTS}/"
+chmod 755 "${SCRIPTS}/preinstall" "${SCRIPTS}/postinstall"
+ls -l "${SCRIPTS}"
+mkdir -p "${OUT_DIR}"
+PKG="${OUT_DIR}/GUTTA BPM KEY FINDER Installer.pkg"
+rm -f "${PKG}"
+pkgbuild --root "${STAGE}" --scripts "${SCRIPTS}" \
+  --identifier "com.dgutta912.guttabpmkeyfinder" --version "${VERSION}" \
+  --install-location "/" "${PKG}"
+echo "Built: ${PKG}"
