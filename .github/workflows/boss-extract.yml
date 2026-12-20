@@ -24,7 +24,7 @@ jobs:
           z = zipfile.ZipFile(zp)
           names = [n for n in z.namelist() if not n.endswith('/')]
           print('FILES', len(names))
-          assert not any('.github' in n.split('/') for n in names), 'zip has workflows'
+          assert not any('.github' in n.split('/') for n in names)
           cmake = z.read('finalboss/CMakeLists.txt').decode()
           assert 'VERSION 3.3.33' in cmake
           assert 'FORMATS VST3 AU' in cmake
@@ -53,12 +53,24 @@ jobs:
                   if t != orig: p.write_text(t)
           ed = target / 'Source/PluginEditor.cpp'
           et = ed.read_text()
-          pat = re.compile(r'g\.drawImage \(([A-Za-z_]\w*(?:\[[^\]]+\])?), ((?:\(int\) )?[\w\s\-\+\.]+), ([\w\s\-\+]+)\);')
-          et2, fixed = pat.subn(r'g.drawImageAt (\1, \2, \3);', et)
-          print('drawImageAt fixes', fixed)
+          fixed = [0]
+          def repl(m):
+              args = m.group(1)
+              depth = 0
+              commas = 0
+              for ch in args:
+                  if ch in '([': depth += 1
+                  elif ch in ')]': depth -= 1
+                  elif ch == ',' and depth == 0: commas += 1
+              if commas == 2:
+                  fixed[0] += 1
+                  return 'g.drawImageAt (' + args + ');'
+              return m.group(0)
+          et2 = re.sub(r'g\.drawImage \(([^;]+?)\);', repl, et)
+          print('drawImageAt fixes', fixed[0])
           for l in et2.splitlines():
               if 'drawImage' in l: print(' DI', l.strip())
-          assert fixed >= 10
+          assert fixed[0] >= 13
           assert 'g.drawImage (face, getLocalBounds().toFloat())' in et2
           ed.write_text(et2)
           pkg = target / 'packaging/make-pkg.sh'
@@ -75,5 +87,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add finalboss
           git diff --cached --stat
-          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract Boss exact pixels v3.3.33 drawImageAt regex fix [skip ci]"; git pull --rebase origin main; git push; fi
+          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract Boss exact pixels v3.3.33 drawImageAt arg-count fix [skip ci]"; git pull --rebase origin main; git push; fi
           git log -1 --oneline
