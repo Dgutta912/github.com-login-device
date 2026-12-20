@@ -12,8 +12,11 @@ if [ -n "$U" ] && [ "$U" != "root" ]; then
     USER_AU="$H/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
     USER_VST3="$H/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
     if [ ! -d "$SYS_AU" ] && [ -d "$USER_AU" ]; then mkdir -p "/Library/Audio/Plug-Ins/Components"; mv "$USER_AU" "$SYS_AU"; fi
+    if [ ! -d "$SYS_AU" ] && [ -d "$USER_AU" ]; then cp -R "$USER_AU" "$SYS_AU"; fi
     if [ ! -d "$SYS_VST3" ] && [ -d "$USER_VST3" ]; then mkdir -p "/Library/Audio/Plug-Ins/VST3"; mv "$USER_VST3" "$SYS_VST3"; fi
-    rm -rf "$USER_AU" "$USER_VST3"
+    if [ ! -d "$SYS_VST3" ] && [ -d "$USER_VST3" ]; then cp -R "$USER_VST3" "$SYS_VST3"; fi
+    if [ -d "$SYS_AU" ]; then rm -rf "$USER_AU"; fi
+    if [ -d "$SYS_VST3" ]; then rm -rf "$USER_VST3"; fi
   fi
 fi
 chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
