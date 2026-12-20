@@ -176,7 +176,7 @@ void FinalBossEditor::timerCallback()
 }
 void FinalBossEditor::paint (juce::Graphics& g)
 {
-    g.drawImage (face, getLocalBounds().toFloat()); // HIS art, exact.
+    g.drawImageAt (face, getLocalBounds().toFloat()); // HIS art, exact.
     const float s = getWidth() / 1344.0f;
     juce::Graphics::ScopedSaveState save (g);
     g.addTransform (juce::AffineTransform::scale (s));
@@ -194,7 +194,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
     // Profile word live in his pill.
     { static const char* names[3] = { "2-TRACK+VOX", "FULL MIX", "STEMS" };
       int idx = juce::jlimit (0, 2, (int) param ("profile"));
-      g.drawImage (profilePatch, 546, 68);
+      g.drawImageAt (profilePatch, 546, 68);
       text (names[idx], { 546, 68, 238, 36 }, 20.0f, white); }
     // LEARN: pictured green LEARNED exact when learned; his box
     // dimmed/red/bright + word in his spot for other states.
@@ -207,20 +207,20 @@ void FinalBossEditor::paint (juce::Graphics& g)
     else if (ls == 0)
     { g.drawImage (learnDim, 796, 60); g.drawImage (learnPatchDim, 796, 60);
       text ("LEARN", { 796, 60, 104, 52 }, 18.0f, white); }
-    if (pressed == 20) g.drawImage (learnBright, 796, 60);
+    if (pressed == 20) g.drawImageAt (learnBright, 796, 60);
     // ZERO red light: bright at zero/idle or pressed, pictured else.
-    if (ls == 0 || pressed == 21) g.drawImage (zeroBright, 908, 60);
+    if (ls == 0 || pressed == 21) g.drawImageAt (zeroBright, 908, 60);
     // A/B: active pictured box bright, inactive dim. A red at zero.
     { bool b = param ("ab") > 0.5f;
-      g.drawImage (b ? aDim : aBright, 1064, 62);
-      g.drawImage (b ? bBright : bDim, 1110, 62); }
+      g.drawImageAt (b ? aDim : aBright, 1064, 62);
+      g.drawImageAt (b ? bBright : bDim, 1110, 62); }
     // FINISH bright while why open / pressed; pictured else.
-    if (producerOpen || pressed == 24) g.drawImage (finishBright, 1165, 62);
+    if (producerOpen || pressed == 24) g.drawImageAt (finishBright, 1165, 62);
 
     // Big EQ box: producer why inside it, or his red curve glowing
     // by band (his red pixels only, strip alpha, no drawn curve).
     if (producerOpen)
-    { g.drawImage (eqDim, 95, 140);
+    { g.drawImageAt (eqDim, 95, 140);
       text ("PRODUCER IN THE ROOM", { 125, 158, 785, 34 }, 24.0f, red,
             juce::Justification::centredLeft);
       float y = 206.0f;
@@ -247,7 +247,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
           juce::jlimit (0.0f, 1.0f, (proc.outLevel.load() + 12.0f) / 12.0f),
           juce::jlimit (0.0f, 1.0f, (proc.lufs.load() + 24.0f) / 18.0f) };
       for (int i = 0; i < 3; ++i)
-      { g.drawImage (meterDim[i], mx[i], 168);
+      { g.drawImageAt (meterDim[i], mx[i], 168);
         int h = (int) std::round (frac[i] * 284.0f);
         if (h <= 0) continue;
         if (i == 0) g.drawImage (meterBright[i], mx[i], 168, 28, h, 0, 0, 28, h);
@@ -257,11 +257,11 @@ void FinalBossEditor::paint (juce::Graphics& g)
     { static const char* mon[5] = { "MAIN", "MONO", "PHONE", "CAR", "DELTA" };
       int m = juce::jlimit (0, 4, (int) param ("monitor"));
       if (m != 0 || pressed == 25)
-      { g.drawImage (monitorPatch, 182, 484);
+      { g.drawImageAt (monitorPatch, 182, 484);
         text (mon[m], { 182, 484, 72, 38 }, m == 2 || m == 4 ? 15.0f : 17.0f, white); } }
     // Delivery: STREAM pictured exact; CLUB word in his box.
     if (param ("delivery") > 0.5f || pressed == 26)
-    { g.drawImage (deliveryPatch, 1095, 484);
+    { g.drawImageAt (deliveryPatch, 1095, 484);
       text (param ("delivery") > 0.5f ? "CLUB" : "STREAM",
             { 1095, 484, 155, 38 }, 18.0f, red); }
     // Knobs: HIS discs rotate, rings/ticks pictured, no pointer.
@@ -273,13 +273,13 @@ void FinalBossEditor::paint (juce::Graphics& g)
       { g.drawImageTransformed (knobDisc[i],
             juce::AffineTransform::translation (cx - 37.0f, knobY - 37.0f)
                 .followedBy (juce::AffineTransform::rotation (rad, cx, knobY))); }
-      g.drawImage (numberPatch[i], (int) cx - 72, 692);
+      g.drawImageAt (numberPatch[i], (int) cx - 72, 692);
       text (knobFaceText (proc, i), { cx - 72.0f, 692, 144, 34 }, 19.0f,
             i == 3 || i == 4 ? gold : white);
       if (param (muteId[i]) > 0.5f)
-          g.drawImage (muteRed[i], (int) cx + 58, 623);
+          g.drawImageAt (muteRed[i], (int) cx + 58, 623);
       else if (pressed == 30 + i)
-          g.drawImage (muteBright[i], (int) cx + 58, 623); }
+          g.drawImageAt (muteBright[i], (int) cx + 58, 623); }
 }
 void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
 {
