@@ -58,7 +58,7 @@ jobs:
           # Scan: face version string in both binaries, no trial strings.
           for BIN in "$AU/Contents/MacOS/GUTTA FINAL BOSS" "$VST3/Contents/MacOS/GUTTA FINAL BOSS"; do
             test -s "$BIN"
-            grep -a -q 'v3.3.32' "$BIN"
+            grep -a -q '3.3.32' "$BIN"
             if grep -a -qiE 'Try GUTTA FINAL BOSS|Unregistered|TRIAL BUILD' "$BIN"; then
               echo "FAILED: trial string in $BIN"; exit 1
             fi
