@@ -41,7 +41,7 @@ jobs:
           mkdir -p dist
           cp "build/GuttaMixtape_artefacts/Release/AU/GUTTA MIXTAPE Installer.pkg" dist/
           cp heatclip/MIXTAPE-MANUAL.md dist/
-          cp auval.log dist/
+          # auval.log stays in job log only; box is installer+manual only
           # One box only: no loose AU/VST3 in the artifact.
           if find dist \( -name "*.component" -o -name "*.vst3" \) | grep -q .; then echo "LOOSE PLUGIN IN DIST"; exit 1; fi
           # Payload: both formats at exact LUNA scan paths + executables.
@@ -60,7 +60,7 @@ jobs:
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
           test "$SIZE" -gt 500000 && test "$SIZE" -lt 104857600
           ls -lh "$PKG"; shasum -a 256 "$PKG"
-          find dist -maxdepth 2 -print
+          find dist -maxdepth 2 -print; test "$(find dist -type f | wc -l | tr -d ' ')" = "2"; echo "BOX OK installer+manual only under 100MB"
       - uses: actions/upload-artifact@v4
         with:
           name: GUTTA-MIXTAPE-Mac-v1.0.4
