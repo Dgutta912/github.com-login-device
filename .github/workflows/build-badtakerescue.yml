@@ -71,8 +71,8 @@ jobs:
           auval -v aufx Gbr1 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
           echo "auval Gbr1 Dgt9 PASS (shared ORT/model installed)"
-          mv /tmp/artefact-backup/"GUTTA BAD TAKE RESCUE.component" "build/GuttaBadTakeRescue_artefacts/Release/AU/"
-          mv /tmp/artefact-backup/"GUTTA BAD TAKE RESCUE.vst3" "build/GuttaBadTakeRescue_artefacts/Release/VST3/"
+          rm -rf "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component" && mv /tmp/artefact-backup/"GUTTA BAD TAKE RESCUE.component" "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component"
+          rm -rf "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" && mv /tmp/artefact-backup/"GUTTA BAD TAKE RESCUE.vst3" "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3"
       - name: Stage artifact
         shell: bash
         run: |
