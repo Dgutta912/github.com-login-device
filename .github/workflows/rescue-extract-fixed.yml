@@ -1,0 +1,47 @@
+name: Extract Rescue fixed source
+on:
+  push:
+    paths: ['.github/workflows/rescue-extract-fixed.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify hash and extract Rescue only
+        run: |
+          set -euxo pipefail
+          ZIP=incoming-fixed5/rescue-exact-pixels-zero-source.zip
+          ls -l "$ZIP"
+          H=$(sha256sum "$ZIP" | cut -c1-8)
+          echo "sha256 prefix: $H"
+          test "$H" = "93c44a21"
+          rm -rf /tmp/rescue-src && mkdir -p /tmp/rescue-src
+          unzip -q "$ZIP" -d /tmp/rescue-src
+          find /tmp/rescue-src -maxdepth 3 | sort | head -100
+          CMA=$(find /tmp/rescue-src -maxdepth 4 -name CMakeLists.txt -printf '%d %p\n' | sort -n | head -1 | cut -d' ' -f2-)
+          test -n "$CMA"
+          ROOT=$(dirname "$CMA")
+          echo "source root: $ROOT"
+          ls -la "$ROOT"
+          rm -rf "$ROOT/.github"
+          mkdir -p badtakerescue
+          rsync -a --delete --exclude '.github' "$ROOT"/ badtakerescue/
+          echo '--- version lines ---'
+          grep -RniE 'VERSION|1\.0\.[0-9]+' badtakerescue/CMakeLists.txt | head -50 || true
+          echo '--- wipe / LUNA cache / preinstall evidence ---'
+          grep -RniE 'luna|preinstall|wipe|cache' badtakerescue --exclude-dir=.git | head -100 || true
+          echo '--- installer files ---'
+          find badtakerescue -maxdepth 3 -type f | sort | head -100
+      - name: Commit Rescue source
+        run: |
+          set -euxo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add badtakerescue
+          git diff --cached --stat
+          if git diff --cached --quiet; then echo 'No Rescue source changes'; exit 0; fi
+          git commit -m 'Extract Rescue fixed source 93c44a21 preserving workflows'
+          git push
