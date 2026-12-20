@@ -23,20 +23,17 @@ jobs:
           print('ZIP', zp, 'bytes', len(data), 'sha256', sha)
           assert sha == 'c92f7f229401df49c2bd3a6755c89e55d7e48ca05ef15b7f6bf98f83fd940045', 'audited SHA mismatch'
           assert len(data) == 183580, 'size mismatch'
-          print('BLUEPRINT_TOP')
           bp = pathlib.Path('GUTTA-BLUEPRINT.md')
           if bp.exists():
-              for l in bp.read_text('utf-8','replace').splitlines()[:25]: print(' BP', l)
+              for l in bp.read_text('utf-8','replace').splitlines()[:15]: print(' BP', l)
           z = zipfile.ZipFile(zp)
           names = [n for n in z.namelist() if not n.endswith('/') and '__MACOSX' not in n and '.DS_Store' not in n]
           print('FILES', len(names))
           for n in sorted(names): print(' ', n, z.getinfo(n).file_size)
-          print('GITHUB_IN_ZIP', [n for n in names if '.github' in n.split('/')])
           cmakes = [n for n in names if n.endswith('CMakeLists.txt')]
           chosen = None
           for c in sorted(cmakes, key=lambda x: x.count('/')):
               txt = z.read(c).decode('utf-8','replace')
-              print('---', c)
               for line in txt.splitlines():
                   if any(k in line for k in ['project(','VERSION','FORMATS','PRODUCT_NAME','COMPANY_NAME','BUNDLE_ID','PLUGIN_MANUFACTURER_CODE','PLUGIN_CODE']): print('   ', line.strip())
               if chosen is None and ('GuttaMp3Polisher' in txt or 'MP3 POLISHER' in txt): chosen = c
@@ -57,10 +54,8 @@ jobs:
           fmt = [l for l in cmake_txt.splitlines() if 'FORMATS' in l]
           print('FORMATS_LINES', fmt)
           if not any('AU' in l and 'VST3' in l for l in fmt): print('FORMATS FAIL'); sys.exit(4)
-          if ver != '1.0.1': print('VERSION NOT 1.0.1 - stopping'); sys.exit(5)
+          if ver != '1.0.1': print('VERSION NOT 1.0.1'); sys.exit(5)
           proc = read('Source/PluginProcessor.cpp'); ed = read('Source/PluginEditor.cpp'); man = read('GUTTA-MP3-POLISHER-MANUAL.md')
-          print('MANUAL_HEAD')
-          for l in man.splitlines()[:12]: print(' MAN', l)
           print('MANUAL_HAS_1.0.1', '1.0.1' in man)
           print('APVTS', 'AudioProcessorValueTreeState' in proc)
           if 'AudioProcessorValueTreeState' not in proc: sys.exit(6)
@@ -78,21 +73,24 @@ jobs:
           target = pathlib.Path('mp3polisher')
           if target.exists(): shutil.rmtree(target)
           shutil.copytree(src, target, ignore=shutil.ignore_patterns('.github','__MACOSX','.DS_Store'))
-          print('MP3POLISHER_AFTER')
           for p in sorted(target.rglob('*')):
               if p.is_file(): print(' MP3', p, p.stat().st_size)
-          print('EXTRACT OK audited, designs untouched, workflows preserved except version gates')
+          print('EXTRACT OK audited designs untouched workflows preserved')
           PY
-      - name: Bump MP3 build version gates to 1.0.1 and commit
+      - name: Commit audited MP3 source only and verify push
         run: |
-          sed -i 's/1\.0\.0/1.0.1/g; s/1\\.0\\.0/1\\.0\\.1/g' .github/workflows/build-mp3polisher.yml .github/workflows/build-mp3polisher-windows.yml
-          grep -n "1.0." .github/workflows/build-mp3polisher.yml .github/workflows/build-mp3polisher-windows.yml || true
+          set -euo pipefail
+          grep -n "1.0.1" .github/workflows/build-mp3polisher.yml .github/workflows/build-mp3polisher-windows.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add mp3polisher .github/workflows/build-mp3polisher.yml .github/workflows/build-mp3polisher-windows.yml
+          git add mp3polisher
           git diff --cached --stat
-          if git diff --cached --quiet; then echo "NO CHANGES"; else git commit -m "Extract audited MP3 Polisher c92f7f22 v1.0.1 preserve workflows [skip ci]"; for i in 1 2 3; do git push && break || { git pull --rebase origin main; sleep 3; }; done; fi
+          if git diff --cached --quiet; then echo "NO SOURCE CHANGES - already audited"; else git commit -m "Extract audited MP3 Polisher c92f7f22 v1.0.1 preserve workflows [skip ci]"; ok=0; for i in 1 2 3; do if git push; then ok=1; break; else git pull --rebase origin main; sleep 3; fi; done; test "$ok" = "1" || { echo "PUSH FAILED"; exit 1; }; fi
           git log -1 --oneline
+          git fetch origin main
+          echo "LOCAL $(git rev-parse HEAD)"
+          echo "REMOTE_MAIN $(git rev-parse origin/main)"
+          git merge-base --is-ancestor HEAD origin/main && echo "HEAD_ON_REMOTE_MAIN OK"
       - name: Dispatch Mac MP3 Polisher build first one at a time
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
