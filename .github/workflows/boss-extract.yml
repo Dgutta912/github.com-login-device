@@ -24,11 +24,10 @@ jobs:
           z = zipfile.ZipFile(zp)
           names = [n for n in z.namelist() if not n.endswith('/')]
           print('FILES', len(names))
-          for n in sorted(names): print(' ', n, z.getinfo(n).file_size)
           assert not any('.github' in n.split('/') for n in names), 'zip has workflows'
           cmake = z.read('finalboss/CMakeLists.txt').decode()
-          assert 'VERSION 3.3.33' in cmake, 'version not 3.3.33'
-          assert 'FORMATS VST3 AU' in cmake, 'AU+VST3 formats missing'
+          assert 'VERSION 3.3.33' in cmake
+          assert 'FORMATS VST3 AU' in cmake
           for rel in ['finalboss/Source/PluginProcessor.cpp','finalboss/Source/PluginEditor.cpp','finalboss/FINAL-BOSS-MANUAL.md','finalboss/packaging/make-pkg.sh','finalboss/packaging/scripts/preinstall','finalboss/packaging/scripts/postinstall']:
               assert rel in names, rel
           dest = pathlib.Path('/tmp/boss-unzip')
@@ -48,22 +47,20 @@ jobs:
                   if 'M_PI' in t:
                       print('M_PI fix', p, t.count('M_PI'))
                       t = re.sub(r'\bM_PI\b', '3.14159265358979323846', t)
-                  near_hits = re.findall(r'.{0,40}\bnear\b.{0,40}', t)
-                  if near_hits:
-                      print('near hits', p, near_hits[:5])
+                  if re.search(r'\bnear\b', t):
+                      print('near fix', p)
                       t = re.sub(r'\bnear\b', 'nearVal', t)
                   if t != orig: p.write_text(t)
           ed = target / 'Source/PluginEditor.cpp'
-          elines = ed.read_text().splitlines(True)
-          fixed = 0
-          for i, l in enumerate(elines):
-              if 'g.drawImage (' in l and l.count(',') == 2:
-                  elines[i] = l.replace('g.drawImage (', 'g.drawImageAt (')
-                  fixed += 1
-                  print('drawImageAt fix', elines[i].strip())
+          et = ed.read_text()
+          pat = re.compile(r'g\.drawImage \(([A-Za-z_]\w*(?:\[[^\]]+\])?), ((?:\(int\) )?[\w\s\-\+\.]+), ([\w\s\-\+]+)\);')
+          et2, fixed = pat.subn(r'g.drawImageAt (\1, \2, \3);', et)
           print('drawImageAt fixes', fixed)
-          assert fixed >= 5
-          ed.write_text(''.join(elines))
+          for l in et2.splitlines():
+              if 'drawImage' in l: print(' DI', l.strip())
+          assert fixed >= 10
+          assert 'g.drawImage (face, getLocalBounds().toFloat())' in et2
+          ed.write_text(et2)
           pkg = target / 'packaging/make-pkg.sh'
           lines = pkg.read_text().splitlines(True)
           kept = [l for l in lines if '--component-plist' not in l]
@@ -76,8 +73,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git diff -- .github/workflows || true
           git add finalboss
           git diff --cached --stat
-          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract Boss exact pixels v3.3.33 drawImageAt fix preserve workflows [skip ci]"; git pull --rebase origin main; git push; fi
+          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract Boss exact pixels v3.3.33 drawImageAt regex fix [skip ci]"; git pull --rebase origin main; git push; fi
           git log -1 --oneline
