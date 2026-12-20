@@ -71,8 +71,6 @@ jobs:
           auval -v aufx Gbr1 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
           echo "auval Gbr1 Dgt9 PASS (shared ORT/model installed)"
-          rm -rf "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component" && mv /tmp/artefact-backup/"GUTTA BAD TAKE RESCUE.component" "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component"
-          rm -rf "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" && mv /tmp/artefact-backup/"GUTTA BAD TAKE RESCUE.vst3" "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3"
       - name: Stage artifact
         shell: bash
         run: |
@@ -81,8 +79,8 @@ jobs:
           cp "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg" dist/
           cp badtakerescue/BAD-TAKE-RESCUE-MANUAL.md dist/
           cp auval.log payload.txt pkg-build.log dist/
-          cp -R "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component" dist/AU/
-          cp -R "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" dist/VST3/
+          cp -R "/tmp/artefact-backup/GUTTA BAD TAKE RESCUE.component" dist/AU/
+          cp -R "/tmp/artefact-backup/GUTTA BAD TAKE RESCUE.vst3" dist/VST3/
           codesign --force --deep -s - "dist/AU/GUTTA BAD TAKE RESCUE.component"
           codesign --force --deep -s - "dist/VST3/GUTTA BAD TAKE RESCUE.vst3"
           codesign --verify --deep --strict "dist/AU/GUTTA BAD TAKE RESCUE.component"
