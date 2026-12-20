@@ -25,17 +25,17 @@ jobs:
           [Setup]
           AppId={{84dfa63a-e4d9-4144-8ffe-33ebd3f2f47c}}
           AppName=GUTTA PRECISE CUT
-          AppVersion=1.0.25
-          VersionInfoVersion=1.0.25
+          AppVersion=1.0.26
+          VersionInfoVersion=1.0.26
           AppPublisher=DGUTTA912
           DefaultDirName={commonpf64}\Common Files\VST3
           DisableDirPage=yes
           PrivilegesRequired=admin
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
-          UninstallDisplayName=GUTTA PRECISE CUT v1.0.25
+          UninstallDisplayName=GUTTA PRECISE CUT v1.0.26
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-PRECISE-CUT-v1.0.25-Windows-Setup
+          OutputBaseFilename=GUTTA-PRECISE-CUT-v1.0.26-Windows-Setup
           Compression=lzma
           SolidCompression=yes
           [InstallDelete]
@@ -51,9 +51,9 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "Inno Setup missing - hard fail, no Windows ship" }
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          Compress-Archive -Path "dist-win\GUTTA PRECISE CUT.vst3","dist-win\PRECISE-CUT-MANUAL.md" -DestinationPath "dist-win\GUTTA-PRECISE-CUT-v1.0.25-Windows.zip" -Force
-          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.25-Windows-Setup.exe -Algorithm SHA256
-          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.25-Windows.zip -Algorithm SHA256
+          Compress-Archive -Path "dist-win\GUTTA PRECISE CUT.vst3","dist-win\PRECISE-CUT-MANUAL.md" -DestinationPath "dist-win\GUTTA-PRECISE-CUT-v1.0.26-Windows.zip" -Force
+          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.26-Windows-Setup.exe -Algorithm SHA256
+          Get-FileHash dist-win\GUTTA-PRECISE-CUT-v1.0.26-Windows.zip -Algorithm SHA256
       - name: Box check installer manual only
         shell: pwsh
         run: |
@@ -69,6 +69,6 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-PRECISE-CUT-Windows-v1.0.25
+          name: GUTTA-PRECISE-CUT-Windows-v1.0.26
           path: dist-win/**
           if-no-files-found: error
