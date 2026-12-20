@@ -29,7 +29,7 @@ jobs:
           cmake = z.read('finalboss/CMakeLists.txt').decode()
           assert 'VERSION 3.3.33' in cmake, 'version not 3.3.33'
           assert 'FORMATS VST3 AU' in cmake, 'AU+VST3 formats missing'
-          for rel in ['finalboss/Source/PluginProcessor.cpp','finalboss/Source/PluginEditor.cpp','finalboss/FINAL-BOSS-MANUAL.md','finalboss/packaging/make-pkg.sh','finalboss/packaging/windows/FinalBoss.iss']:
+          for rel in ['finalboss/Source/PluginProcessor.cpp','finalboss/Source/PluginEditor.cpp','finalboss/FINAL-BOSS-MANUAL.md','finalboss/packaging/make-pkg.sh','finalboss/packaging/scripts/preinstall','finalboss/packaging/scripts/postinstall']:
               assert rel in names, rel
           dest = pathlib.Path('/tmp/boss-unzip')
           if dest.exists(): shutil.rmtree(dest)
