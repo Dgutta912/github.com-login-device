@@ -1,0 +1,14 @@
+#!/bin/bash
+# Remove old GUTTA BPM KEY FINDER copies before payload lands. Never fail install.
+CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+USER_HOME=""
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
+  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+fi
+rm -rf "/Library/Audio/Plug-Ins/Components/GUTTA BPM KEY FINDER.component" \
+       "/Library/Audio/Plug-Ins/VST3/GUTTA BPM KEY FINDER.vst3" 2>/dev/null
+if [ -n "$USER_HOME" ]; then
+  rm -rf "$USER_HOME/Library/Audio/Plug-Ins/Components/GUTTA BPM KEY FINDER.component" \
+         "$USER_HOME/Library/Audio/Plug-Ins/VST3/GUTTA BPM KEY FINDER.vst3" 2>/dev/null
+fi
+exit 0

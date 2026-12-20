@@ -23,3 +23,15 @@ target_compile_definitions(GuttaMp3Polisher PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_C
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(GuttaMp3Polisher PRIVATE GuttaMp3PolisherFace juce::juce_audio_utils juce::juce_dsp
     juce::juce_recommended_config_flags)
+
+if(APPLE)
+    add_custom_target(GuttaMp3PolisherPkg ALL
+        DEPENDS GuttaMp3Polisher_AU GuttaMp3Polisher_VST3
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/packaging/make-pkg.sh"
+                "${CMAKE_BINARY_DIR}/GuttaMp3Polisher_artefacts/$<CONFIG>"
+                "${PROJECT_VERSION}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/packaging"
+        COMMENT "Building GUTTA MP3 POLISHER Installer.pkg"
+        VERBATIM)
+endif()
+

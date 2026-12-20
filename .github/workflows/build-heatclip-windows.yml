@@ -12,11 +12,11 @@ jobs:
       - name: Configure
         run: cmake -S heatclip -B build-heatclip-win -DCMAKE_BUILD_TYPE=Release
       - name: Build VST3
-        run: cmake --build build-heatclip-win --config Release --target GuttaProMic_VST3
+        run: cmake --build build-heatclip-win --config Release --target GuttaMixtape_VST3
       - name: Windows installer (Inno Setup, wipes old, one box)
         shell: pwsh
         run: |
-          $vst3 = "build-heatclip-win/GuttaProMic_artefacts/Release/VST3/GUTTA MIXTAPE.vst3"
+          $vst3 = "build-heatclip-win/GuttaMixtape_artefacts/Release/VST3/GUTTA MIXTAPE.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
           $manualHead = (Get-Content "heatclip/MIXTAPE-MANUAL.md" -TotalCount 3) -join " "
           if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }

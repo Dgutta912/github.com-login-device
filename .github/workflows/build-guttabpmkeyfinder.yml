@@ -14,32 +14,32 @@ jobs:
       - name: Configure (universal)
         run: cmake -S guttabpmkeyfinder -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
       - name: Build AU + VST3
-        run: cmake --build build --config Release --target GuttaProMic_AU GuttaProMic_VST3
+        run: cmake --build build --config Release --target GuttaBpmKeyFinder_AU GuttaBpmKeyFinder_VST3
       - name: Ad-hoc sign
         run: |
-          codesign --force --deep -s - "build/GuttaProMic_artefacts/Release/AU/GUTTA BPM KEY FINDER.component"
-          codesign --force --deep -s - "build/GuttaProMic_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3"
-          codesign --verify --deep --strict "build/GuttaProMic_artefacts/Release/AU/GUTTA BPM KEY FINDER.component"
-          codesign --verify --deep --strict "build/GuttaProMic_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3"
+          codesign --force --deep -s - "build/GuttaBpmKeyFinder_artefacts/Release/AU/GUTTA BPM KEY FINDER.component"
+          codesign --force --deep -s - "build/GuttaBpmKeyFinder_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3"
+          codesign --verify --deep --strict "build/GuttaBpmKeyFinder_artefacts/Release/AU/GUTTA BPM KEY FINDER.component"
+          codesign --verify --deep --strict "build/GuttaBpmKeyFinder_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3"
       - name: auval Gbk1 Dgt9
         shell: bash
         run: |
           set -o pipefail
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "build/GuttaProMic_artefacts/Release/AU/GUTTA BPM KEY FINDER.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "build/GuttaBpmKeyFinder_artefacts/Release/AU/GUTTA BPM KEY FINDER.component" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 2
           auval -v aufx Gbk1 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
           echo "auval Gbk1 Dgt9 PASS"
       - name: Build installer pkg (AU+VST3 one box, wipes old)
-        run: cmake --build build --config Release --target GuttaProMicPkg
+        run: cmake --build build --config Release --target GuttaBpmKeyFinderPkg
       - name: Stage one-box artifact + gates
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp "build/GuttaProMic_artefacts/Release/AU/GUTTA BPM KEY FINDER Installer.pkg" dist/
+          cp "build/GuttaBpmKeyFinder_artefacts/Release/AU/GUTTA BPM KEY FINDER Installer.pkg" dist/
           cp guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md dist/
           cp auval.log dist/
           # One box only: no loose AU/VST3 in the artifact.
@@ -52,8 +52,8 @@ jobs:
           grep -q "VST3/GUTTA BPM KEY FINDER.vst3/Contents/MacOS/" payload.txt
           grep -q "VST3/GUTTA BPM KEY FINDER.vst3/Contents/Resources/moduleinfo.json" payload.txt
           # Version gates: both bundles + manual say 1.0.0.
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/AU/GUTTA BPM KEY FINDER.component/Contents/Info.plist" | grep -qx "1.0.0"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3/Contents/Info.plist" | grep -qx "1.0.0"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaBpmKeyFinder_artefacts/Release/AU/GUTTA BPM KEY FINDER.component/Contents/Info.plist" | grep -qx "1.0.0"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaBpmKeyFinder_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3/Contents/Info.plist" | grep -qx "1.0.0"
           head -1 guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md | grep -q "v1.0.0"
           # Size gate + hash.
           PKG="dist/GUTTA BPM KEY FINDER Installer.pkg"

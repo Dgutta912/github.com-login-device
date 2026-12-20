@@ -3,7 +3,7 @@ on:
   push:
     paths:
       - ".github/workflows/build-mp3polisher.yml"
-      - "mp3polisher/**"
+      - "mp3mp3polisher/**"
   workflow_dispatch:
 jobs:
   build:
@@ -14,33 +14,33 @@ jobs:
       - name: Configure (universal)
         run: cmake -S mp3polisher -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
       - name: Build AU + VST3
-        run: cmake --build build --config Release --target GuttaProMic_AU GuttaProMic_VST3
+        run: cmake --build build --config Release --target GuttaMp3Polisher_AU GuttaMp3Polisher_VST3
       - name: Ad-hoc sign
         run: |
-          codesign --force --deep -s - "build/GuttaProMic_artefacts/Release/AU/GUTTA MP3 POLISHER.component"
-          codesign --force --deep -s - "build/GuttaProMic_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
-          codesign --verify --deep --strict "build/GuttaProMic_artefacts/Release/AU/GUTTA MP3 POLISHER.component"
-          codesign --verify --deep --strict "build/GuttaProMic_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
+          codesign --force --deep -s - "build/GuttaMp3Polisher_artefacts/Release/AU/GUTTA MP3 POLISHER.component"
+          codesign --force --deep -s - "build/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
+          codesign --verify --deep --strict "build/GuttaMp3Polisher_artefacts/Release/AU/GUTTA MP3 POLISHER.component"
+          codesign --verify --deep --strict "build/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
       - name: auval Gmp3 Dgt9
         shell: bash
         run: |
           set -o pipefail
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "build/GuttaProMic_artefacts/Release/AU/GUTTA MP3 POLISHER.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "build/GuttaMp3Polisher_artefacts/Release/AU/GUTTA MP3 POLISHER.component" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 2
           auval -v aufx Gmp3 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
           echo "auval Gmp3 Dgt9 PASS"
       - name: Build installer pkg (AU+VST3 one box, wipes old)
-        run: cmake --build build --config Release --target GuttaProMicPkg
+        run: cmake --build build --config Release --target GuttaMp3PolisherPkg
       - name: Stage one-box artifact + gates
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp "build/GuttaProMic_artefacts/Release/AU/GUTTA MP3 POLISHER Installer.pkg" dist/
-          cp mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md dist/
+          cp "build/GuttaMp3Polisher_artefacts/Release/AU/GUTTA MP3 POLISHER Installer.pkg" dist/
+          cp mp3mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md dist/
           cp auval.log dist/
           # One box only: no loose AU/VST3 in the artifact.
           if find dist \( -name "*.component" -o -name "*.vst3" \) | grep -q .; then echo "LOOSE PLUGIN IN DIST"; exit 1; fi
@@ -52,9 +52,9 @@ jobs:
           grep -q "VST3/GUTTA MP3 POLISHER.vst3/Contents/MacOS/" payload.txt
           grep -q "VST3/GUTTA MP3 POLISHER.vst3/Contents/Resources/moduleinfo.json" payload.txt
           # Version gates: both bundles + manual say 1.0.0.
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/AU/GUTTA MP3 POLISHER.component/Contents/Info.plist" | grep -qx "1.0.0"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3/Contents/Info.plist" | grep -qx "1.0.0"
-          head -1 mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md | grep -q "v1.0.0"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMp3Polisher_artefacts/Release/AU/GUTTA MP3 POLISHER.component/Contents/Info.plist" | grep -qx "1.0.0"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3/Contents/Info.plist" | grep -qx "1.0.0"
+          head -1 mp3mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md | grep -q "v1.0.0"
           # Size gate + hash.
           PKG="dist/GUTTA MP3 POLISHER Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"

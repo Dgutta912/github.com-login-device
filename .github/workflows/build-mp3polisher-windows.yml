@@ -2,7 +2,7 @@ name: Build GUTTA MP3 POLISHER (Windows)
 on:
   workflow_dispatch:
   push:
-    paths: ["mp3polisher/**", ".github/workflows/build-mp3polisher-windows.yml"]
+    paths: ["mp3mp3polisher/**", ".github/workflows/build-mp3polisher-windows.yml"]
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -12,17 +12,17 @@ jobs:
       - name: Configure
         run: cmake -S mp3polisher -B build-mp3polisher-win -DCMAKE_BUILD_TYPE=Release
       - name: Build VST3
-        run: cmake --build build-mp3polisher-win --config Release --target GuttaProMic_VST3
+        run: cmake --build build-mp3polisher-win --config Release --target GuttaMp3Polisher_VST3
       - name: Windows installer (Inno Setup, wipes old, one box)
         shell: pwsh
         run: |
-          $vst3 = "build-mp3polisher-win/GuttaProMic_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
+          $vst3 = "build-mp3polisher-win/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
-          $manualHead = Get-Content "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" -TotalCount 1
+          $manualHead = Get-Content "mp3mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" -TotalCount 1
           if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }
           New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
           Copy-Item -Recurse $vst3 "stage-win/"
-          Copy-Item "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" "dist-win/"
+          Copy-Item "mp3mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" "dist-win/"
           @"
           [Setup]
           AppId={{7b3f9a21-5c44-4e8d-9a12-3f6d8c1b5e90}}

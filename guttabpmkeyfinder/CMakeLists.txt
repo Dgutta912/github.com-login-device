@@ -23,3 +23,15 @@ target_compile_definitions(GuttaBpmKeyFinder PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(GuttaBpmKeyFinder PRIVATE GuttaBpmKeyFinderFace juce::juce_audio_utils juce::juce_dsp
     juce::juce_recommended_config_flags)
+
+if(APPLE)
+    add_custom_target(GuttaBpmKeyFinderPkg ALL
+        DEPENDS GuttaBpmKeyFinder_AU GuttaBpmKeyFinder_VST3
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/packaging/make-pkg.sh"
+                "${CMAKE_BINARY_DIR}/GuttaBpmKeyFinder_artefacts/$<CONFIG>"
+                "${PROJECT_VERSION}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/packaging"
+        COMMENT "Building GUTTA BPM KEY FINDER Installer.pkg"
+        VERBATIM)
+endif()
+

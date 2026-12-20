@@ -12,11 +12,11 @@ jobs:
       - name: Configure
         run: cmake -S guttabpmkeyfinder -B build-guttabpmkeyfinder-win -DCMAKE_BUILD_TYPE=Release
       - name: Build VST3
-        run: cmake --build build-guttabpmkeyfinder-win --config Release --target GuttaProMic_VST3
+        run: cmake --build build-guttabpmkeyfinder-win --config Release --target GuttaBpmKeyFinder_VST3
       - name: Windows installer (Inno Setup, wipes old, one box)
         shell: pwsh
         run: |
-          $vst3 = "build-guttabpmkeyfinder-win/GuttaProMic_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3"
+          $vst3 = "build-guttabpmkeyfinder-win/GuttaBpmKeyFinder_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
           $manualHead = Get-Content "guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md" -TotalCount 1
           if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }
