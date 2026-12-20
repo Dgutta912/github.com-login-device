@@ -365,9 +365,9 @@ public:
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b){ return a.score > b.score; });
         std::vector<Cand> top;
         for (auto& c : cands) {
-            bool near = false;
-            for (auto& t : top) if (std::abs(std::log2(c.bpm / t.bpm)) <= 0.06) near = true;
-            if (!near) top.push_back(c);
+            bool isNear = false;
+            for (auto& t : top) if (std::abs(std::log2(c.bpm / t.bpm)) <= 0.06) isNear = true;
+            if (!isNear) top.push_back(c);
             if (top.size() >= 16) break;
         }
         for (auto& c : top) c.score += altBonus(c.bpm);
