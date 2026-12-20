@@ -103,6 +103,7 @@ jobs:
               if (Path(target)/'.github').exists(): shutil.rmtree(Path(target)/'.github')
               print('EXTRACTED',key,'->',target)
           def box_step(indent,win,art):
+              art=('dist-win' if win else 'dist') if art in ('|','>','|-','>-') else art.split('*')[0].rstrip('/')
               if win:
                   body=[f"{indent}- name: Box check installer manual only",f"{indent}  shell: pwsh",f"{indent}  run: |",
                    f"{indent}    $ErrorActionPreference='Stop'",
