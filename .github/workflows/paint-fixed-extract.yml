@@ -1,0 +1,31 @@
+name: Paint fixed inspect extract
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: inspect or extract
+        required: true
+        default: inspect
+        type: choice
+        options: [inspect, extract]
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect zips and workflows
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "MODE=${{ inputs.mode }}"
+          echo '=== SHA256 ==='
+          sha256sum paint-incoming-fixed-20261220/*.zip
+          for z in paint-incoming-fixed-20261220/*.zip; do echo "=== ZIP $z ==="; unzip -l "$z"; done
+          echo '=== WORKFLOW ENV ==='
+          grep -HnE '^(name:|  SRC:|  PLUGIN:|  VERSION:|    SRC:|    PLUGIN:|    VERSION:)' .github/workflows/build-*.yml || true
+          echo '=== WORKFLOW DIST ARTIFACT ==='
+          grep -HnE 'dist|upload-artifact|auval|wipe|preinstall|Manual|manual' .github/workflows/build-*.yml || true
+          echo '=== ROOT DIRS ==='
+          ls -1d */ 2>/dev/null || true
