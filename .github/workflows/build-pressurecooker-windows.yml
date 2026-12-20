@@ -63,6 +63,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           if (-not (Test-Path "dist-win\GUTTA-DA-PRESSURE-COOKER-v1.0.17-Windows-Setup.exe")) { throw "Windows installer not built" }
           Get-FileHash "dist-win\GUTTA-DA-PRESSURE-COOKER-v1.0.17-Windows-Setup.exe" -Algorithm SHA256
+      - name: Box check installer manual only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Write-Host 'BOX BEFORE:'; Get-ChildItem -Recurse -File 'dist-win' | ForEach-Object { Write-Host $_.FullName $_.Length }
+          Get-ChildItem -Recurse -File 'dist-win' | Where-Object { $_.Extension -notin '.exe','.msi' -and $_.Name -notmatch '(?i)manual.*\.(md|pdf)$' } | Remove-Item -Force
+          $files=@(Get-ChildItem -Recurse -File 'dist-win')
+          if(@($files | Where-Object { $_.Extension -in '.exe','.msi' }).Count -lt 1){ throw 'no installer in box' }
+          $total=($files | Measure-Object Length -Sum).Sum
+          foreach($f in $files){ $h=(Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower(); Write-Host "BOX_FILE $($f.Name) $($f.Length) $h" }
+          Write-Host "BOX_TOTAL_BYTES $total"
+          if($total -ge 100000000){ throw 'box >=100MB' }
       - uses: actions/upload-artifact@v4
         with:
           name: GUTTA-DA-PRESSURE-COOKER-Windows

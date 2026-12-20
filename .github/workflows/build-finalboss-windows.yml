@@ -113,6 +113,18 @@ jobs:
           Get-ChildItem dist-win -File | ForEach-Object { Write-Host "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
           Write-Host "WINDOWS ONE-BOX + SIZE GATES PASS v3.3.32"
 
+      - name: Box check installer manual only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Write-Host 'BOX BEFORE:'; Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe' | ForEach-Object { Write-Host $_.FullName $_.Length }
+          Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe' | Where-Object { $_.Extension -notin '.exe','.msi' -and $_.Name -notmatch '(?i)manual.*\.(md|pdf)$' } | Remove-Item -Force
+          $files=@(Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe')
+          if(@($files | Where-Object { $_.Extension -in '.exe','.msi' }).Count -lt 1){ throw 'no installer in box' }
+          $total=($files | Measure-Object Length -Sum).Sum
+          foreach($f in $files){ $h=(Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower(); Write-Host "BOX_FILE $($f.Name) $($f.Length) $h" }
+          Write-Host "BOX_TOTAL_BYTES $total"
+          if($total -ge 100000000){ throw 'box >=100MB' }
       - name: Upload Windows one-box v3.3.32
         uses: actions/upload-artifact@v4
         with:

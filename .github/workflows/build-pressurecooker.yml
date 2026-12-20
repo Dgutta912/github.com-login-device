@@ -55,6 +55,16 @@ jobs:
           ls -lh "dist/GUTTA DA PRESSURE COOKER Installer.pkg"
           shasum -a 256 "dist/GUTTA DA PRESSURE COOKER Installer.pkg"
           find dist -maxdepth 3 -print
+      - name: Box check installer manual only
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'BOX BEFORE:'; find 'dist' -type f -print
+          find 'dist' -type f ! -iname '*.pkg' ! -iname '*manual*.md' ! -iname '*manual*.pdf' -delete
+          find 'dist' -type d -empty -delete || true
+          test "$(find 'dist' -iname '*.pkg' | wc -l | tr -d ' ')" -ge 1
+          total=0; while IFS= read -r f; do sz=$(stat -f%z "$f"); total=$((total+sz)); echo "BOX_FILE $(basename "$f") $sz $(shasum -a 256 "$f" | awk '{print $1}')"; done < <(find 'dist' -type f)
+          echo "BOX_TOTAL_BYTES $total"; test "$total" -lt 100000000
       - uses: actions/upload-artifact@v4
         with:
           name: GUTTA-DA-PRESSURE-COOKER-Mac
