@@ -7,8 +7,8 @@
 // element dead-centre in the vocal band will leak. No model, no claim of
 // perfect isolation — Gutta's LUNA ear is the gate.
 #pragma once
-#ifndef 3.14159265358979323846
-#define 3.14159265358979323846 3.14159265358979323846
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
 #endif
 #include <algorithm>
 #include <array>
