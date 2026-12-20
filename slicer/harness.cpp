@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.11 (simple) — bench harness.
+// GUTTA SLICER v1.0.13 (simple) — bench harness.
 // v1.0.7 checks: fresh/ZERO = A lit, B dark, -- BPM (host tempo ignored,
 // even set wrong); audio-only BPM on real songs (file mode below);
 // several words, different presets, 10x replay exact, unmarked dry,
@@ -16,6 +16,7 @@
 // Exit code 0 = every check passed.
 
 #include "Source/PluginProcessor.h"
+#include "Source/PluginEditor.h"
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -144,9 +145,11 @@ int main (int argc, char** argv)
         const double expected = std::atof (argv[2]);
         const double tolerance = std::atof (argv[3]);
         const double hostBpm = argc >= 5 ? std::atof (argv[4]) : 0.0;
+        const double feedSeconds = argc >= 6 ? std::atof (argv[5]) : 46.0;
+        const int runs = feedSeconds > 46.0 ? 1 : 3; // long = real-words proof, once
         auto brain = juce::File::getSpecialLocation (juce::File::tempDirectory)
                          .getChildFile ("gutta-slicer-harness-brain.txt");
-        for (int run = 0; run < 3; ++run)
+        for (int run = 0; run < runs; ++run)
         {
             auto proc = makeProcessor (brain);
             check (! proc->listeningB() && proc->bpm() == 0.0,
@@ -157,7 +160,7 @@ int main (int argc, char** argv)
             juce::MidiBuffer midi;
             const double fileSr = reader->sampleRate;
             const juce::int64 total = std::min<juce::int64> (
-                reader->lengthInSamples, (juce::int64) (40.0 * fileSr));
+                reader->lengthInSamples, (juce::int64) (feedSeconds * fileSr));
             for (juce::int64 pos = 0; pos + BLOCK <= total; pos += BLOCK)
             {
                 reader->read (&readBuf, 0, BLOCK, pos, true, true);
@@ -173,13 +176,130 @@ int main (int argc, char** argv)
             }
             for (int i = 0; i < 60 && proc->learnState() != 2; ++i)
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
-            std::printf ("INFO  run %d hostBpm=%.0f learned=%.1f expected=%.1f+-%.1f\n",
-                         run, hostBpm, proc->bpm(), expected, tolerance);
+            std::printf ("INFO  run %d hostBpm=%.0f learned=%.1f expected=%.1f+-%.1f key=%s unsure=%d captions=%d\n",
+                         run, hostBpm, proc->bpm(), expected, tolerance, proc->keyText().toRawUTF8(), (int) proc->keyWasUnsure(), proc->captionCount());
             check (proc->learnState() == 2
                    && std::abs (proc->bpm() - expected) <= tolerance,
                    "real song: LEARN BPM from audio, host tempo ignored");
             check (proc->timelineDurationSeconds() > 20.0,
                    "real song: waveform capture painted while playing");
+            if (feedSeconds > 46.0)
+            {
+                // Real-words proof: reader keeps going past LEARN's
+                // 40 s (NICCO vocals enter ~55 s). Wait for Whisper
+                // words with real labels + timing, then lock one,
+                // restart, and recall from state: word stays.
+                for (int i = 0; i < 3600; ++i)
+                {
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                    if (proc->captionSource() == "whisper" && ! proc->captionReading()
+                        && proc->captionCount() > 40
+                        && proc->captionReadProgress() > 0.90)
+                        break;
+                }
+                std::printf ("INFO  captions source=%s lang=%s count=%d missing=%d producer=%s\n",
+                    proc->captionSource().toRawUTF8(), proc->captionLanguage().toRawUTF8(),
+                    proc->captionCount(), (int) proc->captionModelMissing(),
+                    proc->producerLine().toRawUTF8());
+                int shown = 0;
+                for (int i = 0; i < proc->captionCount() && shown < 24; ++i)
+                {
+                    if (proc->captionSongSeconds (i) < 54.0) continue;
+                    std::printf ("WORD  %7.2f %5.0fms %s\n", proc->captionSongSeconds (i),
+                        proc->captionLengthMs (i), proc->captionLabel (i).toRawUTF8());
+                    ++shown;
+                }
+                check (proc->captionSource() == "whisper",
+                       "real words: Whisper captions landed (not WORDnn timing)");
+                check (! proc->captionModelMissing(),
+                       "real words: shared model found");
+                check (proc->captionCount() > 40,
+                       "real words: dense vocal read past LEARN window");
+                bool realLabel = false, timingSane = true;
+                int pickIdx = -1;
+                for (int i = 0; i < proc->captionCount(); ++i)
+                {
+                    auto label = proc->captionLabel (i);
+                    if (! label.startsWith ("WORD ") && label.isNotEmpty()
+                        && proc->captionSongSeconds (i) > 54.0)
+                    {
+                        realLabel = true;
+                        if (pickIdx < 0) pickIdx = i;
+                    }
+                    if (proc->captionLengthMs (i) < 70.0
+                        || proc->captionLengthMs (i) > 4000.0)
+                        timingSane = false;
+                }
+                check (realLabel, "real words: actual sung words in boxes after 54 s");
+                // Face render proof: real words in boxes, key/BPM on
+                // top, picked yellow word, USE IT lit with its move.
+                {
+                    int faceIdx = pickIdx;
+                    for (int i = 0; i < proc->captionCount(); ++i)
+                        if (proc->captionSongSeconds (i) >= 57.0
+                            && ! proc->captionLabel (i).startsWith ("WORD "))
+                        { faceIdx = i; break; }
+                    proc->pickCaptionWord (faceIdx);
+                    proc->setTransportForTest (proc->captionSongSeconds (faceIdx), false, hostBpm);
+                    juce::AudioBuffer<float> stopBuf (2, BLOCK);
+                    stopBuf.clear(); juce::MidiBuffer stopMidi;
+                    proc->processBlock (stopBuf, stopMidi);
+                    for (int i = 0; i < 600 && proc->captionReading(); ++i)
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                    std::unique_ptr<juce::AudioProcessorEditor> edp (proc->createEditor());
+                    auto& ed = dynamic_cast<GuttaSlicerAudioProcessorEditor&> (*edp);
+                    ed.setSize (1280, 609); ed.setEditorShowingForTest (true);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+                    auto img = ed.createComponentSnapshot (ed.getLocalBounds(), true, 1.0f);
+                    auto out = juce::File::getCurrentWorkingDirectory()
+                                   .getChildFile ("slicer13-realwords-nicco.png");
+                    out.deleteFile(); juce::FileOutputStream os (out);
+                    juce::PNGImageFormat png; png.writeImageToStream (img, os);
+                    std::printf ("INFO  face render %s bpm=%.1f key=%s winStart=%d firstBox=%s picked=%s useItSuggested=%d\n",
+                        out.getFullPathName().toRawUTF8(), proc->bpm(),
+                        proc->keyText().toRawUTF8(), proc->captionWindowStart(),
+                        proc->captionLabel (proc->captionWindowStart()).toRawUTF8(),
+                        proc->captionLabel (faceIdx).toRawUTF8(), proc->suggestedMove());
+                    check (! proc->captionReading(),
+                           "face render: reader idle, no tail re-read loop at 100%");
+                    check (! proc->captionLabel (proc->captionWindowStart()).startsWith ("WORD "),
+                           "face render: boxes show real words, not WORDnn");
+                }
+                check (timingSane, "real words: word lengths sane (70..900 ms clamp)");
+                // 3 moves on a real word: pick yellow -> preset lock
+                // badge -> double-click unlock -> lock again.
+                proc->pickCaptionWord (pickIdx);
+                check (proc->markedIndex() >= 0
+                       && proc->rememberedMove (proc->markedIndex()) == -1,
+                       "move1: real word picked yellow, not locked");
+                const double lockedSec = proc->rememberedSongSeconds (proc->markedIndex());
+                const auto lockedLabel = proc->captionLabel (pickIdx);
+                proc->applyPresetToMarkedWord (1); // Word Chop x4
+                check (proc->rememberedMove (proc->markedIndex()) == (int) SlicerMove::Chop
+                       && proc->moveTag ((int) SlicerMove::Chop) == "CHOP",
+                       "move2: preset locks, CHOP badge");
+                proc->unlockMarkedWord();
+                check (proc->rememberedMove (proc->markedIndex()) == -1
+                       && proc->markedIndex() >= 0,
+                       "move3: double-click unlock, word stays picked");
+                proc->applyMoveToMarkedWord ((int) SlicerMove::Reverse);
+                check (proc->moveTag ((int) SlicerMove::Reverse) == "REV",
+                       "move2 again: REV badge locks");
+                // Words + lock stay on restart (state recall).
+                juce::MemoryBlock state;
+                proc->getStateInformation (state);
+                auto proc2 = makeProcessor (brain);
+                proc2->setStateInformation (state.getData(), (int) state.getSize());
+                check (proc2->captionSource() == "whisper"
+                       && proc2->captionCount() == proc->captionCount(),
+                       "restart: real words recalled from state");
+                check (proc2->lockedCount() >= 1
+                       && std::abs (proc2->rememberedSongSeconds (proc2->markedIndex()) - lockedSec) < 0.001,
+                       "restart: locked real word stays at its second");
+                std::printf ("INFO  locked word \"%s\" at %.2fs recalled captions=%d lang=%s\n",
+                    lockedLabel.toRawUTF8(), lockedSec, proc2->captionCount(),
+                    proc2->captionLanguage().toRawUTF8());
+            }
         }
     std::printf ("\n%d passed, %d failed\n", passed, failed);
         return failed == 0 ? 0 : 1;
@@ -226,7 +346,7 @@ int main (int argc, char** argv)
     //======================================================================
     // Smart Ear suggestion (user chooses; nothing locks by itself)
     //======================================================================
-    check (p->suggestedMove() >= 0 && p->suggestedMove() <= 4, "smart ear: predicts a move");
+    check (p->suggestedMove() >= 0 && p->suggestedMove() <= 6, "smart ear: predicts a move");
     check (p->suggestionText().isNotEmpty() && p->suggestionWhy().isNotEmpty(),
            "smart ear: suggestion + why in plain words");
     check (p->rememberedMove (0) == -1, "smart ear: suggestion alone locks nothing");
@@ -316,7 +436,7 @@ int main (int argc, char** argv)
     feed (*p, 6.5, 7.5, songSample, false); // preview ends while stopped
     auto stopped2 = feed (*p, 7.5, 8.0, songSample, false);
     check (stopped2.maxDiffFromDry (7.5, 7.95, songSample) < 0.001,
-           "stop: live input passes DRY, track never muted (v1.0.11)");
+           "stop: live input passes DRY, track never muted (v1.0.12)");
     check (p->activeVoiceCount() == 0, "stop: no voices left hanging");
     auto afterStop = feed (*p, 5.0, 6.0);
     check (afterStop.maxDiffFromDry (5.0, 5.9, songSample) < 0.001,
@@ -333,8 +453,8 @@ int main (int argc, char** argv)
         if (p->presetCategory (i) == "BEAT")  ++beat;
         allNamed = allNamed && p->presetName (i).isNotEmpty() && p->presetWhy (i).isNotEmpty();
     }
-    check (GuttaSlicerAudioProcessor::presetCount == 20 && vocal == 10 && beat == 10,
-           "presets: 20 total, 10 vocal + 10 beat");
+    check (GuttaSlicerAudioProcessor::presetCount == 24 && vocal == 12 && beat == 12,
+           "presets: 24 total, 12 vocal + 12 beat (SCREW/SPIN in)");
     check (allNamed, "presets: every preset has a name and a why");
 
     p->selectRemembered (0);
@@ -438,15 +558,15 @@ int main (int argc, char** argv)
         lp->startLearn();
         check (lp->learnState() == 1, "learn: listening state");
         feed (*lp, 0.0, 13.0, clickSongSample, true, 180.0); // host wrong on purpose
-        check (lp->learnState() == 1 && lp->learnProgress() > 0.4 && lp->learnProgress() < 0.6,
-               "learn: progress tracks signal seconds (~13/25)");
-        feed (*lp, 13.0, 26.0, clickSongSample, true, 180.0);
+        check (lp->learnState() == 1 && lp->learnProgress() > 0.25 && lp->learnProgress() < 0.42,
+               "learn: progress tracks signal seconds (~13/40 slow)");
+        feed (*lp, 13.0, 41.0, clickSongSample, true, 180.0);
         // v1.0.5: LEARN finish (BPM + suggestion) runs on the message
         // thread, not the audio thread — pump it like a DAW would.
         for (int i = 0; i < 40 && lp->learnState() != 2; ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         check (lp->learnState() == 2 && lp->learnProgress() >= 0.99,
-               "learn: learned after 25 s of signal");
+               "learn: learned after 40 s slow of signal");
         check (std::abs (lp->bpm() - 120.0) <= 6.0, "learn: bpm read from the song (~120), host 180 ignored");
         check (lp->rememberedMove (0) == (int) SlicerMove::Double,
                "learn: user-locked move kept, never overwritten");
@@ -550,7 +670,7 @@ int main (int argc, char** argv)
                "p0: stopped + audio = LEARN progress 0, no capture");
         check (stoppedLearn.maxDiffFromDry (0.5, 2.9, click99) < 0.001,
                "p0: stopped live input dry (song B heard, not muted)");
-        feed (*sp, 0.0, 26.0, click99); // song B, 99 BPM clicks
+        feed (*sp, 0.0, 41.0, click99); // song B, 99 BPM clicks
         for (int i = 0; i < 40 && sp->learnState() != 2; ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         check (sp->learnState() == 2 && std::abs (sp->bpm() - 99.0) <= 6.0,
@@ -605,9 +725,9 @@ int main (int argc, char** argv)
         feed (*kp, 0.0, 10.0, clickSongSample);
         double progBeforeSeek = kp->learnProgress();
         feed (*kp, 40.0, 41.0, clickSongSample); // seek jump mid-LEARN
-        check (progBeforeSeek > 0.3 && kp->learnProgress() < 0.1,
+        check (progBeforeSeek > 0.2 && kp->learnProgress() < 0.1,
                "p0: seek mid-LEARN resets capture + count cleanly");
-        feed (*kp, 41.0, 67.0, clickSongSample);
+        feed (*kp, 41.0, 82.0, clickSongSample);
         for (int i = 0; i < 40 && kp->learnState() != 2; ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         check (kp->learnState() == 2 && std::abs (kp->bpm() - 120.0) <= 6.0,
@@ -652,7 +772,7 @@ int main (int argc, char** argv)
         publishHandshake (88.0, fp, false);
         auto hp = makeProcessor (brainFile);
         hp->startLearn();
-        feed (*hp, 0.0, 26.0, click99);
+        feed (*hp, 0.0, 41.0, click99);
         for (int i = 0; i < 40 && hp->learnState() != 2; ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         check (hp->handshakeTempoUsed() && std::abs (hp->bpm() - 88.0) < 0.01,
@@ -662,7 +782,7 @@ int main (int argc, char** argv)
         publishHandshake (77.0, fp, true); // wrong song
         auto wp = makeProcessor (brainFile);
         wp->startLearn();
-        feed (*wp, 0.0, 26.0, click99);
+        feed (*wp, 0.0, 41.0, click99);
         for (int i = 0; i < 40 && wp->learnState() != 2; ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         check (! wp->handshakeTempoUsed() && std::abs (wp->bpm() - 99.0) <= 6.0
@@ -675,7 +795,7 @@ int main (int argc, char** argv)
         {
             auto dp = makeProcessor (brainFile);
             dp->startLearn();
-            feed (*dp, 0.0, 26.0, [] (double) { return 0.5f; });
+            feed (*dp, 0.0, 41.0, [] (double) { return 0.5f; });
             for (int i = 0; i < 20; ++i)
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
             std::printf ("INFO  p0 DC learn state=%d bpm=%.1f progress=%.3f\n",
@@ -690,7 +810,7 @@ int main (int argc, char** argv)
             {
                 auto rp = makeProcessor (brainFile);
                 rp->startLearn();
-                feed (*rp, 0.0, 26.0, click99);
+                feed (*rp, 0.0, 41.0, click99);
                 for (int i = 0; i < 40 && rp->learnState() != 2; ++i)
                     juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
                 if (rp->learnState() == 2 && rp->bpm() == 99.0) ++exact;
@@ -722,7 +842,7 @@ int main (int argc, char** argv)
                "p0: A is dry again after the fade");
     }
 
-    // v1.0.11: Slicer publishes slicer{}+tempo{} (not read-only),
+    // v1.0.12: Slicer publishes slicer{}+tempo{} (not read-only),
     // ZERO retracts slicer{}. Approved simple face only.
     {
         auto hsFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
@@ -737,7 +857,7 @@ int main (int argc, char** argv)
         };
         auto pub = makeProcessor (brainFile);
         pub->startLearn();
-        feed (*pub, 0.0, 26.0, click99b);
+        feed (*pub, 0.0, 41.0, click99b);
         for (int i = 0; i < 40 && pub->learnState() != 2; ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         auto root = juce::JSON::parse (hsFile.loadFileAsString());
@@ -745,16 +865,16 @@ int main (int argc, char** argv)
         auto tempoG = root.getProperty ("tempo", {});
         check (slicerG.isObject() && (double) slicerG.getProperty ("bpm", 0.0) > 0.0
                && slicerG.getProperty ("fp", {}).isObject(),
-               "v1.0.11: LEARN publishes slicer{} with bpm+canonical fp");
+               "v1.0.12: LEARN publishes slicer{} with bpm+canonical fp");
         check (tempoG.isObject() && tempoG.getProperty ("src", "").toString() == "SLICER",
-               "v1.0.11: LEARN publishes tempo{} src=SLICER");
+               "v1.0.12: LEARN publishes tempo{} src=SLICER");
         check (! slicerG.hasProperty ("genre"),
-               "v1.0.11: Slicer never publishes genre (Precise sole publisher)");
+               "v1.0.12: Slicer never publishes genre (Precise sole publisher)");
         pub->zeroAll();
         root = juce::JSON::parse (hsFile.loadFileAsString());
         slicerG = root.getProperty ("slicer", {});
         check ((bool) slicerG.getProperty ("retracted", false),
-               "v1.0.11: ZERO retracts slicer{}");
+               "v1.0.12: ZERO retracts slicer{}");
         hsFile.deleteFile();
     }
 

@@ -1,13 +1,14 @@
-# GUTTA SLICER v1.0.11 — Manual
+# GUTTA SLICER v1.0.13 — Manual
 
-**Mark a word. Push a preset. It fires on that word every play.**
+**Pick a word. Push a preset. It fires on that word every play.**
 
-No knobs. No hunting through menus. Two steps, that's the whole plugin:
+No knobs. Three moves, that's the whole plugin:
 
-1. **MARK WORD**
-2. **PUSH PRESET**
+1. **PICK WORD** — click a caption word box, it turns **yellow**
+2. **PUSH PRESET** — click a preset, it pops into the box and **locks** (REV / RR↑ / CHOP / UNDR / SCRW / SPIN)
+3. **DOUBLE-CLICK** the box to **unlock**
 
-Formats: **AU** and **VST3**, Mac (Apple Silicon + Intel) and Windows.
+Formats: **AU** and **VST3**, Mac (Apple Silicon + Intel, macOS 11 or newer) and Windows.
 Works in any DAW that takes AU or VST3.
 
 ---
@@ -15,46 +16,55 @@ Works in any DAW that takes AU or VST3.
 ## Install
 
 ### Mac
-1. Open **GUTTA-SLICER-1.0.11.pkg** (right-click → Open the first time if macOS asks,
+1. Open **GUTTA SLICER Installer.pkg** (right-click → Open the first time if macOS asks,
    then **System Settings → Privacy & Security → Open Anyway** if it still blocks it).
 2. Enter your password once and let it finish. The installer removes every older
    GUTTA SLICER by itself — you never drag files or delete anything by hand.
 3. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
 ### Windows
-1. Run **GUTTA-SLICER-Setup-1.0.11.exe** and click through. It removes the older
+1. Run **GUTTA-SLICER-v1.0.13-Windows-Setup.exe** and click through. It removes the older
    GUTTA SLICER VST3 by itself before installing the new one.
 2. Restart your DAW, rescan plugins, and search **DGUTTA912** or **GUTTA SLICER**.
 
 One installer box, every time. Never loose plugin files, never folder dragging.
 
-v1.0.11 is the smart-connected update, same simple face: **LEARN**
-always listens to the song in front of it fresh (your marked words
-stay saved), **B lights green** when your moves are on, stopping the
-song never mutes your track — your live input passes dry — and a
-**CHOP** locked before LEARN re-cuts itself on the real BPM once
-LEARN lands. LEARN only turns **LEARNED** green when it truly read
-the tempo; if it could not, it keeps listening. In the bundle it
-takes the set's tempo/genre hand-to-hand when they match this song,
-and reads the song itself when they do not.
+v1.0.13 is the **real-words** update, same approved face. The boxes
+now read the **actual words being sung** — any language, as sung,
+never translated — read on your own computer by a built-in word
+reader (Whisper base, multilingual). Nothing is uploaded, ever.
+The installer puts the word model in **once** (about 57 MB, shared
+by the AU and VST3), so this installer is bigger than the old ones:
+that is the reader, not bloat. Your locked words stay locked
+through stop, restart, relearn and reopening the session — the
+real words stay in the boxes. Stopping never mutes your track.
+Honest limits: rap over a loud beat will mishear some words (the
+producer line never pretends otherwise), word timing is caption
+grade (about a tenth or two of a second), and reading runs in the
+background behind the song — on an older Mac the fan will work
+while it reads, and words land a little behind the playhead.
+If the word model ever goes missing, the producer box says so
+plainly and the boxes fall back to WORD 01, WORD 02… timing —
+reinstall v1.0.13 to get real words back. Never fake lyrics.
 
 ---
 
 ## Use it
 
-### 1. LEARN the song
-Put GUTTA SLICER on the track, press **LEARN**, then press play and let the
-whole song run once. The button shows LEARNING with a percentage, then turns
-**LEARNED** and the real tempo shows next to it. The whole song paints
-into the strip across the top while it plays. If the strip is empty, it
-says so in big letters: press LEARN and play from the top. If you put
-the plugin on mid-song, go back to the top and play it once so the
-whole song is in the strip.
+### 1. LEARN the song (or just play)
+Press **LEARN**, then play the song from the top. LEARN reads slow
+(~40 s): BPM + locked key land. The word reader keeps going past
+LEARN — it reads the whole song in the background, window by
+window, so vocals that start late still get read. The producer
+box shows **Reading words… N%** while it works; real words land
+in the boxes as it goes and follow the song. Or skip LEARN: press
+play and the words still read themselves — you drive either way.
+First play through a song is the reading pass; after that the
+words are there, and they stay when you save and reopen.
 
-### 2. MARK WORD
-Drag on the song strip where the word is — or click a word box you already
-saved. The word lands in **YOUR WORDS** as a numbered box with its time.
-It stays saved. Mark as many words as you want; each one remembers its own move.
+### 2. PICK WORD = YELLOW
+Click a caption word box. It turns yellow — picked, nothing locked
+yet. Drag across boxes to mark a longer piece by hand.
 
 ### 3. PUSH PRESET
 With a word marked, push one of the five big buttons:
@@ -71,9 +81,10 @@ The move locks into the word box instead. Every time you press play, that
 exact word does that exact move, no button pushing. Restart the song:
 it fires again, same spot.
 
-Want more? Push **PRESETS** and the drawer opens: **20 presets, 10 VOCAL
-and 10 BEAT**. Click one and it locks onto your marked word. Same preset
-can go on as many words as you like — each word keeps its own.
+Want more? Push **?** and the preset box opens: **24 presets, 12 VOCAL
+and 12 BEAT**, including **SCREW** (screwed down deep) and **SPIN**
+(spinback). Click one and it pops into your yellow box and locks.
+**Double-click** a locked box to unlock it — the word stays picked.
 
 ### Producer box
 The **PRODUCER** box watches your song and suggests a move, with the why
@@ -82,8 +93,8 @@ and push your own — you drive.
 
 ### A / B, ZERO, UNDO
 - **A** is your song untouched. **B** is your song with the moves. A
-  fresh insert opens on **A** lit red, B dark, nothing firing. Locking
-  a move or preset lights **B** green; flip back to A any time to hear the
+  fresh insert opens on **A** lit gold, B dark, nothing firing. Locking
+  a move or preset lights **B** gold; flip back to A any time to hear the
   difference fair and square.
 - **ZERO** wipes every move, the captured song and the BPM back to
   clean, back on **A**, and relearns from the start. No old numbers
@@ -101,7 +112,7 @@ mode you're in, and the **OUT** level meter.
   Search **DGUTTA912**. On Mac, make sure you opened the .pkg with
   right-click → Open and approved it in Privacy & Security.
 - **Word not firing:** check the word box says **LOCKED — FIRES EVERY PLAY**
-  and that **B** is lit red, not A.
+  and that **B** is lit gold, not A.
 - **Strip empty / no words to cut:** press **LEARN**, go to the top of
   the song, and play the whole song once. The waveform paints in as it
   plays; then drag across a word.
@@ -117,4 +128,9 @@ Other stutter plugins make you fight knobs and timelines. GUTTA SLICER is
 the simple one: mark the word, push the move, it does it — every play,
 locked in that spot. Smart ears suggest, you choose.
 
-**GUTTA SLICER v1.0.11 — DGUTTA912**
+Word reading by whisper.cpp + ggml + OpenAI Whisper base model
+weights, all MIT-licensed — full notice in THIRD-PARTY-LICENSES.md,
+installed next to this manual. 100% offline: no audio leaves
+your computer.
+
+**GUTTA SLICER v1.0.13 — DGUTTA912**

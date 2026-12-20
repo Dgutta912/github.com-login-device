@@ -1,14 +1,14 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal" FORCE)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "macOS" FORCE)
-project(GuttaFinalBoss VERSION 3.3.31)
+project(GuttaFinalBoss VERSION 3.3.32)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
 FetchContent_Declare(JUCE URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.4.zip)
 FetchContent_MakeAvailable(JUCE)
 juce_add_plugin(GuttaFinalBoss
-    VERSION 3.3.31 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.finalboss"
+    VERSION 3.3.32 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.finalboss"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gfb1
     FORMATS VST3 AU Standalone PRODUCT_NAME "GUTTA FINAL BOSS"
     IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
@@ -21,8 +21,8 @@ target_link_libraries(GuttaFinalBoss PRIVATE juce::juce_audio_utils juce::juce_d
     juce::juce_recommended_config_flags)
 # Real macOS .pkg installer (double-clicks in Installer app).
 # .command delivery failed on Gutta's Mac 2026-12-13 — never again.
-# Pkg lands in the AU artefacts folder so the existing CI upload
-# paths pick it up with no workflow edit.
+# Pkg lands in the AU artefacts folder; CI stages ONLY that one
+# .pkg (+ manual) as the Mac artifact - no loose AU/VST3 upload.
 if(APPLE)
     add_custom_target(GuttaFinalBossPkg ALL
         DEPENDS GuttaFinalBoss_AU GuttaFinalBoss_VST3

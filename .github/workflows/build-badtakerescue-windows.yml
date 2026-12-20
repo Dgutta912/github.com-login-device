@@ -1,12 +1,10 @@
 name: Build GUTTA BAD TAKE RESCUE (Windows)
 on:
-  push:
-    paths:
-      - ".github/workflows/build-badtakerescue-windows.yml"
-      - "badtakerescue/**"
   workflow_dispatch:
+  push:
+    paths: ["badtakerescue/**", ".github/workflows/build-badtakerescue-windows.yml"]
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -15,54 +13,59 @@ jobs:
         run: cmake -S badtakerescue -B build -A x64 "-DCMAKE_CXX_FLAGS=/D_USE_MATH_DEFINES /DNOMINMAX"
       - name: Build VST3
         run: cmake --build build --config Release --target GuttaBadTakeRescue_VST3
-      - name: Stage artifact
+      - name: Stage + model/ORT gate + Windows installer (Inno Setup, wipes old)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" dist/ -Recurse -Force
-          Copy-Item badtakerescue/BAD-TAKE-RESCUE-MANUAL.md dist/
-          Get-ChildItem dist -Recurse | ForEach-Object { $_.FullName }
-          if (-not (Get-ChildItem dist -Recurse -Filter "*.vst3" -File)) { throw "No VST3 binary staged" }
-      - name: Verify model + ONNX Runtime gate
-        shell: pwsh
-        run: |
-          $bundle = "dist/GUTTA BAD TAKE RESCUE.vst3"
+          $vst3 = "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3"
+          if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
+          New-Item -ItemType Directory -Force dist-win | Out-Null
+          Copy-Item -Recurse $vst3 "dist-win/"
+          Copy-Item "badtakerescue/BAD-TAKE-RESCUE-MANUAL.md" "dist-win/"
+          if ((Get-Content "dist-win/BAD-TAKE-RESCUE-MANUAL.md" -First 1) -notmatch "v1\.0\.50") { throw "Manual version is not v1.0.50" }
+          $bundle = "dist-win/GUTTA BAD TAKE RESCUE.vst3"
           $model = "$bundle/Contents/Resources/scnet.int8.onnx"
           $ort = "$bundle/Contents/x86_64-win/onnxruntime.dll"
-          if (-not (Test-Path $model)) { throw "Model missing from VST3 bundle: $model" }
-          if ((Get-Item $model).Length -le 0) { throw "Model empty: $model" }
-          if (-not (Test-Path $ort)) { throw "ONNX Runtime missing from VST3 bundle: $ort" }
-          if ((Get-Item $ort).Length -le 0) { throw "ONNX Runtime empty: $ort" }
+          if (-not (Test-Path $model) -or (Get-Item $model).Length -le 0) { throw "Model missing/empty: $model" }
+          if (-not (Test-Path $ort) -or (Get-Item $ort).Length -le 0) { throw "ONNX Runtime missing/empty: $ort" }
           Write-Host "Model + ORT gate OK: $model ($((Get-Item $model).Length) bytes), $ort ($((Get-Item $ort).Length) bytes)"
-      - name: Build installer (Inno Setup)
-        shell: pwsh
-        run: |
-          $iss = @"
+          @"
           [Setup]
           AppId={{8F3A6C21-5B4D-4E9A-A1C7-2D6F0B9E4A37}
           AppName=GUTTA BAD TAKE RESCUE
-          AppVersion=1.0.49
-          AppPublisher=GUTTA
+          AppVersion=1.0.50
+          VersionInfoVersion=1.0.50
+          AppPublisher=DGUTTA912
           DefaultDirName={commoncf64}\VST3
           DisableDirPage=yes
           DisableProgramGroupPage=yes
-          OutputDir=dist
-          OutputBaseFilename=GUTTA-BAD-TAKE-RESCUE-v1.0.49-Windows-Setup
-          Compression=lzma2
-          SolidCompression=yes
+          PrivilegesRequired=admin
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
-          PrivilegesRequired=admin
-          UninstallDisplayName=GUTTA BAD TAKE RESCUE
+          UninstallDisplayName=GUTTA BAD TAKE RESCUE v1.0.50
+          OutputDir=dist-win
+          OutputBaseFilename=GUTTA-BAD-TAKE-RESCUE-v1.0.50-Windows-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          [InstallDelete]
+          Type: filesandordirs; Name: "{commoncf64}\VST3\GUTTA BAD TAKE RESCUE.vst3"
+          Type: filesandordirs; Name: "{commoncf64}\VST3\*BAD*TAKE*RESCUE*.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\GUTTA BAD TAKE RESCUE.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\*BAD*TAKE*RESCUE*.vst3"
           [Files]
-          Source: "dist\GUTTA BAD TAKE RESCUE.vst3\*"; DestDir: "{commoncf64}\VST3\GUTTA BAD TAKE RESCUE.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
-          "@
-          Set-Content installer.iss $iss
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+          Source: "dist-win\GUTTA BAD TAKE RESCUE.vst3\*"; DestDir: "{app}\GUTTA BAD TAKE RESCUE.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist-win\BAD-TAKE-RESCUE-MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
+          "@ | Set-Content installer.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup missing - hard fail, no Windows ship" }
+          & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          Get-ChildItem dist -Recurse | ForEach-Object { $_.FullName }
-      - uses: actions/upload-artifact@v4
+          Compress-Archive -Path "dist-win\GUTTA BAD TAKE RESCUE.vst3","dist-win\BAD-TAKE-RESCUE-MANUAL.md" -DestinationPath "dist-win\GUTTA-BAD-TAKE-RESCUE-v1.0.50-Windows.zip" -Force
+          Get-ChildItem dist-win -Recurse | ForEach-Object { $_.FullName }
+          Get-FileHash dist-win\GUTTA-BAD-TAKE-RESCUE-v1.0.50-Windows-Setup.exe -Algorithm SHA256
+          Get-FileHash dist-win\GUTTA-BAD-TAKE-RESCUE-v1.0.50-Windows.zip -Algorithm SHA256
+      - name: Upload
+        uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-BAD-TAKE-RESCUE-Windows
-          path: dist/
+          name: GUTTA-BAD-TAKE-RESCUE-Windows-v1.0.50
+          path: dist-win/**
           if-no-files-found: error

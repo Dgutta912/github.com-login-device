@@ -12,8 +12,8 @@ jobs:
       - name: Configure
         run: cmake -S pressurecooker -B build-pressurecooker-win -A x64
       - name: Build VST3
-        run: cmake --build build-pressurecooker-win --config Release
-      - name: Stage + verify moduleinfo 1.0.16
+        run: cmake --build build-pressurecooker-win --config Release --target GuttaPressureCooker_VST3
+      - name: Stage + verify moduleinfo 1.0.17
         shell: pwsh
         run: |
           $vst3 = Get-ChildItem -Recurse "build-pressurecooker-win" -Filter "*.vst3" -Directory | Where-Object { $_.FullName -notmatch "Try" } | Select-Object -First 1
@@ -22,11 +22,11 @@ jobs:
           if (-not (Test-Path $miPath)) { throw "moduleinfo.json missing" }
           $mi = Get-Content -Raw $miPath
           Write-Host $mi
-          if ($mi -notmatch '1\.0\.16') { throw "moduleinfo version not 1.0.16" }
+          if ($mi -notmatch '1\.0\.17') { throw "moduleinfo version not 1.0.17" }
+          if ((Get-Content pressurecooker/PRESSURE-COOKER-MANUAL.md -First 1) -notmatch 'v1\.0\.17') { throw "manual version not v1.0.17" }
           New-Item -ItemType Directory -Force dist-win | Out-Null
           Copy-Item -Recurse -Force $vst3.FullName "dist-win/GUTTA DA PRESSURE COOKER.vst3"
-          $manual = Get-ChildItem pressurecooker -Filter "*MANUAL*.md" | Select-Object -First 1
-          if ($manual) { Copy-Item $manual.FullName "dist-win/" }
+          Copy-Item "pressurecooker/PRESSURE-COOKER-MANUAL.md" "dist-win/"
           Get-ChildItem dist-win -Recurse | ForEach-Object { $_.FullName }
       - name: Build installer (Inno Setup)
         shell: pwsh
@@ -35,28 +35,34 @@ jobs:
           [Setup]
           AppId={{8D2F1B53-4A6C-4E9F-C7B1-2F3A4D5B6C71}
           AppName=GUTTA DA PRESSURE COOKER
-          AppVersion=1.0.16
-          AppPublisher=GUTTA
+          AppVersion=1.0.17
+          VersionInfoVersion=1.0.17
+          AppPublisher=DGUTTA912
           DefaultDirName={commoncf64}\VST3
           DisableDirPage=yes
           DisableProgramGroupPage=yes
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-DA-PRESSURE-COOKER-v1.0.16-Windows-Setup
+          OutputBaseFilename=GUTTA-DA-PRESSURE-COOKER-v1.0.17-Windows-Setup
           Compression=lzma2
           SolidCompression=yes
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
           PrivilegesRequired=admin
-          UninstallDisplayName=GUTTA DA PRESSURE COOKER
+          UninstallDisplayName=GUTTA DA PRESSURE COOKER v1.0.17
           [InstallDelete]
           Type: filesandordirs; Name: "{commoncf64}\VST3\GUTTA DA PRESSURE COOKER.vst3"
+          Type: filesandordirs; Name: "{commoncf64}\VST3\*PRESSURE*COOKER*.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\GUTTA DA PRESSURE COOKER.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\*PRESSURE*COOKER*.vst3"
           [Files]
           Source: "dist-win\GUTTA DA PRESSURE COOKER.vst3\*"; DestDir: "{commoncf64}\VST3\GUTTA DA PRESSURE COOKER.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist-win\PRESSURE-COOKER-MANUAL.md"; DestDir: "{commoncf64}\VST3"; Flags: ignoreversion
           "@
           Set-Content installer.iss $iss
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          if (-not (Test-Path "dist-win\GUTTA-DA-PRESSURE-COOKER-v1.0.16-Windows-Setup.exe")) { throw "Windows installer not built" }
+          if (-not (Test-Path "dist-win\GUTTA-DA-PRESSURE-COOKER-v1.0.17-Windows-Setup.exe")) { throw "Windows installer not built" }
+          Get-FileHash "dist-win\GUTTA-DA-PRESSURE-COOKER-v1.0.17-Windows-Setup.exe" -Algorithm SHA256
       - uses: actions/upload-artifact@v4
         with:
           name: GUTTA-DA-PRESSURE-COOKER-Windows

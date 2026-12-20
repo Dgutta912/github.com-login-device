@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.31)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.32)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -42,19 +42,17 @@ GUTTA FINAL BOSS aka DA KITCHEN.
 - MONITOR: click to cycle MAIN/MONO/PHONE/CAR/DELTA. Double-click = MAIN.
   LEARN always resets MONITOR to MAIN so you hear the real song.
 - STREAM/CLUB: delivery owns the ceiling (-0.8 / -0.3).
-- FINISH (orange, corner): press it to see the PRO STANDARDS card. Tap
-  the card and the red PRODUCER IN THE ROOM box is under it. It talks
-  to you plain: what he HEARD in your song, what he DID, and where
-  he SET it — like a producer sitting beside you. Under that: stem
-  pass, raw A/B, ceiling override, QC numbers. The I DID line tells
-  the whole job plain (vocal tucked, 808, harsh, mud, loudness).
-  Nothing playing = QC -- NO SIGNAL, no fake floor numbers. Before LEARN it just
-  says mash LEARN and play the song anywhere (verse or hook) — no fake findings. The
-  card never pops up on its own. The black card is a little smaller
-  and the red box a little bigger now, both lined up inside the
-  meter box, words big and clear. The EQ is one thick red waterfall
-  shape — no thin red lines. A lights up BEFORE in the graph, B
-  lights up AFTER, truthful.
+- FINISH (orange, corner): mash it and BOTH boxes pop up at the same
+  time — the big red PRODUCER IN THE ROOM box sits directly in the
+  EQ spot, same size as the EQ, and the black PRO STANDARDS box sits
+  in the right little frame. Mash orange again (or either box) and
+  both close; closed, the EQ is a single red line filling its black
+  box. The red box talks plain, big readable writing: WHAT I HEARD
+  (why he moved), MOVES I MADE, and WHERE IT IS SET with the exact
+  numbers — like a producer sitting beside you. Tap rows (stem pass,
+  A/B match, ceiling) sit at the bottom of the black box. Before
+  LEARN it just says mash LEARN and play the song anywhere (verse or
+  hook) — no fake findings. The boxes never pop up on their own.
 - Meters sit DOWN when you open it. They only move when your song
   plays. GR (gain reduction) should sit gentle, about 1-2 dB — if
   it's grabbing 5-6 dB the song is being squashed, and this build
@@ -73,27 +71,29 @@ waits for you, and never fights your hand while you hold it). That knob stays wh
 control. The other knobs still roll home. Press LEARN again and the
 engineer takes the whole sound back and sets a new spot.
 
-Install clean (Mac) — quit LUNA first. Unzip the whole download:
-you will SEE both files, "GUTTA FINAL BOSS.component" (AU) and
-"GUTTA FINAL BOSS.vst3", plus the installer. DOUBLE-CLICK
-"GUTTA FINAL BOSS Installer.pkg" to install (the visible bundles
-are proof/fallback — the pkg puts them in the right places). Apple's Installer
+Install clean (Mac) — quit LUNA first. One box only:
+DOUBLE-CLICK "GUTTA FINAL BOSS Installer.pkg" (v3.3.32).
+No loose AU/VST3 files to drag. Apple's Installer
 opens — click Continue, Install, type your Mac password once.
-It removes old FINAL BOSS copies (both Library locations, both old
-bundle names), installs "GUTTA FINAL BOSS.component" and
-"GUTTA FINAL BOSS.vst3" with their real names into
-/Library/Audio/Plug-Ins, clears quarantine, resets the AU cache.
+It removes old FINAL BOSS copies first (system + user Library,
+AU + VST3, any old name variant), then installs both formats:
+AU "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component"
+and VST3 "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3",
+clears quarantine, resets the AU cache.
 If Mac warns it cannot verify the developer (ad-hoc signed, not
 notarized): right-click the .pkg, choose Open, then Open again.
 No dragging bundles, no Terminal. Then RESTART the Mac, open LUNA,
 RESCAN ALL, search DGUTTA912 / FINAL BOSS.
-Install clean (Windows): unzip, put "GUTTA FINAL BOSS.vst3" from the
-"Final Boss 2" folder into C:\Program Files\Common Files\VST3,
-restart your DAW, rescan, search DGUTTA912 / FINAL BOSS.
+Install clean (Windows): one box only — run
+"GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe". It removes old
+FINAL BOSS VST3 copies first, then installs
+"C:\Program Files\Common Files\VST3\GUTTA FINAL BOSS.vst3"
+(this manual lands beside it). Restart your DAW, rescan,
+search DGUTTA912 / FINAL BOSS. No loose files to drag.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual is v3.3.31.
+Version check: this manual is v3.3.32.
 
 ## v3.3.23 fix
 Smoke That Drink That behind Rescue + Precise reads RAP again:
@@ -164,7 +164,7 @@ LEARN's listening memory is now set aside up front, so finishing
 LEARN never has to grab memory mid-song on the audio thread.
 Same face, same sound, same LEARN numbers, same timer.
 
-## v3.3.31 SMART connections fix
+## v3.3.32 SMART connections fix
 Same face, same sound, same LEARN numbers - the solve did not move.
 What changed is how Boss talks to the set: it only takes Precise
 Cut's genre when that read is fresh, confident, and fingerprint-
@@ -172,6 +172,13 @@ matched to the song Boss is hearing (a wrong song's genre is
 rejected), a genre that lands late still locks before B flips,
 LEARN arms on the press and only captures while the song is
 playing, and ZERO tells the set Boss went back to zero.
+Face: orange FINISH pops the big red PRODUCER box in the EQ spot
+(same size as the EQ, moves + why, readable) and the black PRO
+box in the right little frame at the same time; mash orange again
+closes both. Closed EQ is a single red line filling its black box.
+Name + version on the closed faceplate: "v3.3.32" sits small
+under FINAL BOSS (the PRO box shows it too when FINISH is open).
+DSP and LEARN numbers untouched.
 
 ## v3.3.30 window fix
 When LUNA hides this plugin window, its timer stops and any open profile menu closes; showing it again restarts clean. Same face, same sound, same LEARN numbers.

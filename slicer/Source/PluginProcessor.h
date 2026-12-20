@@ -1,4 +1,4 @@
-// GUTTA SLICER v1.0.11 (simple) — fresh processor, written from spec 2026-12-18.
+// GUTTA SLICER v1.0.13 (simple) — fresh processor, written from spec 2026-12-18.
 // One job, kept simple: capture the whole song, drag-mark a word, lock ONE move
 // (or one preset) into that word, and it auto-fires on that exact word every
 // play / restart / loop. Smart Ear suggests, the user chooses. Nothing else.
@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include "CaptionWorker.h"
 
 // The five moves. Order is locked by spec: Riser=0.
 enum class SlicerMove : int
@@ -16,8 +17,11 @@ enum class SlicerMove : int
     Chop    = 1, // stutter repeats of the word's front slice
     Double  = 2, // the word, then itself again right behind it
     Reverse = 3, // the word played backwards in its own spot
-    Watery  = 4  // underwater chorus, ONLY while the locked word plays
+    Watery  = 4, // underwater chorus, ONLY while the locked word plays
+    Screw   = 5, // screwed down: slower + pitched down, same word spot
+    Spin    = 6  // spinback stutter, accelerating, same word spot
 };
+inline constexpr int slicerMoveCount = 7;
 
 struct SlicerPreset
 {
@@ -53,6 +57,32 @@ public:
     int         rememberedPreset      (int index) const; // 0..19, or -1 = none
     juce::String rememberedLabel      (int index) const;
     void        selectRemembered      (int index);       // make it the marked word
+    // Caption words: REAL words read by the Whisper base-q5_1
+    // multilingual model on a background thread (any language, as
+    // sung, never translated), progressive 30 s windows that keep
+    // reading past LEARN's 40 s. Until real words land — or if the
+    // shared model file is missing — boxes honestly read WORD 01,
+    // WORD 02, ... timing from segmentation, never fake lyrics.
+    int         captionCount() const;
+    int         captionWindowStart() const; // first of the 16 boxes shown
+    double      captionSongSeconds (int index) const;
+    double      captionLengthMs    (int index) const;
+    juce::String captionLabel      (int index) const;
+    int         captionRememberedIndex (int index) const; // locked/picked entry or -1
+    void        pickCaptionWord    (int index); // MOVE 1: pick -> yellow
+    bool        captionReading() const;         // background word reader busy
+    double      captionReadProgress() const;    // 0..1 of captured song read
+    bool        captionModelMissing() const;    // honest fallback state
+    juce::String captionLanguage() const;       // auto-detected, e.g. "en"
+    juce::String captionSource() const;         // "whisper" / "timing" / ""
+    void        setCaptionModelFileForTest (const juce::File& file);
+    void        unlockRemembered   (int index); // MOVE 3: double-click unlock
+    void        unlockMarkedWord();
+    juce::String moveTag (int move) const;      // REV / RR^ / CHOP / UNDR ...
+    int         lockedCount() const;
+    juce::String keyText() const;               // e.g. "F MAJOR", "" until locked
+    bool        keyLocked() const;
+    bool        keyWasUnsure() const;           // honest: closest key locked
 
     // Timeline of the captured song.
     double timelineStartSeconds()    const;
@@ -66,6 +96,7 @@ public:
     // LEARN: listens to ~25 s of real signal, then predicts. Never overwrites
     // a move the user already locked (user-owned stays user-owned).
     void   startLearn();
+    static constexpr double learnSignalTargetSeconds = 40.0; // slow read
     int    learnState()    const;  // 0 = idle, 1 = listening, 2 = learned
     double learnProgress() const;  // 0..1
     double bpm()           const;  // AUDIO only: LEARN estimate, 0 until LEARN reads it. Host BPM never used.
@@ -106,7 +137,7 @@ public:
     void applyPresetToMarkedWord (int presetIndex);
 
     // The 20 presets: 10 VOCAL + 10 BEAT. Reading these changes nothing.
-    static constexpr int presetCount = 20;
+    static constexpr int presetCount = 24; // 12 VOCAL + 12 BEAT
     static const SlicerPreset& preset (int index);
     juce::String presetName     (int index) const;
     juce::String presetWhy      (int index) const;
@@ -202,6 +233,31 @@ private:
     void captureBlock (const juce::AudioBuffer<float>& buffer, double blockStartSec);
     bool extractWordAudio (double songSec, double lenMs, std::vector<int16_t>& out) const;
 
+    struct CaptionWord { double songSec = 0.0; double lenMs = 0.0; juce::String label; };
+    std::vector<CaptionWord> captions;
+    void buildCaptionsFromCapture(); // timing fallback, caller holds lock
+    // --- real-words reader state (v1.0.13) ---
+    CaptionWorker captionWorker;
+    std::atomic<int> captionGeneration { 0 };
+    std::atomic<double> captionProgressAtomic { 0.0 };
+    double captionNextWindowSec = -1.0;  // song second to read next (-1 = unset)
+    double captionCoveredEndSec = -1.0;  // song second read up to
+    double captionWindowEndSec = -1.0;   // end of the window in flight
+    double captionCaptureSeenEndSec = -1.0;
+    int captionStableTicks = 0;
+    bool captionModelMissingFlag = false;
+    bool captionWhisperHeardWords = false;
+    juce::String captionLang;
+    juce::String captionSourceText;      // "whisper" / "timing" / ""
+    void resetCaptionReader (bool clearCaptions); // caller holds lock
+    void scheduleCaptionWindow();        // message thread (timer)
+    void mergeCaptionResult (const CaptionJobResult& result); // worker thread
+    int  rememberedIndexAtTime (double songSec) const; // caller holds lock
+    std::atomic<bool> transportPlaying { false };
+    std::atomic<int>  lockedKeyRoot { -1 };   // 0=C..11=B, -1 = not locked yet
+    std::atomic<bool> lockedKeyMinor { false };
+    std::atomic<bool> lockedKeyUnsure { false };
+
     // --- remembered slices ---
     static constexpr size_t maxRemembered = 32;
     std::vector<Remembered> remembered;
@@ -248,8 +304,8 @@ private:
     std::atomic<bool>  listenB { false };
 
     // --- brain: move/preset use counts, in state + shared DGUTTA912 file ---
-    std::array<int, 5>  brainMoves {};
-    std::array<int, 20> brainPresets {};
+    std::array<int, 7>  brainMoves {};
+    std::array<int, 24> brainPresets {};
     bool brainDirty = false;
     juce::File brainFile;
     juce::int64 brainFileSeenMtime = 0;

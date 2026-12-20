@@ -1,21 +1,24 @@
 #!/bin/bash
-# Clear quarantine, reset AU caches, touch plug-in dirs and restart the
-# registrar so LUNA rescans and finds the AU. Never fail the install.
-chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" 2>/dev/null
+# Permissions, quarantine clear, AU cache reset, user model backup.
+# Shared ORT/model must be world-readable for the AU/VST3 loader.
+# Never fail the install.
+chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
+              "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
+              "/Library/Application Support/DGUTTA912" 2>/dev/null
 xattr -dr com.apple.quarantine \
   "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
-  "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" 2>/dev/null
-CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
-  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
-  if [ -n "$USER_HOME" ]; then
-    # v1.0.31 user App Support model backup
-    mkdir -p "$USER_HOME/Library/Application Support/DGUTTA912" 2>/dev/null
+  "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
+  "/Library/Application Support/DGUTTA912" 2>/dev/null
+U="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+if [ -n "$U" ] && [ "$U" != "root" ]; then
+  H="$(dscl . -read "/Users/$U" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+  if [ -n "$H" ]; then
+    mkdir -p "$H/Library/Application Support/DGUTTA912" 2>/dev/null
     cp "/Library/Application Support/DGUTTA912/scnet.int8.onnx" \
-       "$USER_HOME/Library/Application Support/DGUTTA912/scnet.int8.onnx" 2>/dev/null
-    chown -R "$CONSOLE_USER" "$USER_HOME/Library/Application Support/DGUTTA912" 2>/dev/null
-    rm -rf "$USER_HOME/Library/Caches/AudioUnitCache" \
-           "$USER_HOME/Library/Caches/com.apple.audiounits.cache"
+       "$H/Library/Application Support/DGUTTA912/scnet.int8.onnx" 2>/dev/null
+    chown -R "$U" "$H/Library/Application Support/DGUTTA912" 2>/dev/null
+    rm -rf "$H/Library/Caches/AudioUnitCache" \
+           "$H/Library/Caches/com.apple.audiounits.cache"
   fi
 fi
 touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null

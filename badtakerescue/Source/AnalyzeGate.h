@@ -1,6 +1,6 @@
 // GUTTA analyze gate — bench-genius3 freeze-next (bench only, NOT
 // passed; Gutta LUNA/eye/ear is the gate).
-// Chain LEARN finishes isNear together: five SmartEar analyze workers
+// Chain LEARN finishes near together: five SmartEar analyze workers
 // must never run at once on a <=4-core machine (dual-core Air) and
 // fight LUNA audio/message threads. One global gate across ALL
 // plugin instances AND plugin binaries: POSIX flock slot files in

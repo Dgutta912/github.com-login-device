@@ -102,12 +102,93 @@ bool readFromGroup (const juce::var& g, gutta_canon::Read& out)
     if (! gutta_canon::readFinite (r)) return false;
     out = r; return true;
 }
-bool consumeRescueCanon (const gutta_canon::Read& meas, gutta_canon::Read& out)
+// v1.0.25 LIVE 100 NICCO fault: Precise24 in chain landed Mud -0.1
+// Boxy -3.8 Presence -0.3 Air -0.4 vs supposed -2.6/-4.2/-0.4/-0.2.
+// Bench repro (post-Rescue input, handshake absent/mismatched):
+// Mud -1.0 Boxy -3.8 Harsh -4.1 Warmth +0.8 Punch +0.8 Presence
+// -0.3 Air -0.4 Breathe 5 - every number but Mud exact to live
+// (stems-engaged output cuts Mud further). Root cause: when Rescue
+// has ALREADY learned (B/stems live, song replayed from the top,
+// or LEARNs mashed seconds apart so capture windows offset),
+// Precise measures Rescue-processed audio. Rescue DeBox already
+// cut the mud/boxy region, so the measured rel shape shifts
+// (Nicco mud rel 3.22 -> 0.74, boxy 5.28 -> 3.57) and the tight
+// fingerprint gate rejects Rescue's original-song read: fp mud
+// share diff 0.0643 vs gate 0.06 - failed by 0.004. Fallback then
+// solved numbers from the already-cut shape = drift, solo != chain.
+// Fix: same-song identity adoption. Post-Rescue same song measured
+// corr 0.971/0.977, rel RMS 1.77/0.89, max 2.51/1.30 (Nicco/Made);
+// wrong songs corr ~0.0, RMS > 5.9. Gates below sit between, with
+// side/crest fingerprint and tempo-family guards. Tight fpMatch
+// still fast-paths the simultaneous-LEARN chain exactly as before.
+bool sameSongIdentity (const gutta_canon::Read& meas,
+                       const gutta_canon::Read& cand,
+                       float ownBpm, bool ownBpmUnsure)
+{
+    double ma = 0, mb = 0, rmsD = 0; float maxDiff = 0;
+    for (int b = 0; b < 7; ++b)
+    { ma += cand.rel[b]; mb += meas.rel[b];
+      double e = meas.rel[b] - cand.rel[b]; rmsD += e * e;
+      maxDiff = std::max (maxDiff, std::abs (meas.rel[b] - cand.rel[b])); }
+    ma /= 7; mb /= 7; rmsD = std::sqrt (rmsD / 7);
+    double cov = 0, va = 0, vb = 0;
+    for (int b = 0; b < 7; ++b)
+    { cov += (cand.rel[b] - ma) * (meas.rel[b] - mb);
+      va += (cand.rel[b] - ma) * (cand.rel[b] - ma);
+      vb += (meas.rel[b] - mb) * (meas.rel[b] - mb); }
+    double corr = (va > 0 && vb > 0) ? cov / std::sqrt (va * vb) : 0;
+    if (! (corr >= 0.95 && rmsD <= 2.0 && maxDiff <= 3.0f)) return false;
+    auto mf = fpOf (meas), cf = fpOf (cand);
+    if (mf.present && cf.present)
+    {
+        if (std::abs (mf.side - cf.side) > 0.08) return false;
+        if (std::abs (mf.crest - cf.crest) > 4.0) return false;
+        if (std::abs (mf.low - cf.low) > 0.12) return false;
+        if (std::abs (mf.high - cf.high) > 0.08) return false;
+        if (std::abs (mf.mud - cf.mud) > 0.12) return false;
+    }
+    // Tempo guard: only a fresh RESCUE tempo publish vs a SURE own
+    // tempo can veto; family ratios (half/double/1.5x) still match.
+    if (ownBpm > 0.0f && ! ownBpmUnsure)
+    {
+        auto t = gutta_hs::readGroup ("tempo");
+        if (t.isObject() && t.getProperty ("src", "").toString() == "RESCUE")
+        {
+            float tb = (float) (double) t.getProperty ("bpm", 0.0);
+            if (tb > 0.0f && ! sessionTempoMatch (tb, ownBpm)) return false;
+        }
+    }
+    return true;
+}
+bool consumeRescueCanon (const gutta_canon::Read& meas, gutta_canon::Read& out,
+                         float ownBpm, bool ownBpmUnsure)
 {
     auto g = gutta_hs::readGroup ("rescue");
     gutta_canon::Read r;
     if (! readFromGroup (g, r)) return false;
-    if (! gutta_hs::fpMatch (fpOf (meas), fpOf (r))) return false;
+    // Tight same-window adoption: simultaneous LEARN chain, the
+    // measured read is the original shape (rel RMS ~0 vs brother).
+    double rmsD = 0;
+    for (int b = 0; b < 7; ++b)
+    { double e = meas.rel[b] - r.rel[b]; rmsD += e * e; }
+    // fpMatch + rel RMS <= 0.10: same window. fpMatch + RMS >= 0.5:
+    // measured shape substantially altered by upstream EQ (song
+    // switch: old Rescue EQ on the new song, RMS 1.43 measured) -
+    // brother original is the right read. Between (RMS 0.2-0.3):
+    // offset-window brother read vs our near-original read - ours
+    // is exact, his drifts a tenth, so do not adopt.
+    double relRms = std::sqrt (rmsD / 7);
+    if (gutta_hs::fpMatch (fpOf (meas), fpOf (r))
+        && (relRms <= 0.10 || relRms >= 0.5)) { out = r; return true; }
+    // Loose identity adoption only when the measured shape shows
+    // Rescue's cut signature vs the candidate original (mud/boxy
+    // already pulled down: Nicco -2.49/-1.71, Made -1.31/-1.05).
+    // Without it, an offset-window brother read (Precise LEARN
+    // first, Rescue 8 s later) would replace our own exact read
+    // with his offset read and drift Mud the other way.
+    if (! sameSongIdentity (meas, r, ownBpm, ownBpmUnsure)) return false;
+    if (r.rel[0] - meas.rel[0] < 0.8f || r.rel[1] - meas.rel[1] < 0.5f)
+        return false;
     out = r; return true;
 }
 int genreFromRel (const float rel[7], float& conf)
@@ -191,7 +272,6 @@ GuttaPreciseCutProcessor::GuttaPreciseCutProcessor()
     sc1Param     = apvts.getRawParameterValue ("sc1on");
     sc2Param     = apvts.getRawParameterValue ("sc2on");
     learnParam   = apvts.getRawParameterValue ("learn");
-    checkTryBinding();
 }
 
 GuttaPreciseCutProcessor::~GuttaPreciseCutProcessor() { smartWorker.stop(); cancelPendingUpdate(); stopTimer(); }
@@ -414,7 +494,7 @@ void GuttaPreciseCutProcessor::applyPreset (int index)
     relearnFromZero = false;
     solo = SoloNone; // solo is a listen tool, never part of a preset/learn
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
-    finishWaiting = false; stopTimer(); retractOwnHand();
+    finishWaiting = false; lateAdoptArmed = false; stopTimer(); retractOwnHand();
     detectedGenre = 3; genreConf = 0.0f; handshakeUsed = false;
     clearSmart(); sessionValid = false;
     learnState = (int) LearnState::Idle;
@@ -453,7 +533,7 @@ void GuttaPreciseCutProcessor::zeroAll()
     for (int b = 0; b < NumBands; ++b) learnedRelDb[b] = 0.0f;
     solo = SoloNone;
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
-    finishWaiting = false; stopTimer(); retractOwnHand();
+    finishWaiting = false; lateAdoptArmed = false; stopTimer(); retractOwnHand();
     detectedGenre = 3; genreConf = 0.0f; handshakeUsed = false;
     clearSmart();
     learnState = (int) LearnState::Idle;
@@ -465,18 +545,12 @@ void GuttaPreciseCutProcessor::zeroAll()
 
 void GuttaPreciseCutProcessor::startLearn()
 {
-    if (tryBlocked.load())
-    {
-        const juce::ScopedLock sl (teacherLock);
-        teacher = "TRY COPY BLOCKED: this copy is bound to another Mac. Talk to Gutta.";
-        return;
-    }
     // Message thread: arm only. The audio thread resets its own ears
     // on the next block - no lock, no alloc, no host notify there.
     learnPresetAtStart = juce::jlimit (0, 3, (int) paramOr (presetParam, 0.0f));
     solo = SoloNone; // LEARN hears the whole song, solo cleared, numbers clean
     pendingFinish = pendingNoSignal = pendingProvisional = pendingStarted = false;
-    finishWaiting = false; stopTimer(); retractOwnHand();
+    finishWaiting = false; lateAdoptArmed = false; stopTimer(); retractOwnHand();
     detectedGenre = 3; genreConf = 0.0f; handshakeUsed = false;
     clearSmart();
     learnProgress = 0.0f;
@@ -673,7 +747,45 @@ juce::String GuttaPreciseCutProcessor::smartEarLine()
 void GuttaPreciseCutProcessor::timerCallback()
 {
     if (finishWaiting) attemptFinish();
+    else if (lateAdoptArmed) pollLateAdopt();
     else stopTimer();
+}
+void GuttaPreciseCutProcessor::armLateAdopt()
+{
+    // Already handshake-exact: nothing to adopt. Otherwise poll
+    // for a brother publish for 12 s after the finish.
+    if (handshakeUsed.load()) { lateAdoptArmed = false; return; }
+    for (int b = 0; b < NumBands; ++b) lateAdoptSet[b] = lastSet[b];
+    lateAdoptBreathe = lastBreathe;
+    lateAdoptDeadlineMs = juce::Time::getMillisecondCounterHiRes() + 12000.0;
+    lateAdoptArmed = true;
+    startTimer (250);
+}
+void GuttaPreciseCutProcessor::pollLateAdopt()
+{
+    bool moved = std::abs (paramOr (breatheParam, 0.0f) - lateAdoptBreathe) > 0.051f;
+    for (int b = 0; b < NumBands && ! moved; ++b)
+        moved = std::abs (paramOr (bandParam[b], 0.0f) - lateAdoptSet[b]) > 0.051f;
+    if (moved || learnState.load() != (int) LearnState::Learned
+        || juce::Time::getMillisecondCounterHiRes() > lateAdoptDeadlineMs)
+    { lateAdoptArmed = false; stopTimer(); return; }
+    gutta_canon::Read sub;
+    if (! consumeRescueCanon (canonSnap, sub, smartBpm.load(),
+                              smartBpmUnsure.load()))
+        return; // brother not published yet / not this song: keep polling
+    // Late adoption only over a measured shape that shows
+    // Rescue's cut signature; an offset-window brother read must
+    // never replace an already-exact own read (Precise-first).
+    if (sub.rel[0] - canonSnap.rel[0] < 0.8f
+        || sub.rel[1] - canonSnap.rel[1] < 0.5f)
+    { lateAdoptArmed = false; stopTimer(); return; }
+    double rmsD = 0;
+    for (int b = 0; b < NumBands; ++b)
+    { double e = sub.rel[b] - lastFinishRead.rel[b]; rmsD += e * e; }
+    lateAdoptArmed = false; stopTimer();
+    if (std::sqrt (rmsD / NumBands) <= 0.01) return; // already exact
+    finishRead = sub; handshakeUsed = true; smartFingerprintOk = true;
+    finishLearn(); // re-finish from the original-song read, exact
 }
 void GuttaPreciseCutProcessor::attemptFinish()
 {
@@ -683,7 +795,7 @@ void GuttaPreciseCutProcessor::attemptFinish()
     // ours. Wait briefly for a fingerprint-matched Rescue read;
     // absent/mismatch after the wait = solo measured read, exact.
     gutta_canon::Read sub;
-    if (consumeRescueCanon (canonSnap, sub))
+    if (consumeRescueCanon (canonSnap, sub, smartBpm.load(), smartBpmUnsure.load()))
     {
         finishRead = sub; handshakeUsed = true; smartFingerprintOk = true;
         finishWaiting = false; stopTimer(); finishLearn(); return;
@@ -776,15 +888,27 @@ void GuttaPreciseCutProcessor::finishLearn()
         // rel RMS >5. Tight enough to reject wrong song, loose
         // enough to hold the same song exact.
         auto rf = fpOf (rd);
+        // v1.0.25: gates widened to the measured post-Rescue shift
+        // (Nicco rel RMS 1.77 max 2.51 fp mud diff 0.064; Made RMS
+        // 0.89 max 1.30) so a repeat LEARN on Rescue-processed
+        // input - song replayed from the top, session playhead
+        // guard cannot fire - still replays the exact stored set.
+        // Wrong songs: corr ~0, RMS > 5.9, still rejected.
         bool sameSong = sf.present && rf.present
-            && std::abs (sf.low - rf.low) <= 0.10 && std::abs (sf.high - rf.high) <= 0.04
-            && std::abs (sf.mud - rf.mud) <= 0.05 && std::abs (sf.side - rf.side) <= 0.03
-            && std::abs (sf.crest - rf.crest) <= 3.0
-            && corr >= 0.95 && rmsD <= 1.25 && maxDiff <= 2.0f;
+            && std::abs (sf.low - rf.low) <= 0.12 && std::abs (sf.high - rf.high) <= 0.08
+            && std::abs (sf.mud - rf.mud) <= 0.12 && std::abs (sf.side - rf.side) <= 0.08
+            && std::abs (sf.crest - rf.crest) <= 4.0
+            && corr >= 0.95 && rmsD <= 2.0 && maxDiff <= 3.0f;
+        // Handshake-adopted original read beats a stored set that
+        // was itself learned from drifted post-Rescue shape: only
+        // replay the signature if it already matches this read
+        // tight, else recompute exact from the adopted read.
+        if (handshakeUsed.load() && ! (rmsD <= 0.35 && maxDiff <= 0.6f))
+            sameSong = false;
         // Session identity: intro-vs-body sections of one song can
         // fail every spectral term above (100 NICCO). Forward
         // playhead + tempo family + signature on file = same song.
-        if (! sameSong && sessionValid
+        if (! sameSong && ! handshakeUsed.load() && sessionValid
             && sessionPosMatch (sessionStartSec, sessionEndSec,
                                 learnStartPosSec.load())
             && sessionTempoMatch (sessionTempoBpm, smartBpm.load()))
@@ -817,6 +941,7 @@ void GuttaPreciseCutProcessor::finishLearn()
             learnState = (int) LearnState::Learned;
             const juce::ScopedLock sl (teacherLock);
             teacher = sigs[key].teacher + " | LEARN AGAIN: same song, same numbers held.";
+            armLateAdopt();
             return;
         }
     }
@@ -883,6 +1008,7 @@ void GuttaPreciseCutProcessor::finishLearn()
     sessionTempoBpm = smartBpm.load();
     sessionRead = rd;
     publishPreciseHand();
+    armLateAdopt();
     const juce::ScopedLock sl (teacherLock);
     teacher = line;
 }
@@ -954,7 +1080,6 @@ void GuttaPreciseCutProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     const int n = mainBus.getNumSamples();
     const int chs = juce::jmin (2, mainBus.getNumChannels());
     if (n == 0 || chs == 0) return;
-    if (tryBlocked.load()) return; // try copy on wrong Mac: original passes, no carve
 
     const bool offline = isNonRealtime();
     bool learnOn = paramOr (learnParam, 0.0f) > 0.5f; // offline bounce capture allowed, flip deferred
@@ -1557,59 +1682,6 @@ void GuttaPreciseCutProcessor::setStateInformation (const void* data, int sizeIn
             syncAudioState(); // restore fade + state sync, no jump
         }
     }
-}
-bool GuttaPreciseCutProcessor::isTryCopy()
-{
-#ifdef GUTTA_TRY_COPY
-    return true;
-#else
-    return false;
-#endif
-}
-
-#ifdef GUTTA_TRY_TEST_HOOKS
-namespace { juce::String testMachineId; juce::File testBindFile; }
-void GuttaPreciseCutProcessor::setTryMachineIdForTest (const juce::String& id) { testMachineId = id; }
-void GuttaPreciseCutProcessor::setTryBindFileForTest (const juce::File& f) { testBindFile = f; }
-void GuttaPreciseCutProcessor::refreshTryBindingForTest() { checkTryBinding(); }
-#endif
-
-void GuttaPreciseCutProcessor::checkTryBinding()
-{
-#ifndef GUTTA_TRY_COPY
-    tryBlocked = false; // owner copy: no lock, no block, ever
-#else
-    // First-machine binding, no password: first Mac that runs this
-    // try copy binds it; a copied file on another Mac is blocked.
-    // Honest limit: deleting the bind file on a new Mac rebinds it,
-    // and the whole first Mac (bind file included) still runs it.
-    juce::String machine;
-    juce::File bindFile;
-#ifdef GUTTA_TRY_TEST_HOOKS
-    machine = testMachineId;
-    bindFile = testBindFile;
-#endif
-    if (machine.isEmpty())
-        machine = juce::SystemStats::getUniqueDeviceID();
-    if (bindFile == juce::File())
-        bindFile = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                       .getChildFile ("DGUTTA912/GUTTA PRECISE CUT/try-bind.txt");
-    // FNV-1a fingerprint (binding check, not a security vault).
-    juce::uint64 hash = 1469598103934665603ULL;
-    auto salted = ("DGUTTA912-PRECISE-TRY-JAVONTA|" + machine).toStdString();
-    for (char c : salted)
-    { hash ^= (juce::uint8) c; hash *= 1099511628211ULL; }
-    juce::String fingerprint = juce::String::toHexString ((juce::int64) hash);
-    if (bindFile.existsAsFile())
-    {
-        tryBlocked = bindFile.loadFileAsString().trim() != fingerprint;
-    }
-    else
-    {
-        bindFile.getParentDirectory().createDirectory();
-        tryBlocked = ! bindFile.replaceWithText (fingerprint);
-    }
-#endif
 }
 
 juce::AudioProcessorEditor* GuttaPreciseCutProcessor::createEditor()

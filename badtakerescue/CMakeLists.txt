@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
   set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal" FORCE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "macOS" FORCE)
-project(GuttaBadTakeRescue VERSION 1.0.49)
+project(GuttaBadTakeRescue VERSION 1.0.50)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(APPLE)
@@ -24,7 +24,7 @@ else()
   set(RESCUE_FORMATS VST3)
 endif()
 juce_add_plugin(GuttaBadTakeRescue
-    VERSION 1.0.49 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
+    VERSION 1.0.50 COMPANY_NAME "DGUTTA912" BUNDLE_ID "com.dgutta912.badtakerescue"
     PLUGIN_MANUFACTURER_CODE Dgt9 PLUGIN_CODE Gbr1
     FORMATS ${RESCUE_FORMATS}
     PRODUCT_NAME "GUTTA BAD TAKE RESCUE"
@@ -58,6 +58,7 @@ endif()
 # 2013 has no AVX2; ORT carries its own SIMD kernels.
 if(APPLE)
   target_compile_options(GuttaBadTakeRescue PRIVATE -O3)
+  target_link_options(GuttaBadTakeRescue PRIVATE -Wl,-dead_strip)
 elseif(WIN32)
   target_compile_options(GuttaBadTakeRescue PRIVATE /O2)
 endif()
@@ -77,15 +78,16 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx")
 endif()
 # bundle model + ORT dylib inside AU/VST3 (sandbox-safe, self-contained)
 if(APPLE)
+  # v1.0.50 SIZE LAW: ONE shared ORT + ONE shared model installed
+  # to /Library/Application Support/DGUTTA912 (see make-pkg.sh).
+  # Rescue49 payload was 189.4MB uncompressed (ORT 50.7MB x2,
+  # model 12.9MB x3, binaries ~25MB x2) = Drive could not
+  # virus-scan it. Bundles stay slim; rpath tries bundle
+  # Frameworks first (dev/manual installs), then the shared dir.
   foreach(fmt AU VST3)
     set_target_properties(GuttaBadTakeRescue_${fmt} PROPERTIES
-      BUILD_RPATH "@loader_path/../Frameworks" INSTALL_RPATH "@loader_path/../Frameworks")
-    add_custom_command(TARGET GuttaBadTakeRescue_${fmt} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks"
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Resources/"
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORT_RUNTIME}" "$<TARGET_FILE_DIR:GuttaBadTakeRescue_${fmt}>/../Frameworks/"
-      VERBATIM)
+      BUILD_RPATH "@loader_path/../Frameworks;/Library/Application Support/DGUTTA912/Frameworks"
+      INSTALL_RPATH "@loader_path/../Frameworks;/Library/Application Support/DGUTTA912/Frameworks")
   endforeach()
 elseif(WIN32)
   # VST3 bundle: Contents/x86_64-win/<bin>.vst3; model in
@@ -105,6 +107,8 @@ if(APPLE)
                 "${CMAKE_BINARY_DIR}/GuttaBadTakeRescue_artefacts/$<CONFIG>"
                 "${PROJECT_VERSION}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/packaging"
+                "${ORT_RUNTIME}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/Resources/scnet.int8.onnx"
         COMMENT "Building GUTTA BAD TAKE RESCUE Installer.pkg"
         VERBATIM)
 endif()

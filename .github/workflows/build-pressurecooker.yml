@@ -32,7 +32,7 @@ jobs:
           echo "auval Gdp1 Dgt9 PASS"
       - name: Build installer pkg
         run: cmake --build build --config Release --target GuttaPressureCookerPkg
-      - name: Stage artifact
+      - name: Stage artifact + AU/VST3 payload gates
         run: |
           mkdir -p dist/AU dist/VST3
           cp "build/GuttaPressureCooker_artefacts/Release/AU/GUTTA DA PRESSURE COOKER Installer.pkg" dist/
@@ -40,6 +40,20 @@ jobs:
           cp auval.log dist/
           cp -R "build/GuttaPressureCooker_artefacts/Release/AU/GUTTA DA PRESSURE COOKER.component" dist/AU/
           cp -R "build/GuttaPressureCooker_artefacts/Release/VST3/GUTTA DA PRESSURE COOKER.vst3" dist/VST3/
+          codesign --verify --deep --strict "dist/AU/GUTTA DA PRESSURE COOKER.component"
+          codesign --verify --deep --strict "dist/VST3/GUTTA DA PRESSURE COOKER.vst3"
+          pkgutil --payload-files "dist/GUTTA DA PRESSURE COOKER Installer.pkg" | tee payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA DA PRESSURE COOKER.component" payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA DA PRESSURE COOKER.vst3" payload.txt
+          grep -q "Components/GUTTA DA PRESSURE COOKER.component/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA DA PRESSURE COOKER.vst3/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA DA PRESSURE COOKER.vst3/Contents/Resources/moduleinfo.json" payload.txt
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/AU/GUTTA DA PRESSURE COOKER.component/Contents/Info.plist" | grep -qx "1.0.17"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/VST3/GUTTA DA PRESSURE COOKER.vst3/Contents/Info.plist" | grep -qx "1.0.17"
+          head -1 pressurecooker/PRESSURE-COOKER-MANUAL.md | grep -q "v1.0.17"
+          grep -q "PRESSURE" pressurecooker/packaging/scripts/preinstall
+          ls -lh "dist/GUTTA DA PRESSURE COOKER Installer.pkg"
+          shasum -a 256 "dist/GUTTA DA PRESSURE COOKER Installer.pkg"
           find dist -maxdepth 3 -print
       - uses: actions/upload-artifact@v4
         with:

@@ -92,7 +92,7 @@ BadTakeRescueProcessor::BadTakeRescueProcessor()
     // the host thread. processChunk never calls setSize.
     scratch.setSize(2,8192); wordsBuf.setSize(2,8192); beatBuf.setSize(2,8192);
     dryBuf.setSize(2,8192); rawBuf.setSize(4,8192); altBuf.setSize(6,8192);
-    wetBuf.setSize(2,8192); inBuf.setSize(2,8192); gainBuf.setSize(3,8192);
+    wetBuf.setSize(2,8192); inBuf.setSize(2,8192); gainBuf.setSize(5,8192);
     for (auto& a : waveIn) a.store(0);
     for (auto& a : waveOut) a.store(0);
 }
@@ -191,6 +191,9 @@ void BadTakeRescueProcessor::normalizeLatch() {
     set("muteWords", k.muteWords ? 1.0f : 0.0f);
 }
 void BadTakeRescueProcessor::invalidateStems(bool rearm) {
+    stemContBlockedGen.store(stemCache.captureGen.load());
+    stemContGen.fetch_add(1); // audio thread quarantines old span NOW,
+                              // not when the starter stops the cache
     pendingStarterGen.store(-1);
     stemUiSuppressed.store(true);
     stemStateUi.store(0); stemProgressUi.store(0); stemSoloCleanUi.store(false);
@@ -216,6 +219,8 @@ void BadTakeRescueProcessor::retractOwnHand() {
         gutta_hs::retractGroup("tempo");
 }
 void BadTakeRescueProcessor::zeroAll() {
+    stemContBlockedGen.store(stemCache.captureGen.load());
+    stemContGen.fetch_add(1); // quarantine stale span (see StemContinuity.h)
     pendingStarterGen.store(-1);
     learnGen.fetch_add(1); // invalidate queued LEARN + stale finish
     learnRequest.store(false);
@@ -286,18 +291,15 @@ juce::String BadTakeRescueProcessor::modelPath() const {
                        .getChildFile("Resources/scnet.int8.onnx"));
     auto userBackup = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
                           .getChildFile("DGUTTA912/scnet.int8.onnx");
-    candidates.add(userBackup);
+    // v1.0.50 ONE shared model (installer payload dedupe): shared
+    // system copy outranks the user backup, and resolving it never
+    // copies 12.9MB on the starter path (that copy ate the first
+    // play's top). Bundle candidates above stay as dev fallback.
     candidates.add(juce::File("/Library/Application Support/DGUTTA912/scnet.int8.onnx"));
+    candidates.add(userBackup);
     for (auto& c : candidates) {
-        if (c.existsAsFile() && c.getSize() > 1000000) {
-            // Keep a user App Support backup warm (message thread
-            // only: modelPath is called from timerCallback).
-            if (c != userBackup && !userBackup.existsAsFile()) {
-                userBackup.getParentDirectory().createDirectory();
-                c.copyFileTo(userBackup);
-            }
+        if (c.existsAsFile() && c.getSize() > 1000000)
             return c.getFullPathName();
-        }
     }
     // Nothing found: return bundle candidate so the cache fails
     // truthfully (STEMS FAILED on the face), never silent fallback
@@ -332,7 +334,11 @@ void BadTakeRescueProcessor::timerCallback() {
                           : stemCache.gateQueued.load() ? 4
                           : sinceSeg > slowAfter ? 5 : 1);
         stemProgressUi.store(ready ? 1.0f : stemCache.progress.load());
-        stemEtaUi.store(ready ? 0 : stemCache.etaSec.load()); // v1.0.47
+        // v1.0.50 ETA counts down every second between segments
+        // (was frozen for a whole segment: 18/19/20/12 jumps).
+        stemEtaUi.store(ready ? 0 : stemprog::etaDisplay(
+            stemCache.etaSec.load(),
+            scnetcache::StemCache::nowMs() - stemCache.etaUpdatedMs.load()));
     }
     {   // v1.0.33 latency follows stem engagement (message thread)
         bool stems = apvts.getRawParameterValue("stemEngaged")->load() > 0.5f
@@ -425,10 +431,15 @@ void BadTakeRescueProcessor::timerCallback() {
         // stopped in LUNA it never said LEARNING).
         learnState.store(1); learnProgress.store(0);
         producerAdvice.store(0); // fresh LEARN, fresh Producer word
-        // v1.0.46 separation starter waits for real play: pushed
-        // stopped, nothing runs until transport moves.
-        if (transportLiveProc.load()) postStarter(false, gen);
-        else pendingStarterGen.store(gen);
+        // v1.0.50 PRIME AT THE PUSH: starter arms capture + primes
+        // the session NOW, stopped or playing, so the first play's
+        // top is captured from sample one (was: starter waited for
+        // play detection, then model copy/alloc ate the top and
+        // stems only kicked after click-back/replay). Capture still
+        // records only while transport plays+advances, and LEARN
+        // numbers still clock only on real play — no law moves.
+        pendingStarterGen.store(-1);
+        postStarter(false, gen);
         }
     }
 }
@@ -582,10 +593,13 @@ void BadTakeRescueProcessor::publishRescueHand() {
 }
 
 // v1.0.33: transient state only -- learned numbers, per-side boxes,
-// preset, LEARN state and stem background all survive. Stale
-// cacheMix/prevCache/solo-HP/split buffers across a re-prepare or
-// restore were the restart pop (0.570) and seek gap (399 spl).
-void BadTakeRescueProcessor::resetTransientState() {
+// preset, LEARN state and stem background all survive.
+// v1.0.50 addendum: stem gains/latch and the insert fade reset
+// ONLY on a hard reset (SR change / restore). A same-rate
+// re-prepare (host stop/start, buffer change) must NOT snap
+// latched stems back to combined or re-arm the fade — that was
+// stems popping out/in on every restart.
+void BadTakeRescueProcessor::resetTransientState(bool hardStemReset) {
     engine.p.clean = apvts.getRawParameterValue("clean")->load();
     engine.p.debox = apvts.getRawParameterValue("debox")->load();
     engine.p.clear = apvts.getRawParameterValue("clear")->load();
@@ -595,17 +609,18 @@ void BadTakeRescueProcessor::resetTransientState() {
     engineCombined.p = engine.p;
     engineCombined.resetTransient();
     engineSub.resetTransient();
-    for (auto& g : superGains) g = 0.0f; // v1.0.41 no stale sub gain across restore
     monitor.resetTransient();
-    cacheMix = 0.0f;
-    for (auto& v : prevCache) v = 0.0f;
     soloHp[0].reset(); soloHp[1].reset();
     lastBlockPos = INT64_MIN; lastBlockEnd = INT64_MIN;
-    wetMixInit = false;
-    soloGainC = 1.0f; soloGainV = 0.0f; soloGainB = 0.0f;
     for (auto& row : dryRing) for (auto& v : row) v = 0.0f;
     dryRingPos = 0;
-    fadeRequest.store(true);
+    if (hardStemReset) {
+        stemCont.hardReset(); // quarantine survives until fresh LEARN
+        wetMixInit = false;
+        fadeRequest.store(true);
+    }
+    // else: latched stem gains + fadeIn + wetMix hold exactly —
+    // restart sounds stems on the first sample, no dip.
 }
 
 void BadTakeRescueProcessor::updateReportedLatency(bool) {
@@ -625,7 +640,8 @@ void BadTakeRescueProcessor::updateReportedLatency(bool) {
 
 void BadTakeRescueProcessor::prepareToPlay(double sr, int samplesPerBlock) {
     preparedBlock = samplesPerBlock;
-    if (preparedSr != 0 && preparedSr != sr)
+    const bool srChanged = preparedSr != 0 && preparedSr != sr;
+    if (srChanged)
         invalidateStems(true); // SR change: resident cache invalid
     if (preparedSr != sr) {
         engine.prepare(sr);
@@ -637,9 +653,11 @@ void BadTakeRescueProcessor::prepareToPlay(double sr, int samplesPerBlock) {
         preparedSr = sr;
     }
     // v1.0.33 same-rate re-prepare (stop/start, insert, bounce,
-    // buffer change) resets transient state; learned numbers/boxes
-    // and beat background are preserved.
-    resetTransientState();
+    // buffer change) resets engine transient state; learned
+    // numbers/boxes and beat background are preserved.
+    // v1.0.50 addendum: latched stem gains survive it (hard stem
+    // reset only when the sample rate actually changed).
+    resetTransientState(srChanged);
     // Preallocate every scratch buffer here (message/host thread),
     // never on the audio thread; oversize blocks are chunked.
     int cap = std::max(8192, samplesPerBlock);
@@ -651,7 +669,7 @@ void BadTakeRescueProcessor::prepareToPlay(double sr, int samplesPerBlock) {
     altBuf.setSize(6, cap, false, false, true);
     wetBuf.setSize(2, cap, false, false, true);
     inBuf.setSize(2, cap, false, false, true);
-    gainBuf.setSize(3, cap, false, false, true);
+    gainBuf.setSize(5, cap, false, false, true);
     // v1.0.33 NO stemCache.allocate() here: zeroing ~334MB on first
     // prepare was a 229-784ms insert freeze. Allocation happens at
     // LEARN click on the message thread (timerCallback/startLearn).
@@ -695,10 +713,13 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     }
     if (zeroApply.exchange(false)) { // v1.0.37 ZERO lands on audio thread
         engine.zeroAll(); engineBeat.zeroAll(); engineCombined.zeroAll(); engineSub.zeroAll();
-        cacheMix = 0.0f; soloGainC = 1.0f; soloGainV = 0.0f; soloGainB = 0.0f;
-        for (auto& g : superGains) g = 0.0f;
-        for (auto& v : prevCache) v = 0.0f;
+        stemCont.hardReset();
     }
+    { int gen = stemContGen.load(); // song-switch/ZERO/SR/restore quarantine
+      if (gen != stemContSeenGen) {
+          stemContSeenGen = gen;
+          stemCont.invalidate(stemContBlockedGen.load());
+      } }
     const bool offline = isNonRealtime();
     engine.freezeDynamics = offline; // v1.0.8 bounce guard (Move On intro eaten)
     engineCombined.freezeDynamics = offline;
@@ -715,11 +736,14 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     pos += posOffset;
     // v1.0.32 IDLE BUZZ FIX kept: cache only sounds while playing
     // AND advancing; stopped = realtime on actual input.
-    const bool advancing = offline || (havePos && pos != lastBlockPos);
-    const bool seekJump = !offline && lastBlockEnd != INT64_MIN
-        && pos != lastBlockEnd && isPlaying
-        && std::llabs(pos - lastBlockEnd) > (int64_t)std::max(4096, n * 4)
-        && posOffset == 0;
+    // v1.0.50 addendum: the transport START edge counts as
+    // advancing even when play resumes at the exact stopped
+    // position — otherwise the first restart block read as
+    // frozen and stems dropped out for one block.
+    const bool playEdge = !offline && isPlaying && !wasPlaying;
+    if (!offline) wasPlaying = isPlaying;
+    const bool advancing = offline
+        || (havePos && (pos != lastBlockPos || playEdge));
     lastBlockPos = pos; lastBlockEnd = pos + n;
     const bool transportLive = offline || scnetcache::cacheUsable(isPlaying, advancing);
     // v1.0.46 LEARN hold law: armed on push, clock runs ONLY
@@ -730,14 +754,12 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
     transportLiveProc.store(!offline && isPlaying && advancing);
     hostPos.store(pos + n);
     if (fadeRequest.exchange(false)) fadeIn = 0.0f;
-    if (seekJump) { // seek/loop/restart: back to clean-combined
-        for (auto& v : prevCache) v = 0.0f; // hold, short fade, no
-        fadeIn = std::min(fadeIn, 0.0f);     // stale stem sample
-        cacheMix = 0.0f;
-        // v1.0.41 latch gains WALK to their targets after a seek,
-        // never snap: selections stay latched across stop/seek/
-        // replay and return when the cache covers the playhead.
-    }
+    // v1.0.50 addendum: seek/loop/restart touches NOTHING here.
+    // It used to snap cacheMix to 0 and reset fadeIn (a silence
+    // dip + 300ms/120ms re-arrival = stems popping out/in on
+    // every restart). Latched gains hold; per-sample readability
+    // in the stem branch crossfades only if the new position is
+    // genuinely outside the rendered span. See StemContinuity.h.
     // Keep the original; capture + dry ring always primed so the
     // delayed-dry path is warm the moment stems engage.
     // v1.0.36 buffers preallocated (ctor/prepare), chunk capped: no setSize here
@@ -804,46 +826,64 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // from the chain (Precise+Cooker+Boss pop/cut suspect).
         // Until the offline cache covers the playhead, solo HOLDS
         // the clean combined rescued mix (v1.0.11 engine, regular
-        // knobs) and the face says SOLO WAITING. When cache stems
-        // cover the playhead they crossfade in peacefully
-        // (300ms stem ramp, then 120ms solo crossfade).
+        // knobs) and the face says SOLO WAITING.
+        // v1.0.50 addendum CONTINUITY: readability is PER SAMPLE
+        // (was per block: one unreadable sample cleared the whole
+        // block = dropout; span-edge blocks flipped whole).
+        // Unreadable while PLAYING (pre-roll/gap/past tail): the
+        // first selected stem buffer carries the dry combined
+        // signal as fallback, so stem-gain + combined-gain sum
+        // stays 1 through the 60ms walk — no silence dip while
+        // combined fades back in, no pop when stems return.
+        // (Silence fill there was a 60ms dropout at every span
+        // edge: stem gone instantly, combined gain still 0.)
+        // No 300ms cache ramp scaling the stem engines' input
+        // any more — engines always hear raw rendered stems,
+        // state settled before the gain arrives. Stopped/frozen:
+        // stem buffers silent (no frozen buzz), gains freeze
+        // latched, so restart at a rendered position sounds
+        // stems on sample 1. Quarantined old span still reads
+        // into the buffers; its gain walks out over 60ms.
         // Combined is ALWAYS the clean combined engine, so
         // stem ON->OFF returns exact clean combined with no
         // dreamy residue. Zero latency throughout.
         monitor.soloSide = 0;
         for (int c = 0; c < 2; ++c) dryBuf.copyFrom(c, 0, inBuf, c, 0, n); // undelayed clean dry
-        bool cacheTarget = transportLive && !offline && stemCache.readyAt(pos);
-        bool cacheReadable = false;
-        if (!offline) {
-            cacheReadable = true;
-            for (int i = 0; i < n && cacheReadable; ++i) {
-                float vL,vR,bL,bR,dL,dR;
-                cacheReadable = stemCache.read(pos, i, vL, vR, bL, bR, dL, dR);
-                if (cacheReadable) {
-                    wordsBuf.setSample(0,i,vL); wordsBuf.setSample(1,i,vR);
-                    beatBuf.setSample(0,i,bL);  beatBuf.setSample(1,i,bR);
-                }
-            }
-        }
-        if (!cacheReadable) { wordsBuf.clear(0, n); beatBuf.clear(0, n); }
-        float target = (cacheTarget && cacheReadable) ? 1.0f : 0.0f;
-        // Peaceful arrival (300ms) / quicker honest return to the
-        // clean hold when cache is lost (80ms). Stems scale by
-        // sin(mix); at mix 0 they contribute exactly nothing.
-        float incUp = 1.0f / std::max(1.0, sr * 0.300);
-        float incDn = 1.0f / std::max(1.0, sr * 0.080);
-        float mixStart = cacheMix;
+        // selection + fallback carrier (first selected stem)
+        stemlatch::State latch0{stemMaskP, muteBeatP, muteWordsP};
+        const bool fbVocal = stemlatch::vocalOn(latch0);
+        const bool fbBeat = stemlatch::beatOn(latch0);
+        int fbSub = -1;
+        for (int st = 2; st < 6; ++st)
+            if ((stemMaskP & (1 << st)) && !fbBeat && fbSub < 0) fbSub = st;
+        const int fallback = fbVocal ? 0 : fbBeat ? 1 : fbSub >= 0 ? 2 : -1;
+        // Predictive span edge: controller sees readable only
+        // with >=60ms rendered ahead (cache-domain samples), so
+        // the walk to combined completes AT the rendered end
+        // and arrival never flaps at the live edge.
+        const double ahead0 = (double)stemCache.cacheAhead(pos);
+        const double aheadStep = 44100.0 / sr;
+        const double fadeAhead = 44100.0 * stemcont::kCrossfadeSec;
+        bool lastReadable = false;
         for (int i = 0; i < n; ++i) {
-            // v1.0.37 move-toward without oscillation at target
-            cacheMix = target > cacheMix ? std::min(target, cacheMix + incUp)
-                     : target < cacheMix ? std::max(target, cacheMix - incDn) : cacheMix;
-            float a = std::sin(cacheMix * juce::MathConstants<float>::halfPi);
-            wordsBuf.setSample(0,i,wordsBuf.getSample(0,i)*a);
-            wordsBuf.setSample(1,i,wordsBuf.getSample(1,i)*a);
-            beatBuf.setSample(0,i,beatBuf.getSample(0,i)*a);
-            beatBuf.setSample(1,i,beatBuf.getSample(1,i)*a);
+            float vL = 0, vR = 0, bL = 0, bR = 0, dL = 0, dR = 0;
+            bool readable = transportLive && !offline
+                && stemCache.read(pos, i, vL, vR, bL, bR, dL, dR);
+            bool effReadable = readable
+                && (ahead0 - (double)i * aheadStep) >= fadeAhead;
+            const bool fb = !readable && transportLive && !offline;
+            wordsBuf.setSample(0, i, readable ? vL
+                : (fb && fallback == 0) ? inBuf.getSample(0, i) : 0.0f);
+            wordsBuf.setSample(1, i, readable ? vR
+                : (fb && fallback == 0) ? inBuf.getSample(1, i) : 0.0f);
+            beatBuf.setSample(0, i, readable ? bL
+                : (fb && fallback == 1) ? inBuf.getSample(0, i) : 0.0f);
+            beatBuf.setSample(1, i, readable ? bR
+                : (fb && fallback == 1) ? inBuf.getSample(1, i) : 0.0f);
+            gainBuf.setSample(3, i, readable ? 1.0f : 0.0f);
+            gainBuf.setSample(4, i, effReadable ? 1.0f : 0.0f);
+            lastReadable = effReadable;
         }
-        (void)mixStart;
         rawBuf.copyFrom(0,0,wordsBuf,0,0,n); rawBuf.copyFrom(1,0,wordsBuf,1,0,n);
         rawBuf.copyFrom(2,0,beatBuf,0,0,n); rawBuf.copyFrom(3,0,beatBuf,1,0,n);
         auto gp = [&](const char* id){ return apvts.getRawParameterValue(id)->load(); };
@@ -871,8 +911,6 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         engineCombined.stemMode = false;
         float* combChans[2] = {altBuf.getWritePointer(0), altBuf.getWritePointer(1)};
         engineCombined.process(combChans, 2, n, false);
-        const bool cacheArrived = target > 0.5f && cacheMix > 0.98f;
-        stemSoloCleanUi.store(cacheArrived); // v1.0.39 hold on stop: stems ready stays ready, never blanks
         // Vocal-solo de-mud HP75 on the CACHE vocal only, state
         // runs always so engage has no step. HP copy in altBuf 4/5.
         {
@@ -888,11 +926,18 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         // norm divide, and VOC+DRM killed the vocal outright --
         // the sub bed fade multiplied the vocal bed to zero).
         // Law now: every latched selection sounds at FULL level,
-        // many together, each with its own 120ms fade; combined
-        // is its own gain that leaves when any selection arrives
-        // and returns when the last one leaves. No norm divide,
-        // no bed kill, no gain snap on cache loss/stop/seek --
-        // targets change, gains walk. Offline bounce = full mix.
+        // many together; combined is its own gain that leaves
+        // when any selection arrives and returns when the last
+        // one leaves. No norm divide, no bed kill.
+        // v1.0.50 addendum: ONE 60ms per-sample walk in
+        // stemCont (StemContinuity.h) replaces the stacked
+        // 300ms cache ramp + 120ms solo fade. Gains freeze
+        // latched on stop/frozen playhead, hold across seek/
+        // restart inside the rendered span, walk only on
+        // genuine arrival/departure (span edge, song-switch
+        // quarantine, selection change). Offline bounce uses
+        // local full-combined gains WITHOUT stepping the latch,
+        // so returning to realtime never re-fades stems in.
         stemlatch::State latch{stemMaskP, muteBeatP, muteWordsP};
         const bool vocalSel = stemlatch::vocalOn(latch);
         const bool beatSel = stemlatch::beatOn(latch);
@@ -904,42 +949,46 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
             subSel[st] = (stemMaskP & (1 << st)) && !beatSel;
             anySubSel = anySubSel || subSel[st];
         }
-        const bool selLive = cacheArrived && !offline;
-        const float tV = (vocalSel && selLive) ? 1.0f : 0.0f;
-        const float tB = (beatSel && selLive) ? 1.0f : 0.0f;
-        const float tC = (tV > 0.0f || tB > 0.0f || (anySubSel && selLive)) ? 0.0f : 1.0f;
-        if (offline) { // bounce law: full combined mix, no solo leak
-            soloGainC = 1.0f; soloGainV = 0.0f; soloGainB = 0.0f;
-            for (auto& g : superGains) g = 0.0f;
-        }
-        const float soloInc = 1.0f / std::max(1.0, sr * 0.120); // 120ms peaceful
-        auto moveGain = [&](float g, float tg) {
-            return tg > g ? std::min(tg, g + soloInc)
-                 : tg < g ? std::max(tg, g - soloInc) : g;
-        };
-        // Pass 1: walk every gain, sum latched subs (raw cache)
-        // into altBuf 2/3. Combined is ALWAYS the clean combined
-        // engine (v1.0.34 law), so ON->OFF returns it exact.
+        const bool anySel = vocalSel || beatSel || anySubSel;
+        // Pass 1: walk every gain per sample, sum latched subs
+        // (raw cache) into altBuf 2/3. Combined is ALWAYS the
+        // clean combined engine (v1.0.34 law), so ON->OFF
+        // returns it exact.
         float maxSubGain = 0.0f;
         for (int i = 0; i < n; ++i) {
-            soloGainC = moveGain(soloGainC, tC);
-            soloGainV = moveGain(soloGainV, tV);
-            soloGainB = moveGain(soloGainB, tB);
-            gainBuf.setSample(0, i, soloGainC);
-            gainBuf.setSample(1, i, soloGainV);
-            gainBuf.setSample(2, i, soloGainB);
+            const bool readable = gainBuf.getSample(3, i) > 0.5f;
+            const bool effReadable = gainBuf.getSample(4, i) > 0.5f;
+            const stemcont::Gains gg = offline ? stemcont::Gains{}
+                : stemCont.step(transportLive, effReadable,
+                                vocalSel, beatSel, subSel, sr,
+                                stemCache.captureGen.load());
+            gainBuf.setSample(0, i, gg.c);
+            gainBuf.setSample(1, i, gg.v);
+            gainBuf.setSample(2, i, gg.b);
             float sL = 0.0f, sR = 0.0f;
             for (int st = 2; st < 6; ++st) {
-                float tg = (subSel[st] && selLive) ? 1.0f : 0.0f;
-                float& g = superGains[st];
-                g = moveGain(g, tg);
-                maxSubGain = std::max(maxSubGain, g);
-                if (g > 0.0f) { float a = 0, b = 0;
-                    if (stemCache.readStem(st, pos, i, a, b)) { sL += a * g; sR += b * g; } }
+                maxSubGain = std::max(maxSubGain, gg.sub[st]);
+                if (gg.sub[st] > 0.0f && readable && !offline) {
+                    float a = 0, b = 0;
+                    if (stemCache.readStem(st, pos, i, a, b)) {
+                        sL += a * gg.sub[st]; sR += b * gg.sub[st];
+                    }
+                } else if (!readable && transportLive && !offline
+                           && fallback == 2 && st == fbSub) {
+                    // sub-only fallback carrier (see read loop):
+                    // dry through the first selected sub's gain
+                    sL += inBuf.getSample(0, i) * gg.sub[st];
+                    sR += inBuf.getSample(1, i) * gg.sub[st];
+                }
             }
             altBuf.setSample(2, i, sL);
             altBuf.setSample(3, i, sR);
         }
+        // Face truth: latched stems hold READY across stop
+        // (never blank on stop/restart), clear only when the
+        // latch genuinely leaves or nothing is selected.
+        stemSoloCleanUi.store(!offline && anySel && stemCont.latched
+                              && (lastReadable || !transportLive));
         // Latched subs hear the BEAT box (relative numbers, same
         // as full beat): a knob drag while subs sound is audible
         // and the face shows the beat column. Zero beat numbers =
@@ -984,7 +1033,10 @@ void BadTakeRescueProcessor::processChunk(juce::AudioBuffer<float>& buffer, int6
         engineCombined.stemMode = false;
         float* chans[2] = {wetBuf.getWritePointer(0), wetBuf.getWritePointer(1)};
         engineCombined.process(chans, 2, n, false);
-        cacheMix = 0.0f;
+        // v1.0.50 addendum: stem gains stay latched while
+        // disengaged (was cacheMix snap to 0); re-engaging the
+        // same song sounds stems immediately, a song-switch
+        // quarantine still walks them out honestly.
         stemSoloCleanUi.store(false);
     }
 

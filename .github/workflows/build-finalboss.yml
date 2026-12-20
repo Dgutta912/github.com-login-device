@@ -1,4 +1,4 @@
-name: Build GUTTA FINAL BOSS
+name: Build GUTTA FINAL BOSS (Mac v3.3.32)
 
 on:
   push:
@@ -10,47 +10,117 @@ on:
 jobs:
   build-mac:
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
+      - name: Source version gates (v3.3.32 everywhere, face included)
+        run: |
+          set -euo pipefail
+          grep -q 'project(GuttaFinalBoss VERSION 3.3.32)' finalboss/CMakeLists.txt
+          grep -q 'VERSION 3.3.32 COMPANY_NAME' finalboss/CMakeLists.txt
+          grep -q 'static constexpr const char\* version = "3.3.32";' finalboss/Source/PluginProcessor.h
+          # v3.3.32 twice in the editor: closed faceplate (under
+          # FINAL BOSS) AND inside the PRO box. One alone = stale face.
+          test "$(grep -c 'drawText("v3.3.32"' finalboss/Source/PluginEditor.cpp)" -ge 2
+          head -1 finalboss/FINAL-BOSS-MANUAL.md | grep -q 'v3.3.32'
+          grep -q 'Version check: this manual is v3.3.32' finalboss/FINAL-BOSS-MANUAL.md
+          # Installer must wipe old Boss (preinstall) and land both
+          # formats at their exact system paths (make-pkg payload).
+          grep -q 'FINAL\*BOSS\*.component' finalboss/packaging/scripts/preinstall
+          grep -q 'FINAL\*BOSS\*.vst3' finalboss/packaging/scripts/preinstall
+          grep -q 'Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component' finalboss/packaging/make-pkg.sh
+          grep -q 'Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3' finalboss/packaging/make-pkg.sh
+          if grep -RIn '3\.3\.23' finalboss/CMakeLists.txt finalboss/Source/PluginProcessor.h finalboss/Source/PluginEditor.cpp .github/workflows/build-finalboss.yml; then
+            echo "FAILED: stale old version in Boss32 packaging/source gates"; exit 1
+          fi
+          echo "SOURCE GATES PASS v3.3.32"
+
       - name: Configure (Universal Binary)
         run: >
-          cmake -S finalboss -B build-finalboss
-          -DCMAKE_BUILD_TYPE=Release
+          cmake -S finalboss -B build-finalboss -G Xcode
           -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
 
-      - name: Build AU + VST3
-        run: cmake --build build-finalboss --config Release -j3 --target GuttaFinalBoss_AU GuttaFinalBoss_VST3
-      - name: Ad-hoc sign
-        run: |
-          codesign --force --deep -s - "build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS.component"
-          codesign --force --deep -s - "build-finalboss/GuttaFinalBoss_artefacts/Release/VST3/GUTTA FINAL BOSS.vst3"
+      - name: Build AU + VST3 (both, every time)
+        run: cmake --build build-finalboss --config Release --target GuttaFinalBoss_AU GuttaFinalBoss_VST3 -j3
 
-      - name: Validate AU with auval
-        shell: bash
+      - name: Ad-hoc sign both bundles
         run: |
-          set -o pipefail
-          mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS.component" ~/Library/Audio/Plug-Ins/Components/
+          set -euo pipefail
+          AU="build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS.component"
+          VST3="build-finalboss/GuttaFinalBoss_artefacts/Release/VST3/GUTTA FINAL BOSS.vst3"
+          test -d "$AU"; test -d "$VST3"
+          codesign --force --deep -s - "$AU"
+          codesign --force --deep -s - "$VST3"
+          codesign --verify --deep --strict "$AU"
+          codesign --verify --deep --strict "$VST3"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "3.3.32"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$VST3/Contents/Info.plist" | grep -qx "3.3.32"
+          # Scan: face version string in both binaries, no trial strings.
+          for BIN in "$AU/Contents/MacOS/GUTTA FINAL BOSS" "$VST3/Contents/MacOS/GUTTA FINAL BOSS"; do
+            test -s "$BIN"
+            grep -a -q 'v3.3.32' "$BIN"
+            if grep -a -qiE 'Try GUTTA FINAL BOSS|Unregistered|TRIAL BUILD' "$BIN"; then
+              echo "FAILED: trial string in $BIN"; exit 1
+            fi
+          done
+          echo "SIGN + BUNDLE VERSION + SCAN GATES PASS"
+
+      - name: Build one-box installer pkg (payload/size gates inside make-pkg)
+        run: cmake --build build-finalboss --config Release --target GuttaFinalBossPkg
+
+      - name: Payload + one-box artifact gates
+        run: |
+          set -euo pipefail
+          PKG="build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS Installer.pkg"
+          test -s "$PKG"
+          pkgutil --payload-files "$PKG" | tee payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component" payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3" payload.txt
+          grep -q "Components/GUTTA FINAL BOSS.component/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA FINAL BOSS.vst3/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA FINAL BOSS.vst3/Contents/Resources/moduleinfo.json" payload.txt
+          if grep -qiE 'standalone|\.app$|RESCUE|PRECISE|PRESSURE|TIMER|SLICER|MIXTAPE|POLISH' payload.txt; then
+            echo "FAILED: foreign/standalone payload in Boss pkg"; exit 1
+          fi
+          PKG_BYTES="$(stat -f %z "$PKG")"
+          echo "PKG SIZE: $PKG_BYTES bytes"
+          test "$PKG_BYTES" -gt 1000000
+          shasum -a 256 "$PKG"
+          # Stage ONE BOX only: the .pkg + manual. No loose AU, no
+          # loose VST3, no Standalone in the uploaded artifact.
+          mkdir -p dist
+          cp "$PKG" dist/
+          cp finalboss/FINAL-BOSS-MANUAL.md dist/
+          test "$(find dist -type f | wc -l | tr -d ' ')" = "2"
+          test "$(find dist -name '*.pkg' | wc -l | tr -d ' ')" = "1"
+          if find dist \( -name '*.component' -o -name '*.vst3' -o -name '*.app' \) | grep -q .; then
+            echo "FAILED: loose bundle in one-box artifact"; exit 1
+          fi
+          ls -lh dist/
+          echo "PAYLOAD + ONE-BOX GATES PASS"
+
+      - name: Install the pkg, then auval the installed AU (meaningful)
+        run: |
+          set -euo pipefail
+          PKG="dist/GUTTA FINAL BOSS Installer.pkg"
+          sudo installer -pkg "$PKG" -target /
+          test -d "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component"
+          test -d "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component/Contents/Info.plist" | grep -qx "3.3.32"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3/Contents/Info.plist" | grep -qx "3.3.32"
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 2
           auval -v aufx Gfb1 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
-      - name: Build installer pkg + stage
-        run: |
-          cmake --build build-finalboss --config Release --target GuttaFinalBossPkg
-          mkdir -p dist/AU dist/VST3
-          cp "build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS Installer.pkg" dist/
-          cp finalboss/FINAL-BOSS-MANUAL.md dist/
-          cp auval.log dist/
-          cp -R "build-finalboss/GuttaFinalBoss_artefacts/Release/AU/GUTTA FINAL BOSS.component" dist/AU/
-          cp -R "build-finalboss/GuttaFinalBoss_artefacts/Release/VST3/GUTTA FINAL BOSS.vst3" dist/VST3/
-          find dist -maxdepth 3 -print
+          echo "INSTALLED AUVAL PASS aufx Gfb1 Dgt9 v3.3.32"
 
-      - name: Upload Mac artifacts
+      - name: Upload Mac one-box v3.3.32
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-FINAL-BOSS-Mac
+          name: GUTTA-FINAL-BOSS-Mac-v3.3.32
           path: dist/
           if-no-files-found: error

@@ -1,7 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
-// GUTTA SLICER v1.0.11 - ACTUAL DESIGN ONLY (Gutta law 2026-12-19).
+// GUTTA SLICER v1.0.13 - ACTUAL DESIGN ONLY (Gutta law 2026-12-19).
 // The approved picture itself is the face (poster base, embedded in
 // ApprovedFace.h). No code-drawn face. Live controls sit over the
 // design's own boxes/buttons; dynamic overlays only where live truth
@@ -20,6 +20,7 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void setEditorShowingForTest (bool showing);
@@ -42,6 +43,7 @@ private:
     juce::Image poster;
     std::unique_ptr<juce::Component> presetOverlay;
     juce::String lastSignature;
-    int hoverRegion = -1, pressedRegion = -1, dragCell = -1;
+    int hoverRegion = -1, pressedRegion = -1, dragCell = -1; bool stagedManual = false;
+    juce::int64 popStartMs = 0; int popCell = -1; // preset tag pops into the word box
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaSlicerAudioProcessorEditor)
 };

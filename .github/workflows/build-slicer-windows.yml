@@ -6,14 +6,14 @@ on:
 jobs:
   build-windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Configure
         run: cmake -S slicer -B build-slicer-win -A x64
       - name: Build VST3
-        run: cmake --build build-slicer-win --config Release
-      - name: Stage + verify moduleinfo 1.0.11
+        run: cmake --build build-slicer-win --config Release --target GuttaSlicer_VST3
+      - name: Stage + verify moduleinfo 1.0.13 + shared model
         shell: pwsh
         run: |
           $vst3 = Get-ChildItem -Recurse "build-slicer-win" -Filter "*.vst3" -Directory | Where-Object { $_.FullName -notmatch "Try" } | Select-Object -First 1
@@ -24,25 +24,37 @@ jobs:
           if (-not (Test-Path $miPath)) { throw "moduleinfo.json missing: $miPath" }
           $mi = Get-Content -Raw $miPath
           Write-Host $mi
-          if ($mi -notmatch '1\.0\.11') { throw "moduleinfo version not 1.0.11" }
+          if ($mi -notmatch '1\.0\.13') { throw "moduleinfo version not 1.0.13" }
+          $model = (Get-Content "build-slicer-win\slicer-model-path.txt" -First 1).Trim()
+          Write-Host "model: $model"
+          if (-not (Test-Path $model)) { throw "shared model missing: $model" }
+          $size = (Get-Item $model).Length
+          if ($size -ne 59707625) { throw "model size $size != 59707625" }
+          $sha = (Get-FileHash $model -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898") { throw "model sha256 $sha" }
+          Write-Host "MODEL 59707625 bytes sha256 OK"
           New-Item -ItemType Directory -Force dist-win | Out-Null
           Copy-Item -Recurse -Force $vst3.FullName "dist-win/GUTTA SLICER.vst3"
+          Copy-Item $model "dist-win/ggml-base-q5_1.bin"
           Copy-Item "slicer/GUTTA-SLICER-MANUAL.md" "dist-win/"
+          Copy-Item "slicer/THIRD-PARTY-LICENSES.md" "dist-win/"
+          # Model installed once, shared: never inside the VST3 bundle.
+          if (Get-ChildItem -Recurse "dist-win/GUTTA SLICER.vst3" -Filter "ggml-*.bin") { throw "model embedded in VST3" }
           Get-ChildItem dist-win -Recurse | ForEach-Object { $_.FullName }
-      - name: Build installer (Inno Setup)
+      - name: Build installer (Inno Setup, wipes older VST3 first)
         shell: pwsh
         run: |
           $iss = @"
           [Setup]
           AppId={{7C1E9A42-3F5B-4D8E-B6A0-1E2F3C4D5A60}
           AppName=GUTTA SLICER
-          AppVersion=1.0.11
+          AppVersion=1.0.13
           AppPublisher=GUTTA
           DefaultDirName={commoncf64}\VST3
           DisableDirPage=yes
           DisableProgramGroupPage=yes
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-SLICER-v1.0.11-Windows-Setup
+          OutputBaseFilename=GUTTA-SLICER-v1.0.13-Windows-Setup
           Compression=lzma2
           SolidCompression=yes
           ArchitecturesAllowed=x64compatible
@@ -51,19 +63,29 @@ jobs:
           UninstallDisplayName=GUTTA SLICER
           [InstallDelete]
           Type: filesandordirs; Name: "{commoncf64}\VST3\GUTTA SLICER.vst3"
+          Type: filesandordirs; Name: "{commoncf64}\VST3\GuttaSlicer.vst3"
+          Type: filesandordirs; Name: "{commoncf64}\VST3\GUTTA-SLICER.vst3"
+          Type: filesandordirs; Name: "{commoncf64}\VST3\Gutta Slicer.vst3"
           [Files]
           Source: "dist-win\GUTTA SLICER.vst3\*"; DestDir: "{commoncf64}\VST3\GUTTA SLICER.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
-          Source: "dist-win\GUTTA-SLICER-MANUAL.md"; DestDir: "{commonpf64}\DGUTTA912\GUTTA SLICER"; Flags: ignoreversion
+          Source: "dist-win\ggml-base-q5_1.bin"; DestDir: "{commonappdata}\DGUTTA912\GUTTA SLICER"; Flags: ignoreversion
+          Source: "dist-win\GUTTA-SLICER-MANUAL.md"; DestDir: "{commonappdata}\DGUTTA912\GUTTA SLICER"; Flags: ignoreversion
+          Source: "dist-win\THIRD-PARTY-LICENSES.md"; DestDir: "{commonappdata}\DGUTTA912\GUTTA SLICER"; Flags: ignoreversion
           "@
           Set-Content installer.iss $iss
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          if (-not (Test-Path "dist-win\GUTTA-SLICER-v1.0.11-Windows-Setup.exe")) { throw "Windows installer not built" }
+          $setup = "dist-win\GUTTA-SLICER-v1.0.13-Windows-Setup.exe"
+          if (-not (Test-Path $setup)) { throw "Windows installer not built" }
+          $setupSize = (Get-Item $setup).Length
+          Write-Host "SETUP_SIZE=$setupSize"
+          if ($setupSize -lt 50000000) { throw "Windows installer too small: model missing?" }
           Get-ChildItem dist-win | ForEach-Object { $_.FullName }
       - uses: actions/upload-artifact@v4
         with:
           name: GUTTA-SLICER-Windows
           path: |
-            dist-win/GUTTA-SLICER-v1.0.11-Windows-Setup.exe
+            dist-win/GUTTA-SLICER-v1.0.13-Windows-Setup.exe
             dist-win/GUTTA-SLICER-MANUAL.md
+            dist-win/THIRD-PARTY-LICENSES.md
           if-no-files-found: error

@@ -4,6 +4,7 @@
 #include "License.h"
 #include "ScNetCache.h"
 #include "StemLatch.h"
+#include "StemContinuity.h"
 #include "SmartEarTempoKey.h"
 #include "SmartAnalyzeWorker.h"
 #include "BundleHandshake.h"
@@ -17,7 +18,7 @@
 class BadTakeRescueProcessor : public juce::AudioProcessor,
                                private juce::AsyncUpdater, private juce::Timer {
 public:
-    static constexpr const char* version = "1.0.49";
+    static constexpr const char* version = "1.0.50";
     BadTakeRescueProcessor();
     ~BadTakeRescueProcessor() override;
     void prepareToPlay(double, int) override;
@@ -124,7 +125,7 @@ private:
     float wavePeakIn = 0, wavePeakOut = 0; double preparedSr = 0;
     juce::AudioBuffer<float> scratch, wordsBuf, beatBuf, dryBuf, rawBuf, altBuf;
     juce::AudioBuffer<float> wetBuf, inBuf; // v1.0.33 A/B crossfade pair
-    juce::AudioBuffer<float> gainBuf; // v1.0.41 per-sample latch gains C/V/B
+    juce::AudioBuffer<float> gainBuf; // per-sample latch gains C/V/B + raw/effective readable flags (ch3/ch4)
     std::atomic<bool> smartResetRequest{false}; // audio thread owns detector reset
     std::atomic<bool> smartFeedStarted{false};
     gutta::TempoKey lastTk;
@@ -148,7 +149,14 @@ private:
     int seenSongChangedGen=-1;
     double lastSmartEstimateSec = -1; float pendingBpm = 0; int pendingBpmCount = 0;
     int pendingKeyRoot = -2; bool pendingKeyMinor = false; int pendingKeyCount = 0; // message thread
-    float cacheMix = 0.0f; float prevCache[6] = {}; // equal-power cache crossfade + held sample
+    // v1.0.50 addendum stem continuity: latched selection gains,
+    // freeze on stop, 60ms walk on genuine arrival/departure,
+    // quarantine on invalidate. See StemContinuity.h.
+    stemcont::Controller stemCont;
+    std::atomic<int> stemContGen{0}; // bumped by invalidate/ZERO (any thread)
+    std::atomic<int> stemContBlockedGen{-1}; // cache gen quarantined at that call
+    int stemContSeenGen = 0;         // audio thread only
+    bool wasPlaying = false;         // audio thread: transport start edge
     int64_t lastBlockPos = INT64_MIN; // v1.0.32 frozen-playhead (stopped) detection
     int64_t lastBlockEnd = INT64_MIN; // v1.0.33 seek/restart detection
     rescue::Biquad soloHp[2]; // v1.0.35 vocal-solo de-mud HP75 biquad (one-pole subtraction phase-smeared lows = dreamy)
@@ -159,12 +167,11 @@ private:
     float wetMix = 0.0f; bool wetMixInit = false; // A(0)<->B(1) equal-power
     float fadeIn = 0.0f; // insert/restore/restart fade 0->1
     std::atomic<bool> fadeRequest{true};
-    float soloGainC = 1.0f, soloGainV = 0.0f, soloGainB = 0.0f; // solo crossfade
-    float superGains[6] = {}; // v1.0.40 per-stem latch fades
+    // (solo/sub gains live in stemCont.g — latched, never snapped)
     float dryRing[2][2048] = {}; int dryRingPos = 0; // always primed
     int reportedLatency = -1; std::atomic<bool> stemLatencyOn{false};
     int preparedBlock = 0;
-    void resetTransientState();
+    void resetTransientState(bool hardStemReset = true);
     void updateReportedLatency(bool stemsEngaged);
     void processChunk(juce::AudioBuffer<float>&, int64_t posOffset);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BadTakeRescueProcessor)

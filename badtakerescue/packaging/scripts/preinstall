@@ -1,15 +1,13 @@
 #!/bin/bash
-# Remove ALL old BAD TAKE RESCUE copies (any name variant) before payload
-# lands, so no duplicate VST3 survives and no stale AU blocks rescan.
+# Remove every old BAD TAKE RESCUE copy (system + user, AU + VST3)
+# before the payload lands: duplicate versions skew LEARN reads.
 # Never fail the install.
-CONSOLE_USER="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
-USER_HOME=""
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
-  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
-fi
-for DIR in "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" \
-           "$USER_HOME/Library/Audio/Plug-Ins/Components" "$USER_HOME/Library/Audio/Plug-Ins/VST3"; do
-  [ -n "$DIR" ] && [ -d "$DIR" ] || continue
-  rm -rf "$DIR"/*BAD*TAKE*RESCUE* "$DIR"/*Bad*Take*Rescue* "$DIR"/*bad*take*rescue* 2>/dev/null
+U="$(stat -f %Su /dev/console 2>/dev/null || echo "")"
+H=""
+[ -n "$U" ] && [ "$U" != "root" ] && H="$(dscl . -read "/Users/$U" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+for D in "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" \
+         "$H/Library/Audio/Plug-Ins/Components" "$H/Library/Audio/Plug-Ins/VST3"; do
+  [ -n "$D" ] && [ -d "$D" ] || continue
+  rm -rf "$D"/*BAD*TAKE*RESCUE* "$D"/*Bad*Take*Rescue* "$D"/*bad*take*rescue* 2>/dev/null
 done
 exit 0

@@ -1,4 +1,4 @@
-# GUTTA DA PRESSURE COOKER v1.0.16 — plain English
+# GUTTA DA PRESSURE COOKER v1.0.17 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -31,11 +31,12 @@ LEARN always lands MIX 100 and RELEASE no slower than 220ms, so it
 lets go in time between words and hits. Turning either by hand
 (double-tap first) is still yours.
 
-GAIN MATCH (above the pressure gauge) brings B close to A's loudness so
-your ear judges the squeeze, not the volume — but it never undoes the
-gain stage: on a hot finished song B's peak stays under the -1 ceiling.
-Louder ain't better.
-Click it to turn it off.
+Simple compressor, knobs exact: the gain stage is put back exact at the
+output, so B sits at A level minus the squeeze plus MAKEUP, steady from
+the first second — no quiet start, no swell. GAIN MATCH (above the
+pressure gauge) is OFF unless your hand clicks it on; then it rides B
+close to A's loudness so your ear judges the squeeze, not the volume.
+Louder ain't better. Ceiling -1 safety only.
 Click the pressure gauge to hear ONLY what's being squeezed. Click again
 to go back. SIMMER → SQUEEZE → COOK → SERVE. About 2–4 dB of squeeze
 (GR) is cooking. Way more and it calls OVERCOOKED.
@@ -127,3 +128,10 @@ insert plate means LUNA still has that plugin window open.
   forward + same tempo family) and holds the exact same numbers.
   A different song still relearns fresh. ZERO/preset clears the
   session memory.
+
+## v1.0.17 — simple compressor (100 NICCO fault)
+Numbers hit supposed exact but B sat quiet and swelled: the gain stage
+was only put back by a slow servo capped by makeup. Now the stage is
+restored exact, servo off by default and reset every LEARN, stage reads
+the signal actually heard (Rescue-processed in chain = raw solo squeeze),
+no hidden squeeze cap or preset saturation. LEARN numbers unchanged.

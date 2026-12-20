@@ -40,17 +40,25 @@ jobs:
           cp auval.log dist/
           cp -R "build/GuttaPreciseCut_artefacts/Release/AU/GUTTA PRECISE CUT.component" dist/AU/
           cp -R "build/GuttaPreciseCut_artefacts/Release/VST3/GUTTA PRECISE CUT.vst3" dist/VST3/
-          rm -rf "dist/AU/GUTTA PRECISE CUT.component/Contents/Resources/TRY-COPY-TRANSPORT"
-          if find dist -iname "*TRY-COPY-TRANSPORT*" -o -iname "*TRY Installer*" -o -iname "*TRY-MANUAL*" | grep -q .; then echo "TRY LEAK IN DIST"; exit 1; fi
+          if find dist -iname "*TRANSPORT*" | grep -q .; then echo "TRANSPORT LEAK IN DIST"; exit 1; fi
           codesign --force --deep -s - "dist/AU/GUTTA PRECISE CUT.component"
           codesign --verify --deep --strict "dist/AU/GUTTA PRECISE CUT.component"
           codesign --verify --deep --strict "dist/VST3/GUTTA PRECISE CUT.vst3"
           pkgutil --payload-files "dist/GUTTA PRECISE CUT Installer.pkg" | tee payload.txt
-          grep -q "Components/GUTTA PRECISE CUT.component" payload.txt
-          grep -q "VST3/GUTTA PRECISE CUT.vst3" payload.txt
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/AU/GUTTA PRECISE CUT.component/Contents/Info.plist" | grep -qx "1.0.24"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/Info.plist" | grep -qx "1.0.24"
-          head -1 precisecut/PRECISE-CUT-MANUAL.md | grep -q "v1.0.24"
+          # Exact install paths LUNA scans: AU in Components, VST3 in
+          # VST3, both system /Library. Payload root is "/" so paths
+          # print as ./Library/... - gate the full path + the bundle
+          # executable inside each, not just the bundle name.
+          grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA PRECISE CUT.component" payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA PRECISE CUT.vst3" payload.txt
+          grep -q "Components/GUTTA PRECISE CUT.component/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA PRECISE CUT.vst3/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA PRECISE CUT.vst3/Contents/Resources/moduleinfo.json" payload.txt
+          test -d "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/MacOS"
+          ls "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/MacOS"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/AU/GUTTA PRECISE CUT.component/Contents/Info.plist" | grep -qx "1.0.25"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/Info.plist" | grep -qx "1.0.25"
+          head -1 precisecut/PRECISE-CUT-MANUAL.md | grep -q "v1.0.25"
           ls -lh "dist/GUTTA PRECISE CUT Installer.pkg"
           shasum -a 256 "dist/GUTTA PRECISE CUT Installer.pkg"
           find dist -maxdepth 3 -print

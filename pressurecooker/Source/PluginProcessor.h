@@ -7,7 +7,11 @@
 #include "BundleHandshake.h"
 #include "CanonicalMeasure.h"
 
-// GUTTA DA PRESSURE COOKER v1.0.11 bench - compression teacher, Class Is In Session.
+// GUTTA DA PRESSURE COOKER v1.0.17 bench SIMPLE COMPRESSOR: stage restored
+// exact at output, gain-match servo OFF by default + reset per LEARN,
+// stage from the signal actually heard (chain-aware), no hidden GR cap /
+// preset saturation / ceiling shoulder. LEARN numbers/solve untouched.
+// v1.0.11 bench - compression teacher, Class Is In Session.
 // v1.0.11 bench MAKEUP CHAIN/GAIN LAW: crest-floor + detP95 read the
 // post-Rescue/Precise waveform, so makeup/thr moved in chain and with
 // gain (Smoke +0.8 vs solo +1.2, Christmas chain -12 +0.3 vs +0.9).
@@ -35,7 +39,7 @@ class GuttaPressureCookerProcessor : public juce::AudioProcessor,
                                      private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.16";
+    static constexpr const char* version = "1.0.17";
     GuttaPressureCookerProcessor();
     ~GuttaPressureCookerProcessor() override;
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;

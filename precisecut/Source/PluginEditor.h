@@ -49,7 +49,7 @@ private:
     void refreshFace();      // sync + full repaint (clicks only)
     struct FaceState {
         int ab = -1, ls = -1, progressPct = -1, solo = -99, sc1 = -1, sc2 = -1;
-        bool covered = true, quizFace = false, tryBlocked = false;
+        bool covered = true, quizFace = false;
         int quizIdx = -2, quizAnswered = -2, quizPicked = -2, whyIdx = -1;
         int quizRevealQ = -1, scrollQ = -1, inQ = 0, outQ = 0;
         int bandQ[7] = {}, dynQ[7] = {};

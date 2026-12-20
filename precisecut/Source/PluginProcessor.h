@@ -25,7 +25,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.24";
+    static constexpr const char* version = "1.0.25";
     // v1.0.15: LEARN signature stamp. Signatures saved before
     // v1.0.15 (no stamp) are invalid on restore - a stale stored
     // set (e.g. HARSH -6.3, which fresh LEARN can never produce)
@@ -109,18 +109,8 @@ public:
     juce::String smartEarLine();
     juce::String teacherLine(); // message thread only
     void startLearn();          // message thread only: arms, audio thread consumes
-    // Cousin try copy (compile-time variant, owner build has none of
-    // this): watermarked, first-machine bound, no password. Blocked
-    // state passes the original untouched and says so on the face.
-    static bool isTryCopy();
-    std::atomic<bool> tryBlocked { false };
     // test hooks
     void finishLearnNowForTest();
-#ifdef GUTTA_TRY_TEST_HOOKS
-    static void setTryMachineIdForTest (const juce::String& id);
-    static void setTryBindFileForTest (const juce::File& f);
-    void refreshTryBindingForTest();
-#endif
 
 private:
     struct Biquad
@@ -149,6 +139,8 @@ private:
     void setBandpass (Biquad& f, float freq, float q);
     void finishLearn();                 // message thread only
     void attemptFinish();               // wait-for-brother then finish
+    void armLateAdopt();                // v1.0.25: brother publish may land after finish
+    void pollLateAdopt();               // message thread timer poll, 12 s window
     void timerCallback() override;      // finish-wait poll only
     void publishPreciseHand();          // precise{} owner group + tempo
     void retractOwnHand();              // ZERO/preset/new LEARN tombstone
@@ -162,7 +154,6 @@ private:
     float robustCrestDb (float rmsDb) const; // p99.5 block-peak crest, snapshot
     float gateCrestDb (const float db[NumBands], float absCrestDb, float rmsDb) const;
     void syncAudioState();              // prepare/restore: no jumps, fade in
-    void checkTryBinding();             // try variant only, message thread
 
     double sr = 44100.0;
     Biquad eq[2][NumBands];
@@ -256,6 +247,13 @@ private:
     gutta_canon::Read lastFinishRead;
     float lastSet[NumBands] {}; float lastBreathe = 0;
     bool finishWaiting = false; double finishDeadlineMs = 0;
+    // v1.0.25 late adoption: if Rescue's publish lands after our
+    // finish (LEARN pressed after ours, tempo wait, slow stems),
+    // adopt the original-song read and re-finish exact - but only
+    // within 12 s, only same-song identity, and never over knobs
+    // the user has moved by hand since the finish.
+    bool lateAdoptArmed = false; double lateAdoptDeadlineMs = 0;
+    float lateAdoptSet[NumBands] {}; float lateAdoptBreathe = 0;
     int64_t lastBlockEnd = INT64_MIN;
     juce::CriticalSection teacherLock; // message thread only, never audio
     juce::String teacher { "PRODUCER IN THE ROOM: auto gain-stage first, beat sits about -12, then I cut, then I season." };

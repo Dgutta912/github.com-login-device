@@ -296,7 +296,7 @@ void GuttaPreciseCutEditor::timerCallback()
     {
         auto& o = lastFace;
         bool top = now.ab != o.ab || now.ls != o.ls || now.progressPct != o.progressPct
-                || now.solo != o.solo || now.tryBlocked != o.tryBlocked;
+                || now.solo != o.solo;
         bool eq = now.solo != o.solo || now.sc1 != o.sc1 || now.sc2 != o.sc2;
         bool levels = now.inQ != o.inQ || now.outQ != o.outQ || now.ls != o.ls
                 || now.quizFace != o.quizFace || now.quizIdx != o.quizIdx
@@ -338,7 +338,6 @@ GuttaPreciseCutEditor::FaceState GuttaPreciseCutEditor::makeFaceState() const
     f.sc1 = proc.apvts.getRawParameterValue ("sc1on")->load() > 0.5f ? 1 : 0;
     f.sc2 = proc.apvts.getRawParameterValue ("sc2on")->load() > 0.5f ? 1 : 0;
     f.covered = covered; f.quizFace = quizFace;
-    f.tryBlocked = proc.tryBlocked.load();
     f.quizIdx = quizIdx; f.quizAnswered = quizAnswered; f.quizPicked = quizPicked;
     f.whyIdx = whyIdx;
     f.quizRevealQ = (int) std::round (quizReveal * 20.0f);
@@ -652,13 +651,6 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
     g.drawText (juce::String ("simple learning EQ  -  v") + GuttaPreciseCutProcessor::version, juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
-    if (GuttaPreciseCutProcessor::isTryCopy()) // try variant only; owner face frozen
-    {
-        g.setColour (gold); g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
-        g.drawText (proc.tryBlocked.load() ? "TRY COPY BLOCKED - talk to Gutta"
-                                           : "TRY COPY - Javonta Cooper - no share",
-                    juce::Rectangle<float> (360, 45, 282, 13), juce::Justification::centredRight);
-    }
     g.drawText ("A original - B carved", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     // A / B / LEARN states (notes from the working plugins: red fresh,
@@ -754,8 +746,8 @@ void GuttaPreciseCutEditor::paint (juce::Graphics& g)
         float x = eq.getX() + 26.0f + (li / 6.0f) * (eq.getWidth() - 52.0f);
         int b = order[li];
         bool soloed = proc.solo.load() == b;
-        // EQ numbers + range per band RIGHT ABOVE its name (Jay Cooper
-        // idea), matching the DSP home exactly; names stay put below.
+        // EQ numbers + range per band RIGHT ABOVE its name,
+        // matching the DSP home exactly; names stay put below.
         g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
         g.setColour (soloed ? gold : dim);
         static const char* compactRange[] = { "300 | 200-450 Hz", "800 | 550-1.2k",

@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.24 — plain English
+# GUTTA PRECISE CUT v1.0.25 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -60,7 +60,7 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.22 copy is yours only - no try copy in this delivery.
+This v1.0.25 copy is yours only.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
 ## v1.0.11 new — PRODUCER BOX YOU CAN READ
@@ -110,7 +110,7 @@ Nobody else was sent anything; you are the only one who shares your plugins.
   and working range right above its name in the EQ box (PUNCH 90 Hz
   55-150, WARMTH 160 Hz 90-280, MUD 300 Hz 200-450, BOXY 800 Hz
   550-1.2 kHz, PRESENCE 3.0 kHz 1.8-5.0 kHz, HARSH 4.5 kHz 3.5-5.8 kHz,
-  AIR 14 kHz, 10 kHz up). Idea credit: Jay Cooper.
+  AIR 14 kHz, 10 kHz up).
 - SOLO every band and function, like Final Boss: SOLO under each knob,
   S by BREATHE / SC1 / SC2. Hear that one thing alone, clear and
   pop-free. Press again to clear. Solo is just for listening - it never
@@ -166,3 +166,14 @@ insert plate means LUNA still has that plugin window open.
   forward + same tempo family) and holds the exact same numbers
   and genre. A different song still relearns fresh.
   ZERO/preset clears the session memory.
+
+## v1.0.25 — chain numbers hold after Rescue already learned
+- If Rescue already learned and is live in front of Precise (song
+  replayed from the top, stems in, or LEARNs pressed seconds
+  apart), Precise now recognises the same song through Rescue's
+  cleaning and lands the exact solo numbers, instead of reading
+  the already-cleaned shape and drifting Mud/Boxy.
+- If Rescue's hand-to-hand read lands a few seconds after Precise
+  finishes, Precise adopts it and corrects to the exact numbers,
+  unless you already moved a knob by hand.
+- Wrong songs still relearn fresh. Face unchanged.

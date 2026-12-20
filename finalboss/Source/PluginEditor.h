@@ -26,10 +26,12 @@ public:
     bool isDrawerOpen() const { return drawerOpen; }
     bool isStandardsVisible() const { return standardsVisible; }
     // FINISH box rects in 1344x756 design coords (tests measure these).
-    // v3.2.5 (Gutta LUNA): black Pro box was too big, red producer box
-    // a little too small -> both moved toward each other, inside frame.
-    static juce::Rectangle<float> proBoxRect()      { return {952,145,286,318}; }
-    static juce::Rectangle<float> producerBoxRect() { return {953,162,284,304}; }
+    // Boss32 (Gutta placement): orange mash pops BOTH same time --
+    // big red PRODUCER box directly in the EQ spot, same size as the
+    // EQ plot (92,148,824x314); black PRO box in the right little
+    // frame (meter frame). Mash orange again closes both.
+    static juce::Rectangle<float> proBoxRect()      { return {952,145,286,318}; } // black, right little frame
+    static juce::Rectangle<float> producerBoxRect() { return {92,148,824,314}; }  // red, EQ spot, EQ size
 private:
     void timerCallback() override;
     void handleShowingChanged (bool showing); // close-all window law (MIXTAPE5/Timer)

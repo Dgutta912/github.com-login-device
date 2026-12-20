@@ -102,7 +102,7 @@ GuttaPressureCookerEditor::GuttaPressureCookerEditor (GuttaPressureCookerProcess
     }
     // Every number labeled with its unit (no EQ here - ranges on face too).
     knobs[0].textFromValueFunction = [] (double v) { return (v >= 0 ? "+" : "") + juce::String (v, 1) + " dB"; };
-    knobs[1].textFromValueFunction = [] (double v) { return juce::String (v, 0) + " dB"; };
+    knobs[1].textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; }; // tenth truth, no rounding lie
     knobs[2].textFromValueFunction = [] (double v) { return juce::String (v, v < 10 ? 1 : 0) + ":1"; };
     knobs[3].textFromValueFunction = [] (double v) { return juce::String (v, v < 10 ? 1 : 0) + "ms"; };
     knobs[4].textFromValueFunction = [] (double v) { return juce::String (v, 0) + "ms"; };
@@ -584,7 +584,7 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     g.drawText ("TEACHES COMPRESSION", juce::Rectangle<float> (560, 12, 262, 16), juce::Justification::centredRight);
     g.setColour (dim);
     g.setFont (juce::Font (juce::FontOptions (11.5f)));
-    g.drawText (juce::String ("stop all the guessing - v") + GuttaPressureCookerProcessor::version + " bench", juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
+    g.drawText (juce::String ("stop all the guessing - v") + GuttaPressureCookerProcessor::version, juce::Rectangle<float> (560, 30, 262, 15), juce::Justification::centredRight);
     g.drawText ("A original - B cooked", juce::Rectangle<float> (384, 66, 150, 18), juce::Justification::centredLeft);
 
     int ls = proc.learnState.load(); // child state synced in syncChildState(), paint draws only
@@ -630,7 +630,8 @@ void GuttaPressureCookerEditor::paint (juce::Graphics& g)
     }
     g.setColour (red);
     g.strokePath (line, juce::PathStrokeType (2.4f));
-    float dotDb = juce::jlimit (-48.0f, 0.0f, proc.inLevelDb.load());
+    float dotDb = juce::jlimit (-48.0f, 0.0f, proc.inLevelDb.load() + proc.stageDb.load()
+                                + proc.apvts.getRawParameterValue ("input")->load()); // staged level the curve actually hears
     float dotOver = dotDb - thr;
     float dotGr = dotOver > 0 ? dotOver * (1.0f - 1.0f / ratio) : 0.0f;
     g.setColour (cream);

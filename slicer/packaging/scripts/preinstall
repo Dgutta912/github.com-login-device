@@ -1,6 +1,8 @@
 #!/bin/sh
-# GUTTA SLICER v1.0.4 preinstall — wipe every older GUTTA SLICER first,
+# GUTTA SLICER v1.0.13 preinstall — wipe every older GUTTA SLICER first,
 # system-wide and per-user, so no stale copy survives the update.
+# The shared word model under Application Support is NOT wiped:
+# the payload reinstalls it (same sha256) in the same place.
 set -u
 
 # System locations

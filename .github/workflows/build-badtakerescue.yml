@@ -12,42 +12,78 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure (universal)
-        run: cmake -S badtakerescue -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+        run: cmake -S badtakerescue -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
       - name: Build AU + VST3
         run: cmake --build build --config Release --target GuttaBadTakeRescue_AU GuttaBadTakeRescue_VST3
-      - name: Ad-hoc sign
-        run: |
-          codesign --force --deep -s - "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component"
-          codesign --force --deep -s - "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3"
-      - name: auval Gbr1 Dgt9
+      - name: Build installer pkg (payload <100MB gate prints + fails build)
         shell: bash
         run: |
           set -o pipefail
-          mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component" ~/Library/Audio/Plug-Ins/Components/
+          cmake --build build --config Release --target GuttaBadTakeRescuePkg 2>&1 | tee pkg-build.log
+          grep -E "PAYLOAD UNCOMPRESSED: .*MB \(.*KB, limit 100MB\)" pkg-build.log
+          grep -q "PAYLOAD GATE PASS" pkg-build.log
+      - name: Verify payload paths, shared ORT/model, versions 1.0.50
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg"
+          test -f "$PKG"
+          pkgutil --payload-files "$PKG" | tee payload.txt
+          # Exact install paths LUNA scans, AU + VST3 both system /Library.
+          grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" payload.txt
+          grep -q "Components/GUTTA BAD TAKE RESCUE.component/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA BAD TAKE RESCUE.vst3/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA BAD TAKE RESCUE.vst3/Contents/Resources/moduleinfo.json" payload.txt
+          # ONE shared model + ONE shared ORT, never inside a bundle.
+          grep -qx "./Library/Application Support/DGUTTA912/scnet.int8.onnx" payload.txt
+          grep -qx "./Library/Application Support/DGUTTA912/Frameworks/libonnxruntime.1.17.3.dylib" payload.txt
+          test "$(grep -c "scnet.int8.onnx" payload.txt)" = "1"
+          test "$(grep -c "libonnxruntime" payload.txt)" = "1"
+          if grep -E "Plug-Ins/(Components|VST3)/.*(scnet\.int8\.onnx|libonnxruntime)" payload.txt; then
+            echo "FAILED: duplicate model/ORT inside a bundle"; exit 1
+          fi
+          # Versions: both bundles + manual must read 1.0.50.
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component/Contents/Info.plist" | grep -qx "1.0.50"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3/Contents/Info.plist" | grep -qx "1.0.50"
+          head -1 badtakerescue/BAD-TAKE-RESCUE-MANUAL.md | grep -q "v1.0.50"
+          ls -lh "$PKG"
+          shasum -a 256 "$PKG"
+      - name: Install pkg (preinstall wipes old AU+VST3) + auval Gbr1 Dgt9
+        shell: bash
+        run: |
+          set -o pipefail
+          PKG="build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg"
+          sudo installer -pkg "$PKG" -target /
+          test -d "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component"
+          test -d "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3"
+          test -f "/Library/Application Support/DGUTTA912/scnet.int8.onnx"
+          test -f "/Library/Application Support/DGUTTA912/Frameworks/libonnxruntime.1.17.3.dylib"
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 2
           auval -v aufx Gbr1 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
-          echo "auval Gbr1 Dgt9 PASS"
-      - name: Build installer pkg
-        run: cmake --build build --config Release --target GuttaBadTakeRescuePkg
+          echo "auval Gbr1 Dgt9 PASS (shared ORT/model installed)"
       - name: Stage artifact
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist/AU dist/VST3
-          mkdir -p build-badtakerescue
           cp "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg" dist/
-          cp "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE Installer.pkg" build-badtakerescue/
           cp badtakerescue/BAD-TAKE-RESCUE-MANUAL.md dist/
-          cp auval.log dist/
+          cp auval.log payload.txt pkg-build.log dist/
           cp -R "build/GuttaBadTakeRescue_artefacts/Release/AU/GUTTA BAD TAKE RESCUE.component" dist/AU/
           cp -R "build/GuttaBadTakeRescue_artefacts/Release/VST3/GUTTA BAD TAKE RESCUE.vst3" dist/VST3/
+          codesign --force --deep -s - "dist/AU/GUTTA BAD TAKE RESCUE.component"
+          codesign --force --deep -s - "dist/VST3/GUTTA BAD TAKE RESCUE.vst3"
+          codesign --verify --deep --strict "dist/AU/GUTTA BAD TAKE RESCUE.component"
+          codesign --verify --deep --strict "dist/VST3/GUTTA BAD TAKE RESCUE.vst3"
+          grep -E "PAYLOAD (UNCOMPRESSED|GATE PASS)" dist/pkg-build.log
+          ls -lh "dist/GUTTA BAD TAKE RESCUE Installer.pkg"
+          shasum -a 256 "dist/GUTTA BAD TAKE RESCUE Installer.pkg"
           find dist -maxdepth 3 -print
-          ls -l build-badtakerescue/*.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-BAD-TAKE-RESCUE-Mac
-          path: |
-            dist/**
-            build-badtakerescue/*.pkg
+          name: GUTTA-BAD-TAKE-RESCUE-Mac-v1.0.50
+          path: dist/
           if-no-files-found: error

@@ -67,6 +67,7 @@
 #include <thread>
 #include <chrono>
 #include <vector>
+#include "StemProgress.h"
 #if defined(__APPLE__)
 #include <pthread.h>
 #elif defined(_WIN32)
@@ -241,6 +242,11 @@ struct StemCache {
     std::atomic<int64_t> dirtyFrom{INT64_MAX};
     std::atomic<int64_t> capWrite{0};
     std::atomic<int64_t> rendered{0};
+    std::atomic<int64_t> renderedFrom{-1}; // v1.0.50 first rendered idx: stems never sound before it
+    std::atomic<long long> etaUpdatedMs{0}; // v1.0.50 ETA heartbeat anchor
+    // v1.0.50 programme energy written beyond a latched tail:
+    // silence overshoot keeps READY 100, real programme extends.
+    std::atomic<double> beyondSq{0}; std::atomic<int64_t> beyondCount{0};
     std::atomic<bool> capturing{false}, rendering{false}, failed{false};
     std::atomic<bool> readyLatched{false};
     std::atomic<bool> transportPlaying{true};
@@ -283,15 +289,25 @@ struct StemCache {
     // 8192-sample window, not absolute difference. A level or
     // chain-EQ change upstream (same song, new gain/shape) used
     // to sustain d>0.04 and kill ready stems; correlation stays
-    // high for the same song at any gain, isNear zero for another.
+    // high for the same song at any gain, near zero for another.
     double fpSxx=0, fpSyy=0, fpSxy=0; int fpCount=0; // audio only
     std::atomic<float> fpLastCorr{1.0f};
     std::atomic<int> fpWindows{0}, fpBadWindows{0};
     mutable std::atomic<int> audioUsers{0}; // capture/read in-flight gate
     std::atomic<float> progress{0};
-    static float sepProgressCandidate(int64_t rendered_, int64_t have) {
-        double denom = std::max<double>((double)have, (double)kSr * 20.0);
-        return (float)std::clamp((double)rendered_ / denom, 0.0, 0.99);
+    // v1.0.50 span truth (was rendered/capWrite absolute indices:
+    // anchor offset/pre-roll/silence overshoot stuck the face at
+    // 90-92% after the song was over). % and ETA share one span.
+    stemprog::Span spanNow() const {
+        return {firstCapIdx.load(), capWrite.load(),
+                renderedFrom.load(), rendered.load(),
+                readyLatched.load()};
+    }
+    void refreshProgressEta() {
+        auto sp = spanNow();
+        if (!sp.latched) setProgress(stemprog::progress01(sp));
+        etaSec.store(stemprog::etaSec(sp, kStep, lastSegmentDurMs.load()));
+        etaUpdatedMs.store(nowMs());
     }
     // v1.0.46 truthful progress: rendered/captured, allowed to
     // FALL as capture grows (was monotonic bump = face froze at
@@ -308,7 +324,7 @@ struct StemCache {
         return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
-    void latchReady() { readyLatched.store(true); progress.store(1.0f); }
+    void latchReady() { readyLatched.store(true); progress.store(1.0f); etaSec.store(0); etaUpdatedMs.store(nowMs()); }
     bool updateStreamingReady() { return readyLatched.load(); }
     int64_t startPosHost = 0;
     double hostSr = 44100;
@@ -586,7 +602,7 @@ struct StemCache {
             buildSincTable(capTable, std::min(1.0, ratio) * 0.94);
             capTableSr = sr;
         }
-        capWrite.store(0); rendered.store(0); progress.store(0); readyLatched.store(false); transportPlaying.store(true);
+        capWrite.store(0); rendered.store(0); renderedFrom.store(-1); progress.store(0); readyLatched.store(false); transportPlaying.store(false); beyondSq.store(0); beyondCount.store(0);
         gateQueued.store(false); etaSec.store(-1); lastSegmentMs.store(nowMs()); lastSegmentDurMs.store(0);
         fpSxx = fpSyy = fpSxy = 0; fpCount = 0; fpLastCorr.store(1.0f);
         firstCapIdx.store(-1); dirtyFrom.store(INT64_MAX);
@@ -604,7 +620,7 @@ struct StemCache {
         // Message thread never waits here. Blocks are freed by the
         // caller (startLearn/ZERO) after stop, never under audio.
         stopWorker.store(true); capturing.store(false);
-        rendered.store(0); readyLatched.store(false); progress.store(0);
+        rendered.store(0); renderedFrom.store(-1); readyLatched.store(false); progress.store(0); etaSec.store(-1); beyondSq.store(0); beyondCount.store(0);
         while (audioUsers.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (worker.joinable()) worker.join();
         rendering.store(false);
@@ -686,7 +702,7 @@ struct StemCache {
                             // change on the SAME song killed ready
                             // stems). Same song at any gain/EQ
                             // shape correlates high; a different
-                            // song/take correlates isNear zero.
+                            // song/take correlates near zero.
                             double cx = packedAt(kPCapL, w), cy = packedAt(kPCapR, w);
                             fpSxx += cx*cx + cy*cy;
                             fpSyy += (double)nl*nl + (double)nr*nr;
@@ -714,7 +730,10 @@ struct StemCache {
                                 fpSxx = fpSyy = fpSxy = 0; fpCount = 0;
                             }
                         } else {
-                            if (w >= rendered.load()) wroteBeyondRendered = true;
+                            if (w >= rendered.load()) { wroteBeyondRendered = true;
+                                if (readyLatched.load()) {
+                                    beyondSq.store(beyondSq.load() + (double)nl*nl + (double)nr*nr);
+                                    beyondCount.fetch_add(2); } }
                             if (w < rendered.load()) {
                                 int64_t d = dirtyFrom.load();
                                 while (w < d && !dirtyFrom.compare_exchange_weak(d, w)) {}
@@ -730,13 +749,19 @@ struct StemCache {
                 ++nextOutIdx;
             }
         }
-        // v1.0.47 unlatch ONLY on genuine new material past the
-        // rendered end (was: any capture position past rendered
-        // +0.25s, so replay/overshoot past the tail unlatched
-        // READY and stems looked dead on the next play).
-        if (wroteBeyondRendered
-            && nextOutIdx > rendered.load() + kSr / 4)
-            readyLatched.store(false);
+        // v1.0.50 unlatch ONLY on sustained programme past a
+        // latched tail (was: any write past rendered+0.25s, so
+        // silence overshoot after the song unlatched READY and
+        // the face fell to 90-92% and stayed there).
+        if (wroteBeyondRendered && readyLatched.load()) {
+            double rms = beyondCount.load() > 0
+                ? std::sqrt(beyondSq.load() / (double)beyondCount.load()) : 0.0;
+            double rmsDb = 20.0 * std::log10(std::max(1e-9, rms));
+            if (stemprog::shouldUnlatch((double)beyondCount.load() / kSr, rmsDb)) {
+                readyLatched.store(false);
+                beyondSq.store(0); beyondCount.store(0);
+            }
+        } else if (!readyLatched.load()) { beyondSq.store(0); beyondCount.store(0); }
         lastWriteEnd = nextOutIdx; lastCapHostEnd = hostPos + n;
         int64_t cw = capWrite.load();
         while (nextOutIdx > cw && !capWrite.compare_exchange_weak(cw, nextOutIdx)) {}
@@ -755,7 +780,7 @@ struct StemCache {
         // stems dead at the very top and last ~0.25s... the
         // readyAt margin made it 0.25s). Sinc taps outside
         // [0,rendered) read as silence, never uninit packed data.
-        if (k < 0 || k >= rendered.load() || k >= kMaxSamples)
+        if (k < renderedFrom.load() || k >= rendered.load() || k >= kMaxSamples)
             return false;
         double frac = idx - (double)k;
         if (hostSr == (double)kSr || frac < 1e-9) { // 44.1k direct
@@ -794,7 +819,7 @@ struct StemCache {
         struct Guard{ const StemCache* sc; ~Guard(){ sc->audioUsers.fetch_sub(1); } } guard{this};
         double idx = (double)(hostPos + i - startPosHost) * (double)kSr / hostSr;
         int64_t k = (int64_t)std::floor(idx);
-        if (k < 0 || k >= rendered.load() || k >= kMaxSamples) return false;
+        if (k < renderedFrom.load() || k >= rendered.load() || k >= kMaxSamples) return false;
         double frac = idx - (double)k;
         if (hostSr == (double)kSr || frac < 1e-9) {
             L = packedAt(stemPackChan(s, 0), k);
@@ -816,13 +841,9 @@ struct StemCache {
         double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
         // v1.0.47 top sample and tail sample count as ready
         // (was idx>=1 and 0.25s tail margin = dead at both ends).
-        return idx >= 0 && idx < (double)rendered.load();
+        return stemprog::readyAt(spanNow(), idx);
     }
-    bool caughtUp() const {
-        if (readyLatched.load()) return true;
-        int64_t have = capWrite.load();
-        return have > kSr && rendered.load() >= have - 1024;
-    }
+    bool caughtUp() const { return stemprog::shouldLatch(spanNow()); }
     int64_t cacheAhead(int64_t hostPos) const {
         double idx = (double)(hostPos - startPosHost) * (double)kSr / hostSr;
         return rendered.load() - (int64_t)idx;
@@ -922,6 +943,7 @@ private:
                   ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ortOutV);
           } }
         int64_t nextStart = -1;
+        releaseGate(); // v1.0.50 primed+armed at LEARN, gate only for inference
         while (!stopWorker.load() && nextStart < 0) {
             ensureBlocksRange(std::max<int64_t>(0, capWrite.load() - kBlock),
                               capWrite.load() + kBlock);
@@ -931,6 +953,8 @@ private:
         }
         if (nextStart < 0) { rendering.store(false); freeWorkspace(); return; }
         int64_t lastHave = -1; int64_t tailRenderedHave = -1;
+        int64_t primedStart = -1; // v1.0.50 first-segment prime done for this start
+        const int64_t firstSegStart = nextStart;
         auto lastGrow = std::chrono::steady_clock::now();
         std::vector<float>& input = ortInput; // preallocated above
         std::vector<std::complex<float>> spec((size_t)2 * kFrames * kBins);
@@ -947,30 +971,43 @@ private:
             int64_t dirty = dirtyFrom.exchange(INT64_MAX);
             if (dirty < nextStart) {
                 nextStart = (dirty / step) * step;
+                if (primedStart >= nextStart) primedStart = -1;
                 if (rendered.load() > nextStart) rendered.store(nextStart);
                 std::this_thread::sleep_for(std::chrono::milliseconds(60));
                 clearAccumFrom(nextStart);
                 tailRenderedHave = -1;
             }
             int64_t have = capWrite.load();
-            // v1.0.46 % follows capture growth between segments too
-            if (!readyLatched.load())
-                setProgress(sepProgressCandidate(rendered.load(), have));
-            // v1.0.47 ETA heartbeat truth: last segment time x
-            // segments left to reach captured-so-far. Grows
-            // honestly while capture outruns the worker.
-            { long long dur = lastSegmentDurMs.load();
-              int64_t left = have - rendered.load();
-              if (dur > 0 && left > 0 && !readyLatched.load())
-                  etaSec.store((int)std::ceil((double)left / step * dur / 1000.0));
-              else if (readyLatched.load()) etaSec.store(0); }
+            // v1.0.50 % + ETA from the same captured span, every
+            // worker pass; face ETA counts down between passes.
+            refreshProgressEta();
             if (have != lastHave) { lastHave = have;
                 lastGrow = std::chrono::steady_clock::now(); }
             bool idle = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - lastGrow).count() > 800;
             bool stopped = !transportPlaying.load();
             if (have < nextStart + kSeg) {
-                if (have > nextStart && (idle || stopped) && tailRenderedHave != have) {
+                // v1.0.50 PRIME: first segment renders its captured
+                // top at 3s (padded) instead of waiting 11s+infer;
+                // full segment re-renders over it below. Capture was
+                // armed at the LEARN push, so the top is real audio.
+                if (stemprog::shouldPrime(nextStart == firstSegStart,
+                        primedStart == nextStart, have - nextStart, kSeg)
+                    && !readyLatched.load()) {
+                    if (!ensureGate()) break;
+                    { long long segT0 = nowMs();
+                      if (!renderSegment(ort, sess, nextStart, input, spec, have, ortInV, ortOutV, ortOutput.data())) break;
+                      lastSegmentDurMs.store(nowMs() - segT0);
+                      lastSegmentMs.store(nowMs()); }
+                    if (renderedFrom.load() < 0) renderedFrom.store(nextStart);
+                    rendered.store(have); primedStart = nextStart;
+                    samplePeakRss(); refreshProgressEta();
+                    continue;
+                }
+                if (stemprog::shouldTail(have, nextStart, stopped,
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - lastGrow).count(),
+                        tailRenderedHave)) {
                     if (rendered.load() > nextStart) {
                         rendered.store(nextStart);
                         std::this_thread::sleep_for(std::chrono::milliseconds(60));
@@ -981,9 +1018,10 @@ private:
                       if (!renderSegment(ort, sess, nextStart, input, spec, have, ortInV, ortOutV, ortOutput.data())) break;
                       lastSegmentDurMs.store(nowMs() - segT0);
                       lastSegmentMs.store(nowMs()); }
+                    if (renderedFrom.load() < 0) renderedFrom.store(nextStart);
                     rendered.store(have); samplePeakRss();
                     tailRenderedHave = have;
-                    latchReady();
+                    latchReady(); refreshProgressEta();
                     lastGrow = std::chrono::steady_clock::now();
                     continue;
                 }
@@ -993,7 +1031,7 @@ private:
                 std::this_thread::sleep_for(std::chrono::milliseconds(30));
                 continue;
             }
-            if (tailRenderedHave >= 0) {
+            if (tailRenderedHave >= 0 || primedStart == nextStart) {
                 if (rendered.load() > nextStart) rendered.store(nextStart);
                 std::this_thread::sleep_for(std::chrono::milliseconds(60));
                 clearAccumFrom(nextStart);
@@ -1004,8 +1042,9 @@ private:
               if (!renderSegment(ort, sess, nextStart, input, spec, nextStart + step, ortInV, ortOutV, ortOutput.data())) break;
               lastSegmentDurMs.store(nowMs() - segT0);
               lastSegmentMs.store(nowMs()); }
+            if (renderedFrom.load() < 0) renderedFrom.store(nextStart);
             rendered.store(nextStart + step);
-            setProgress(sepProgressCandidate(nextStart + step, have));
+            refreshProgressEta();
             updateStreamingReady();
             nextStart += step;
             if (nextStart >= kMaxSamples) break;
@@ -1063,7 +1102,7 @@ private:
         mean /= (2.0 * kSeg);
         double stdv = std::sqrt(std::max(1e-12, sq / (2.0 * kSeg) - mean * mean));
         beginSegment(start);
-        if (stdv < 1e-4) { // isNear-silent: no inference, weights still land
+        if (stdv < 1e-4) { // near-silent: no inference, weights still land
             finalizeSegment(finalizeTo); // acc holds prev tail only, normalized
             return true;
         }

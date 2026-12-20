@@ -173,8 +173,8 @@ public:
         count.store(0); active.store(0);
         fir.assign(129, 0.0); double fc = 0.45 * dsr / sr, sum = 0;
         for (int i = 0; i < 129; ++i) { double m = i - 64;
-            double sinc = (m == 0) ? 2 * fc : std::sin(2 * 3.14159265358979323846 * fc * m) / (3.14159265358979323846 * m);
-            fir[i] = sinc * (0.54 - 0.46 * std::cos(2 * 3.14159265358979323846 * i / 128.0)); sum += fir[i]; }
+            double sinc = (m == 0) ? 2 * fc : std::sin(2 * M_PI * fc * m) / (M_PI * m);
+            fir[i] = sinc * (0.54 - 0.46 * std::cos(2 * M_PI * i / 128.0)); sum += fir[i]; }
         for (auto& v : fir) v /= sum;
         ring.assign(129, 0.0f); ringPos = 0; phase = 0;
     }
@@ -232,7 +232,7 @@ public:
         std::vector<float> mag((size_t)frames * bins);
         std::vector<std::complex<double>> fft(N);
         std::vector<double> win(N);
-        for (int i = 0; i < N; ++i) win[i] = 0.5 - 0.5 * std::cos(2 * 3.14159265358979323846 * i / (N - 1));
+        for (int i = 0; i < N; ++i) win[i] = 0.5 - 0.5 * std::cos(2 * M_PI * i / (N - 1));
         for (int f = 0; f < frames; ++f) {
             if (cancel && (f & 63) == 0 && cancel->load(std::memory_order_relaxed)) return out;
             for (int i = 0; i < N; ++i) fft[i] = buf[(size_t)f * hop + i] * win[i];
@@ -365,9 +365,9 @@ public:
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b){ return a.score > b.score; });
         std::vector<Cand> top;
         for (auto& c : cands) {
-            bool isNear = false;
-            for (auto& t : top) if (std::abs(std::log2(c.bpm / t.bpm)) <= 0.06) isNear = true;
-            if (!isNear) top.push_back(c);
+            bool near = false;
+            for (auto& t : top) if (std::abs(std::log2(c.bpm / t.bpm)) <= 0.06) near = true;
+            if (!near) top.push_back(c);
             if (top.size() >= 16) break;
         }
         for (auto& c : top) c.score += altBonus(c.bpm);
@@ -557,7 +557,7 @@ private:
             if (i < j) std::swap(a[i], a[j]);
         }
         for (int len = 2; len <= n; len <<= 1) {
-            double ang = -2 * 3.14159265358979323846 / len;
+            double ang = -2 * M_PI / len;
             std::complex<double> wlen(std::cos(ang), std::sin(ang));
             for (int i = 0; i < n; i += len) {
                 std::complex<double> w(1, 0);

@@ -6,58 +6,101 @@ on:
 jobs:
   build-mac:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Configure (universal)
-        run: cmake -S slicer -B build-slicer -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
-      - name: Build AU+VST3
-        run: cmake --build build-slicer --config Release --target GuttaSlicer_AU GuttaSlicer_VST3
-      - name: Ad-hoc sign
+      # ggml arch detection does not survive one arm64;x86_64 configure:
+      # build each arch separately, then lipo AU+VST3 into universal.
+      - name: Configure + build arm64 AU+VST3
         run: |
-          codesign --force --deep -s - "build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component"
-          codesign --force --deep -s - "build-slicer/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3"
-      - name: Verify AU+VST3 version 1.0.11 universal
+          cmake -S slicer -B build-slicer-arm64 -G Xcode \
+            -DCMAKE_OSX_ARCHITECTURES="arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build-slicer-arm64 --config Release --target GuttaSlicer_AU GuttaSlicer_VST3
+      - name: Configure + build x86_64 AU+VST3
         run: |
-          AU="build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component"
-          VST3="build-slicer/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "1.0.11"
-          grep -q '"version": "1.0.11"' "$VST3/Contents/Resources/moduleinfo.json" || grep -q '1.0.11' "$VST3/Contents/Resources/moduleinfo.json"
+          cmake -S slicer -B build-slicer-x86_64 -G Xcode \
+            -DCMAKE_OSX_ARCHITECTURES="x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build-slicer-x86_64 --config Release --target GuttaSlicer_AU GuttaSlicer_VST3
+      - name: Lipo universal AU+VST3 + ad-hoc sign
+        run: |
+          mkdir -p merged/AU merged/VST3
+          cp -R "build-slicer-arm64/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component" merged/AU/
+          cp -R "build-slicer-arm64/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3" merged/VST3/
+          lipo -create \
+            "build-slicer-arm64/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component/Contents/MacOS/GUTTA SLICER" \
+            "build-slicer-x86_64/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component/Contents/MacOS/GUTTA SLICER" \
+            -output "merged/AU/GUTTA SLICER.component/Contents/MacOS/GUTTA SLICER"
+          lipo -create \
+            "build-slicer-arm64/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3/Contents/MacOS/GUTTA SLICER" \
+            "build-slicer-x86_64/GuttaSlicer_artefacts/Release/VST3/GUTTA SLICER.vst3/Contents/MacOS/GUTTA SLICER" \
+            -output "merged/VST3/GUTTA SLICER.vst3/Contents/MacOS/GUTTA SLICER"
+          codesign --force --deep -s - "merged/AU/GUTTA SLICER.component"
+          codesign --force --deep -s - "merged/VST3/GUTTA SLICER.vst3"
+      - name: Verify AU+VST3 version 1.0.13 universal
+        run: |
+          AU="merged/AU/GUTTA SLICER.component"
+          VST3="merged/VST3/GUTTA SLICER.vst3"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "1.0.13"
+          grep -q '"version": "1.0.13"' "$VST3/Contents/Resources/moduleinfo.json" || grep -q '1.0.13' "$VST3/Contents/Resources/moduleinfo.json"
           lipo -archs "$AU/Contents/MacOS/GUTTA SLICER" | grep -q arm64
           lipo -archs "$AU/Contents/MacOS/GUTTA SLICER" | grep -q x86_64
           lipo -archs "$VST3/Contents/MacOS/GUTTA SLICER" | grep -q arm64
           lipo -archs "$VST3/Contents/MacOS/GUTTA SLICER" | grep -q x86_64
-          echo "AU+VST3 1.0.11 universal OK"
+          echo "AU+VST3 1.0.13 universal OK"
+      - name: Verify shared model (size + sha256)
+        run: |
+          MODEL="$(head -n 1 build-slicer-arm64/slicer-model-path.txt)"
+          echo "model: $MODEL"
+          test "$(stat -f%z "$MODEL")" = "59707625"
+          echo "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898  $MODEL" | shasum -a 256 -c -
+          echo "MODEL 59707625 bytes sha256 OK"
       - name: auval Gsl1 Dgt9
         shell: bash
         run: |
           set -o pipefail
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "merged/AU/GUTTA SLICER.component" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 2
           auval -v aufx Gsl1 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
-          grep -q "1.0.11" auval.log
+          grep -q "1.0.13" auval.log
           echo "auval Gsl1 Dgt9 PASS"
-      - name: Build installer pkg (TOC Bom/Payload/PackageInfo/Scripts)
-        run: cmake --build build-slicer --config Release --target GuttaSlicerPkg
-      - name: Verify pkg TOC
+      - name: Build installer pkg (AU+VST3+shared model+manual)
         run: |
-          PKG="build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER Installer.pkg"
+          MODEL="$(head -n 1 build-slicer-arm64/slicer-model-path.txt)"
+          bash slicer/packaging/make-pkg.sh merged dist "$MODEL"
+      - name: Verify pkg TOC + payload paths + wipe scripts + size
+        run: |
+          PKG="dist/GUTTA SLICER Installer.pkg"
           TOC="$(xar -tf "$PKG")"; echo "$TOC"
           for f in Bom Payload PackageInfo Scripts; do echo "$TOC" | grep -qx "$f" || { echo "FAILED missing $f"; exit 1; }; done
           pkgutil --payload-files "$PKG" > payload.txt; cat payload.txt
-          grep -q "GUTTA SLICER.component" payload.txt
-          grep -q "GUTTA SLICER.vst3" payload.txt
-          echo "PKG TOC + AU+VST3 PAYLOAD OK"
+          grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA SLICER.component/Contents/MacOS/GUTTA SLICER" payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA SLICER.vst3/Contents/MacOS/GUTTA SLICER" payload.txt
+          grep -qx "./Library/Application Support/DGUTTA912/GUTTA SLICER/ggml-base-q5_1.bin" payload.txt
+          grep -qx "./Library/Application Support/DGUTTA912/GUTTA SLICER/GUTTA-SLICER-MANUAL.md" payload.txt
+          grep -qx "./Library/Application Support/DGUTTA912/GUTTA SLICER/THIRD-PARTY-LICENSES.md" payload.txt
+          # Model installed once, shared: never inside either bundle.
+          if grep -q "GUTTA SLICER.component/Contents/Resources/ggml" payload.txt; then echo "FAILED model embedded in AU"; exit 1; fi
+          if grep -q "GUTTA SLICER.vst3/Contents/Resources/ggml" payload.txt; then echo "FAILED model embedded in VST3"; exit 1; fi
+          pkgutil --expand "$PKG" pkg-expanded
+          test -x pkg-expanded/Scripts/preinstall
+          test -x pkg-expanded/Scripts/postinstall
+          grep -q 'Plug-Ins/Components' pkg-expanded/Scripts/preinstall
+          grep -q 'Plug-Ins/VST3' pkg-expanded/Scripts/preinstall
+          grep -q 'ggml-base-q5_1.bin' pkg-expanded/Scripts/postinstall
+          PKG_SIZE="$(stat -f%z "$PKG")"
+          echo "PKG_SIZE=$PKG_SIZE"
+          test "$PKG_SIZE" -gt 50000000
+          echo "PKG TOC + AU/VST3/MODEL PAYLOAD PATHS + WIPE SCRIPTS + SIZE OK"
       - name: Stage artifact
         run: |
-          mkdir -p dist
-          cp "build-slicer/GuttaSlicer_artefacts/Release/AU/GUTTA SLICER Installer.pkg" dist/
+          cp "dist/GUTTA SLICER Installer.pkg" dist/ 2>/dev/null || true
           cp slicer/GUTTA-SLICER-MANUAL.md dist/
+          cp slicer/THIRD-PARTY-LICENSES.md dist/
           cp auval.log dist/
-          find dist -maxdepth 2 -print
+          ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
           name: GUTTA-SLICER-Mac

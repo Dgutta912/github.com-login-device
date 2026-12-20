@@ -13,6 +13,14 @@ VST3_SRC="$ARTEFACTS/VST3/GUTTA FINAL BOSS.vst3"
 OUT="$ARTEFACTS/AU/GUTTA FINAL BOSS Installer.pkg"
 [ -d "$AU_SRC" ] || { echo "FAILED: AU bundle missing: $AU_SRC"; exit 1; }
 [ -d "$VST3_SRC" ] || { echo "FAILED: VST3 bundle missing: $VST3_SRC"; exit 1; }
+# Version gate: both bundles must report exactly the pkg version
+# (Boss32: 3.3.32) before anything is packaged. No stale bundle
+# can ride into the one box.
+for BUNDLE in "$AU_SRC" "$VST3_SRC"; do
+  BUNDLE_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$BUNDLE/Contents/Info.plist")"
+  [ "$BUNDLE_VERSION" = "$VERSION" ] || { echo "FAILED: $BUNDLE version $BUNDLE_VERSION != $VERSION"; exit 1; }
+done
+echo "VERSION GATE PASS: AU + VST3 both $VERSION"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/root/Library/Audio/Plug-Ins/Components" \
@@ -63,4 +71,25 @@ pkgbuild --ownership recommended --root "$STAGE/root" \
          --scripts "$PACKAGING/scripts" \
          "$OUT"
 echo "PKG BUILT: $OUT"
-pkgutil --payload-files "$OUT" | head -20
+# Payload gate: the one box must carry BOTH formats at their exact
+# system paths, with real binaries inside - nothing else plugin-wise.
+PAYLOAD="$(pkgutil --payload-files "$OUT")"
+echo "$PAYLOAD"
+echo "$PAYLOAD" | grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component" \
+  || { echo "FAILED: AU payload path missing"; exit 1; }
+echo "$PAYLOAD" | grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3" \
+  || { echo "FAILED: VST3 payload path missing"; exit 1; }
+echo "$PAYLOAD" | grep -q "Components/GUTTA FINAL BOSS.component/Contents/MacOS/" \
+  || { echo "FAILED: AU binary missing from payload"; exit 1; }
+echo "$PAYLOAD" | grep -q "VST3/GUTTA FINAL BOSS.vst3/Contents/MacOS/" \
+  || { echo "FAILED: VST3 binary missing from payload"; exit 1; }
+if echo "$PAYLOAD" | grep -qiE "standalone|\.app$|RESCUE|PRECISE|PRESSURE|TIMER|SLICER|MIXTAPE|POLISH"; then
+  echo "FAILED: foreign/standalone payload in Boss pkg"; exit 1
+fi
+# Size/scan gate: a real universal AU+VST3 pkg is megabytes, never a
+# stub. Fail loud instead of shipping an empty box.
+PKG_BYTES="$(stat -f %z "$OUT")"
+echo "PKG SIZE: $PKG_BYTES bytes"
+[ "$PKG_BYTES" -gt 1000000 ] || { echo "FAILED: pkg suspiciously small ($PKG_BYTES bytes)"; exit 1; }
+shasum -a 256 "$OUT"
+echo "PAYLOAD + SIZE GATES PASS"

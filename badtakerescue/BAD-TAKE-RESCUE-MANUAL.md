@@ -1,4 +1,4 @@
-# GUTTA BAD TAKE RESCUE v1.0.49 — plain English
+# GUTTA BAD TAKE RESCUE v1.0.50 — plain English
 
 Chef, this is YOUR copy. No lock, no machine code, no unlock code.
 Do not share. Cousin on hold until you say so.
@@ -190,9 +190,26 @@ insert plate means LUNA still has that plugin window open.
 - One canonical 25 signal-second song read, shared hand-to-hand in the rescue group with fingerprint + confidence. Rescue never writes genre. ZERO/preset/new LEARN retracts its group so brothers go solo.
 - Same song start or middle holds the same exact numbers. Stems: faster separation work, same stems, no extra threads.
 
-## v1.0.49 — same song, start or middle, holds
-- A quiet intro and the full body of one song can measure like two
-  different songs. LEARN again further into the same song now
-  recognises the same session (playhead moved forward + same tempo
-  family) and holds the exact same numbers. A different song
-  still relearns fresh. ZERO/preset clears the session memory.
+## v1.0.50 — stems lock in first play, % tells the truth
+- Mash LEARN (stopped or playing), press play ONCE: stems start
+  building from the top of that first play. No third start, no
+  click-back needed. The first piece lands early, then the rest
+  follows on its own slow time.
+- SEPARATING % and the seconds LEFT count the same song span, so
+  they agree. Seconds tick down every second, never freeze. At
+  song end it reaches 100% / STEMS READY and holds there — stop,
+  replay, solo right away, head and tail included.
+- Stems LOCK IN: stop / restart / seek inside the song and the
+  vocal/beat solo stays put, no pop in/out, no dip. A new song
+  clears the old stems clean (full mix held until its own stems
+  cover you, SOLO WAITING as before).
+- Same song, start or middle, holds: a quiet intro and the full
+  body of one song can measure like two different songs. LEARN
+  again further into the same song recognises the same session
+  and holds the exact same numbers. A different song still
+  relearns fresh. ZERO/preset clears the session memory.
+- Smaller box: the stem engine + model now install ONCE, shared,
+  instead of copied inside both AU and VST3 — same sound, the
+  installer just is not too big to virus-scan anymore. The
+  installer wipes every old Rescue copy (AU + VST3) first, so no
+  duplicate version is left to skew LEARN.

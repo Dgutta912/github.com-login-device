@@ -302,8 +302,11 @@ void BadTakeRescueEditor::timerCallback() {
     int stemState = proc.stemStateUi.load();
     float stemProg = proc.stemProgressUi.load();
     int soloClean = proc.stemSoloCleanUi.load() ? 1 : 0;
-    if (stemState != lastStemState || soloClean != lastSoloClean || std::abs(stemProg - lastStemProg) > 0.005f) { // v1.0.48 every truthful % point paints
-        lastStemState = stemState; lastStemProg = stemProg; lastSoloClean = soloClean;
+    int stemEta = proc.stemEtaUi.load();
+    // v1.0.50 repaint on the ETA second too (was: seconds froze
+    // until % moved half a point, then jumped 18/19/20/12).
+    if (stemState != lastStemState || soloClean != lastSoloClean || stemEta != lastStemEta || std::abs(stemProg - lastStemProg) > 0.005f) {
+        lastStemState = stemState; lastStemProg = stemProg; lastSoloClean = soloClean; lastStemEta = stemEta;
         requestRepaint(juce::Rectangle<int>(0, (int)(542 * getHeight() / 620.0f),
                                      getWidth(), (int)(78 * getHeight() / 620.0f))); // v1.0.41 to the frame edge, no sliced border
     }
@@ -800,48 +803,48 @@ void BadTakeRescueEditor::paint(juce::Graphics& g) {
     // changing long status text was the jumping letters he saw.
     // v1.0.31: bottom-left tells stems truth, never silent fallback.
     int stemState = proc.stemStateUi.load();
-    juce::String status = "RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
+    juce::String status = "v1.0.50 RESCUE: MASH THE LIFESAVER, PLAY THE VOCAL";
     juce::Colour statusColour = grey;
     bool soloing = stemlatch::anyOn(latchState(proc)); // v1.0.41
     if (stemState == 2) {
-        status = "v1.0.49 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.50 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (soloing && !proc.stemSoloCleanUi.load() && stemState != 3) {
         // v1.0.34 truth: solo before cache covers playhead HOLDS
         // the clean combined mix. Never rough realtime stems.
         status = stemState == 0
-            ? "v1.0.49 MASH LEARN FIRST - CLEAN MIX HELD"
-            : "v1.0.49 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
+            ? "v1.0.50 MASH LEARN FIRST - CLEAN MIX HELD"
+            : "v1.0.50 SOLO WAITING - CLEAN MIX HELD - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1 && !proc.transportPlayingUi.load()) {
         // v1.0.39 stems never blank on stop: % holds, play continues it
-        status = "v1.0.49 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
+        status = "v1.0.50 STEMS HELD " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - PLAY TO CONTINUE";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 1) {
         // v1.0.48 ETA heartbeat: % + ~time left from the last
         // segment's real duration, same status line/face.
         int eta = proc.stemEtaUi.load();
-        status = "v1.0.49 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "%"
+        status = "v1.0.50 SEPARATING " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "%"
             + (eta > 0 ? " ~" + juce::String(eta / 60) + ":"
                          + juce::String(eta % 60).paddedLeft('0', 2) + " LEFT" : juce::String())
             + " - KEEP PLAYING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 2) {
-        status = "v1.0.49 STEMS READY - REPLAY + SOLO CLEAN";
+        status = "v1.0.50 STEMS READY - REPLAY + SOLO CLEAN";
         statusColour = juce::Colour(0xff2ecc71);
     } else if (stemState == 6) {
-        status = "v1.0.49 STEMS HELD - PRESS PLAY";
+        status = "v1.0.50 STEMS HELD - PRESS PLAY";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 4) {
-        status = "v1.0.49 STEMS QUEUED " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - ANOTHER RESCUE FIRST";
+        status = "v1.0.50 STEMS QUEUED " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - ANOTHER RESCUE FIRST";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 5) {
-        status = "v1.0.49 STEMS SLOW " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - STILL RENDERING";
+        status = "v1.0.50 STEMS SLOW " + juce::String((int)(proc.stemProgressUi.load() * 100)) + "% - STILL RENDERING";
         statusColour = juce::Colour(0xffff8c1a);
     } else if (stemState == 3) {
         status = proc.stemCache.deferredSecond.load()
-            ? "STEMS HELD - FIRST RESCUE OWNS STEMS, ZERO IT THEN LEARN"
-            : "STEMS FAILED - MODEL DID NOT LOAD";
+            ? "v1.0.50 STEMS HELD - FIRST RESCUE OWNS STEMS, ZERO IT THEN LEARN"
+            : "v1.0.50 STEMS FAILED - MODEL DID NOT LOAD";
         statusColour = red;
     }
     // v1.0.35 Producer advice, bottom line only (no quiz/box):

@@ -92,7 +92,7 @@ bool FinalBossProcessor::pollSmart(){
 void FinalBossProcessor::applySmartTk(gutta::TempoKey tk){
     // Adopt upstream tempo/key only fingerprint-matched to this
     // capture, or as one bound unit with the precise genre lock
-    // (tempo src PRECISE, stamp isNear the precise stamp). Genre lock
+    // (tempo src PRECISE, stamp near the precise stamp). Genre lock
     // alone never adopts another song's tempo.
     bool tempoFpOk=false;
     { auto tg=gutta_hs::readGroup("tempo");
@@ -566,7 +566,7 @@ void FinalBossProcessor::startLearn()
     if(learnState.load()!=1){ prevLearnState=learnState.load(); prevLearnGainDb=learnGainDb.load(); prevAb=apvts.getRawParameterValue("ab")->load()>0.5f; }
     learnGainDb.store(0);
     clearSmart(); learnProgrammeSeen.store(false); pendingFail.store(false);
-    // Video proof: MONITOR was DELTA during LEARN = isNear-silence, then
+    // Video proof: MONITOR was DELTA during LEARN = near-silence, then
     // sound popped in when learned/flipped. LEARN always hears MAIN.
     if(apvts.getRawParameterValue("monitor")->load()>0.5f)
         if(auto*par=apvts.getParameter("monitor")) par->setValueNotifyingHost(0.0f);

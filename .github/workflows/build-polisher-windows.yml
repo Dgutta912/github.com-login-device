@@ -1,0 +1,66 @@
+name: Build GUTTA PRO MIC DA POLISHER (Windows)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["polisher/**", ".github/workflows/build-polisher-windows.yml"]
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S polisher -B build-polisher-win -DCMAKE_BUILD_TYPE=Release
+      - name: Build VST3
+        run: cmake --build build-polisher-win --config Release --target GuttaProMic_VST3
+      - name: Windows installer (Inno Setup, wipes old, one box)
+        shell: pwsh
+        run: |
+          $vst3 = "build-polisher-win/GuttaProMic_artefacts/Release/VST3/GUTTA PRO MIC.vst3"
+          if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
+          $manualHead = Get-Content "polisher/GUTTA-PRO-MIC-MANUAL.md" -TotalCount 1
+          if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }
+          New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
+          Copy-Item -Recurse $vst3 "stage-win/"
+          Copy-Item "polisher/GUTTA-PRO-MIC-MANUAL.md" "dist-win/"
+          @"
+          [Setup]
+          AppId={{7b3f9a21-5c44-4e8d-9a12-3f6d8c1b5e90}}
+          AppName=GUTTA PRO MIC
+          AppVersion=1.0.9
+          VersionInfoVersion=1.0.9
+          AppPublisher=DGUTTA912
+          DefaultDirName={commonpf64}\Common Files\VST3
+          DisableDirPage=yes
+          PrivilegesRequired=admin
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          UninstallDisplayName=GUTTA PRO MIC v1.0.9
+          OutputDir=dist-win
+          OutputBaseFilename=GUTTA-PRO-MIC-v1.0.9-Windows-Setup
+          Compression=lzma
+          SolidCompression=yes
+          [InstallDelete]
+          Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\GUTTA PRO MIC.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\GUTTA PRO MIC.vst3"
+          [Files]
+          Source: "stage-win\GUTTA PRO MIC.vst3\*"; DestDir: "{app}\GUTTA PRO MIC.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist-win\GUTTA-PRO-MIC-MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
+          "@ | Set-Content installer.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup missing - hard fail, no Windows ship" }
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          # One box only: Setup + manual in dist, no loose VST3.
+          if (Get-ChildItem -Recurse dist-win -Directory | Where-Object { $_.Name -like "*.vst3" }) { throw "Loose VST3 in dist-win" }
+          $setup = Get-Item "dist-win\GUTTA-PRO-MIC-v1.0.9-Windows-Setup.exe"
+          Write-Host "setup bytes=$($setup.Length)"
+          if ($setup.Length -lt 500000 -or $setup.Length -gt 104857600) { throw "Setup size gate failed" }
+          Get-ChildItem dist-win
+          Get-FileHash dist-win\GUTTA-PRO-MIC-v1.0.9-Windows-Setup.exe -Algorithm SHA256
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-PRO-MIC-Windows-v1.0.9
+          path: dist-win/**
+          if-no-files-found: error

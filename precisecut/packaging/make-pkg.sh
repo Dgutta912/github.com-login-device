@@ -1,8 +1,8 @@
 #!/bin/bash
-# GUTTA PRECISE CUT .pkg installers (owner + cousin try).
-# Usage: make-pkg.sh <owner-artefacts> <try-artefacts> <version> <packaging> <source-dir>
+# GUTTA PRECISE CUT .pkg installer (owner only).
+# Usage: make-pkg.sh <owner-artefacts> <version> <packaging>
 set -euo pipefail
-ARTEFACTS="$1"; TRY_ARTEFACTS="$2"; VERSION="$3"; PACKAGING="$4"; SRC_DIR="${5:-}"
+ARTEFACTS="$1"; VERSION="$2"; PACKAGING="$3"
 chmod +x "$PACKAGING/scripts/preinstall" "$PACKAGING/scripts/postinstall"
 
 build_pkg() { # $1 artefacts  $2 pkg-id  $3 out-pkg
@@ -49,23 +49,4 @@ PLIST
 OWNER_PKG="$ARTEFACTS/AU/GUTTA PRECISE CUT Installer.pkg"
 build_pkg "$ARTEFACTS" "com.dgutta912.guttaprecisecut.pkg" "$OWNER_PKG"
 
-# Try bundles were not signed by the workflow sign step: sign here.
-codesign --force --deep -s - "$TRY_ARTEFACTS/AU/GUTTA PRECISE CUT.component"
-codesign --force --deep -s - "$TRY_ARTEFACTS/VST3/GUTTA PRECISE CUT.vst3"
-TRY_PKG="$TRY_ARTEFACTS/AU/GUTTA PRECISE CUT TRY Installer.pkg"
-build_pkg "$TRY_ARTEFACTS" "com.dgutta912.guttaprecisecut.try.pkg" "$TRY_PKG"
-
-# CI transport: the existing workflow stages only the owner pkg,
-# manual, auval log and owner bundles into the artifact. Carry the
-# try pkg + try manual inside the owner artefacts component's
-# Resources AFTER the owner pkg above was sealed, so the owner
-# installer payload stays clean. The parent extracts this folder
-# from the artifact component and zips the try copy separately;
-# this transport folder must never ship inside the owner zip.
-TRANSPORT="$ARTEFACTS/AU/GUTTA PRECISE CUT.component/Contents/Resources/TRY-COPY-TRANSPORT"
-mkdir -p "$TRANSPORT"
-cp "$TRY_PKG" "$TRANSPORT/"
-[ -n "$SRC_DIR" ] && cp "$SRC_DIR/PRECISE-CUT-TRY-MANUAL.md" "$TRANSPORT/"
-echo "TRY TRANSPORT: $TRANSPORT"
-ls -la "$TRANSPORT"
-shasum -a 256 "$OWNER_PKG" "$TRY_PKG"
+shasum -a 256 "$OWNER_PKG"
