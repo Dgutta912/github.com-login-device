@@ -1,4 +1,4 @@
-# GUTTA PRECISE CUT v1.0.25 — plain English
+# GUTTA PRECISE CUT v1.0.26 — plain English
 
 Chef, your copy. No lock. Do not share.
 
@@ -60,7 +60,7 @@ Not passed till your LUNA ear calls it.
 
 Great Vibes script lettering (c) The Great Vibes Pro Project Authors, SIL OFL 1.1.
 
-This v1.0.25 copy is yours only.
+This v1.0.26 copy is yours only.
 Nobody else was sent anything; you are the only one who shares your plugins.
 
 ## v1.0.11 new — PRODUCER BOX YOU CAN READ
@@ -167,7 +167,7 @@ insert plate means LUNA still has that plugin window open.
   and genre. A different song still relearns fresh.
   ZERO/preset clears the session memory.
 
-## v1.0.25 — chain numbers hold after Rescue already learned
+## v1.0.26 — chain numbers hold after Rescue already learned
 - If Rescue already learned and is live in front of Precise (song
   replayed from the top, stems in, or LEARNs pressed seconds
   apart), Precise now recognises the same song through Rescue's

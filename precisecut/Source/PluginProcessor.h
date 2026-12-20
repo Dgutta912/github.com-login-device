@@ -25,7 +25,7 @@ class GuttaPreciseCutProcessor : public juce::AudioProcessor,
                                  private juce::AsyncUpdater, private juce::Timer
 {
 public:
-    static constexpr const char* version = "1.0.25";
+    static constexpr const char* version = "1.0.26";
     // v1.0.15: LEARN signature stamp. Signatures saved before
     // v1.0.15 (no stamp) are invalid on restore - a stale stored
     // set (e.g. HARSH -6.3, which fresh LEARN can never produce)
@@ -139,7 +139,7 @@ private:
     void setBandpass (Biquad& f, float freq, float q);
     void finishLearn();                 // message thread only
     void attemptFinish();               // wait-for-brother then finish
-    void armLateAdopt();                // v1.0.25: brother publish may land after finish
+    void armLateAdopt();                // v1.0.26: brother publish may land after finish
     void pollLateAdopt();               // message thread timer poll, 12 s window
     void timerCallback() override;      // finish-wait poll only
     void publishPreciseHand();          // precise{} owner group + tempo
@@ -247,7 +247,7 @@ private:
     gutta_canon::Read lastFinishRead;
     float lastSet[NumBands] {}; float lastBreathe = 0;
     bool finishWaiting = false; double finishDeadlineMs = 0;
-    // v1.0.25 late adoption: if Rescue's publish lands after our
+    // v1.0.26 late adoption: if Rescue's publish lands after our
     // finish (LEARN pressed after ours, tempo wait, slow stems),
     // adopt the original-song read and re-finish exact - but only
     // within 12 s, only same-song identity, and never over knobs
