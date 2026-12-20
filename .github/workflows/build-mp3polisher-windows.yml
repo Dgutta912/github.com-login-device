@@ -19,7 +19,7 @@ jobs:
           $vst3 = "build-mp3polisher-win/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
           $manualHead = (Get-Content "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" -TotalCount 5) -join " "
-          if ($manualHead -notmatch "1\.0\.0") { throw "Manual version gate failed: $manualHead" }
+          if ($manualHead -notmatch "1\.0\.1") { throw "Manual version gate failed: $manualHead" }
           New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
           Copy-Item -Recurse $vst3 "stage-win/"
           Copy-Item "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" "dist-win/"
@@ -27,17 +27,17 @@ jobs:
           [Setup]
           AppId={{7b3f9a21-5c44-4e8d-9a12-3f6d8c1b5e90}}
           AppName=GUTTA MP3 POLISHER
-          AppVersion=1.0.0
-          VersionInfoVersion=1.0.0
+          AppVersion=1.0.1
+          VersionInfoVersion=1.0.1
           AppPublisher=DGUTTA912
           DefaultDirName={commonpf64}\Common Files\VST3
           DisableDirPage=yes
           PrivilegesRequired=admin
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
-          UninstallDisplayName=GUTTA MP3 POLISHER v1.0.0
+          UninstallDisplayName=GUTTA MP3 POLISHER v1.0.1
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-MP3-POLISHER-v1.0.0-Windows-Setup
+          OutputBaseFilename=GUTTA-MP3-POLISHER-v1.0.1-Windows-Setup
           Compression=lzma
           SolidCompression=yes
           [InstallDelete]
@@ -51,16 +51,15 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "Inno Setup missing - hard fail, no Windows ship" }
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-          # One box only: Setup + manual in dist, no loose VST3.
           if (Get-ChildItem -Recurse dist-win -Directory | Where-Object { $_.Name -like "*.vst3" }) { throw "Loose VST3 in dist-win" }
-          $setup = Get-Item "dist-win\GUTTA-MP3-POLISHER-v1.0.0-Windows-Setup.exe"
+          $setup = Get-Item "dist-win\GUTTA-MP3-POLISHER-v1.0.1-Windows-Setup.exe"
           Write-Host "setup bytes=$($setup.Length)"
           if ($setup.Length -lt 500000 -or $setup.Length -gt 104857600) { throw "Setup size gate failed" }
-          Get-ChildItem dist-win; if ((Get-ChildItem dist-win -File).Count -ne 2) { throw "Box must be installer+manual only" }; Write-Host "BOX OK installer+manual only under 100MB"
-          Get-FileHash dist-win\GUTTA-MP3-POLISHER-v1.0.0-Windows-Setup.exe -Algorithm SHA256
+          Get-ChildItem dist-win; if ((Get-ChildItem dist-win -File).Count -ne 2) { throw "Box must be installer+manual only" }
+          Get-FileHash dist-win\GUTTA-MP3-POLISHER-v1.0.1-Windows-Setup.exe -Algorithm SHA256
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-MP3-POLISHER-Windows-v1.0.0
-          path: dist-win/**
+          name: GUTTA-MP3-POLISHER-Windows-v1.0.1
+          path: dist-win/
           if-no-files-found: error
