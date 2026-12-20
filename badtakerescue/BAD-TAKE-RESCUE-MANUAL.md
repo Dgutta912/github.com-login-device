@@ -213,3 +213,14 @@ insert plate means LUNA still has that plugin window open.
   installer just is not too big to virus-scan anymore. The
   installer wipes every old Rescue copy (AU + VST3) first, so no
   duplicate version is left to skew LEARN.
+
+## LUNA showing / testing (read this)
+1. **ARM OFF while testing:** LUNA hides/disables third-party AU/VST3
+   plugins on ARM (Accelerated Realtime Monitoring) tracks. Turn ARM
+   OFF in the top toolbar, or the plugin looks missing/dead.
+2. After installing, quit + reopen LUNA. The installer already cleared
+   LUNA's scan cache (AUPlug-Ins.json / Plug-Ins.vst3.json), the macOS
+   AU cache, and quarantine — no Terminal needed.
+3. Still not showing? LUNA Plug-In Manager: enable VST3 if you want
+   that format, hit **New Plug-Ins / Rescan** next to this plugin,
+   search **DGUTTA912**. Mono and stereo tracks both supported.

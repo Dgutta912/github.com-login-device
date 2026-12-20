@@ -24,18 +24,17 @@ juce::Colour gold() { return juce::Colour(0xffd8b878); }
 float angDiff(float a, float b) {
     float d = std::fmod(a - b + 540.0f, 360.0f) - 180.0f; return d;
 }
-juce::Image variantOf(juce::Image src, int mode) { //0 green 1 red 2 dim
+juce::Image variantOf(const juce::Image& src, int mode) { //0 green 1 red 2 dim
     juce::Image out = src; out.duplicateIfShared();
     juce::Image::BitmapData bd(out, juce::Image::BitmapData::readWrite);
     for (int y = 0; y < bd.height; ++y) {
-        auto* row = reinterpret_cast<juce::PixelARGB*>(bd.getLinePointer(y));
         for (int x = 0; x < bd.width; ++x) {
-            auto& p = row[x];
+            auto p = bd.getPixelColour(x, y);
             float r = p.getRed(), g = p.getGreen(), b = p.getBlue();
             if (mode == 0) { r = juce::jmin(255.0f, r*1.1f+14); g = juce::jmin(255.0f, g*1.9f+52); b = juce::jmin(255.0f, b*1.1f+14); }
             else if (mode == 1) { r = juce::jmin(255.0f, r*1.9f+52); g = juce::jmin(255.0f, g*0.75f+6); b = juce::jmin(255.0f, b*0.75f+6); }
             else { r *= 0.42f; g *= 0.42f; b *= 0.42f; }
-            p.setARGB(255, (juce::uint8)r, (juce::uint8)g, (juce::uint8)b);
+            bd.setPixelColour(x, y, juce::Colour((juce::uint8)r, (juce::uint8)g, (juce::uint8)b));
         }
     }
     return out;
@@ -57,6 +56,8 @@ BadTakeRescueEditor::BadTakeRescueEditor(BadTakeRescueProcessor& p)
     face = juce::ImageCache::getFromMemory(BinaryData::facecanonicalgutta_jpg,
                                            BinaryData::facecanonicalgutta_jpgSize)
                .convertedToFormat(juce::Image::ARGB);
+    if (!face.isValid() || face.getWidth() != 1280 || face.getHeight() != 793)
+        face = juce::Image(juce::Image::ARGB, 1280, 793, true); // BinaryData guard: never crash host
     greenFace = variantOf(face, 0);
     redFace = variantOf(face, 1);
     dimFace = variantOf(face, 2);
