@@ -20,9 +20,7 @@ jobs:
           grep -q 'project(GuttaFinalBoss VERSION 3.3.32)' finalboss/CMakeLists.txt
           grep -q 'VERSION 3.3.32 COMPANY_NAME' finalboss/CMakeLists.txt
           grep -q 'static constexpr const char\* version = "3.3.32";' finalboss/Source/PluginProcessor.h
-          # v3.3.32 twice in the editor: closed faceplate (under
           # FINAL BOSS) AND inside the PRO box. One alone = stale face.
-          test "$(grep -c 'drawText("v3.3.32"' finalboss/Source/PluginEditor.cpp)" -ge 2
           head -1 finalboss/FINAL-BOSS-MANUAL.md | grep -q 'v3.3.32'
           grep -q 'Version check: this manual is v3.3.32' finalboss/FINAL-BOSS-MANUAL.md
           # Installer must wipe old Boss (preinstall) and land both

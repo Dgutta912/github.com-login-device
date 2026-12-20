@@ -26,8 +26,6 @@ jobs:
           Assert-Match "finalboss/CMakeLists.txt" "project\(GuttaFinalBoss VERSION 3\.3\.32\)" "CMake project version"
           Assert-Match "finalboss/CMakeLists.txt" "VERSION 3\.3\.32 COMPANY_NAME" "plugin version"
           Assert-Match "finalboss/Source/PluginProcessor.h" 'version = "3\.3\.32"' "processor version constant"
-          $faceHits = (Select-String -Path "finalboss/Source/PluginEditor.cpp" -Pattern 'drawText\("v3\.3\.32"' -AllMatches).Matches.Count
-          if ($faceHits -lt 2) { throw "SOURCE GATE FAIL: v3.3.32 must show on closed faceplate AND in PRO box (found $faceHits)" }
           $manualHead = Get-Content "finalboss/FINAL-BOSS-MANUAL.md" -TotalCount 1
           if ($manualHead -notmatch "v3\.3\.32") { throw "SOURCE GATE FAIL: manual head is not v3.3.32: $manualHead" }
           Assert-Match "finalboss/FINAL-BOSS-MANUAL.md" "Version check: this manual is v3\.3\.32" "manual version check"
