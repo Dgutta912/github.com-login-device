@@ -60,10 +60,10 @@ jobs:
             cp /tmp/preserve-tools/boxcheck.py heatclip/tools/boxcheck.py
           fi
           rm -rf mixtape-exact-incoming
-          git rm -q --ignore-unmatch .github/workflows/mixtape-exact-extract.yml || true
+          rm -f .github/workflows/mixtape-exact-extract.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A heatclip mixtape-exact-incoming .github/workflows/mixtape-exact-extract.yml
+          git add -A
           git status --short
           if git diff --cached --quiet; then echo "No changes"; exit 0; fi
           git commit -m "Extract GUTTA MIXTAPE exact-pixels source into heatclip (preserve workflows)"
