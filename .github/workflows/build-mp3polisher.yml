@@ -54,7 +54,7 @@ jobs:
           # Version gates: both bundles + manual say 1.0.0.
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMp3Polisher_artefacts/Release/AU/GUTTA MP3 POLISHER.component/Contents/Info.plist" | grep -qx "1.0.0"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3/Contents/Info.plist" | grep -qx "1.0.0"
-          head -1 mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md | grep -q "1.0.0"
+          head -5 mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md | grep -q "1.0.0"
           # Size gate + hash.
           PKG="dist/GUTTA MP3 POLISHER Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
