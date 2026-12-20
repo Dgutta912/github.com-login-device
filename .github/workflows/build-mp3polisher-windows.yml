@@ -2,7 +2,7 @@ name: Build GUTTA MP3 POLISHER (Windows)
 on:
   workflow_dispatch:
   push:
-    paths: ["mp3mp3polisher/**", ".github/workflows/build-mp3polisher-windows.yml"]
+    paths: ["mp3polisher/**", ".github/workflows/build-mp3polisher-windows.yml"]
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -18,11 +18,11 @@ jobs:
         run: |
           $vst3 = "build-mp3polisher-win/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
-          $manualHead = Get-Content "mp3mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" -TotalCount 1
-          if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }
+          $manualHead = Get-Content "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" -TotalCount 1
+          if ($manualHead -notmatch "v1\.0\.0") { throw "Manual version gate failed: $manualHead" }
           New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
           Copy-Item -Recurse $vst3 "stage-win/"
-          Copy-Item "mp3mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" "dist-win/"
+          Copy-Item "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" "dist-win/"
           @"
           [Setup]
           AppId={{7b3f9a21-5c44-4e8d-9a12-3f6d8c1b5e90}}
@@ -56,7 +56,7 @@ jobs:
           $setup = Get-Item "dist-win\GUTTA-MP3-POLISHER-v1.0.0-Windows-Setup.exe"
           Write-Host "setup bytes=$($setup.Length)"
           if ($setup.Length -lt 500000 -or $setup.Length -gt 104857600) { throw "Setup size gate failed" }
-          Get-ChildItem dist-win
+          Get-ChildItem dist-win; if ((Get-ChildItem dist-win -File).Count -ne 2) { throw "Box must be installer+manual only" }; Write-Host "BOX OK installer+manual only under 100MB"
           Get-FileHash dist-win\GUTTA-MP3-POLISHER-v1.0.0-Windows-Setup.exe -Algorithm SHA256
       - name: Upload
         uses: actions/upload-artifact@v4
