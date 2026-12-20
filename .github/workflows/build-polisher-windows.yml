@@ -19,7 +19,7 @@ jobs:
           $vst3 = "build-polisher-win/GuttaProMic_artefacts/Release/VST3/GUTTA PRO MIC.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
           $manualHead = Get-Content "polisher/GUTTA-PRO-MIC-MANUAL.md" -TotalCount 1
-          if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }
+          if ($manualHead -notmatch "1\.0\.9") { throw "Manual version gate failed: $manualHead" }
           New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
           Copy-Item -Recurse $vst3 "stage-win/"
           Copy-Item "polisher/GUTTA-PRO-MIC-MANUAL.md" "dist-win/"
