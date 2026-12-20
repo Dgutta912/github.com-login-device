@@ -7,7 +7,7 @@
 #include "CanonicalMeasure.h"
 #include <atomic>
 
-// GUTTA MP3 POLISHER v1.0.0 bench. Same Polisher, MP3/WAV version:
+// GUTTA MP3 POLISHER v1.0.1 bench. Same Polisher, MP3/WAV version:
 // reads only the vocal/words in the file, polishes them, sits them
 // right and clean over the music. Gutta only — not sent/shared/sold.
 // Brain connected (2026-12-20, Gutta law): same byte-identical

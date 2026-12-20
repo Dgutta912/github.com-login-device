@@ -24,6 +24,10 @@ cat > "$STAGE/components.plist" <<'PLIST'
 <key>RootRelativeBundlePath</key><string>Library/Audio/Plug-Ins/VST3/GUTTA MP3 POLISHER.vst3</string></dict>
 </array></plist>
 PLIST
+codesign --force --deep -s - "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA MP3 POLISHER.component"
+codesign --force --deep -s - "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA MP3 POLISHER.vst3"
+codesign --verify --deep --strict "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA MP3 POLISHER.component"
+codesign --verify --deep --strict "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA MP3 POLISHER.vst3"
 pkgbuild --ownership recommended --root "$STAGE/root" \
   --identifier "com.dgutta912.guttamp3polisher.pkg" --version "$VERSION" \
   --install-location "/" --component-plist "$STAGE/components.plist" \

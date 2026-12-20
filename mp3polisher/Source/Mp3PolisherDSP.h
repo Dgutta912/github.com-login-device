@@ -42,14 +42,14 @@ struct Biquad {
         return y;
     }
     void peaking(double sr, float f, float q, float g) {
-        double A = std::pow(10.0, g / 40.0), w = 2.0 * 3.14159265358979323846 * f / sr;
+        double A = std::pow(10.0, g / 40.0), w = 2.0 * M_PI * f / sr;
         double al = std::sin(w) / (2.0 * q), cw = std::cos(w), a0 = 1.0 + al / A;
         b0 = float((1 + al * A) / a0); b1 = float(-2 * cw / a0);
         b2 = float((1 - al * A) / a0); a1 = float(-2 * cw / a0);
         a2 = float((1 - al / A) / a0);
     }
     void highShelf(double sr, float f, float g) {
-        double A = std::pow(10.0, g / 40.0), w = 2.0 * 3.14159265358979323846 * f / sr;
+        double A = std::pow(10.0, g / 40.0), w = 2.0 * M_PI * f / sr;
         double al = std::sin(w) / 2.0 * std::sqrt(2.0), cw = std::cos(w);
         double sq = 2.0 * std::sqrt(A) * al;
         double a0 = (A + 1) - (A - 1) * cw + sq;
@@ -60,7 +60,7 @@ struct Biquad {
         a2 = float(((A + 1) - (A - 1) * cw - sq) / a0);
     }
     void lowShelf(double sr, float f, float g) {
-        double A = std::pow(10.0, g / 40.0), w = 2.0 * 3.14159265358979323846 * f / sr;
+        double A = std::pow(10.0, g / 40.0), w = 2.0 * M_PI * f / sr;
         double al = std::sin(w) / 2.0 * std::sqrt(2.0), cw = std::cos(w);
         double sq = 2.0 * std::sqrt(A) * al;
         double a0 = (A + 1) + (A - 1) * cw + sq;
@@ -71,13 +71,13 @@ struct Biquad {
         a2 = float(((A + 1) + (A - 1) * cw - sq) / a0);
     }
     void highPass(double sr, float f, float q = 0.7071f) {
-        double w = 2.0 * 3.14159265358979323846 * f / sr, al = std::sin(w) / (2.0 * q), cw = std::cos(w);
+        double w = 2.0 * M_PI * f / sr, al = std::sin(w) / (2.0 * q), cw = std::cos(w);
         double a0 = 1.0 + al;
         b0 = float(((1 + cw) / 2) / a0); b1 = float(-(1 + cw) / a0); b2 = b0;
         a1 = float(-2 * cw / a0); a2 = float((1 - al) / a0);
     }
     void bandPass(double sr, float f, float q = 1.0f) {
-        double w = 2.0 * 3.14159265358979323846 * f / sr, al = std::sin(w) / (2.0 * q), cw = std::cos(w);
+        double w = 2.0 * M_PI * f / sr, al = std::sin(w) / (2.0 * q), cw = std::cos(w);
         double a0 = 1.0 + al;
         b0 = float(al / a0); b1 = 0; b2 = float(-al / a0);
         a1 = float(-2 * cw / a0); a2 = float((1 - al) / a0);
@@ -180,7 +180,7 @@ struct VocalExtractor {
         outAcc.assign(kBuf, 0); winSum.assign(kBuf, 0);
         window.resize(kFft);
         for (int i = 0; i < kFft; ++i)
-            window[i] = 0.5f - 0.5f * std::cos(2.0f * float(3.14159265358979323846) * i / (kFft - 1));
+            window[i] = 0.5f - 0.5f * std::cos(2.0f * float(M_PI) * i / (kFft - 1));
         maskSmooth.assign(kFft / 2 + 1, 0.0f);
         writePos = readPos = filled = 0;
     }
@@ -195,7 +195,7 @@ struct VocalExtractor {
             if (i < j) std::swap(a[i], a[j]);
         }
         for (int len = 2; len <= n; len <<= 1) {
-            float ang = 2.0f * float(3.14159265358979323846) / len * (inverse ? 1.0f : -1.0f);
+            float ang = 2.0f * float(M_PI) / len * (inverse ? 1.0f : -1.0f);
             std::complex<float> wlen(std::cos(ang), std::sin(ang));
             for (int i = 0; i < n; i += len) {
                 std::complex<float> w(1, 0);

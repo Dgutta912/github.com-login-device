@@ -1,4 +1,4 @@
-# GUTTA MP3 POLISHER v1.0.0 — Gutta only (bench, not sent)
+# GUTTA MP3 POLISHER v1.0.1 — Gutta only (bench, not sent)
 
 Same Polisher. This one is for an MP3/WAV file: it reads only the
 vocal/words in the file, none of the music, polishes the words with
@@ -28,3 +28,14 @@ The words are pulled out by centre-dominance masking: a lead vocal
 mixed in the centre (the normal case) separates clean. A vocal
 panned wide, or a beat sound dead-centre in the vocal range, can
 leak through. Bench proof is synthetic; your LUNA ear is the gate.
+
+## LUNA showing / testing (read this)
+1. **ARM OFF while testing:** LUNA hides/disables third-party AU/VST3
+   plugins on ARM (Accelerated Realtime Monitoring) tracks. Turn ARM
+   OFF in the top toolbar, or the plugin looks missing/dead.
+2. After installing, quit + reopen LUNA. The installer already cleared
+   LUNA's scan cache (AUPlug-Ins.json / Plug-Ins.vst3.json), the macOS
+   AU cache, and quarantine — no Terminal needed.
+3. Still not showing? LUNA Plug-In Manager: enable VST3 if you want
+   that format, hit **New Plug-Ins / Rescan** next to this plugin,
+   search **DGUTTA912**. Mono and stereo tracks both supported.

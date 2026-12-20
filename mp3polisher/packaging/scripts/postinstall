@@ -9,4 +9,14 @@ fi
 touch "/Library/Audio/Plug-Ins/Components/GUTTA MP3 POLISHER.component" "/Library/Audio/Plug-Ins/VST3/GUTTA MP3 POLISHER.vst3" "/Library/Audio/Plug-Ins/VST3/GUTTA MP3 POLISHER.vst3/Contents/MacOS"/* 2>/dev/null
 touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
 killall -9 AudioComponentRegistrar 2>/dev/null
+# LUNA scan-cache clear (2026-12-20): LUNA remembers a failed scan in
+# AUPlug-Ins.json / Plug-Ins.vst3.json even after the bundle is replaced.
+# Remove both for the console user (+ any /Users home) so next launch
+# forces a clean scan. Never fail the install.
+for _h in /Users/*; do
+  [ -d "$_h" ] || continue
+  rm -f "$_h/Library/Application Support/Universal Audio/workspace/AUPlug-Ins.json" \
+        "$_h/Library/Application Support/Universal Audio/workspace/Plug-Ins.vst3.json" 2>/dev/null || true
+done
+
 exit 0
