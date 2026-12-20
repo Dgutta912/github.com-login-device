@@ -12,7 +12,7 @@
 // fixed-duration frames (512/44100 s, chunked by duration not samples),
 // 7-band shape at Precise homes/Q, Pressure dynamics + Precise crest
 // from the same counted frames. Rates per-second (SR-invariant).
-// Programme gate is relative (frame RMS floor near digital silence
+// Programme gate is relative (frame RMS floor nearVal digital silence
 // only) so a quiet vocal LEARN finishes; voiced gate is relative to
 // the running programme peak. No JUCE, no alloc in feed().
 #ifndef _USE_MATH_DEFINES

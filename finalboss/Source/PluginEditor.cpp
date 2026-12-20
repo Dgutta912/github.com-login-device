@@ -1,14 +1,21 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
 #include <cmath>
-// Gutta's exact art + live overlay only (2026-12-20). FaceArt.jpg
-// byte-identical; overlay = pointers/numbers/lights/meters/state
-// words, red/gold/green, no blue, no debug markers. Boss DSP and
-// learned numbers hands-off: editor reads state, never solves.
-static const float knobX[6] = {181,377,574,770,967,1150};
+// Gutta's exact art, EXACT PIXELS ONLY (2026-12-20). FaceArt.jpg
+// byte-identical. His knob discs rotate (outer gold rings/ticks
+// stay pictured, no double knob, no yellow pointer). His red EQ
+// curve, A/B, ZERO, MONITOR, STREAM, mutes and meter columns light
+// by brightening/dimming his own pixels inside his pictured spots.
+// Live text only in his number/word spots over patches cloned from
+// his own background pixels. Producer why = text inside the big
+// EQ box. Boss DSP/learned numbers hands-off: editor reads state.
+static const float knobX[6] = {179,377,574,770,967,1150};
 static const float knobY = 652.0f;
 static const char* knobId[6] = {"tone","punch","width","clip","push","taste"};
 static const char* muteId[6] = {"muteTone","mutePunch","muteWidth","muteClip","mutePush","muteTaste"};
+// Pictured tick angles (deg, 0 = up at his 0 tick): PUNCH pictured
+// at -1.2 with tick up-left; TASTE spoon pictured level at 0.0.
+static const float bakedTick[6] = {0.0f,-38.0f,0.0f,0.0f,0.0f,0.0f};
 static void setP (FinalBossProcessor& p, const char* id, float v)
 { if (auto* par = p.apvts.getParameter (id)) par->setValueNotifyingHost (par->convertTo0to1 (v)); }
 static float knobNorm (FinalBossProcessor& p, int i)
@@ -19,27 +26,125 @@ static void setKnobNorm (FinalBossProcessor& p, int i, float n)
   float v = (i==0||i==5)? n*10-5 : i==2? n*200 : i==3? n*12 : n*10; setP (p, knobId[i], v); }
 // Face numbers are display offsets from raw params (processor report
 // law): Tone-1.2 Punch-6.4 Width-112 Clip-2.8 Push-5.2, Tester raw.
-static juce::String knobFaceText (FinalBossProcessor& p, int i)
+// Zero lineup = every face number 0, every tick up at his 0 tick.
+static float knobFaceValue (FinalBossProcessor& p, int i)
 { float v = p.apvts.getRawParameterValue (knobId[i])->load();
+  switch (i) { case 0: return v-1.2f; case 1: return v-6.4f;
+    case 2: return v-112.0f; case 3: return juce::jmax (0.0f, v-2.8f);
+    case 4: return v-5.2f; default: return v; } }
+static juce::String knobFaceText (FinalBossProcessor& p, int i)
+{ float f = knobFaceValue (p, i);
   auto s1 = [] (float x) { if (std::abs (x) < 0.05f) x = 0.0f;
       return juce::String (x > 0 ? "+" : "") + juce::String (x, 1); };
   switch (i) {
-    case 0: return "TONE: " + s1 (v - 1.2f);
-    case 1: return "PUNCH: " + s1 (v - 6.4f);
-    case 2: return "WIDTH: " + juce::String ((int) std::round (v - 112.0f)) + "%";
-    case 3: return "CLIP: " + juce::String (juce::jmax (0.0f, v - 2.8f), 1) + " dB";
-    case 4: return "PUSH: " + s1 (v - 5.2f);
-    default: return "TESTER: " + s1 (v); } }
+    case 0: return "TONE: " + s1 (f);
+    case 1: return "PUNCH: " + s1 (f);
+    case 2: return "WIDTH: " + juce::String ((int) std::round (f)) + "%";
+    case 3: return "CLIP: " + juce::String (f, 1) + " dB";
+    case 4: return "PUSH: " + s1 (f);
+    default: return "TESTER: " + s1 (f); } }
+// His disc rotation for a face value: 27 deg/unit (WIDTH 1.35/%,
+// CLIP 15/dB), zero straight up, minus his pictured tick angle.
+static float knobDeltaDeg (FinalBossProcessor& p, int i)
+{ float f = knobFaceValue (p, i);
+  float target = i==2 ? f*1.35f : i==3 ? f*15.0f : f*27.0f;
+  return juce::jlimit (-140.0f, 140.0f, target) - bakedTick[i]; }
+
+// Region of his art, brightened/dimmed/red-boosted. Once, at open.
+static juce::Image variant (const juce::Image& face, juce::Rectangle<int> r,
+                            float gain, float redGain = 1.0f)
+{ auto img = face.getClippedImage (r).createCopy();
+  juce::Image::BitmapData bd (img, juce::Image::BitmapData::readWrite);
+  for (int y = 0; y < bd.height; ++y)
+    for (int x = 0; x < bd.width; ++x)
+    { auto c = bd.getPixelColour (x, y);
+      auto cl = [] (float v) { return (juce::uint8) juce::jlimit (0, 255, (int) std::round (v)); };
+      bd.setPixelColour (x, y, juce::Colour (
+          cl (c.getRed() * gain * redGain), cl (c.getGreen() * gain),
+          cl (c.getBlue() * gain), c.getAlpha())); }
+  return img; }
+// Patch cloned from his own background strip at the spot's left
+// edge, tiled across: live words sit on his pixels, no drawn box.
+static juce::Image patchFrom (const juce::Image& src, juce::Rectangle<int> r,
+                              int stripX)
+{ juce::Image img (juce::Image::ARGB, r.getWidth(), r.getHeight(), true);
+  juce::Graphics g (img);
+  for (int x = 0; x < r.getWidth(); x += 4)
+      g.drawImage (src, x, 0, 4, r.getHeight(),
+                   stripX, r.getY(), 4, r.getHeight());
+  return img; }
 
 FinalBossEditor::FinalBossEditor (FinalBossProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     face = juce::ImageCache::getFromMemory (BinaryData::FaceArt_jpg, BinaryData::FaceArt_jpgSize);
+    // His knob discs (inner disc only; gold ring/ticks stay pictured).
+    for (int i = 0; i < 6; ++i)
+    { knobDisc[i] = face.getClippedImage (
+          { (int) knobX[i] - 37, (int) knobY - 37, 74, 74 }).createCopy();
+      // Feather disc edge alpha (r31-35) so rotation blends into
+      // his pictured disc: no seam, no double-knob edge.
+      juce::Image::BitmapData bd (knobDisc[i], juce::Image::BitmapData::readWrite);
+      for (int y = 0; y < bd.height; ++y)
+        for (int x = 0; x < bd.width; ++x)
+        { float r = std::sqrt ((x - 37.0f) * (x - 37.0f) + (y - 37.0f) * (y - 37.0f));
+          float a = juce::jlimit (0.0f, 1.0f, (35.0f - r) / 4.0f);
+          auto c = bd.getPixelColour (x, y);
+          bd.setPixelColour (x, y, c.withAlpha (a)); } }
+    // His EQ red curve, brightened, transparent elsewhere: glow only.
+    { auto eq = face.getClippedImage ({ 95, 140, 845, 335 }).createCopy();
+      juce::Image::BitmapData bd (eq, juce::Image::BitmapData::readWrite);
+      for (int y = 0; y < bd.height; ++y)
+        for (int x = 0; x < bd.width; ++x)
+        { auto c = bd.getPixelColour (x, y);
+          bool red = c.getRed() > 90 && c.getRed() > c.getGreen() + 45
+                     && c.getRed() > c.getBlue() + 45;
+          bd.setPixelColour (x, y, red
+              ? juce::Colour ((juce::uint8) juce::jmin (255, (int) (c.getRed() * 1.7f)),
+                              c.getGreen(), c.getBlue(), (juce::uint8) 255)
+              : juce::Colours::transparentBlack); }
+      eqRedGlow = eq; }
+    eqDim = variant (face, { 95, 140, 845, 335 }, 0.22f);
+    // Meter columns GR / TP / LUFS, his segments dim/bright.
+    { const int mx[3] = { 1016, 1095, 1185 };
+      for (int i = 0; i < 3; ++i)
+      { meterDim[i]    = variant (face, { mx[i], 168, 28, 284 }, 0.32f);
+        meterBright[i] = variant (face, { mx[i], 168, 28, 284 }, 1.30f,
+                                   i == 0 ? 2.2f : 1.0f); } }
+    learnDim    = variant (face, { 796, 60, 104, 52 }, 0.35f);
+    learnBright = variant (face, { 796, 60, 104, 52 }, 1.35f);
+    learnRed    = variant (face, { 796, 60, 104, 52 }, 0.85f, 2.4f);
+    zeroBright  = variant (face, { 908, 60, 140, 52 }, 1.45f, 1.35f);
+    aBright = variant (face, { 1064, 62, 46, 48 }, 1.10f, 2.1f);
+    aDim    = variant (face, { 1064, 62, 46, 48 }, 0.55f);
+    bBright = variant (face, { 1110, 62, 46, 48 }, 1.35f, 1.25f);
+    bDim    = variant (face, { 1110, 62, 46, 48 }, 0.45f);
+    finishBright = variant (face, { 1165, 62, 150, 48 }, 1.45f);
+    for (int i = 0; i < 6; ++i)
+    { auto r = juce::Rectangle<int> ((int) knobX[i] + 58, 623, 36, 36);
+      muteBright[i] = variant (face, r, 1.5f);
+      muteRed[i]    = variant (face, r, 1.15f, 2.6f);
+      numberPatch[i] = patchFrom (face,
+          { (int) knobX[i] - 72, 692, 144, 34 }, (int) knobX[i] - 88); }
+    profilePatch    = patchFrom (face, { 546, 68, 238, 36 }, 552);
+    monitorPatch    = patchFrom (face, { 182, 484, 72, 38 }, 186);
+    deliveryPatch   = patchFrom (face, { 1095, 484, 155, 38 }, 1100);
+    // LEARN word patches from the variant strips themselves.
+    { juce::Image full (juce::Image::ARGB, 1344, 756, true);
+      auto stripPatch = [&] (const juce::Image& v)
+      { juce::Image img (juce::Image::ARGB, 104, 52, true);
+        juce::Graphics g (img);
+        for (int x = 0; x < 104; x += 4)
+            g.drawImage (v, x, 0, 4, 52, 4, 0, 4, 52);
+        return img; };
+      learnPatchDim = stripPatch (learnDim);
+      learnPatchBright = stripPatch (learnBright);
+      learnPatchRed = stripPatch (learnRed); }
     setOpaque (true); setSize (1000, 562); setResizable (true, true);
     setResizeLimits (672, 378, 1152, 648);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (1344.0 / 756.0);
     lastFace = makeFaceState(); faceValid = true;
-    startTimerHz (20); // repaint-on-change poll, no idle burn
+    startTimerHz (15); // repaint-on-change poll, no idle burn
 }
 FinalBossEditor::FaceState FinalBossEditor::makeFaceState() const
 {
@@ -64,7 +169,9 @@ FinalBossEditor::FaceState FinalBossEditor::makeFaceState() const
 void FinalBossEditor::timerCallback()
 {
     auto now = makeFaceState();
-    if (! faceValid || now != lastFace) repaint(); // on-change only
+    if (! faceValid || now != lastFace)
+    { if (producerOpen) producerLines = proc.producerReportLines();
+      repaint(); } // on-change only, quantized meters/bands
     lastFace = now; faceValid = true;
 }
 void FinalBossEditor::paint (juce::Graphics& g)
@@ -74,11 +181,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
     juce::Graphics::ScopedSaveState save (g);
     g.addTransform (juce::AffineTransform::scale (s));
     using Col = juce::Colour;
-    const Col gold (0xffd8a848), red (0xffe02a2a), green (0xff2ee66b),
-              white (0xfff2f2f2), dark (0xe6141414), grey (0xff3a3a3a);
-    auto pill = [&] (juce::Rectangle<float> r, Col fill, Col border)
-    { g.setColour (fill); g.fillRoundedRectangle (r, 7.0f);
-      g.setColour (border); g.drawRoundedRectangle (r, 7.0f, 1.6f); };
+    const Col gold (0xffd8a848), red (0xffe02a2a), white (0xfff2f2f2);
     auto text = [&] (const juce::String& t, juce::Rectangle<float> r,
                      float size, Col c, juce::Justification j = juce::Justification::centred)
     { g.setColour (c); g.setFont (juce::Font (juce::FontOptions (size, juce::Font::bold)));
@@ -88,89 +191,95 @@ void FinalBossEditor::paint (juce::Graphics& g)
     const int ls = proc.learnState.load();
     const int pct = juce::jlimit (0, 100, (int) (proc.learnProgress.load() * 100.0f));
 
-    // Profile word live.
+    // Profile word live in his pill.
     { static const char* names[3] = { "2-TRACK+VOX", "FULL MIX", "STEMS" };
       int idx = juce::jlimit (0, 2, (int) param ("profile"));
-      pill ({ 546, 68, 238, 36 }, dark, gold.withAlpha (0.55f));
+      g.drawImage (profilePatch, 546, 68);
       text (names[idx], { 546, 68, 238, 36 }, 20.0f, white); }
-    // LEARN state word.
-    { Col fill = ls == 2 ? green : ls == 1 ? Col (0xffe8a020) : ls == 3 ? red : grey;
-      juce::String t = ls == 1 ? "LEARN " + juce::String (pct) + "%"
-                     : ls == 2 ? "LEARNED" : ls == 3 ? "NO SIGNAL" : "LEARN";
-      pill ({ 796, 60, 104, 52 }, fill, pressed == 20 ? white : gold.withAlpha (0.7f));
-      text (t, { 796, 60, 104, 52 }, ls == 1 ? 15.0f : 18.0f,
-            ls == 0 ? white : Col (0xff141414)); }
-    // ZERO pressed feedback only.
-    if (pressed == 21) pill ({ 908, 60, 140, 52 }, red.withAlpha (0.45f), white);
-    // A/B lights (active red as pictured, inactive grey).
+    // LEARN: pictured green LEARNED exact when learned; his box
+    // dimmed/red/bright + word in his spot for other states.
+    if (ls == 1)
+    { g.drawImage (learnBright, 796, 60); g.drawImage (learnPatchBright, 796, 60);
+      text ("LEARN " + juce::String (pct) + "%", { 796, 60, 104, 52 }, 16.0f, Col (0xff141414)); }
+    else if (ls == 3)
+    { g.drawImage (learnRed, 796, 60); g.drawImage (learnPatchRed, 796, 60);
+      text ("NO SIGNAL", { 796, 60, 104, 52 }, 15.0f, white); }
+    else if (ls == 0)
+    { g.drawImage (learnDim, 796, 60); g.drawImage (learnPatchDim, 796, 60);
+      text ("LEARN", { 796, 60, 104, 52 }, 18.0f, white); }
+    if (pressed == 20) g.drawImage (learnBright, 796, 60);
+    // ZERO red light: bright at zero/idle or pressed, pictured else.
+    if (ls == 0 || pressed == 21) g.drawImage (zeroBright, 908, 60);
+    // A/B: active pictured box bright, inactive dim. A red at zero.
     { bool b = param ("ab") > 0.5f;
-      pill ({ 1064, 62, 46, 48 }, b ? grey : red, pressed == 22 ? white : gold.withAlpha (0.6f));
-      text ("A", { 1064, 62, 46, 48 }, 20.0f, white);
-      pill ({ 1110, 62, 46, 48 }, b ? red : grey, pressed == 23 ? white : gold.withAlpha (0.6f));
-      text ("B", { 1110, 62, 46, 48 }, 20.0f, white); }
-    // FINISH: lit while producer panel open, pressed ring.
-    if (producerOpen || pressed == 24)
-    { pill ({ 1165, 62, 150, 48 }, Col (0xffe8a020).withAlpha (producerOpen ? 0.85f : 0.45f), white);
-      text ("FINISH", { 1165, 62, 100, 48 }, 18.0f, Col (0xff141414)); }
-    // EQ live curve (outBands) over baked curve.
-    { bool any = false;
-      for (int i = 0; i < 24; ++i) if (proc.outBands[i].load() > -89.0f) any = true;
-      if (any && ! producerOpen)
-      { juce::Path curve;
-        for (int i = 0; i < 24; ++i)
-        { float x = 125.0f + (float) i / 23.0f * 785.0f;
-          float db = juce::jlimit (-60.0f, 0.0f, proc.outBands[i].load());
-          float y = 452.0f - (db + 60.0f) / 60.0f * 300.0f;
-          if (i == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y); }
-        g.setColour (red); g.strokePath (curve, juce::PathStrokeType (3.0f)); } }
-    // Meters: GR (top-down), TP + LUFS (bottom-up), live.
-    { auto bar = [&] (float x, float frac, Col c, bool topDown)
-      { pill ({ x, 168, 28, 284 }, Col (0xf20a0a0a), gold.withAlpha (0.35f));
-        float h = juce::jlimit (0.0f, 1.0f, frac) * 276.0f;
-        g.setColour (c);
-        g.fillRect (x + 4.0f, topDown ? 172.0f : 448.0f - h, 20.0f, h); };
-      bar (1012.0f, -proc.grDb.load() / 6.0f, red, true);
-      bar (1094.0f, (proc.outLevel.load() + 12.0f) / 12.0f, white, false);
-      bar (1174.0f, (proc.lufs.load() + 24.0f) / 18.0f, gold, false); }
-    // MONITOR + delivery words live.
+      g.drawImage (b ? aDim : aBright, 1064, 62);
+      g.drawImage (b ? bBright : bDim, 1110, 62); }
+    // FINISH bright while why open / pressed; pictured else.
+    if (producerOpen || pressed == 24) g.drawImage (finishBright, 1165, 62);
+
+    // Big EQ box: producer why inside it, or his red curve glowing
+    // by band (his red pixels only, strip alpha, no drawn curve).
+    if (producerOpen)
+    { g.drawImage (eqDim, 95, 140);
+      text ("PRODUCER IN THE ROOM", { 125, 158, 785, 34 }, 24.0f, red,
+            juce::Justification::centredLeft);
+      float y = 206.0f;
+      for (auto& line : producerLines)
+      { if (y > 428.0f) break;
+        text (line, { 125, y, 785, 30 }, 19.0f, white,
+              juce::Justification::centredLeft);
+        y += 34.0f; } }
+    else
+    { for (int i = 0; i < 24; ++i)
+      { float db = proc.outBands[i].load();
+        if (db <= -89.0f) continue; // silence: his picture exact
+        float alpha = juce::jlimit (0.0f, 0.85f, (db + 60.0f) / 60.0f);
+        int x0 = 95 + (int) (i * 845.0f / 24.0f);
+        int x1 = 95 + (int) ((i + 1) * 845.0f / 24.0f);
+        g.setOpacity (alpha);
+        g.drawImage (eqRedGlow, x0, 140, x1 - x0, 335,
+                     x0 - 95, 0, x1 - x0, 335);
+        g.setOpacity (1.0f); } }
+    // Meters: his columns dim, level part bright (GR red top-down,
+    // TP white / LUFS gold bottom-up, his segments only).
+    { const int mx[3] = { 1016, 1095, 1185 };
+      const float frac[3] = { juce::jlimit (0.0f, 1.0f, -proc.grDb.load() / 6.0f),
+          juce::jlimit (0.0f, 1.0f, (proc.outLevel.load() + 12.0f) / 12.0f),
+          juce::jlimit (0.0f, 1.0f, (proc.lufs.load() + 24.0f) / 18.0f) };
+      for (int i = 0; i < 3; ++i)
+      { g.drawImage (meterDim[i], mx[i], 168);
+        int h = (int) std::round (frac[i] * 284.0f);
+        if (h <= 0) continue;
+        if (i == 0) g.drawImage (meterBright[i], mx[i], 168, 28, h, 0, 0, 28, h);
+        else g.drawImage (meterBright[i], mx[i], 168 + 284 - h, 28, h,
+                          0, 284 - h, 28, h); } }
+    // MONITOR red pill: MAIN pictured exact; other words in his pill.
     { static const char* mon[5] = { "MAIN", "MONO", "PHONE", "CAR", "DELTA" };
       int m = juce::jlimit (0, 4, (int) param ("monitor"));
-      pill ({ 182, 484, 72, 38 }, red, pressed == 25 ? white : gold.withAlpha (0.6f));
-      text (mon[m], { 182, 484, 72, 38 }, m == 2 || m == 4 ? 15.0f : 17.0f, white);
-      bool club = param ("delivery") > 0.5f;
-      pill ({ 1095, 484, 155, 38 }, dark, pressed == 26 ? white : gold.withAlpha (0.6f));
-      text (club ? "CLUB" : "STREAM", { 1095, 484, 155, 38 }, 18.0f, red); }
-    // Knobs: live gold pointer + live number; MUTE light when muted.
+      if (m != 0 || pressed == 25)
+      { g.drawImage (monitorPatch, 182, 484);
+        text (mon[m], { 182, 484, 72, 38 }, m == 2 || m == 4 ? 15.0f : 17.0f, white); } }
+    // Delivery: STREAM pictured exact; CLUB word in his box.
+    if (param ("delivery") > 0.5f || pressed == 26)
+    { g.drawImage (deliveryPatch, 1095, 484);
+      text (param ("delivery") > 0.5f ? "CLUB" : "STREAM",
+            { 1095, 484, 155, 38 }, 18.0f, red); }
+    // Knobs: HIS discs rotate, rings/ticks pictured, no pointer.
+    // Numbers in his spots; MUTE his button red when muted.
     for (int i = 0; i < 6; ++i)
     { float cx = knobX[i];
-      float a = juce::degreesToRadians (-135.0f
-          + juce::jlimit (0.0f, 1.0f, knobNorm (proc, i)) * 270.0f);
-      bool down = dragKnob == i;
-      g.setColour (down ? white : gold);
-      g.drawLine (cx + std::sin (a) * 16.0f, knobY - std::cos (a) * 16.0f,
-                  cx + std::sin (a) * 44.0f, knobY - std::cos (a) * 44.0f,
-                  down ? 5.0f : 4.0f);
-      g.fillEllipse (cx + std::sin (a) * 44.0f - 4.5f,
-                     knobY - std::cos (a) * 44.0f - 4.5f, 9.0f, 9.0f);
-      pill ({ cx - 72.0f, 696, 144, 30 }, dark, gold.withAlpha (0.35f));
-      text (knobFaceText (proc, i), { cx - 72.0f, 696, 144, 30 }, 19.0f, white);
+      float rad = juce::degreesToRadians (knobDeltaDeg (proc, i));
+      if (std::abs (rad) > 0.0001f)
+      { g.drawImageTransformed (knobDisc[i],
+            juce::AffineTransform::translation (cx - 37.0f, knobY - 37.0f)
+                .followedBy (juce::AffineTransform::rotation (rad, cx, knobY))); }
+      g.drawImage (numberPatch[i], (int) cx - 72, 692);
+      text (knobFaceText (proc, i), { cx - 72.0f, 692, 144, 34 }, 19.0f,
+            i == 3 || i == 4 ? gold : white);
       if (param (muteId[i]) > 0.5f)
-      { g.setColour (red); g.fillEllipse (knobX[i] + 58.0f, 623.0f, 36.0f, 36.0f);
-        g.setColour (white); g.drawEllipse (knobX[i] + 58.0f, 623.0f, 36.0f, 36.0f, 2.0f); }
+          g.drawImage (muteRed[i], (int) cx + 58, 623);
       else if (pressed == 30 + i)
-      { g.setColour (white); g.drawEllipse (knobX[i] + 54.0f, 619.0f, 44.0f, 44.0f, 2.5f); } }
-    // Producer panel over EQ spot (FINISH), readable, his report.
-    if (producerOpen)
-    { pill ({ 110, 140, 820, 325 }, Col (0xf21a0505), red);
-      text ("PRODUCER IN THE ROOM", { 136, 152, 768, 34 }, 24.0f, red,
-            juce::Justification::centredLeft);
-      auto lines = proc.producerReportLines();
-      float y = 196.0f;
-      for (auto& line : lines)
-      { if (y > 428.0f) break;
-        text (line, { 136, y, 768, 30 }, 19.0f, white,
-              juce::Justification::centredLeft);
-        y += 32.0f; } }
+          g.drawImage (muteBright[i], (int) cx + 58, 623); }
 }
 void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
 {
@@ -193,7 +302,10 @@ void FinalBossEditor::mouseDown (const juce::MouseEvent& e)
     // B/learned. Idempotent - tapping A never flips to B.
     if (hit (1064,62,46,48)) { pressed = 22; setP (proc,"ab",0); repaint(); return; }
     if (hit (1110,62,46,48)) { pressed = 23; setP (proc,"ab",1); repaint(); return; }
-    if (hit (1165,62,150,48)) { pressed = 24; producerOpen = ! producerOpen; repaint(); return; }
+    if (hit (1165,62,150,48))
+    { pressed = 24; producerOpen = ! producerOpen;
+      if (producerOpen) producerLines = proc.producerReportLines();
+      repaint(); return; }
     if (hit (182,484,72,38)) { pressed = 25;
         int m=((int)proc.apvts.getRawParameterValue("monitor")->load()+1)%5;
         setP (proc,"monitor",(float)m); repaint(); return; }
@@ -209,8 +321,7 @@ void FinalBossEditor::mouseWheelMove (const juce::MouseEvent& e,
     auto p = design (e.position);
     for (int i=0;i<6;i++)
         if (juce::Rectangle<float>(knobX[i]-62,585,124,140).contains(p))
-        { // wheel up = turn up, fine step; mutes checked first on click
-          if (juce::Rectangle<float>(knobX[i]+54,619,44,44).contains(p)) return;
+        { if (juce::Rectangle<float>(knobX[i]+54,619,44,44).contains(p)) return;
           setKnobNorm (proc, i, knobNorm (proc, i) + w.deltaY * 0.05f);
           repaint(); return; }
 }

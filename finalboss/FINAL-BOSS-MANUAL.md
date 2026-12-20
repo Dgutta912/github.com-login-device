@@ -1,4 +1,4 @@
-# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.32)
+# GUTTA FINAL BOSS aka DA KITCHEN — simple manual (v3.3.33)
 
 This is a one of a kind plugin. No less. It ain't another complicated
 mastering plugin and it ain't a clone of anybody else's. It's a
@@ -72,7 +72,7 @@ control. The other knobs still roll home. Press LEARN again and the
 engineer takes the whole sound back and sets a new spot.
 
 Install clean (Mac) — quit LUNA first. One box only:
-DOUBLE-CLICK "GUTTA FINAL BOSS Installer.pkg" (v3.3.32).
+DOUBLE-CLICK "GUTTA FINAL BOSS Installer.pkg" (v3.3.33).
 No loose AU/VST3 files to drag. Apple's Installer
 opens — click Continue, Install, type your Mac password once.
 It removes old FINAL BOSS copies first (system + user Library,
@@ -85,7 +85,7 @@ notarized): right-click the .pkg, choose Open, then Open again.
 No dragging bundles, no Terminal. Then RESTART the Mac, open LUNA,
 RESCAN ALL, search DGUTTA912 / FINAL BOSS.
 Install clean (Windows): one box only — run
-"GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe". It removes old
+"GUTTA-FINAL-BOSS-v3.3.33-Windows-Setup.exe". It removes old
 FINAL BOSS VST3 copies first, then installs
 "C:\Program Files\Common Files\VST3\GUTTA FINAL BOSS.vst3"
 (this manual lands beside it). Restart your DAW, rescan,
@@ -93,7 +93,7 @@ search DGUTTA912 / FINAL BOSS. No loose files to drag.
 Old learned numbers from an old version will not ghost into this one:
 it opens at zero on A. Vocal should sit IN the beat, not above it.
 
-Version check: this manual is v3.3.32.
+Version check: this manual is v3.3.33.
 
 ## v3.3.23 fix
 Smoke That Drink That behind Rescue + Precise reads RAP again:
@@ -164,7 +164,7 @@ LEARN's listening memory is now set aside up front, so finishing
 LEARN never has to grab memory mid-song on the audio thread.
 Same face, same sound, same LEARN numbers, same timer.
 
-## v3.3.32 SMART connections fix
+## v3.3.33 SMART connections fix
 Same face, same sound, same LEARN numbers - the solve did not move.
 What changed is how Boss talks to the set: it only takes Precise
 Cut's genre when that read is fresh, confident, and fingerprint-
@@ -176,7 +176,7 @@ Face: orange FINISH pops the big red PRODUCER box in the EQ spot
 (same size as the EQ, moves + why, readable) and the black PRO
 box in the right little frame at the same time; mash orange again
 closes both. Closed EQ is a single red line filling its black box.
-Name + version on the closed faceplate: "v3.3.32" sits small
+Name + version on the closed faceplate: "v3.3.33" sits small
 under FINAL BOSS (the PRO box shows it too when FINISH is open).
 DSP and LEARN numbers untouched.
 
@@ -192,3 +192,8 @@ brings them back; opening a new plugin window brings hidden ones back
 too), or press **Command+W** repeatedly to close the topmost floating
 window. **Command+Shift+W** closes the session. A yellow outline on an
 insert plate means LUNA still has that plugin window open.
+
+## v3.3.33 exact picture
+Your picture exact: your knobs turn, your red lights light, no
+double knobs, no yellow lines. FINISH shows producer why inside
+the big EQ box. Opens at zero, A lit. Numbers/DSP unchanged.

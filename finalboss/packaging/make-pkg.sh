@@ -14,7 +14,7 @@ OUT="$ARTEFACTS/AU/GUTTA FINAL BOSS Installer.pkg"
 [ -d "$AU_SRC" ] || { echo "FAILED: AU bundle missing: $AU_SRC"; exit 1; }
 [ -d "$VST3_SRC" ] || { echo "FAILED: VST3 bundle missing: $VST3_SRC"; exit 1; }
 # Version gate: both bundles must report exactly the pkg version
-# (Boss32: 3.3.32) before anything is packaged. No stale bundle
+# (Boss32: 3.3.33) before anything is packaged. No stale bundle
 # can ride into the one box.
 for BUNDLE in "$AU_SRC" "$VST3_SRC"; do
   BUNDLE_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$BUNDLE/Contents/Info.plist")"
@@ -67,7 +67,6 @@ pkgbuild --ownership recommended --root "$STAGE/root" \
          --identifier "com.dgutta912.finalboss.pkg" \
          --version "$VERSION" \
          --install-location "/" \
-         \
          --scripts "$PACKAGING/scripts" \
          "$OUT"
 echo "PKG BUILT: $OUT"
