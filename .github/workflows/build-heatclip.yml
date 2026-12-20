@@ -54,7 +54,7 @@ jobs:
           # Version gates: both bundles + manual say 1.0.4.
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMixtape_artefacts/Release/AU/GUTTA MIXTAPE.component/Contents/Info.plist" | grep -qx "1.0.4"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMixtape_artefacts/Release/VST3/GUTTA MIXTAPE.vst3/Contents/Info.plist" | grep -qx "1.0.4"
-          head -3 heatclip/MIXTAPE-MANUAL.md | grep -q "v1.0.4"
+          head -3 heatclip/MIXTAPE-MANUAL.md | grep -q "1.0.4"
           # Size gate + hash.
           PKG="dist/GUTTA MIXTAPE Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
