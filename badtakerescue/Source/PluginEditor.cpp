@@ -25,7 +25,7 @@ float angDiff(float a, float b) {
     float d = std::fmod(a - b + 540.0f, 360.0f) - 180.0f; return d;
 }
 juce::Image variantOf(juce::Image src, int mode) { //0 green 1 red 2 dim
-    juce::Image out = src.duplicateIfShared();
+    juce::Image out = src; out.duplicateIfShared();
     juce::Image::BitmapData bd(out, juce::Image::BitmapData::readWrite);
     for (int y = 0; y < bd.height; ++y) {
         auto* row = reinterpret_cast<juce::PixelARGB*>(bd.getLinePointer(y));
@@ -60,7 +60,7 @@ BadTakeRescueEditor::BadTakeRescueEditor(BadTakeRescueProcessor& p)
     greenFace = variantOf(face, 0);
     redFace = variantOf(face, 1);
     dimFace = variantOf(face, 2);
-    cleanFace = face.duplicateIfShared();
+    cleanFace = face; cleanFace.duplicateIfShared();
     // erase baked pointers: sector filled by blending his knob pixels
     // at both sector edges, same radius (remnant dot killed, r>=2)
     for (int i = 0; i < 4; ++i) {
