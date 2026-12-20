@@ -56,7 +56,7 @@ jobs:
           $setup = Get-Item "dist-win\GUTTA-PRO-MIC-v1.0.9-Windows-Setup.exe"
           Write-Host "setup bytes=$($setup.Length)"
           if ($setup.Length -lt 500000 -or $setup.Length -gt 104857600) { throw "Setup size gate failed" }
-          Get-ChildItem dist-win
+          Get-ChildItem dist-win; if ((Get-ChildItem dist-win -File).Count -ne 2) { throw "Box must be installer+manual only" }; Write-Host "BOX OK installer+manual only under 100MB"
           Get-FileHash dist-win\GUTTA-PRO-MIC-v1.0.9-Windows-Setup.exe -Algorithm SHA256
       - name: Upload
         uses: actions/upload-artifact@v4
