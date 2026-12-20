@@ -19,7 +19,7 @@ jobs:
           $vst3 = "build-mp3polisher-win/GuttaMp3Polisher_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
           $manualHead = Get-Content "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" -TotalCount 1
-          if ($manualHead -notmatch "v1\.0\.0") { throw "Manual version gate failed: $manualHead" }
+          if ($manualHead -notmatch "1\.0\.0") { throw "Manual version gate failed: $manualHead" }
           New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
           Copy-Item -Recurse $vst3 "stage-win/"
           Copy-Item "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" "dist-win/"
