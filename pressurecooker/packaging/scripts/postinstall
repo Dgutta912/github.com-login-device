@@ -6,6 +6,16 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
   [ -n "$USER_HOME" ] && rm -rf "$USER_HOME/Library/Caches/AudioUnitCache" "$USER_HOME/Library/Caches/com.apple.audiounits.cache"
 fi
-touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
+# VST3 rescan asymmetry fix (2026-12-20): AU got cache-clear +
+# registrar kill, VST3 got nothing - hosts key VST3 rescans off
+# bundle/binary mtime, and ditto preserves the old build mtime, so
+# a same-version reinstall could stay invisible in LUNA even though
+# the payload carries the VST3 (verified in delivered v1.0.17 pkg).
+# Stamp bundle + binary + dirs to now so every host rescans both.
+touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" \
+  "/Library/Audio/Plug-Ins/Components/GUTTA DA PRESSURE COOKER.component" \
+  "/Library/Audio/Plug-Ins/VST3/GUTTA DA PRESSURE COOKER.vst3" \
+  "/Library/Audio/Plug-Ins/Components/GUTTA DA PRESSURE COOKER.component/Contents/MacOS/GUTTA DA PRESSURE COOKER" \
+  "/Library/Audio/Plug-Ins/VST3/GUTTA DA PRESSURE COOKER.vst3/Contents/MacOS/GUTTA DA PRESSURE COOKER" 2>/dev/null
 killall -9 AudioComponentRegistrar 2>/dev/null
 exit 0

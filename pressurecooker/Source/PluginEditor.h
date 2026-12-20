@@ -1,13 +1,15 @@
 #pragma once
 #include "PluginProcessor.h"
+#include <cmath>
 
 // GUTTA DA PRESSURE COOKER - Gutta's exact face art (1280x800 JPG,
 // embedded byte-for-byte as Source/FaceArt.jpg via BinaryData).
-// paint() is a SINGLE drawImage of that art, no overlays, no drawn
-// text/knobs/meters/curve. All controls are invisible hit areas laid
-// over the baked art: preset, A/B, ZERO, LEARN, 9 knobs, SOLO under
-// each knob, GAIN MATCH, pressure gauge (delta), OPEN.
-// DSP / LEARN numbers untouched - editor + CMake only.
+// paint() = drawImage of his art + LIVE OVERLAY ONLY (pointers,
+// numbers, lights, meters, state words) in his red/gold/green.
+// No repaint of the art, no blue anywhere: child sliders/buttons
+// paint nothing (drawRotarySlider blanked - JUCE's default rotary
+// thumb was the blue dots on the pictured knobs, 2026-12-20).
+// DSP / LEARN numbers untouched - editor + packaging only.
 class GuttaPressureCookerEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -62,6 +64,25 @@ private:
         int grQ = 0, markQ = 0, pressureState = -1, inQ = 0, outQ = 0;
         size_t smartAnalyzed = 0;
         float params[9] = {};
+        int preset = -1, detected = -1, pressedMask = 0, width = 0;
+        bool operator== (const FaceState& o) const
+        {
+            if (ab != o.ab || ls != o.ls || progressPct != o.progressPct
+                || solo != o.solo || covered != o.covered || quizFace != o.quizFace
+                || gainmatch != o.gainmatch || delta != o.delta
+                || quizIdx != o.quizIdx || quizAnswered != o.quizAnswered
+                || quizPicked != o.quizPicked || quizFadeQ != o.quizFadeQ
+                || grQ != o.grQ || markQ != o.markQ
+                || pressureState != o.pressureState || inQ != o.inQ || outQ != o.outQ
+                || smartAnalyzed != o.smartAnalyzed || preset != o.preset
+                || detected != o.detected || pressedMask != o.pressedMask
+                || width != o.width)
+                return false;
+            for (int k = 0; k < 9; ++k)
+                if (std::abs (params[k] - o.params[k]) > 0.0001f) return false;
+            return true;
+        }
+        bool operator!= (const FaceState& o) const { return ! (*this == o); }
     };
     FaceState makeFaceState() const;
     FaceState lastFace; bool faceValid = false; int lastWidth = 0;
@@ -71,7 +92,9 @@ private:
     bool showingForTest = false;
     long long timerTicks = 0;
     void handleShowingChanged (bool showing);
-    void requestRepaint (juce::Rectangle<int> r) { if (! wasShowing) return; ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
+    // No wasShowing gate (2026-12-20): repaint always; JUCE no-ops
+    // it while hidden, and the face can never come back frozen.
+    void requestRepaint (juce::Rectangle<int> r) { ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
     void requestFullRepaint() { requestRepaint (getLocalBounds()); }
     GuttaPressureCookerProcessor& proc;
     juce::Image faceImage; // Gutta's exact art, decoded once

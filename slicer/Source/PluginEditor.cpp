@@ -52,24 +52,77 @@ GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (GuttaSlicerAud
     setResizeLimits (793, 496, 1586, 992);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio (DW / DH);
     setSize (1269, 794);
-    wasShowing = isShowing();
-    if (wasShowing) startTimerHz (15); // lights + captions stay live
+    resized();
+    // No wasShowing gate: an AU editor can exist before isShowing()
+    // ever flips true in the host, which froze captions/lights.
+    // Timer + paint start NOW, unconditionally.
+    startTimerHz (15);
+    lastSignature = displaySignature();
 }
 GuttaSlicerAudioProcessorEditor::~GuttaSlicerAudioProcessorEditor() { stopTimer(); }
-void GuttaSlicerAudioProcessorEditor::timerCallback()
-{ ++timerTicks; if (wasShowing) repaint(); }
-void GuttaSlicerAudioProcessorEditor::handleShowingChanged (bool s)
+void GuttaSlicerAudioProcessorEditor::resized()
 {
-    wasShowing = s;
-    if (s) { ++repaintReqCount; repaint(); if (! isTimerRunning()) startTimerHz (15); }
-    else stopTimer();
+    // Cache the scaled face once per size (2017 Air): paint blits
+    // it, never rescales the 1586x992 JPG per frame.
+    if (face.isValid() && getWidth() > 0 && getHeight() > 0)
+        scaledFace = (getWidth() == face.getWidth()
+                      && getHeight() == face.getHeight())
+            ? face
+            : face.rescaled (getWidth(), getHeight(),
+                             juce::Graphics::highResamplingQuality);
+    requestRepaint();
 }
-void GuttaSlicerAudioProcessorEditor::visibilityChanged()
-{ if (! showingForTest) handleShowingChanged (isShowing()); }
-void GuttaSlicerAudioProcessorEditor::parentHierarchyChanged()
-{ if (! showingForTest) handleShowingChanged (isShowing()); }
-void GuttaSlicerAudioProcessorEditor::setEditorShowingForTest (bool s)
-{ showingForTest = s; handleShowingChanged (s); }
+void GuttaSlicerAudioProcessorEditor::requestRepaint()
+{
+    ++repaintReqCount;
+    lastSignature = displaySignature();
+    repaint();
+}
+juce::String GuttaSlicerAudioProcessorEditor::displaySignature()
+{
+    auto segs = [] (float db) { return db <= -60.0f ? 0 : (int) std::round (
+        juce::jlimit (0.0f, 1.0f, (db + 36.0f) / 36.0f) * 18.0f); };
+    juce::String s;
+    s << processor.rateDivision() << '|' << processor.repeats() << '|'
+      << juce::String (processor.mixPercent(), 1) << '|'
+      << juce::String (processor.knobLengthMs(), 0) << '|'
+      << juce::String (processor.decayPercent(), 1) << '|'
+      << juce::String (processor.outputDb(), 1) << '|'
+      << processor.selectedPresetIndex() << '|' << (processor.listeningB() ? 1 : 0)
+      << '|' << processor.learnState() << '|'
+      << (int) std::round (processor.learnProgress() * 100.0) << '|'
+      << processor.captionCount() << '|' << processor.captionWindowStart()
+      << '|' << processor.markedIndex() << '|' << processor.lockedCount()
+      << '|' << (processor.captionReading() ? 1 : 0)
+      << (int) std::round (processor.captionReadProgress() * 100.0) << '|'
+      << (processor.frozen() ? 1 : 0) << (processor.soloChop() ? 1 : 0)
+      << (processor.autoMode() ? 1 : 0) << (processor.openMode() ? 1 : 0)
+      << '|' << (processor.activeVoiceCount() > 0 ? 1 : 0) << '|'
+      << segs (processor.inLevelDb()) << '|' << segs (processor.outLevelDb())
+      << '|' << pressedRegion << '|' << dragKnob << '|'
+      << (processor.learnState() == 1 ? (int) ((timerTicks / 4) % 2) : 0)
+      << '|' << (int) std::round (processor.bpm()) << '|'
+      << processor.keyText() << '|' << processor.producerLine().hashCode64();
+    // Locked-word badges in the visible window.
+    const int start = processor.captionWindowStart();
+    for (int slot = 0; slot < 16; ++slot)
+    {
+        const int idx = start + slot;
+        if (idx >= processor.captionCount()) break;
+        const int rem = processor.captionRememberedIndex (idx);
+        s << '|' << (rem >= 0 ? processor.rememberedMove (rem) : -9);
+    }
+    return s;
+}
+void GuttaSlicerAudioProcessorEditor::timerCallback()
+{
+    ++timerTicks;
+    // Repaint-on-change: captions/lights/meters move it, a still
+    // face costs one signature compare (2017 Air fan law).
+    if (displaySignature() != lastSignature) requestRepaint();
+}
+void GuttaSlicerAudioProcessorEditor::setEditorShowingForTest (bool)
+{ requestRepaint(); } // showing never gates paint/timer (AU fix)
 juce::Rectangle<float> GuttaSlicerAudioProcessorEditor::regionRect (int r) const
 {
     auto d = designRect (r);
@@ -124,7 +177,7 @@ void GuttaSlicerAudioProcessorEditor::applyKnobDrag (int region, float deltaPx)
                      (dragStartValue + deltaPx * 24.0 / 180.0) * 10.0) / 10.0); break;
         default: break;
     }
-    repaint();
+    requestRepaint();
 }
 void GuttaSlicerAudioProcessorEditor::resetKnob (int region)
 {
@@ -138,12 +191,14 @@ void GuttaSlicerAudioProcessorEditor::resetKnob (int region)
         case 25: processor.setOutputDb (0.0); break;
         default: break;
     }
-    repaint();
+    requestRepaint();
 }
 void GuttaSlicerAudioProcessorEditor::mouseWheelMove (
     const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
     const int region = regionAt (e.getPosition());
+    if (region == 1) // wheel the preset box (locks/arms like a click)
+    { processor.cyclePresetBox (wheel.deltaY > 0.0f); requestRepaint(); return; }
     if (! isKnob (region)) return;
     const float step = wheel.deltaY > 0.0f ? 1.0f : -1.0f;
     switch (region)
@@ -156,12 +211,13 @@ void GuttaSlicerAudioProcessorEditor::mouseWheelMove (
         case 25: processor.setOutputDb (processor.outputDb() + step * 0.5); break;
         default: break;
     }
-    repaint();
+    requestRepaint();
 }
 
 void GuttaSlicerAudioProcessorEditor::mouseDown (const juce::MouseEvent& e)
 {
     pressedRegion = regionAt (e.getPosition());
+    requestRepaint(); // pressed light under the finger, same frame
     if (isKnob (pressedRegion))
     {
         dragKnob = pressedRegion;
@@ -181,7 +237,7 @@ void GuttaSlicerAudioProcessorEditor::mouseDown (const juce::MouseEvent& e)
     {
         // MOVE 1: pick the exact printed word.
         const int cap = captionBoxAt (e.getPosition());
-        if (cap >= 0) { processor.pickCaptionWord (cap); repaint(); return; }
+        if (cap >= 0) { processor.pickCaptionWord (cap); requestRepaint(); return; }
         // No captions yet: drag-mark on the lane (take control).
         const double dur = processor.timelineDurationSeconds();
         if (dur > 0.0)
@@ -213,7 +269,7 @@ void GuttaSlicerAudioProcessorEditor::mouseDrag (const juce::MouseEvent& e)
     const double a = juce::jmin (markStartSec, endSec);
     const double lenMs = juce::jmax (50.0, std::abs (endSec - markStartSec) * 1000.0);
     processor.selectWordAtSongTime (a, lenMs, false);
-    repaint();
+    requestRepaint();
 }
 void GuttaSlicerAudioProcessorEditor::mouseUp (const juce::MouseEvent& e)
 {
@@ -239,7 +295,7 @@ void GuttaSlicerAudioProcessorEditor::mouseUp (const juce::MouseEvent& e)
         }
     }
     pressedRegion = -1;
-    repaint();
+    requestRepaint();
 }
 void GuttaSlicerAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& e)
 {
@@ -251,13 +307,41 @@ void GuttaSlicerAudioProcessorEditor::mouseDoubleClick (const juce::MouseEvent& 
         const int cap = captionBoxAt (e.getPosition());
         if (cap >= 0) processor.pickCaptionWord (cap);
         processor.unlockMarkedWord();
-        repaint();
+        requestRepaint();
     }
 }
 void GuttaSlicerAudioProcessorEditor::paintCaptionLane (juce::Graphics& g)
 {
     const int count = processor.captionCount();
-    if (count <= 0 && ! processor.captionReading()) return; // baked words stay exact
+    if (count <= 0 && ! processor.captionReading())
+    {
+        // No real words yet: baked words stay exact, but a marked
+        // word still shows its live box/badge in the pictured lane.
+        const int marked = processor.markedIndex();
+        const double dur = processor.timelineDurationSeconds();
+        if (marked < 0 || dur <= 0.0) return;
+        const float sx = (float) getWidth() / DW, sy = (float) getHeight() / DH;
+        auto lane = laneDesign();
+        const double t = (processor.rememberedSongSeconds (marked)
+                          - processor.timelineStartSeconds()) / dur;
+        const float bw = juce::jmax (90.0f, (float) (processor.rememberedLengthMs (marked)
+                                  / 1000.0 / dur) * lane.getWidth());
+        const float bx = juce::jlimit (lane.getX(), lane.getRight() - bw,
+            lane.getX() + (float) t * lane.getWidth() - bw * 0.5f);
+        juce::Rectangle<float> box { bx * sx, (lane.getY() + 18.0f) * sy,
+                                     bw * sx, (lane.getHeight() - 36.0f) * sy };
+        const int move = processor.rememberedMove (marked);
+        g.setColour (juce::Colour (0xd9050505));
+        g.fillRoundedRectangle (box, 8.0f * sx);
+        g.setColour (move >= 0 ? juce::Colour (0xffff2020)
+                               : juce::Colours::yellow);
+        g.drawRoundedRectangle (box, 8.0f * sx, 3.0f * sx);
+        g.setFont (juce::Font (juce::FontOptions (24.0f * sx, juce::Font::bold)));
+        g.drawText (move >= 0 ? processor.moveTag (move) + " LOCKED"
+                              : "PICKED",
+                    box.toNearestInt(), juce::Justification::centred, false);
+        return;
+    }
     const float sx = (float) getWidth() / DW, sy = (float) getHeight() / DH;
     auto lane = laneDesign();
     juce::Rectangle<float> lanePx { lane.getX() * sx, lane.getY() * sy,
@@ -348,7 +432,18 @@ void GuttaSlicerAudioProcessorEditor::paintLights (juce::Graphics& g)
                 bar.getWidth() * (float) processor.learnProgress()));
         }
     }
-    // A / B lights: the lit side glows how it looks in the picture.
+    // A / B lights: lit side glows; baked B-green dims when A is live.
+    if (! processor.listeningB())
+    {
+        auto b = designRect (3);
+        juce::Rectangle<float> br { b.getX() * sx, b.getY() * sy,
+                                    b.getWidth() * sx, b.getHeight() * sy };
+        g.setColour (juce::Colour (0xff1a1d1a));
+        g.fillRoundedRectangle (br.reduced (3.0f * sx), 8.0f * sx);
+        g.setColour (juce::Colour (0xff9a9a9a));
+        g.setFont (juce::Font (juce::FontOptions (26.0f * sx, juce::Font::bold)));
+        g.drawText ("B", br.toNearestInt(), juce::Justification::centred, false);
+    }
     glow (designRect (processor.listeningB() ? 3 : 2),
           processor.listeningB() ? juce::Colour (0xff20ff60)
                                  : juce::Colour (0xffffc233), 2.5f);
@@ -383,8 +478,8 @@ void GuttaSlicerAudioProcessorEditor::paintLights (juce::Graphics& g)
     // IN / OUT meter lights in the pictured LEVELS columns.
     auto meter = [&] (float designX, float db)
     {
-        const float top = 238.0f, bot = 462.0f, w = 54.0f;
-        juce::Rectangle<float> col { designX * sx, top * sy, w * sx, (bot - top) * sy };
+        const float top = 240.0f, bot = 462.0f, w = 62.0f;
+        juce::Rectangle<float> col { (designX - 2.0f) * sx, top * sy, (w + 4.0f) * sx, (bot - top) * sy };
         g.setColour (juce::Colour (0xff050505));
         g.fillRect (col);
         const float frac = db <= -60.0f ? 0.0f : juce::jlimit (0.0f, 1.0f, (db + 36.0f) / 36.0f);
@@ -400,14 +495,109 @@ void GuttaSlicerAudioProcessorEditor::paintLights (juce::Graphics& g)
                         col.getWidth(), segH - 2.0f);
         }
     };
-    meter (1292.0f, processor.inLevelDb());
-    meter (1420.0f, processor.outLevelDb());
+    meter (1288.0f, processor.inLevelDb());
+    meter (1448.0f, processor.outLevelDb());
+}
+void GuttaSlicerAudioProcessorEditor::paintLiveText (juce::Graphics& g)
+{
+    // Live numbers/words on their pictured spots (1586x992 art px).
+    // Fresh insert prints the pictured values exactly; from there
+    // every number/word follows the real state - nothing frozen.
+    const float sx = (float) getWidth() / DW, sy = (float) getHeight() / DH;
+    auto R = [&] (juce::Rectangle<float> d)
+    { return juce::Rectangle<float> { d.getX() * sx, d.getY() * sy,
+                                      d.getWidth() * sx, d.getHeight() * sy }; };
+    auto cover = [&] (juce::Rectangle<float> d, juce::Colour c, float rad = 6.0f)
+    { g.setColour (c); g.fillRoundedRectangle (R (d), rad * sx); };
+    auto text = [&] (juce::Rectangle<float> d, const juce::String& t,
+                     float px, juce::Colour c,
+                     juce::Justification j = juce::Justification::centred)
+    { g.setColour (c);
+      g.setFont (juce::Font (juce::FontOptions (px * sx, juce::Font::bold)));
+      g.drawText (t, R (d).toNearestInt(), j, false); };
+    const juce::Colour red (0xffff2020), dark (0xff1c1e20);
+    // Version truth over the baked 2056.
+    cover ({ 1496, 58, 74, 26 }, juce::Colour (0xff8a8f94), 3.0f);
+    text ({ 1496, 58, 74, 26 }, "v1.0.13", 19.0f, juce::Colour (0xff141414),
+          juce::Justification::centredRight);
+    // Preset box: live preset/AUTO name (dropdown arrow stays).
+    cover ({ 44, 102, 428, 48 }, juce::Colour (0xff050505));
+    text ({ 58, 104, 400, 44 }, processor.presetBoxText(), 26.0f,
+          juce::Colours::white, juce::Justification::centredLeft);
+    // LEARN state word (dot/progress light is in paintLights).
+    if (const int st = processor.learnState(); st != 0)
+    {
+        cover ({ 1320, 108, 215, 52 }, juce::Colour (0xffb00d24), 8.0f);
+        text ({ 1320, 108, 215, 52 },
+              st == 1 ? "LEARNING " + juce::String ((int) std::round (
+                            processor.learnProgress() * 100.0)) + "%"
+                      : "LEARNED",
+              27.0f, juce::Colours::white);
+    }
+    // BPM / key truth, bottom-right of the pictured lane, once read.
+    if (processor.bpm() > 0.0 || processor.keyText().isNotEmpty())
+    {
+        juce::String t;
+        if (processor.bpm() > 0.0)
+            t << (int) std::round (processor.bpm()) << " BPM";
+        if (processor.keyText().isNotEmpty())
+            t << (t.isEmpty() ? "" : " . ") << processor.keyText();
+        cover ({ 842, 428, 330, 30 }, juce::Colour (0xd9050505));
+        text ({ 842, 428, 330, 30 }, t, 20.0f, juce::Colour (0xffffc233),
+              juce::Justification::centredRight);
+    }
+    // Knob numbers under the pictured knobs.
+    // Baked number centres measured off his art (not knob centres).
+    const float knobCx[6] = { 156.0f, 415.0f, 685.0f, 955.0f, 1225.0f, 1438.0f };
+    const double out = processor.outputDb();
+    const juce::String vals[6] = {
+        processor.rateText(),
+        juce::String (processor.repeats()),
+        juce::String ((int) std::round (processor.mixPercent())) + "%",
+        juce::String ((int) std::round (processor.knobLengthMs())) + "ms",
+        juce::String ((int) std::round (processor.decayPercent())) + "%",
+        (out >= 0.0 ? "+" : "") + juce::String (out, 1) };
+    for (int i = 0; i < 6; ++i)
+    {
+        cover ({ knobCx[i] - 76.0f, 710, 152, 42 }, dark);
+        text ({ knobCx[i] - 76.0f, 710, 152, 42 }, vals[i], 30.0f, red);
+    }
+    // AUTO / OPEN words follow the real mode.
+    cover ({ 1324, 780, 200, 59 }, juce::Colour (0xff14161a), 10.0f);
+    text ({ 1324, 780, 200, 59 },
+          processor.autoMode() ? "AUTO: ON" : "AUTO: OFF", 26.0f,
+          processor.autoMode() ? juce::Colour (0xff20ff60)
+                               : juce::Colours::white);
+    if (processor.openMode())
+    {
+        cover ({ 1300, 885, 205, 57 }, juce::Colour (0xff8c0d18), 14.0f);
+        text ({ 1300, 885, 205, 57 }, "CLOSE v", 27.0f, juce::Colours::white);
+    }
+    // Producer in the room: the live teaching line, not the picture's.
+    cover ({ 52, 912, 700, 58 }, juce::Colour (0xff111111));
+    g.setColour (juce::Colour (0xfff2ead8));
+    g.setFont (juce::Font (juce::FontOptions (19.0f * sx)));
+    g.drawFittedText (processor.producerLine(),
+                      R ({ 60, 910, 684, 58 }).toNearestInt(),
+                      juce::Justification::centredLeft, 2, 0.85f);
 }
 void GuttaSlicerAudioProcessorEditor::paint (juce::Graphics& g)
 {
-    if (! wasShowing) return;
-    if (face.isValid())
-        g.drawImage (face, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+    // No showing gate: paint always (AU editor truth).
+    if (scaledFace.isValid()) g.drawImageAt (scaledFace, 0, 0);
+    else if (face.isValid())
+        g.drawImage (face, getLocalBounds().toFloat(),
+                     juce::RectanglePlacement::stretchToFit);
     paintCaptionLane (g); // ordered overlay: printed live words
     paintLights (g);      // ordered overlay: pictured lights connected
+    paintLiveText (g);    // live numbers/words on pictured spots
+    if (pressedRegion >= 0) // pressed light under the finger
+    {
+        auto r = regionRect (pressedRegion);
+        const float sx = (float) getWidth() / DW;
+        g.setColour (juce::Colours::white.withAlpha (0.16f));
+        g.fillRoundedRectangle (r, 10.0f * sx);
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.drawRoundedRectangle (r.expanded (2.0f * sx), 10.0f * sx, 2.5f * sx);
+    }
 }

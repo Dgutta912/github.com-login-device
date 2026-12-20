@@ -15,6 +15,11 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
     rm -rf "$USER_HOME/Library/Caches/AudioUnitCache" "$USER_HOME/Library/Caches/com.apple.audiounits.cache" "/Library/Caches/com.apple.audiounits.cache"
   fi
 fi
-touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" "$AU_BUNDLE" "$VST3_BUNDLE" 2>/dev/null
+# VST3 rescan asymmetry fix (2026-12-20): AU got cache-clear +
+# registrar kill; VST3 hosts key rescans off bundle/binary mtime
+# and ditto preserves old build mtime, so stamp binary too.
+touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" "$AU_BUNDLE" "$VST3_BUNDLE" \
+  "$AU_BUNDLE/Contents/MacOS/GUTTA FINAL BOSS" \
+  "$VST3_BUNDLE/Contents/MacOS/GUTTA FINAL BOSS" 2>/dev/null
 killall -9 AudioComponentRegistrar 2>/dev/null
 exit 0

@@ -301,6 +301,165 @@ int main (int argc, char** argv)
                     proc2->captionLanguage().toRawUTF8());
             }
         }
+    // ===== Live-face bench (2026-12-20): every pictured control
+    // drag/wheel/click/double-tap, pressed light, no-showing-gate
+    // paint+timer (AU fix), repaint-on-change, before/after renders.
+    {
+        auto liveBrain = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("slicer-live-brain.txt");
+        liveBrain.deleteFile();
+        auto lp = makeProcessor (liveBrain);
+        std::unique_ptr<juce::AudioProcessorEditor> ledp (lp->createEditor());
+        auto& led = dynamic_cast<GuttaSlicerAudioProcessorEditor&> (*ledp);
+        led.setSize (1586, 992); // native art size
+        auto ev = [&] (juce::Point<int> p, int clicks = 1) {
+            return juce::MouseEvent (
+                juce::Desktop::getInstance().getMainMouseSource(),
+                p.toFloat(), juce::ModifierKeys(), 0.0f, 0.0f, 0.0f,
+                0.0f, 0.0f, &led, &led, juce::Time::getCurrentTime(),
+                p.toFloat(), juce::Time::getCurrentTime(), clicks, false); };
+        auto click = [&] (juce::Point<int> p)
+        { led.mouseDown (ev (p)); led.mouseUp (ev (p)); };
+        auto wheel = [&] (juce::Point<int> p, float dy)
+        { juce::MouseWheelDetails w; w.deltaY = dy;
+          led.mouseWheelMove (ev (p), w); };
+        auto pumpMs = [] (int ms)
+        { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+        auto savePng = [] (juce::Image& img, const char* name)
+        { auto out = juce::File::getCurrentWorkingDirectory().getChildFile (name);
+          out.deleteFile(); juce::FileOutputStream os (out);
+          juce::PNGImageFormat png; png.writeImageToStream (img, os);
+          std::printf ("INFO  render %s\n", out.getFullPathName().toRawUTF8()); };
+
+        check (! led.isShowing(), "live bench: editor not showing (AU-like)");
+        check (led.timerRunningForTest(),
+               "live: timer starts in constructor, no wasShowing gate");
+        auto beforeImg = led.createComponentSnapshot (led.getLocalBounds(), true, 1.0f);
+        savePng (beforeImg, "slicer-live-before.png");
+        long redPx = 0;
+        for (int y = 0; y < 992; ++y)
+            for (int x = 0; x < 1586; ++x)
+            { auto c = beforeImg.getPixelAt (x, y);
+              if (c.getRed() > 150 && c.getGreen() < 90) ++redPx; }
+        check (redPx > 5000, "live: paint draws face+overlays while not showing");
+        pumpMs (350);
+        const long long still0 = led.repaintReqCountForTest();
+        pumpMs (400);
+        check (led.repaintReqCountForTest() == still0,
+               "cpu: still face requests zero repaints (repaint-on-change)");
+
+        // Every knob: drag up, wheel, double-tap resets pictured.
+        const juce::Point<int> knobC[6] = { {96,674},{370,674},{694,674},
+                                            {962,674},{1239,674},{1510,674} };
+        const char* knobN[6] = { "RATE","REPEATS","MIX","LENGTH","DECAY","OUTPUT" };
+        for (int i = 0; i < 6; ++i)
+        {
+            lp->zeroAll();
+            led.mouseDown (ev (knobC[i]));
+            char buf[96];
+            std::snprintf (buf, sizeof buf, "pressed: %s knob lights", knobN[i]);
+            check (led.pressedForTest() == 20 + i, buf);
+            led.mouseDrag (ev (knobC[i] + juce::Point<int> (0, -48)));
+            led.mouseUp (ev (knobC[i] + juce::Point<int> (0, -48)));
+            check (led.pressedForTest() == -1, "pressed: clears on release");
+            const bool moved = i == 0 ? lp->rateDivision() == 4
+                : i == 1 ? lp->repeats() == 8
+                : i == 2 ? std::abs (lp->mixPercent() - 95.0) < 0.01
+                : i == 3 ? std::abs (lp->knobLengthMs() - 455.0) < 0.01
+                : i == 4 ? std::abs (lp->decayPercent() - 100.0) < 0.01
+                         : std::abs (lp->outputDb() - 6.4) < 0.01;
+            std::snprintf (buf, sizeof buf, "drag %s knob moves value", knobN[i]);
+            check (moved, buf);
+            wheel (knobC[i], -1.0f);
+            const bool wheeled = i == 0 ? lp->rateDivision() == 3
+                : i == 1 ? lp->repeats() == 7
+                : i == 2 ? std::abs (lp->mixPercent() - 93.0) < 0.01
+                : i == 3 ? std::abs (lp->knobLengthMs() - 445.0) < 0.01
+                : i == 4 ? std::abs (lp->decayPercent() - 98.0) < 0.01
+                         : std::abs (lp->outputDb() - 5.9) < 0.01;
+            std::snprintf (buf, sizeof buf, "wheel %s knob moves value", knobN[i]);
+            check (wheeled, buf);
+            led.mouseDoubleClick (ev (knobC[i], 2));
+            const bool reset = i == 0 ? lp->rateText() == "1/8"
+                : i == 1 ? lp->repeats() == 4
+                : i == 2 ? std::abs (lp->mixPercent() - 65.0) < 0.01
+                : i == 3 ? std::abs (lp->knobLengthMs() - 250.0) < 0.01
+                : i == 4 ? std::abs (lp->decayPercent() - 85.0) < 0.01
+                         : std::abs (lp->outputDb()) < 0.01;
+            std::snprintf (buf, sizeof buf,
+                           "double-tap %s knob resets pictured", knobN[i]);
+            check (reset, buf);
+        }
+        // Preset box click + wheel, A/B, LEARN.
+        lp->zeroAll();
+        click ({ 248, 126 });
+        check (lp->selectedPresetIndex() == 0, "click preset box cycles AUTO->preset");
+        wheel ({ 248, 126 }, 1.0f);
+        check (lp->selectedPresetIndex() == 1, "wheel preset box cycles forward");
+        wheel ({ 248, 126 }, -1.0f);
+        check (lp->selectedPresetIndex() == 0, "wheel preset box cycles back");
+        click ({ 648, 132 });
+        check (lp->listeningB(), "click B = chopped side");
+        click ({ 586, 132 });
+        check (! lp->listeningB(), "click A = dry side");
+        click ({ 1361, 144 });
+        check (lp->learnState() == 1, "click LEARN starts LEARN");
+        // Lane mark + move buttons + FREEZE/SOLO/AUTO/OPEN.
+        feed (*lp, 0.0, 4.0);
+        pumpMs (400);
+        led.mouseDown (ev ({ 300, 330 }));
+        led.mouseDrag (ev ({ 420, 330 }));
+        led.mouseUp (ev ({ 420, 330 }));
+        check (lp->markedIndex() >= 0, "lane drag/click marks a word");
+        const juce::Point<int> moveC[3] = { {396,809},{672,809},{921,809} };
+        const int moveId[3] = { (int) SlicerMove::Double,
+                                (int) SlicerMove::Chop,
+                                (int) SlicerMove::Reverse };
+        const char* moveN[3] = { "DOUBLE CHOP", "CHOP", "REVERSE" };
+        for (int i = 0; i < 3; ++i)
+        {
+            led.mouseDown (ev (moveC[i]));
+            char buf[96];
+            std::snprintf (buf, sizeof buf, "pressed: %s lights", moveN[i]);
+            check (led.pressedForTest() == 6 + i, buf);
+            led.mouseUp (ev (moveC[i]));
+            std::snprintf (buf, sizeof buf, "click %s locks move", moveN[i]);
+            check (lp->markedIndex() >= 0
+                   && lp->rememberedMove (lp->markedIndex()) == moveId[i], buf);
+        }
+        click ({ 134, 809 });
+        check (lp->frozen(), "click FREEZE freezes marked chop");
+        click ({ 134, 809 });
+        check (! lp->frozen(), "click FREEZE again releases");
+        click ({ 1180, 809 });
+        check (lp->soloChop(), "click SOLO CHOP on");
+        click ({ 1180, 809 });
+        check (! lp->soloChop(), "click SOLO CHOP off");
+        click ({ 1424, 809 });
+        check (lp->autoMode(), "click AUTO on");
+        click ({ 1424, 809 });
+        check (! lp->autoMode(), "click AUTO off");
+        click ({ 1402, 913 });
+        check (lp->openMode(), "click OPEN opens all 24");
+        click ({ 1402, 913 });
+        check (! lp->openMode(), "click OPEN again closes");
+        // Showcase render vs frozen picture.
+        lp->setRateDivision (3); lp->setRepeats (8); lp->setMixPercent (40.0);
+        lp->setKnobLengthMs (500.0); lp->setDecayPercent (50.0);
+        lp->setOutputDb (3.0); lp->setListenB (true);
+        if (! lp->autoMode()) lp->toggleAutoMode();
+        if (! lp->openMode()) lp->toggleOpenMode();
+        pumpMs (150);
+        auto afterImg = led.createComponentSnapshot (led.getLocalBounds(), true, 1.0f);
+        savePng (afterImg, "slicer-live-after.png");
+        long diff = 0;
+        for (int y = 0; y < 992; ++y)
+            for (int x = 0; x < 1586; ++x)
+                if (beforeImg.getPixelAt (x, y) != afterImg.getPixelAt (x, y)) ++diff;
+        std::printf ("INFO  before/after diff pixels=%ld of %d\n", diff, 1586 * 992);
+        check (diff > 20000 && diff < 600000,
+               "render: live overlay moves pictured spots, art stays the face");
+    }
+
     std::printf ("\n%d passed, %d failed\n", passed, failed);
         return failed == 0 ? 0 : 1;
     }
@@ -550,7 +709,9 @@ int main (int argc, char** argv)
     // LEARN: 25 s of signal, then predicts; user-locked moves untouched
     //======================================================================
     {
-        auto lp = makeProcessor (brainFile);
+        auto liveBrain = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("slicer-live-brain.txt");
+        liveBrain.deleteFile();
+        auto lp = makeProcessor (liveBrain);
         feed (*lp, 0.0, 5.0, clickSongSample);
         lp->selectWordAtSongTime (1.0, 400.0, true);
         lp->applyMoveToMarkedWord ((int) SlicerMove::Double); // user-owned
@@ -1057,6 +1218,165 @@ int main (int argc, char** argv)
                "words editor: all 18 pictured hits land on their controls");
         check (ed.captionBoxAtForTest ({ 120, 300 }) == -1,
                "words editor: no captions yet, lane pick is -1 (baked words exact)");
+    }
+
+    // ===== Live-face bench (2026-12-20): every pictured control
+    // drag/wheel/click/double-tap, pressed light, no-showing-gate
+    // paint+timer (AU fix), repaint-on-change, before/after renders.
+    {
+        auto liveBrain = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("slicer-live-brain.txt");
+        liveBrain.deleteFile();
+        auto lp = makeProcessor (liveBrain);
+        std::unique_ptr<juce::AudioProcessorEditor> ledp (lp->createEditor());
+        auto& led = dynamic_cast<GuttaSlicerAudioProcessorEditor&> (*ledp);
+        led.setSize (1586, 992); // native art size
+        auto ev = [&] (juce::Point<int> p, int clicks = 1) {
+            return juce::MouseEvent (
+                juce::Desktop::getInstance().getMainMouseSource(),
+                p.toFloat(), juce::ModifierKeys(), 0.0f, 0.0f, 0.0f,
+                0.0f, 0.0f, &led, &led, juce::Time::getCurrentTime(),
+                p.toFloat(), juce::Time::getCurrentTime(), clicks, false); };
+        auto click = [&] (juce::Point<int> p)
+        { led.mouseDown (ev (p)); led.mouseUp (ev (p)); };
+        auto wheel = [&] (juce::Point<int> p, float dy)
+        { juce::MouseWheelDetails w; w.deltaY = dy;
+          led.mouseWheelMove (ev (p), w); };
+        auto pumpMs = [] (int ms)
+        { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+        auto savePng = [] (juce::Image& img, const char* name)
+        { auto out = juce::File::getCurrentWorkingDirectory().getChildFile (name);
+          out.deleteFile(); juce::FileOutputStream os (out);
+          juce::PNGImageFormat png; png.writeImageToStream (img, os);
+          std::printf ("INFO  render %s\n", out.getFullPathName().toRawUTF8()); };
+
+        check (! led.isShowing(), "live bench: editor not showing (AU-like)");
+        check (led.timerRunningForTest(),
+               "live: timer starts in constructor, no wasShowing gate");
+        auto beforeImg = led.createComponentSnapshot (led.getLocalBounds(), true, 1.0f);
+        savePng (beforeImg, "slicer-live-before.png");
+        long redPx = 0;
+        for (int y = 0; y < 992; ++y)
+            for (int x = 0; x < 1586; ++x)
+            { auto c = beforeImg.getPixelAt (x, y);
+              if (c.getRed() > 150 && c.getGreen() < 90) ++redPx; }
+        check (redPx > 5000, "live: paint draws face+overlays while not showing");
+        pumpMs (350);
+        const long long still0 = led.repaintReqCountForTest();
+        pumpMs (400);
+        check (led.repaintReqCountForTest() == still0,
+               "cpu: still face requests zero repaints (repaint-on-change)");
+
+        // Every knob: drag up, wheel, double-tap resets pictured.
+        const juce::Point<int> knobC[6] = { {96,674},{370,674},{694,674},
+                                            {962,674},{1239,674},{1510,674} };
+        const char* knobN[6] = { "RATE","REPEATS","MIX","LENGTH","DECAY","OUTPUT" };
+        for (int i = 0; i < 6; ++i)
+        {
+            lp->zeroAll();
+            led.mouseDown (ev (knobC[i]));
+            char buf[96];
+            std::snprintf (buf, sizeof buf, "pressed: %s knob lights", knobN[i]);
+            check (led.pressedForTest() == 20 + i, buf);
+            led.mouseDrag (ev (knobC[i] + juce::Point<int> (0, -48)));
+            led.mouseUp (ev (knobC[i] + juce::Point<int> (0, -48)));
+            check (led.pressedForTest() == -1, "pressed: clears on release");
+            const bool moved = i == 0 ? lp->rateDivision() == 4
+                : i == 1 ? lp->repeats() == 8
+                : i == 2 ? std::abs (lp->mixPercent() - 95.0) < 0.01
+                : i == 3 ? std::abs (lp->knobLengthMs() - 455.0) < 0.01
+                : i == 4 ? std::abs (lp->decayPercent() - 100.0) < 0.01
+                         : std::abs (lp->outputDb() - 6.4) < 0.01;
+            std::snprintf (buf, sizeof buf, "drag %s knob moves value", knobN[i]);
+            check (moved, buf);
+            wheel (knobC[i], -1.0f);
+            const bool wheeled = i == 0 ? lp->rateDivision() == 3
+                : i == 1 ? lp->repeats() == 7
+                : i == 2 ? std::abs (lp->mixPercent() - 93.0) < 0.01
+                : i == 3 ? std::abs (lp->knobLengthMs() - 445.0) < 0.01
+                : i == 4 ? std::abs (lp->decayPercent() - 98.0) < 0.01
+                         : std::abs (lp->outputDb() - 5.9) < 0.01;
+            std::snprintf (buf, sizeof buf, "wheel %s knob moves value", knobN[i]);
+            check (wheeled, buf);
+            led.mouseDoubleClick (ev (knobC[i], 2));
+            const bool reset = i == 0 ? lp->rateText() == "1/8"
+                : i == 1 ? lp->repeats() == 4
+                : i == 2 ? std::abs (lp->mixPercent() - 65.0) < 0.01
+                : i == 3 ? std::abs (lp->knobLengthMs() - 250.0) < 0.01
+                : i == 4 ? std::abs (lp->decayPercent() - 85.0) < 0.01
+                         : std::abs (lp->outputDb()) < 0.01;
+            std::snprintf (buf, sizeof buf,
+                           "double-tap %s knob resets pictured", knobN[i]);
+            check (reset, buf);
+        }
+        // Preset box click + wheel, A/B, LEARN.
+        lp->zeroAll();
+        click ({ 248, 126 });
+        check (lp->selectedPresetIndex() == 0, "click preset box cycles AUTO->preset");
+        wheel ({ 248, 126 }, 1.0f);
+        check (lp->selectedPresetIndex() == 1, "wheel preset box cycles forward");
+        wheel ({ 248, 126 }, -1.0f);
+        check (lp->selectedPresetIndex() == 0, "wheel preset box cycles back");
+        click ({ 648, 132 });
+        check (lp->listeningB(), "click B = chopped side");
+        click ({ 586, 132 });
+        check (! lp->listeningB(), "click A = dry side");
+        click ({ 1361, 144 });
+        check (lp->learnState() == 1, "click LEARN starts LEARN");
+        // Lane mark + move buttons + FREEZE/SOLO/AUTO/OPEN.
+        feed (*lp, 0.0, 4.0);
+        pumpMs (400);
+        led.mouseDown (ev ({ 300, 330 }));
+        led.mouseDrag (ev ({ 420, 330 }));
+        led.mouseUp (ev ({ 420, 330 }));
+        check (lp->markedIndex() >= 0, "lane drag/click marks a word");
+        const juce::Point<int> moveC[3] = { {396,809},{672,809},{921,809} };
+        const int moveId[3] = { (int) SlicerMove::Double,
+                                (int) SlicerMove::Chop,
+                                (int) SlicerMove::Reverse };
+        const char* moveN[3] = { "DOUBLE CHOP", "CHOP", "REVERSE" };
+        for (int i = 0; i < 3; ++i)
+        {
+            led.mouseDown (ev (moveC[i]));
+            char buf[96];
+            std::snprintf (buf, sizeof buf, "pressed: %s lights", moveN[i]);
+            check (led.pressedForTest() == 6 + i, buf);
+            led.mouseUp (ev (moveC[i]));
+            std::snprintf (buf, sizeof buf, "click %s locks move", moveN[i]);
+            check (lp->markedIndex() >= 0
+                   && lp->rememberedMove (lp->markedIndex()) == moveId[i], buf);
+        }
+        click ({ 134, 809 });
+        check (lp->frozen(), "click FREEZE freezes marked chop");
+        click ({ 134, 809 });
+        check (! lp->frozen(), "click FREEZE again releases");
+        click ({ 1180, 809 });
+        check (lp->soloChop(), "click SOLO CHOP on");
+        click ({ 1180, 809 });
+        check (! lp->soloChop(), "click SOLO CHOP off");
+        click ({ 1424, 809 });
+        check (lp->autoMode(), "click AUTO on");
+        click ({ 1424, 809 });
+        check (! lp->autoMode(), "click AUTO off");
+        click ({ 1402, 913 });
+        check (lp->openMode(), "click OPEN opens all 24");
+        click ({ 1402, 913 });
+        check (! lp->openMode(), "click OPEN again closes");
+        // Showcase render vs frozen picture.
+        lp->setRateDivision (3); lp->setRepeats (8); lp->setMixPercent (40.0);
+        lp->setKnobLengthMs (500.0); lp->setDecayPercent (50.0);
+        lp->setOutputDb (3.0); lp->setListenB (true);
+        if (! lp->autoMode()) lp->toggleAutoMode();
+        if (! lp->openMode()) lp->toggleOpenMode();
+        pumpMs (150);
+        auto afterImg = led.createComponentSnapshot (led.getLocalBounds(), true, 1.0f);
+        savePng (afterImg, "slicer-live-after.png");
+        long diff = 0;
+        for (int y = 0; y < 992; ++y)
+            for (int x = 0; x < 1586; ++x)
+                if (beforeImg.getPixelAt (x, y) != afterImg.getPixelAt (x, y)) ++diff;
+        std::printf ("INFO  before/after diff pixels=%ld of %d\n", diff, 1586 * 992);
+        check (diff > 20000 && diff < 600000,
+               "render: live overlay moves pictured spots, art stays the face");
     }
 
     std::printf ("\n%d passed, %d failed\n", passed, failed);

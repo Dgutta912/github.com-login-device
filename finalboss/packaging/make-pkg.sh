@@ -67,6 +67,7 @@ pkgbuild --ownership recommended --root "$STAGE/root" \
          --identifier "com.dgutta912.finalboss.pkg" \
          --version "$VERSION" \
          --install-location "/" \
+         --component-plist "$STAGE/components.plist" \
          --scripts "$PACKAGING/scripts" \
          "$OUT"
 echo "PKG BUILT: $OUT"

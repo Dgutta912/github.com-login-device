@@ -29,4 +29,20 @@ pkgbuild --ownership recommended --root "$STAGE/root" \
   --install-location "/" --component-plist "$STAGE/components.plist" \
   --scripts "$PACKAGING/scripts" "$OUT"
 echo "PKG BUILT: $OUT"
-pkgutil --payload-files "$OUT" | head -20
+# Payload gate (2026-12-20, mirrors Boss): both formats at exact
+# system paths with real binaries, or the build fails loud.
+PAYLOAD="$(pkgutil --payload-files "$OUT")"
+echo "$PAYLOAD"
+echo "$PAYLOAD" | grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA DA PRESSURE COOKER.component" \
+  || { echo "FAILED: AU payload path missing"; exit 1; }
+echo "$PAYLOAD" | grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA DA PRESSURE COOKER.vst3" \
+  || { echo "FAILED: VST3 payload path missing"; exit 1; }
+echo "$PAYLOAD" | grep -q "Components/GUTTA DA PRESSURE COOKER.component/Contents/MacOS/" \
+  || { echo "FAILED: AU binary missing from payload"; exit 1; }
+echo "$PAYLOAD" | grep -q "VST3/GUTTA DA PRESSURE COOKER.vst3/Contents/MacOS/" \
+  || { echo "FAILED: VST3 binary missing from payload"; exit 1; }
+PKG_BYTES="$(stat -f %z "$OUT")"
+echo "PKG SIZE: $PKG_BYTES bytes"
+[ "$PKG_BYTES" -gt 1000000 ] || { echo "FAILED: pkg suspiciously small ($PKG_BYTES bytes)"; exit 1; }
+shasum -a 256 "$OUT"
+echo "PAYLOAD + SIZE GATES PASS"

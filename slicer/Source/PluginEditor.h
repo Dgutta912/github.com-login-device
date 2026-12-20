@@ -14,8 +14,14 @@
 // unlock), RATE/REPEATS/MIX/LENGTH/DECAY/OUTPUT knobs drag
 // (double-tap resets pictured value, wheel turns), FREEZE /
 // DOUBLE CHOP / CHOP / REVERSE / SOLO CHOP / AUTO / OPEN buttons.
-// Baked values (1/8, 4, 65%, 250ms, 85%, +0.0, AUTO-VOCAL, producer
-// line) do not repaint - exact-art tradeoff, flagged in REPORT.md.
+// Live overlay (2026-12-20 fix): knob numbers, preset-box text,
+// AUTO/OPEN words, producer line, LEARN state, BPM/key, A/B dim and
+// pressed light all print live on their pictured spots - nothing
+// pictured stays frozen. No wasShowing gate: timer + paint start
+// in the constructor so captions/lights live in the AU editor the
+// moment it exists. Scaled face cached in resized() (2017 Air:
+// paint is a blit, never a full-JPG rescale); 15 Hz poll repaints
+// only when a displayed value changed.
 class GuttaSlicerAudioProcessorEditor final
     : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -23,9 +29,7 @@ public:
     explicit GuttaSlicerAudioProcessorEditor (GuttaSlicerAudioProcessor&);
     ~GuttaSlicerAudioProcessorEditor() override;
     void paint (juce::Graphics&) override;
-    void resized() override {}
-    void visibilityChanged() override;
-    void parentHierarchyChanged() override;
+    void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -34,8 +38,11 @@ public:
     void mouseWheelMove (const juce::MouseEvent&,
                          const juce::MouseWheelDetails&) override;
     void mouseExit (const juce::MouseEvent&) override {}
+    // Bench hooks. Showing state NEVER gates paint/timer any more;
+    // these only record the call so old harness checks still link.
     void setEditorShowingForTest (bool showing);
-    void releaseEditorShowingForTest() { showingForTest = false; }
+    void releaseEditorShowingForTest() {}
+    int pressedForTest() const { return pressedRegion; }
     bool timerRunningForTest() const { return isTimerRunning(); }
     long long timerTicksForTest() const { return timerTicks; }
     long long repaintReqCountForTest() const { return repaintReqCount; }
@@ -44,7 +51,8 @@ public:
     int captionBoxAtForTest (juce::Point<int> pos) const { return captionBoxAt (pos); }
 private:
     void timerCallback() override;
-    void handleShowingChanged (bool showing);
+    juce::String displaySignature();
+    void requestRepaint();
     int regionAt (juce::Point<int>) const;
     juce::Rectangle<float> regionRect (int) const;
     juce::Rectangle<float> captionBoxRect (int slot) const; // slot 0..15
@@ -53,9 +61,10 @@ private:
     void resetKnob (int region);
     void paintCaptionLane (juce::Graphics&);
     void paintLights (juce::Graphics&);
+    void paintLiveText (juce::Graphics&);
     GuttaSlicerAudioProcessor& processor;
-    juce::Image face;
-    bool wasShowing = false, showingForTest = false;
+    juce::Image face, scaledFace;
+    juce::String lastSignature;
     long long repaintReqCount = 0, timerTicks = 0;
     int pressedRegion = -1;
     bool marking = false;
