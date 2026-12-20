@@ -176,7 +176,7 @@ void FinalBossEditor::timerCallback()
 }
 void FinalBossEditor::paint (juce::Graphics& g)
 {
-    g.drawImageAt (face, getLocalBounds().toFloat()); // HIS art, exact.
+    g.drawImage (face, getLocalBounds().toFloat()); // HIS art, exact.
     const float s = getWidth() / 1344.0f;
     juce::Graphics::ScopedSaveState save (g);
     g.addTransform (juce::AffineTransform::scale (s));
@@ -199,21 +199,21 @@ void FinalBossEditor::paint (juce::Graphics& g)
     // LEARN: pictured green LEARNED exact when learned; his box
     // dimmed/red/bright + word in his spot for other states.
     if (ls == 1)
-    { g.drawImage (learnBright, 796, 60); g.drawImage (learnPatchBright, 796, 60);
+    { g.drawImageAt (learnBright, 796, 60); g.drawImageAt (learnPatchBright, 796, 60);
       text ("LEARN " + juce::String (pct) + "%", { 796, 60, 104, 52 }, 16.0f, Col (0xff141414)); }
     else if (ls == 3)
-    { g.drawImage (learnRed, 796, 60); g.drawImage (learnPatchRed, 796, 60);
+    { g.drawImageAt (learnRed, 796, 60); g.drawImageAt (learnPatchRed, 796, 60);
       text ("NO SIGNAL", { 796, 60, 104, 52 }, 15.0f, white); }
     else if (ls == 0)
-    { g.drawImage (learnDim, 796, 60); g.drawImage (learnPatchDim, 796, 60);
+    { g.drawImageAt (learnDim, 796, 60); g.drawImageAt (learnPatchDim, 796, 60);
       text ("LEARN", { 796, 60, 104, 52 }, 18.0f, white); }
     if (pressed == 20) g.drawImageAt (learnBright, 796, 60);
     // ZERO red light: bright at zero/idle or pressed, pictured else.
     if (ls == 0 || pressed == 21) g.drawImageAt (zeroBright, 908, 60);
     // A/B: active pictured box bright, inactive dim. A red at zero.
     { bool b = param ("ab") > 0.5f;
-      g.drawImageAt (b ? aDim : aBright, 1064, 62);
-      g.drawImageAt (b ? bBright : bDim, 1110, 62); }
+      g.drawImage (b ? aDim : aBright, 1064, 62);
+      g.drawImage (b ? bBright : bDim, 1110, 62); }
     // FINISH bright while why open / pressed; pictured else.
     if (producerOpen || pressed == 24) g.drawImageAt (finishBright, 1165, 62);
 
@@ -247,7 +247,7 @@ void FinalBossEditor::paint (juce::Graphics& g)
           juce::jlimit (0.0f, 1.0f, (proc.outLevel.load() + 12.0f) / 12.0f),
           juce::jlimit (0.0f, 1.0f, (proc.lufs.load() + 24.0f) / 18.0f) };
       for (int i = 0; i < 3; ++i)
-      { g.drawImageAt (meterDim[i], mx[i], 168);
+      { g.drawImage (meterDim[i], mx[i], 168);
         int h = (int) std::round (frac[i] * 284.0f);
         if (h <= 0) continue;
         if (i == 0) g.drawImage (meterBright[i], mx[i], 168, 28, h, 0, 0, 28, h);
