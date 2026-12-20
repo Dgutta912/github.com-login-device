@@ -10,7 +10,7 @@ on:
         options: [inspect, extract]
 permissions:
   contents: write
-workflows: write
+  workflows: write
 jobs:
   run:
     runs-on: ubuntu-latest
