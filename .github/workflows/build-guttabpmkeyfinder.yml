@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp "build/GuttaBpmKeyFinder_artefacts/Release/AU/GUTTA BPM KEY FINDER Installer.pkg" dist/
+          find build -name "*Installer.pkg" -print; cp "$(find build -name '*Installer.pkg' | head -1)" dist/
           cp guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md dist/
           # auval.log stays in job log only; box is installer+manual only
           # One box only: no loose AU/VST3 in the artifact.
