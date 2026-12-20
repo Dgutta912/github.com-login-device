@@ -41,7 +41,6 @@ jobs:
           target = pathlib.Path('finalboss')
           if target.exists(): shutil.rmtree(target)
           shutil.copytree(dest / 'finalboss', target)
-          # Reapply known compile/packaging fixes if zip reverted them
           for p in sorted(target.rglob('*')):
               if p.is_file() and p.suffix in ('.h','.cpp','.hpp'):
                   t = p.read_text(errors='replace')
@@ -54,30 +53,31 @@ jobs:
                       print('near hits', p, near_hits[:5])
                       t = re.sub(r'\bnear\b', 'nearVal', t)
                   if t != orig: p.write_text(t)
+          ed = target / 'Source/PluginEditor.cpp'
+          elines = ed.read_text().splitlines(True)
+          fixed = 0
+          for i, l in enumerate(elines):
+              if 'g.drawImage (' in l and l.count(',') == 2:
+                  elines[i] = l.replace('g.drawImage (', 'g.drawImageAt (')
+                  fixed += 1
+                  print('drawImageAt fix', elines[i].strip())
+          print('drawImageAt fixes', fixed)
+          assert fixed >= 5
+          ed.write_text(''.join(elines))
           pkg = target / 'packaging/make-pkg.sh'
           lines = pkg.read_text().splitlines(True)
           kept = [l for l in lines if '--component-plist' not in l]
           if len(kept) != len(lines):
               print('component-plist lines removed', len(lines)-len(kept))
               pkg.write_text(''.join(kept))
-          print('FINALBOSS_AFTER')
-          for p in sorted(target.rglob('*')):
-              if p.is_file(): print(' FB', p, p.stat().st_size)
-          # diagnostics: version strings
-          for p in sorted(target.rglob('*')):
-              if p.is_file():
-                  t = p.read_text(errors='ignore')
-                  for m in sorted(set(re.findall(r'3\.3\.[0-9]+', t))):
-                      print('VERSTR', p, m)
           print('EXTRACT OK v3.3.33 AU+VST3 preserve workflows')
           PY
       - name: Commit extracted Final Boss source only
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          echo "WORKFLOWS DIFF (must be empty):"
           git diff -- .github/workflows || true
           git add finalboss
           git diff --cached --stat
-          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract Boss exact pixels v3.3.33 preserve workflows [skip ci]"; git pull --rebase origin main; git push; fi
+          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract Boss exact pixels v3.3.33 drawImageAt fix preserve workflows [skip ci]"; git pull --rebase origin main; git push; fi
           git log -1 --oneline
