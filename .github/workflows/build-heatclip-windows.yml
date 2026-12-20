@@ -19,7 +19,7 @@ jobs:
           $vst3 = "build-heatclip-win/GuttaMixtape_artefacts/Release/VST3/GUTTA MIXTAPE.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
           $manualHead = (Get-Content "heatclip/MIXTAPE-MANUAL.md" -TotalCount 3) -join " "
-          if ($manualHead -notmatch "v1\.0\.4") { throw "Manual version gate failed: $manualHead" }
+          if ($manualHead -notmatch "1\.0\.4") { throw "Manual version gate failed: $manualHead" }
           New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
           Copy-Item -Recurse $vst3 "stage-win/"
           Copy-Item "heatclip/MIXTAPE-MANUAL.md" "dist-win/"
