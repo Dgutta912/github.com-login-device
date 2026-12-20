@@ -26,7 +26,7 @@ cat > "$STAGE/components.plist" <<'PLIST'
 PLIST
 pkgbuild --ownership recommended --root "$STAGE/root" \
   --identifier "com.dgutta912.guttakitchentimer.pkg" --version "$VERSION" \
-  --install-location "/" --component-plist "$STAGE/components.plist" \
+  --install-location "/" \
   --scripts "$PACKAGING/scripts" "$OUT"
 echo "PKG BUILT: $OUT"
 # Bom/Payload/PackageInfo gate: a pkg without Bom will not open in

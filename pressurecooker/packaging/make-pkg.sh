@@ -26,7 +26,7 @@ PLIST
 chmod +x "$PACKAGING/scripts/preinstall" "$PACKAGING/scripts/postinstall"
 pkgbuild --ownership recommended --root "$STAGE/root" \
   --identifier "com.dgutta912.guttadapressurecooker.pkg" --version "$VERSION" \
-  --install-location "/" --component-plist "$STAGE/components.plist" \
+  --install-location "/" \
   --scripts "$PACKAGING/scripts" "$OUT"
 echo "PKG BUILT: $OUT"
 # Payload gate (2026-12-20, mirrors Boss): both formats at exact
