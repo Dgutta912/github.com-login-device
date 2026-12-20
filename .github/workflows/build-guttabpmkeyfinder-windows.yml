@@ -19,7 +19,7 @@ jobs:
           $vst3 = "build-guttabpmkeyfinder-win/GuttaBpmKeyFinder_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3"
           if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
           $manualHead = Get-Content "guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md" -TotalCount 1
-          if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }
+          if ($manualHead -notmatch "v1\.0\.0") { throw "Manual version gate failed: $manualHead" }
           New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
           Copy-Item -Recurse $vst3 "stage-win/"
           Copy-Item "guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md" "dist-win/"
@@ -56,7 +56,7 @@ jobs:
           $setup = Get-Item "dist-win\GUTTA-BPM-KEY-FINDER-v1.0.0-Windows-Setup.exe"
           Write-Host "setup bytes=$($setup.Length)"
           if ($setup.Length -lt 500000 -or $setup.Length -gt 104857600) { throw "Setup size gate failed" }
-          Get-ChildItem dist-win
+          Get-ChildItem dist-win; if ((Get-ChildItem dist-win -File).Count -ne 2) { throw "Box must be installer+manual only" }; Write-Host "BOX OK installer+manual only under 100MB"
           Get-FileHash dist-win\GUTTA-BPM-KEY-FINDER-v1.0.0-Windows-Setup.exe -Algorithm SHA256
       - name: Upload
         uses: actions/upload-artifact@v4
