@@ -19,6 +19,15 @@ if [ -n "$U" ] && [ "$U" != "root" ]; then
     if [ -d "$SYS_VST3" ]; then rm -rf "$USER_VST3"; fi
   fi
 fi
+# Rescue search: installer relocation can land AU/VST3 elsewhere under /Users or /tmp.
+if [ ! -d "$SYS_AU" ]; then
+  FOUND_AU="$(find /Users /private/tmp /tmp -type d -name 'GUTTA BAD TAKE RESCUE.component' 2>/dev/null | head -n 1)"
+  if [ -n "$FOUND_AU" ] && [ -d "$FOUND_AU" ]; then mkdir -p "/Library/Audio/Plug-Ins/Components"; cp -R "$FOUND_AU" "$SYS_AU"; fi
+fi
+if [ ! -d "$SYS_VST3" ]; then
+  FOUND_VST3="$(find /Users /private/tmp /tmp -type d -name 'GUTTA BAD TAKE RESCUE.vst3' 2>/dev/null | head -n 1)"
+  if [ -n "$FOUND_VST3" ] && [ -d "$FOUND_VST3" ]; then mkdir -p "/Library/Audio/Plug-Ins/VST3"; cp -R "$FOUND_VST3" "$SYS_VST3"; fi
+fi
 chmod -R a+rX "/Library/Audio/Plug-Ins/Components/GUTTA BAD TAKE RESCUE.component" \
   "/Library/Audio/Plug-Ins/VST3/GUTTA BAD TAKE RESCUE.vst3" \
   "/Library/Application Support/DGUTTA912" 2>/dev/null
