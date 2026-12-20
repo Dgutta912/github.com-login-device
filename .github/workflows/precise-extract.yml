@@ -1,0 +1,75 @@
+name: Extract Precise source
+on:
+  push:
+    paths:
+      - 'precise-incoming-20261220/**'
+      - '.github/workflows/precise-extract.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: precise-extract
+  cancel-in-progress: false
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify and extract into precisecut (preserve workflows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP=precise-incoming-20261220/precise-exact-pixels-source.zip
+          ls -l "$ZIP"
+          python3 - <<'PY'
+          import hashlib, pathlib, zipfile
+          p = pathlib.Path('precise-incoming-20261220/precise-exact-pixels-source.zip')
+          data = p.read_bytes()
+          digest = hashlib.sha256(data).hexdigest()
+          print('SHA256', digest)
+          print('SIZE', len(data))
+          assert len(data) == 258426, len(data)
+          assert digest.startswith('8a313a11'), digest
+          with zipfile.ZipFile(p) as z:
+              for n in z.namelist():
+                  print('ZIP_ENTRY', n)
+                  assert not n.startswith('/') and '..' not in pathlib.PurePosixPath(n).parts, n
+          PY
+          rm -rf /tmp/precise-src && mkdir -p /tmp/precise-src
+          unzip -q "$ZIP" -d /tmp/precise-src
+          find /tmp/precise-src -maxdepth 3 -print | sort
+          SRC=''
+          if [ -f /tmp/precise-src/precisecut/CMakeLists.txt ]; then SRC=/tmp/precise-src/precisecut;
+          elif [ -f /tmp/precise-src/CMakeLists.txt ]; then SRC=/tmp/precise-src;
+          else
+            CAND=$(find /tmp/precise-src -maxdepth 3 -name CMakeLists.txt | head -n 1 || true)
+            if [ -n "$CAND" ]; then SRC=$(dirname "$CAND"); fi
+          fi
+          echo "SRC=$SRC"
+          test -n "$SRC" && test -f "$SRC/CMakeLists.txt"
+          rm -rf precisecut
+          mkdir -p precisecut
+          cp -a "$SRC"/. precisecut/
+          rm -rf precisecut/.github precisecut/.git
+          find precisecut -maxdepth 3 -print | sort
+          test -f precisecut/CMakeLists.txt
+          grep -n -i -E 'project|VERSION|PLUGIN_CODE|COMPANY|PRODUCT_NAME|FORMATS' precisecut/CMakeLists.txt | head -n 80 || true
+          ls -l .github/workflows/build-precisecut.yml .github/workflows/build-precisecut-windows.yml
+      - name: Commit extracted source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add precisecut
+          if git diff --cached --quiet; then echo 'No changes to precisecut'; exit 0; fi
+          git commit -m 'Extract Precise exact-pixels source into precisecut (sha256 8a313a11)'
+          for i in 1 2 3 4 5 6; do
+            git pull --rebase origin main || true
+            if git push origin HEAD:main; then echo PUSHED; exit 0; fi
+            echo "push retry $i"; sleep 10
+          done
+          echo 'push failed' >&2; exit 1
