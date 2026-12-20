@@ -15,17 +15,143 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect zips and workflows
+      - name: Validate and extract fixed sources
         shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
         run: |
-          set -uo pipefail
-          echo "MODE=${{ inputs.mode }}"
-          echo '=== SHA256 ==='
-          sha256sum paint-incoming-fixed-20261220/*.zip
-          for z in paint-incoming-fixed-20261220/*.zip; do echo "=== ZIP $z ==="; unzip -l "$z"; done
-          echo '=== WORKFLOW ENV ==='
-          grep -HnE '^(name:|  SRC:|  PLUGIN:|  VERSION:|    SRC:|    PLUGIN:|    VERSION:)' .github/workflows/build-*.yml || true
-          echo '=== WORKFLOW DIST ARTIFACT ==='
-          grep -HnE 'dist|upload-artifact|auval|wipe|preinstall|Manual|manual' .github/workflows/build-*.yml || true
-          echo '=== ROOT DIRS ==='
-          ls -1d */ 2>/dev/null || true
+          python3 - <<'PY'
+          import os, re, hashlib, shutil, subprocess, sys
+          from pathlib import Path
+          mode=os.environ.get('MODE','inspect')
+          print('MODE='+mode)
+          P=[
+           ('Rescue','rescue-face-gutta-fixed-source.zip','rescue','badtakerescue','1.0.50','build-badtakerescue.yml','build-badtakerescue-windows.yml','352bdf136c845c95c30e538d684f9d450d7e361d53f266fe37b5ec61f6e8da7b'),
+           ('Precise','precise-face-gutta-fixed-source.zip','precise','precisecut','1.0.25','build-precisecut.yml','build-precisecut-windows.yml','a173933db91f62e3428381e675eed22b45a2ecddf1490a1fae9a6aa88b861f58'),
+           ('Pressure','pressure-face-gutta-source.zip','pressurecooker','pressurecooker','1.0.17','build-pressurecooker.yml','build-pressurecooker-windows.yml','c369fa735ff04099f0c86f87b529837ebd9f41a05c335fcbc30bc5bb70e2dbdd'),
+           ('Boss','boss-face-gutta-source.zip','finalboss','finalboss','3.3.32','build-finalboss.yml','build-finalboss-windows.yml','91ba3ae23e50218fca60a71c1eb7eba3f5043dad873a50a207454e7bf62ebe4a'),
+           ('Timer','timer-face-gutta-source.zip','kitchentimer','kitchentimer','1.0.7','build-kitchentimer.yml','build-kitchentimer-windows.yml','8df43411f1fe748fb27cd0c29989baed673d5b6e51dcde29086e05409366e194'),
+           ('Slicer','slicer-face-gutta-source.zip','slicer','slicer','1.0.13','build-slicer.yml','build-slicer-windows.yml','e9da45e02313ca1f976b8033e99244cc420c173d80d9f136cdc8adcf75182699'),
+          ]
+          fails=[]
+          base=Path('/tmp/paintfixed'); shutil.rmtree(base,ignore_errors=True); base.mkdir(parents=True)
+          for key,zname,top,target,ver,macwf,winwf,sha in P:
+              print(f'\n=== {key} v{ver} zip={zname} top={top} target={target} ===')
+              z=Path('paint-incoming-fixed-20261220')/zname
+              got=hashlib.sha256(z.read_bytes()).hexdigest()
+              print('SHA256',got,'MATCH' if got==sha else 'MISMATCH expected '+sha)
+              if got!=sha: fails.append(key+' sha')
+              dest=base/key; dest.mkdir()
+              subprocess.run(['unzip','-q',str(z),'-d',str(dest)],check=True)
+              root=dest/top
+              if not root.is_dir():
+                  print('TOP MISSING, entries:',[p.name for p in dest.iterdir()]); fails.append(key+' top'); continue
+              files=[p for p in root.rglob('*') if p.is_file()]
+              print('FILES',len(files))
+              cmake=(root/'CMakeLists.txt').read_text(errors='ignore') if (root/'CMakeLists.txt').exists() else ''
+              print('CMAKE_VERSIONS',re.findall(r'VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)',cmake))
+              if ver not in cmake: fails.append(key+' cmake version')
+              for wf in (macwf,winwf):
+                  t=(Path('.github/workflows')/wf).read_text(errors='ignore')
+                  src=re.findall(r'^\s*SRC:\s*(\S+)',t,re.M); wver=re.findall(r'^\s*VERSION:\s*"?([0-9.]+)',t,re.M)
+                  art=re.findall(r'path:\s*(\S+)',t)
+                  print('WORKFLOW',wf,'SRC',src,'VERSION',wver,'PATHS',art[-3:])
+                  if src and target not in src: fails.append(key+' workflow SRC '+wf)
+              manuals=[p for p in files if 'manual' in p.name.lower()]
+              for m in manuals:
+                  head=m.read_text(errors='ignore')[:400].replace('\n',' | ')
+                  print('MANUAL',m.relative_to(root),head[:220])
+              brain=['BundleHandshake','CanonicalMeasure','SmartEarTempoKey']
+              texts={}
+              for p in files:
+                  if p.suffix.lower() in ('.h','.cpp','.txt','.md','.cmake') or p.name=='CMakeLists.txt':
+                      texts[p]=p.read_text(errors='ignore')
+              for b in brain:
+                  bf=root/'Source'/(b+'.h')
+                  refs=[str(p.relative_to(root)) for p,t in texts.items() if b in t and p.name!=b+'.h']
+                  print('BRAIN',b,'file',bf.exists(),'refs',refs)
+                  if not bf.exists() or not refs: fails.append(key+' brain '+b)
+              joined='\n'.join(texts.values()).lower()
+              for term in ('handshake','canonical','tempo','genre','key'):
+                  print('BRAIN_TERM',term,joined.count(term))
+              if joined.count('handshake')==0 or joined.count('canonical')==0 or joined.count('tempo')==0 or joined.count('genre')==0:
+                  fails.append(key+' brain terms')
+              zg=dest/'.github'/'workflows'
+              if zg.is_dir():
+                  for p in sorted(zg.iterdir()):
+                      repo=Path('.github/workflows')/p.name
+                      same=repo.exists() and repo.read_bytes()==p.read_bytes()
+                      print('ZIP_WORKFLOW',p.name,'SAME_AS_REPO' if same else 'DIFFERS_FROM_REPO')
+                      if not same and repo.exists():
+                          d=subprocess.run(['diff','-u',str(repo),str(p)],capture_output=True,text=True).stdout
+                          print('\n'.join(d.splitlines()[:160]))
+              if key=='Pressure':
+                  for p,t in texts.items():
+                      for i,line in enumerate(t.splitlines(),1):
+                          if 'blue' in line.lower(): print('PRESSURE_BLUE',p.relative_to(root),i,line.strip()[:200])
+                  iss=[p for p in files if p.suffix.lower()=='.iss']
+                  for p in iss: print('PRESSURE_ISS',p.relative_to(root)); print(p.read_text(errors='ignore')[:3000])
+          print('\nVALIDATION_FAILS',fails)
+          if fails:
+              print('STOP: validation failed, no extraction'); sys.exit(1)
+          if mode!='extract':
+              print('INSPECT_OK'); sys.exit(0)
+          for key,zname,top,target,ver,macwf,winwf,sha in P:
+              root=base/key/top
+              if Path(target).exists(): shutil.rmtree(target)
+              shutil.copytree(root,target)
+              if (Path(target)/'.github').exists(): shutil.rmtree(Path(target)/'.github')
+              print('EXTRACTED',key,'->',target)
+          def box_step(indent,win,art):
+              if win:
+                  body=[f"{indent}- name: Box check installer manual only",f"{indent}  shell: pwsh",f"{indent}  run: |",
+                   f"{indent}    $ErrorActionPreference='Stop'",
+                   f"{indent}    Write-Host 'BOX BEFORE:'; Get-ChildItem -Recurse -File '{art}' | ForEach-Object {{ Write-Host $_.FullName $_.Length }}",
+                   f"{indent}    Get-ChildItem -Recurse -File '{art}' | Where-Object {{ $_.Extension -notin '.exe','.msi','.md','.pdf' }} | Remove-Item -Force",
+                   f"{indent}    $files=@(Get-ChildItem -Recurse -File '{art}')",
+                   f"{indent}    if(@($files | Where-Object {{ $_.Extension -in '.exe','.msi' }}).Count -lt 1){{ throw 'no installer in box' }}",
+                   f"{indent}    $total=($files | Measure-Object Length -Sum).Sum",
+                   f"{indent}    foreach($f in $files){{ $h=(Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower(); Write-Host \"BOX_FILE $($f.Name) $($f.Length) $h\" }}",
+                   f"{indent}    Write-Host \"BOX_TOTAL_BYTES $total\"",
+                   f"{indent}    if($total -ge 100000000){{ throw 'box >=100MB' }}"]
+              else:
+                  body=[f"{indent}- name: Box check installer manual only",f"{indent}  shell: bash",f"{indent}  run: |",
+                   f"{indent}    set -euo pipefail",
+                   f"{indent}    echo 'BOX BEFORE:'; find '{art}' -type f -print",
+                   f"{indent}    find '{art}' -type f ! -iname '*.pkg' ! -iname '*.md' ! -iname '*.pdf' -delete",
+                   f"{indent}    find '{art}' -type d -empty -delete || true",
+                   f"{indent}    test \"$(find '{art}' -iname '*.pkg' | wc -l | tr -d ' ')\" -ge 1",
+                   f"{indent}    total=0; while IFS= read -r f; do sz=$(stat -f%z \"$f\"); total=$((total+sz)); echo \"BOX_FILE $(basename \"$f\") $sz $(shasum -a 256 \"$f\" | awk '{{print $1}}')\"; done < <(find '{art}' -type f)",
+                   f"{indent}    echo \"BOX_TOTAL_BYTES $total\"; test \"$total\" -lt 100000000"]
+              return body
+          for key,zname,top,target,ver,macwf,winwf,sha in P:
+              for wf in (macwf,winwf):
+                  p=Path('.github/workflows')/wf; lines=p.read_text().splitlines()
+                  lines=[re.sub(r'^(\s*VERSION:\s*)"?[0-9.]+"?',r'\g<1>'+ver,l) for l in lines]
+                  if not any('Box check installer manual only' in l for l in lines):
+                      idx=None; art='dist-win' if wf.endswith('-windows.yml') else 'dist'
+                      for i,l in enumerate(lines):
+                          if 'actions/upload-artifact' in l:
+                              idx=i
+                              for j in range(i,min(i+10,len(lines))):
+                                  m=re.search(r'path:\s*(\S+)',lines[j])
+                                  if m: art=m.group(1).strip('"')
+                              break
+                      if idx is None: print('NO_UPLOAD_STEP',wf); fails.append(wf); continue
+                      start=idx
+                      while start>0 and not re.match(r'\s*-\s+(name|uses):',lines[start]): start-=1
+                      indent=re.match(r'(\s*)-\s+',lines[start]).group(1)
+                      lines[start:start]=box_step(indent,wf.endswith('-windows.yml'),art)
+                      print('PATCHED_BOX',wf,'artifact',art)
+                  p.write_text('\n'.join(lines)+'\n')
+          if fails: print('PATCH_FAILS',fails); sys.exit(1)
+          subprocess.run(['git','config','user.name','github-actions[bot]'],check=True)
+          subprocess.run(['git','config','user.email','41898282+github-actions[bot]@users.noreply.github.com'],check=True)
+          adds=[p[3] for p in P]+['.github/workflows/'+p[5] for p in P]+['.github/workflows/'+p[6] for p in P]
+          subprocess.run(['git','add','-A','--']+adds,check=True)
+          print(subprocess.run(['git','status','--short'],capture_output=True,text=True).stdout)
+          print(subprocess.run(['git','diff','--cached','--stat'],capture_output=True,text=True).stdout)
+          subprocess.run(['git','commit','-m','Extract Gutta paint fixed sources [skip ci]'],check=True)
+          subprocess.run(['git','push','origin','HEAD:main'],check=True)
+          print('EXTRACT_COMMIT_PUSHED')
+          PY
