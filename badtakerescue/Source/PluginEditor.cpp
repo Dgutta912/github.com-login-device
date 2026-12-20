@@ -24,7 +24,7 @@ juce::Colour gold() { return juce::Colour(0xffd8b878); }
 float angDiff(float a, float b) {
     float d = std::fmod(a - b + 540.0f, 360.0f) - 180.0f; return d;
 }
-juce::Image variantOf(const juce::Image& src, int mode) { //0 green 1 red 2 dim
+juce::Image variantOf(juce::Image src, int mode) { //0 green 1 red 2 dim
     juce::Image out = src.duplicateIfShared();
     juce::Image::BitmapData bd(out, juce::Image::BitmapData::readWrite);
     for (int y = 0; y < bd.height; ++y) {
