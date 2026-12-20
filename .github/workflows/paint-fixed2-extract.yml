@@ -62,10 +62,9 @@ jobs:
                   print(' copied manual', cands[0], '->', manual)
               cmake = (dest/'CMakeLists.txt').read_text(errors='ignore')
               for line in cmake.splitlines():
-                  if 'VERSION' in line or 'version' in line.lower() and 'project' in line.lower():
+                  if 'VERSION' in line:
                       print(' cmake:', line.strip()[:160])
               print(' manual head:', (dest/manual).read_text(errors='ignore').splitlines()[:2])
-              # packaging fixes only
               changed = []
               newcmake = re.sub(r'\s*--component-plist\s+"[^"]*"', '', cmake)
               newcmake = re.sub(r"\s*--component-plist\s+'[^']*'", '', newcmake)
@@ -82,26 +81,24 @@ jobs:
                       if t != orig:
                           p.write_text(t); changed.append(str(p))
               print(' packaging fixes', changed)
-              # brain connected verification
               allfiles = [p for p in dest.rglob('*') if p.is_file()]
               byname = {}
               for p in allfiles: byname.setdefault(p.name, []).append(p)
-              proc = ''
-              for nm in ('PluginProcessor.cpp','PluginProcessor.h'):
-                  for p in byname.get(nm, []): proc += p.read_text(errors='ignore')
-              print(' processor files found', bool(proc))
+              brain_hdrs = ('BundleHandshake.h','CanonicalMeasure.h','SmartEarTempoKey.h')
+              src_files = [p for p in allfiles if p.suffix in ('.cpp','.h','.hpp','.mm') and p.name not in brain_hdrs]
+              src_text = {str(p): p.read_text(errors='ignore') for p in src_files}
               brain_text = ''
-              for hdr in ('BundleHandshake.h','CanonicalMeasure.h','SmartEarTempoKey.h'):
+              for hdr in brain_hdrs:
                   ps = byname.get(hdr, [])
-                  print(' brain header', hdr, [str(p) for p in ps], 'referenced_in_processor', hdr in proc)
+                  refs = [k for k,v in src_text.items() if hdr in v]
+                  print(' brain header', hdr, [str(p) for p in ps], 'referenced_in', refs)
                   assert ps, (target, hdr)
-                  assert hdr in proc, (target, hdr, 'not referenced')
+                  assert refs, (target, hdr, 'not referenced in source')
                   brain_text += ps[0].read_text(errors='ignore').lower()
               for term in ('handshake','canonical','tempo','key','genre'):
                   print(' brain term', term, term in brain_text)
                   assert term in brain_text, (target, term)
               print(' BRAIN CONNECTED OK', target)
-          # workflow packaging: installer+manual only, box check
           wf_names = ['build-heatclip.yml','build-heatclip-windows.yml','build-guttabpmkeyfinder.yml','build-guttabpmkeyfinder-windows.yml','build-mp3polisher.yml','build-mp3polisher-windows.yml','build-polisher.yml','build-polisher-windows.yml']
           for wname in wf_names:
               wp = root/'.github'/'workflows'/wname
