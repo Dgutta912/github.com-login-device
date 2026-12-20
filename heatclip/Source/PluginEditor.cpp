@@ -35,8 +35,8 @@ namespace
 GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
       face (juce::ImageCache::getFromMemory (
-                BinaryData::gutta_mixtape_face_jpg,
-                BinaryData::gutta_mixtape_face_jpgSize)
+                BinaryData::guttamixtapeface_jpg,
+                BinaryData::guttamixtapeface_jpgSize)
                 .convertedToFormat (juce::Image::ARGB))
 {
     jassert (face.isValid());
