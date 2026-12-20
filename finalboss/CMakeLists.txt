@@ -14,11 +14,12 @@ juce_add_plugin(GuttaFinalBoss
     IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE COPY_PLUGIN_AFTER_BUILD FALSE
     AU_MAIN_TYPE kAudioUnitType_Effect AU_SANDBOX_SAFE TRUE)
+juce_add_binary_data(GuttaFinalBossFaceData SOURCES Source/FaceArt.jpg)
 target_sources(GuttaFinalBoss PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 target_compile_definitions(GuttaFinalBoss PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(GuttaFinalBoss PRIVATE juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags)
+    juce::juce_recommended_config_flags GuttaFinalBossFaceData)
 # Real macOS .pkg installer (double-clicks in Installer app).
 # .command delivery failed on Gutta's Mac 2026-12-13 — never again.
 # Pkg lands in the AU artefacts folder; CI stages ONLY that one

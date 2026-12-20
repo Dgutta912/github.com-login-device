@@ -17,13 +17,13 @@ juce_add_plugin(GuttaProMic
     IS_MIDI_EFFECT FALSE COPY_PLUGIN_AFTER_BUILD FALSE
     AU_MAIN_TYPE kAudioUnitType_Effect AU_SANDBOX_SAFE TRUE)
 juce_generate_juce_header(GuttaProMic)
-# Gutta's approved picture itself, pasted in as the faceplate (poster face).
-# Exact PNG bytes are embedded as generated headers for connector-safe push.
+# Gutta's exact face art, embedded byte-for-byte (no re-encode).
+juce_add_binary_data(GuttaProMicFaceData SOURCES Source/FaceArt.jpg)
 target_sources(GuttaProMic PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 target_compile_definitions(GuttaProMic PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(GuttaProMic PRIVATE juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags)
+    juce::juce_recommended_config_flags GuttaProMicFaceData)
 if(APPLE)
     add_custom_target(GuttaProMicPkg ALL
         DEPENDS GuttaProMic_AU GuttaProMic_VST3

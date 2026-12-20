@@ -1,32 +1,68 @@
-name: Build GUTTA MIXTAPE
+name: Build GUTTA MIXTAPE (Mac)
 on:
-  workflow_dispatch:
   push:
-    paths: ["heatclip/**", ".github/workflows/build-heatclip.yml"]
+    paths:
+      - ".github/workflows/build-heatclip.yml"
+      - "heatclip/**"
+  workflow_dispatch:
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -S heatclip -B build-heatclip -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-      - name: Build
-        run: cmake --build build-heatclip --config Release
-      - name: Sign and validate (auval gate)
+      - name: Configure (universal)
+        run: cmake -S heatclip -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+      - name: Build AU + VST3
+        run: cmake --build build --config Release --target GuttaProMic_AU GuttaProMic_VST3
+      - name: Ad-hoc sign
         run: |
-          AU=$(echo build-heatclip/*_artefacts/Release/AU/*.component)
-          VST3=$(echo build-heatclip/*_artefacts/Release/VST3/*.vst3)
-          echo "AU: $AU"
-          echo "VST3: $VST3"
-          codesign --force --deep --sign - "$AU" "$VST3"
+          codesign --force --deep -s - "build/GuttaProMic_artefacts/Release/AU/GUTTA MIXTAPE.component"
+          codesign --force --deep -s - "build/GuttaProMic_artefacts/Release/VST3/GUTTA MIXTAPE.vst3"
+          codesign --verify --deep --strict "build/GuttaProMic_artefacts/Release/AU/GUTTA MIXTAPE.component"
+          codesign --verify --deep --strict "build/GuttaProMic_artefacts/Release/VST3/GUTTA MIXTAPE.vst3"
+      - name: auval Ghc1 Dgt9
+        shell: bash
+        run: |
+          set -o pipefail
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "$AU" ~/Library/Audio/Plug-Ins/Components/
-          killall -9 AudioComponentRegistrar || true
-          auval -v aufx Ghc1 Dgt9
-      - name: Upload
-        uses: actions/upload-artifact@v4
+          cp -R "build/GuttaProMic_artefacts/Release/AU/GUTTA MIXTAPE.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -v aufx Ghc1 Dgt9 2>&1 | tee auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log
+          echo "auval Ghc1 Dgt9 PASS"
+      - name: Build installer pkg (AU+VST3 one box, wipes old)
+        run: cmake --build build --config Release --target GuttaProMicPkg
+      - name: Stage one-box artifact + gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "build/GuttaProMic_artefacts/Release/AU/GUTTA MIXTAPE Installer.pkg" dist/
+          cp heatclip/MIXTAPE-MANUAL.md dist/
+          cp auval.log dist/
+          # One box only: no loose AU/VST3 in the artifact.
+          if find dist \( -name "*.component" -o -name "*.vst3" \) | grep -q .; then echo "LOOSE PLUGIN IN DIST"; exit 1; fi
+          # Payload: both formats at exact LUNA scan paths + executables.
+          pkgutil --payload-files "dist/GUTTA MIXTAPE Installer.pkg" | tee payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA MIXTAPE.component" payload.txt
+          grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA MIXTAPE.vst3" payload.txt
+          grep -q "Components/GUTTA MIXTAPE.component/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA MIXTAPE.vst3/Contents/MacOS/" payload.txt
+          grep -q "VST3/GUTTA MIXTAPE.vst3/Contents/Resources/moduleinfo.json" payload.txt
+          # Version gates: both bundles + manual say 1.0.4.
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/AU/GUTTA MIXTAPE.component/Contents/Info.plist" | grep -qx "1.0.4"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/VST3/GUTTA MIXTAPE.vst3/Contents/Info.plist" | grep -qx "1.0.4"
+          head -3 heatclip/MIXTAPE-MANUAL.md | grep -q "v1.0.4"
+          # Size gate + hash.
+          PKG="dist/GUTTA MIXTAPE Installer.pkg"
+          SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
+          test "$SIZE" -gt 500000 && test "$SIZE" -lt 104857600
+          ls -lh "$PKG"; shasum -a 256 "$PKG"
+          find dist -maxdepth 2 -print
+      - uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-MIXTAPE-Mac
-          path: |
-            build-heatclip/*_artefacts/Release/AU/*.component/**
-            build-heatclip/*_artefacts/Release/VST3/*.vst3/**
+          name: GUTTA-MIXTAPE-Mac-v1.0.4
+          path: dist/
+          if-no-files-found: error

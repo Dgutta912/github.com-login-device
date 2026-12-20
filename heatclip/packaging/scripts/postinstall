@@ -1,5 +1,5 @@
 #!/bin/sh
-# GUTTA MIXTAPE v1.0.5: clear quarantine + AU cache.
+# GUTTA MIXTAPE v1.0.4: clear quarantine + AU cache.
 set -u
 for target in "/Library/Audio/Plug-Ins/Components/GUTTA MIXTAPE.component" \
               "/Library/Audio/Plug-Ins/VST3/GUTTA MIXTAPE.vst3"; do

@@ -32,6 +32,9 @@ juce_add_plugin(GuttaBadTakeRescue
     IS_MIDI_EFFECT FALSE COPY_PLUGIN_AFTER_BUILD FALSE
     AU_MAIN_TYPE kAudioUnitType_Effect AU_SANDBOX_SAFE TRUE)
 target_sources(GuttaBadTakeRescue PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+# Gutta canonical face artwork, embedded exact (bench copy 2026-12-19)
+juce_add_binary_data(GuttaBadTakeRescueFaceData SOURCES Resources/face-canonical-gutta.jpg)
+target_link_libraries(GuttaBadTakeRescue PRIVATE GuttaBadTakeRescueFaceData)
 target_compile_definitions(GuttaBadTakeRescue PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0
     DGUTTA_OWNER_UNLOCKED=1 DGUTTA_HAVE_ORT=1) # Gutta's own copy only; remove for locked builds

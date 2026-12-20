@@ -17,10 +17,12 @@ juce_add_plugin(GuttaPressureCooker
     IS_MIDI_EFFECT FALSE COPY_PLUGIN_AFTER_BUILD FALSE
     AU_MAIN_TYPE kAudioUnitType_Effect AU_SANDBOX_SAFE TRUE)
 target_sources(GuttaPressureCooker PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+# Gutta's exact face art, embedded byte-for-byte (no re-encode).
+juce_add_binary_data(GuttaPressureCookerFaceData SOURCES Source/FaceArt.jpg)
 target_compile_definitions(GuttaPressureCooker PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(GuttaPressureCooker PRIVATE juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags)
+    juce::juce_recommended_config_flags GuttaPressureCookerFaceData)
 if(APPLE)
     add_custom_target(GuttaPressureCookerPkg ALL
         DEPENDS GuttaPressureCooker_AU GuttaPressureCooker_VST3
@@ -36,5 +38,5 @@ if(PRESSURE_HARNESS)
     juce_add_console_app(PressureHarness PRODUCT_NAME "PressureHarness")
     target_sources(PressureHarness PRIVATE harness.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
     target_compile_definitions(PressureHarness PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="GUTTA DA PRESSURE COOKER")
-    target_link_libraries(PressureHarness PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+    target_link_libraries(PressureHarness PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags GuttaPressureCookerFaceData)
 endif()

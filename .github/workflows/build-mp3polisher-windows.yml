@@ -1,0 +1,66 @@
+name: Build GUTTA MP3 POLISHER (Windows)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["mp3polisher/**", ".github/workflows/build-mp3polisher-windows.yml"]
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S mp3polisher -B build-mp3polisher-win -DCMAKE_BUILD_TYPE=Release
+      - name: Build VST3
+        run: cmake --build build-mp3polisher-win --config Release --target GuttaProMic_VST3
+      - name: Windows installer (Inno Setup, wipes old, one box)
+        shell: pwsh
+        run: |
+          $vst3 = "build-mp3polisher-win/GuttaProMic_artefacts/Release/VST3/GUTTA MP3 POLISHER.vst3"
+          if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
+          $manualHead = Get-Content "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" -TotalCount 1
+          if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }
+          New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
+          Copy-Item -Recurse $vst3 "stage-win/"
+          Copy-Item "mp3polisher/GUTTA-MP3-POLISHER-MANUAL.md" "dist-win/"
+          @"
+          [Setup]
+          AppId={{7b3f9a21-5c44-4e8d-9a12-3f6d8c1b5e90}}
+          AppName=GUTTA MP3 POLISHER
+          AppVersion=1.0.0
+          VersionInfoVersion=1.0.0
+          AppPublisher=DGUTTA912
+          DefaultDirName={commonpf64}\Common Files\VST3
+          DisableDirPage=yes
+          PrivilegesRequired=admin
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          UninstallDisplayName=GUTTA MP3 POLISHER v1.0.0
+          OutputDir=dist-win
+          OutputBaseFilename=GUTTA-MP3-POLISHER-v1.0.0-Windows-Setup
+          Compression=lzma
+          SolidCompression=yes
+          [InstallDelete]
+          Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\GUTTA MP3 POLISHER.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\GUTTA MP3 POLISHER.vst3"
+          [Files]
+          Source: "stage-win\GUTTA MP3 POLISHER.vst3\*"; DestDir: "{app}\GUTTA MP3 POLISHER.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist-win\GUTTA-MP3-POLISHER-MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
+          "@ | Set-Content installer.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup missing - hard fail, no Windows ship" }
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          # One box only: Setup + manual in dist, no loose VST3.
+          if (Get-ChildItem -Recurse dist-win -Directory | Where-Object { $_.Name -like "*.vst3" }) { throw "Loose VST3 in dist-win" }
+          $setup = Get-Item "dist-win\GUTTA-MP3-POLISHER-v1.0.0-Windows-Setup.exe"
+          Write-Host "setup bytes=$($setup.Length)"
+          if ($setup.Length -lt 500000 -or $setup.Length -gt 104857600) { throw "Setup size gate failed" }
+          Get-ChildItem dist-win
+          Get-FileHash dist-win\GUTTA-MP3-POLISHER-v1.0.0-Windows-Setup.exe -Algorithm SHA256
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: GUTTA-MP3-POLISHER-Windows-v1.0.0
+          path: dist-win/**
+          if-no-files-found: error

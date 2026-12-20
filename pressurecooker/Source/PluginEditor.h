@@ -1,53 +1,43 @@
 #pragma once
 #include "PluginProcessor.h"
 
-// GUTTA DA PRESSURE COOKER v1.0.6 on the v7 face (approved 2026-12-15):
-// + SOLO pill under every knob, value+unit+range labels, quiz answer
-// fades out while pending / pops back with why, WHY producer page.
-// identical coordinated set - Final Boss gray/black/red, crown + GUTTA,
-// red script title seated off the A, IN-OUT curve + GR, pressure gauge
-// SIMMER/SQUEEZE/COOK/SERVE with GAIN MATCH above it, LEVELS IN/OUT,
-// 8 black Boss sliding knobs (no red circles), plain LEARN box,
-// covered PRODUCER IN THE ROOM, Class Is In Session centered, OPEN right.
-// Double-click a knob to take control after LEARN; drag alone snaps home.
+// GUTTA DA PRESSURE COOKER - Gutta's exact face art (1280x800 JPG,
+// embedded byte-for-byte as Source/FaceArt.jpg via BinaryData).
+// paint() is a SINGLE drawImage of that art, no overlays, no drawn
+// text/knobs/meters/curve. All controls are invisible hit areas laid
+// over the baked art: preset, A/B, ZERO, LEARN, 9 knobs, SOLO under
+// each knob, GAIN MATCH, pressure gauge (delta), OPEN.
+// DSP / LEARN numbers untouched - editor + CMake only.
 class GuttaPressureCookerEditor : public juce::AudioProcessorEditor, private juce::Timer
-// (Component already is a MouseListener: knob double-taps land here.)
 {
 public:
     explicit GuttaPressureCookerEditor (GuttaPressureCookerProcessor&);
     ~GuttaPressureCookerEditor() override;
     void paint (juce::Graphics&) override;
-    void visibilityChanged() override; // close-all: host hides editor on song change
-    void parentHierarchyChanged() override; // close-all: host attaches/detaches editor
-    void setEditorShowingForTest (bool showing); // bench only; host never sets it
-    void releaseEditorShowingForTest() { showingForTest = false; } // bench: hand back to real hooks
+    void visibilityChanged() override;
+    void parentHierarchyChanged() override;
+    void setEditorShowingForTest (bool showing);
+    void releaseEditorShowingForTest() { showingForTest = false; }
     bool timerRunningForTest() const { return isTimerRunning(); }
     long long timerTicksForTest() const { return timerTicks; }
     void resetWindowCountersForTest() { timerTicks = 0; resetRepaintCountersForTest(); }
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
-    // Compression quiz (LEVELS click after LEARN): red start, answer
-    // A/B, wrong stays red + OPEN checks, right turns green + OPEN.
     void toggleQuiz(); void answerQuiz (int picked);
     void toggleProducerForTest() { if (! openLocked() && proc.learnState.load() == 2) { covered = ! covered; refreshFace(); } }
-    void refreshFace(); // sync child state + full repaint (clicks only)
+    void refreshFace();
     bool quizActive() const { return quizFace; }
     int quizAnswerState() const { return quizAnswered; }
     bool openLocked() const { return quizIdx >= 0 && quizAnswered < 0 && covered; }
-    // Quiz fade (v1.0.5): the knob/answer the question asks about fades
-    // out while pending (no reading it off the face), pops back after.
     int quizFadeKnobForTest() const { return quizFadeKnob; }
     float quizFadeAlphaForTest() const { return quizFade; }
     float knobAlphaForTest (int k) const { return knobs[k].getAlpha(); }
     bool knobEnabledForTest (int k) const { return knobs[k].isEnabled(); }
     juce::String quizAnswerForTest() const { return quizA; }
-    // SOLO each function (v1.0.5): click SOLO under a knob, click again = full.
     void toggleSolo (int k);
     void pressZeroForTest() { if (zeroBtn.onClick) zeroBtn.onClick(); }
-    int soloKnobForTest() const { return proc.soloMode() - 1; } // -1 = full
-    // Knob takeover (v1.0.2): click never jumps, drag never fights the
-    // LEARN-lock, double-tap unlocks and the spot holds.
+    int soloKnobForTest() const { return proc.soloMode() - 1; }
     void snapbackTick();
     bool knobUnlockedForTest (int k) const { return unlocked[k]; }
     bool knobSnapsToMouseForTest (int k) const { return knobs[k].getSliderSnapsToMousePosition(); }
@@ -64,7 +54,7 @@ public:
     void resetRepaintCountersForTest() { paintCount = paintClipArea = repaintReqCount = repaintReqArea = 0; }
 private:
     void timerCallback() override;
-    void syncChildState();   // ALL child mutation lives here, never paint()
+    void syncChildState();
     struct FaceState {
         int ab = -1, ls = -1, progressPct = -1, solo = -1;
         bool covered = true, quizFace = false, gainmatch = false, delta = false;
@@ -76,15 +66,15 @@ private:
     FaceState makeFaceState() const;
     FaceState lastFace; bool faceValid = false; int lastWidth = 0;
     int lastLearnTextState = -1, lastLearnTextPct = -1;
-    juce::Rectangle<int> rect840 (int x, int y, int w, int h) const;
     long long paintCount = 0, paintClipArea = 0, repaintReqCount = 0, repaintReqArea = 0;
-    bool wasShowing = false; // close-all: true only while actually on screen
-    bool showingForTest = false; // bench only; host never sets it
+    bool wasShowing = false;
+    bool showingForTest = false;
     long long timerTicks = 0;
-    void handleShowingChanged (bool showing); // close-all window law (MIXTAPE5/Timer)
+    void handleShowingChanged (bool showing);
     void requestRepaint (juce::Rectangle<int> r) { if (! wasShowing) return; ++repaintReqCount; repaintReqArea += (long long) r.getWidth() * r.getHeight(); repaint (r); }
     void requestFullRepaint() { requestRepaint (getLocalBounds()); }
     GuttaPressureCookerProcessor& proc;
+    juce::Image faceImage; // Gutta's exact art, decoded once
     juce::Slider knobs[GuttaPressureCookerProcessor::NumKnobs];
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>
         att[GuttaPressureCookerProcessor::NumKnobs];
@@ -92,13 +82,12 @@ private:
     juce::TextButton aBtn { "A" }, bBtn { "B" }, learnBtn { "LEARN" }, openBtn { "OPEN" }, zeroBtn { "ZERO" };
     juce::TextButton quizBtnA { "A" }, quizBtnB { "B" };
     bool quizFace = false; int quizIdx = -1, quizCorrect = 0;
-    int quizAnswered = -1, quizPicked = -1; // -1 red/unanswered 0 wrong/red 1 right/green
-    int quizFadeKnob = -1; // knob index faded while pending, -2 = GR pill, -1 none
-    float quizFade = 1.0f; // 1 visible .. 0.08 faded out
+    int quizAnswered = -1, quizPicked = -1;
+    int quizFadeKnob = -1;
+    float quizFade = 1.0f;
     juce::String quizQ, quizA;
     bool covered = true;
     int lastPreset = -1;
-    // LEARN-lock / double-click takeover
     void unlockKnob (int k);
     float learnedVal[GuttaPressureCookerProcessor::NumKnobs] {};
     bool unlocked[GuttaPressureCookerProcessor::NumKnobs] {};

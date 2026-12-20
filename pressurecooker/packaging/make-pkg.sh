@@ -26,6 +26,7 @@ PLIST
 chmod +x "$PACKAGING/scripts/preinstall" "$PACKAGING/scripts/postinstall"
 pkgbuild --ownership recommended --root "$STAGE/root" \
   --identifier "com.dgutta912.guttadapressurecooker.pkg" --version "$VERSION" \
+  --install-location "/" --component-plist "$STAGE/components.plist" \
   --scripts "$PACKAGING/scripts" "$OUT"
 echo "PKG BUILT: $OUT"
 pkgutil --payload-files "$OUT" | head -20

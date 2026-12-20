@@ -1,19 +1,66 @@
-name: Build GUTTA MIXTAPE Windows
+name: Build GUTTA MIXTAPE (Windows)
 on:
   workflow_dispatch:
   push:
     paths: ["heatclip/**", ".github/workflows/build-heatclip-windows.yml"]
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Configure
         run: cmake -S heatclip -B build-heatclip-win -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        run: cmake --build build-heatclip-win --config Release
+      - name: Build VST3
+        run: cmake --build build-heatclip-win --config Release --target GuttaProMic_VST3
+      - name: Windows installer (Inno Setup, wipes old, one box)
+        shell: pwsh
+        run: |
+          $vst3 = "build-heatclip-win/GuttaProMic_artefacts/Release/VST3/GUTTA MIXTAPE.vst3"
+          if (-not (Test-Path $vst3)) { throw "VST3 missing at $vst3" }
+          $manualHead = (Get-Content "heatclip/MIXTAPE-MANUAL.md" -TotalCount 3) -join " "
+          if ($manualHead -notmatch "v1\.0\.9") { throw "Manual version gate failed: $manualHead" }
+          New-Item -ItemType Directory -Force dist-win, stage-win | Out-Null
+          Copy-Item -Recurse $vst3 "stage-win/"
+          Copy-Item "heatclip/MIXTAPE-MANUAL.md" "dist-win/"
+          @"
+          [Setup]
+          AppId={{7b3f9a21-5c44-4e8d-9a12-3f6d8c1b5e90}}
+          AppName=GUTTA MIXTAPE
+          AppVersion=1.0.4
+          VersionInfoVersion=1.0.4
+          AppPublisher=DGUTTA912
+          DefaultDirName={commonpf64}\Common Files\VST3
+          DisableDirPage=yes
+          PrivilegesRequired=admin
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          UninstallDisplayName=GUTTA MIXTAPE v1.0.4
+          OutputDir=dist-win
+          OutputBaseFilename=GUTTA-MIXTAPE-v1.0.4-Windows-Setup
+          Compression=lzma
+          SolidCompression=yes
+          [InstallDelete]
+          Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\GUTTA MIXTAPE.vst3"
+          Type: filesandordirs; Name: "{userappdata}\..\Local\Programs\Common\VST3\GUTTA MIXTAPE.vst3"
+          [Files]
+          Source: "stage-win\GUTTA MIXTAPE.vst3\*"; DestDir: "{app}\GUTTA MIXTAPE.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
+          Source: "dist-win\MIXTAPE-MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
+          "@ | Set-Content installer.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup missing - hard fail, no Windows ship" }
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          # One box only: Setup + manual in dist, no loose VST3.
+          if (Get-ChildItem -Recurse dist-win -Directory | Where-Object { $_.Name -like "*.vst3" }) { throw "Loose VST3 in dist-win" }
+          $setup = Get-Item "dist-win\GUTTA-MIXTAPE-v1.0.4-Windows-Setup.exe"
+          Write-Host "setup bytes=$($setup.Length)"
+          if ($setup.Length -lt 500000 -or $setup.Length -gt 104857600) { throw "Setup size gate failed" }
+          Get-ChildItem dist-win
+          Get-FileHash dist-win\GUTTA-MIXTAPE-v1.0.4-Windows-Setup.exe -Algorithm SHA256
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-MIXTAPE-Windows
-          path: build-heatclip-win/*_artefacts/Release/VST3/*.vst3/**
+          name: GUTTA-MIXTAPE-Windows-v1.0.4
+          path: dist-win/**
+          if-no-files-found: error

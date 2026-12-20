@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuttaMixtape VERSION 1.0.5)
+project(GuttaMixtape VERSION 1.0.4)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(GuttaMixtape
-    VERSION 1.0.5
+    VERSION 1.0.4
     COMPANY_NAME "DGUTTA912"
     BUNDLE_ID "com.dgutta912.heatclip"
     PLUGIN_MANUFACTURER_CODE Dgt9
@@ -35,6 +35,12 @@ target_sources(GuttaMixtape PRIVATE
     Source/PluginEditor.cpp
 )
 
+# Bench face 2026-12-19: Gutta's exact artwork, embedded
+# byte-for-byte. The only image in the build.
+juce_add_binary_data(GuttaMixtapeFaceData
+    SOURCES artwork/gutta-mixtape-face.jpg
+)
+
 target_compile_definitions(GuttaMixtape PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
@@ -43,19 +49,20 @@ target_compile_definitions(GuttaMixtape PUBLIC
 )
 
 target_link_libraries(GuttaMixtape PRIVATE
+    GuttaMixtapeFaceData
     juce::juce_audio_utils
     juce::juce_dsp
     juce::juce_recommended_config_flags
 )
 
-# v1.0.5 one-box packaging inside the build, so the existing
+# v1.0.4 one-box packaging inside the build, so the existing
 # Mac/Windows workflows ship installers with no workflow edit.
 if(APPLE)
     add_custom_target(GuttaMixtapePackage ALL
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/packaging/make-pkg.sh"
                 "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/dist"
         DEPENDS GuttaMixtape_AU GuttaMixtape_VST3
-        COMMENT "Packaging GUTTA MIXTAPE v1.0.5 Mac installer"
+        COMMENT "Packaging GUTTA MIXTAPE v1.0.4 Mac installer"
         VERBATIM)
 elseif(WIN32)
     add_custom_target(GuttaMixtapePackage ALL
@@ -64,6 +71,6 @@ elseif(WIN32)
                 -BuildDir "${CMAKE_CURRENT_BINARY_DIR}"
                 -SourceDir "${CMAKE_CURRENT_SOURCE_DIR}"
         DEPENDS GuttaMixtape_VST3
-        COMMENT "Packaging GUTTA MIXTAPE v1.0.5 Windows Setup"
+        COMMENT "Packaging GUTTA MIXTAPE v1.0.4 Windows Setup"
         VERBATIM)
 endif()

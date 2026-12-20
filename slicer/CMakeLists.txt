@@ -114,6 +114,13 @@ juce_add_plugin(GuttaSlicer
 
 juce_generate_juce_header(GuttaSlicer)
 
+# Gutta's silver exact face art, embedded byte-for-byte (1279x800, sha256
+# e28d1859ab82cd5723de0d3bbbb5619d9f4d55108be0dcba5b89416368f8ee7e).
+juce_add_binary_data(GuttaSlicerFaceData
+    HEADER_NAME GuttaSlicerFaceData.h
+    NAMESPACE BinaryData
+    SOURCES Assets/GuttaSlicerFace.jpg)
+
 target_sources(GuttaSlicer PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
@@ -128,6 +135,7 @@ target_compile_definitions(GuttaSlicer PUBLIC
 )
 
 target_link_libraries(GuttaSlicer PRIVATE
+    GuttaSlicerFaceData
     juce::juce_audio_utils
     juce::juce_dsp
     juce::juce_recommended_config_flags

@@ -29,6 +29,7 @@ build_pkg() { # $1 artefacts  $2 pkg-id  $3 out-pkg
 PLIST
   pkgbuild --ownership recommended --root "$STAGE/root" \
     --identifier "$PKGID" --version "$VERSION" \
+    --install-location "/" --component-plist "$STAGE/components.plist" \
     --scripts "$PACKAGING/scripts" "$OUT"
   rm -rf "$STAGE"
   echo "PKG BUILT: $OUT"

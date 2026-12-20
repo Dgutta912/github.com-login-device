@@ -1,8 +1,6 @@
 # GUTTA MIXTAPE — manual
 
-Version 1.0.5. Same boombox, same sound, same three knobs.
-v1.0.5 is a window fix only: switching songs stops the hidden
-editor's timer and repaints; fresh repaint when you come back.
+Version 1.0.4. Same boombox, same sound, same three knobs.
 New: the crowned cassette man is off the speaker. He stands
 on the knob row, walks to whichever knob you drag, turns it
 with you, and lights up while he works. His mood face shows
@@ -55,7 +53,7 @@ cool face.
   > Open (or Privacy & Security > Open Anyway), password
   once, restart LUNA, RESCAN ALL, search **DGUTTA912**.
   AU + VST3. Older MIXTAPE copies are removed automatically.
-- **Windows:** unzip, run **GUTTA-MIXTAPE-v1.0.5-Windows-Setup.exe**,
+- **Windows:** unzip, run **GUTTA-MIXTAPE-v1.0.4-Windows-Setup.exe**,
   restart your DAW, rescan. VST3. Older copies removed
   automatically.
 
