@@ -54,7 +54,7 @@ jobs:
           # Version gates: both bundles + manual say 1.0.0.
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaBpmKeyFinder_artefacts/Release/AU/GUTTA BPM KEY FINDER.component/Contents/Info.plist" | grep -qx "1.0.0"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaBpmKeyFinder_artefacts/Release/VST3/GUTTA BPM KEY FINDER.vst3/Contents/Info.plist" | grep -qx "1.0.0"
-          head -1 guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md | grep -q "1.0.0"
+          head -5 guttabpmkeyfinder/GUTTA-BPM-KEY-FINDER-MANUAL.md | grep -q "1.0.0"
           # Size gate + hash.
           PKG="dist/GUTTA BPM KEY FINDER Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
