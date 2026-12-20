@@ -1,4 +1,4 @@
-name: Build GUTTA FINAL BOSS (Windows v3.3.32)
+name: Build GUTTA FINAL BOSS (Windows v3.3.33)
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Source version gates (v3.3.32 everywhere, face included)
+      - name: Source version gates (v3.3.33 everywhere, face included)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -23,16 +23,16 @@ jobs:
               throw "SOURCE GATE FAIL: $What ($Pattern not in $Path)"
             }
           }
-          Assert-Match "finalboss/CMakeLists.txt" "project\(GuttaFinalBoss VERSION 3\.3\.32\)" "CMake project version"
-          Assert-Match "finalboss/CMakeLists.txt" "VERSION 3\.3\.32 COMPANY_NAME" "plugin version"
-          Assert-Match "finalboss/Source/PluginProcessor.h" 'version = "3\.3\.32"' "processor version constant"
+          Assert-Match "finalboss/CMakeLists.txt" "project\(GuttaFinalBoss VERSION 3\.3\.33\)" "CMake project version"
+          Assert-Match "finalboss/CMakeLists.txt" "VERSION 3\.3\.33 COMPANY_NAME" "plugin version"
+          Assert-Match "finalboss/Source/PluginProcessor.h" 'version = "3\.3\.33"' "processor version constant"
           $manualHead = Get-Content "finalboss/FINAL-BOSS-MANUAL.md" -TotalCount 1
-          if ($manualHead -notmatch "v3\.3\.32") { throw "SOURCE GATE FAIL: manual head is not v3.3.32: $manualHead" }
-          Assert-Match "finalboss/FINAL-BOSS-MANUAL.md" "Version check: this manual is v3\.3\.32" "manual version check"
+          if ($manualHead -notmatch "v3\.3\.33") { throw "SOURCE GATE FAIL: manual head is not v3.3.33: $manualHead" }
+          Assert-Match "finalboss/FINAL-BOSS-MANUAL.md" "Version check: this manual is v3\.3\.33" "manual version check"
           foreach ($f in @("finalboss/CMakeLists.txt","finalboss/Source/PluginProcessor.h","finalboss/Source/PluginEditor.cpp",".github/workflows/build-finalboss-windows.yml")) {
-            if (Select-String -Path $f -Pattern "3\.3\.23" -Quiet) { throw "SOURCE GATE FAIL: stale old version in $f" }
+            if (Select-String -Path $f -Pattern "3\.3\.32" -Quiet) { throw "SOURCE GATE FAIL: stale old version in $f" }
           }
-          Write-Host "SOURCE GATES PASS v3.3.32"
+          Write-Host "SOURCE GATES PASS v3.3.33"
 
       - name: Configure
         run: cmake -S finalboss -B build-finalboss-win -DCMAKE_BUILD_TYPE=Release
@@ -40,7 +40,7 @@ jobs:
       - name: Build VST3 only
         run: cmake --build build-finalboss-win --config Release --target GuttaFinalBoss_VST3
 
-      - name: Build Inno Setup one-box installer v3.3.32
+      - name: Build Inno Setup one-box installer v3.3.33
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -59,34 +59,34 @@ jobs:
           $ascii = [Text.Encoding]::ASCII.GetString($bytes)
           if ($text -match "Try GUTTA FINAL BOSS|Try Gutta|Unregistered|TRIAL|Trial") { throw "TRIAL BUILD DETECTED - refusing to package" }
           Write-Host "Trial-string guard passed (no Try/Unregistered strings)"
-          if (($text -notmatch "3\.3\.32") -and ($ascii -notmatch "v3\.3\.32")) { throw "VERSION SCAN FAIL: 3.3.32 not found in VST3 binary" }
+          if (($text -notmatch "3\.3\.33") -and ($ascii -notmatch "v3\.3\.33")) { throw "VERSION SCAN FAIL: 3.3.33 not found in VST3 binary" }
           $moduleInfo = Get-ChildItem -Recurse "stage-win/GUTTA FINAL BOSS.vst3" -Filter moduleinfo.json -File | Select-Object -First 1
           if ($moduleInfo) {
             $mi = Get-Content $moduleInfo.FullName -Raw
-            if ($mi -notmatch "3\.3\.32") { throw "VERSION GATE FAIL: moduleinfo.json is not 3.3.32" }
-            Write-Host "moduleinfo.json version gate PASS 3.3.32"
+            if ($mi -notmatch "3\.3\.33") { throw "VERSION GATE FAIL: moduleinfo.json is not 3.3.33" }
+            Write-Host "moduleinfo.json version gate PASS 3.3.33"
           }
-          Write-Host "Binary version scan PASS 3.3.32"
+          Write-Host "Binary version scan PASS 3.3.33"
           choco install innosetup -y --no-progress
           $iss = @"
           [Setup]
           AppId={{9f3b6c2a-8d41-4e7f-b5a6-1c2d3e4f5a6b}}
           AppName=GUTTA FINAL BOSS
-          AppVersion=3.3.32
-          VersionInfoVersion=3.3.32
+          AppVersion=3.3.33
+          VersionInfoVersion=3.3.33
           AppPublisher=DGUTTA912
           DefaultDirName={commonpf64}\Common Files\VST3
           DisableDirPage=yes
           DisableProgramGroupPage=yes
           OutputDir=dist-win
-          OutputBaseFilename=GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup
+          OutputBaseFilename=GUTTA-FINAL-BOSS-v3.3.33-Windows-Setup
           Compression=lzma2
           SolidCompression=yes
           WizardStyle=modern
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
           PrivilegesRequired=admin
-          UninstallDisplayName=GUTTA FINAL BOSS v3.3.32
+          UninstallDisplayName=GUTTA FINAL BOSS v3.3.33
           [InstallDelete]
           Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\GUTTA FINAL BOSS.vst3"
           Type: filesandordirs; Name: "{commonpf64}\Common Files\VST3\FINAL BOSS.vst3"
@@ -100,7 +100,7 @@ jobs:
           "@
           $iss | Out-File -Encoding ascii finalboss.iss
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" finalboss.iss
-          $setup = "dist-win/GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe"
+          $setup = "dist-win/GUTTA-FINAL-BOSS-v3.3.33-Windows-Setup.exe"
           if (-not (Test-Path $setup)) { throw "Installer not created: $setup" }
           # Size/scan + one-box gates: real installer, exactly one
           # file in dist-win, no loose VST3/manual/zip beside it.
@@ -111,23 +111,23 @@ jobs:
           if ($distFiles.Count -ne 1) { throw "ONE-BOX GATE FAIL: dist-win must hold only the Setup exe, found: $($distFiles.Name -join ', ')" }
           if (Get-ChildItem dist-win -Recurse -Include *.vst3,*.zip,*.md) { throw "ONE-BOX GATE FAIL: loose file in dist-win" }
           Get-ChildItem dist-win -File | ForEach-Object { Write-Host "$($_.Name)  $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
-          Write-Host "WINDOWS ONE-BOX + SIZE GATES PASS v3.3.32"
+          Write-Host "WINDOWS ONE-BOX + SIZE GATES PASS v3.3.33"
 
       - name: Box check installer manual only
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          Write-Host 'BOX BEFORE:'; Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe' | ForEach-Object { Write-Host $_.FullName $_.Length }
-          Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe' | Where-Object { $_.Extension -notin '.exe','.msi' -and $_.Name -notmatch '(?i)manual.*\.(md|pdf)$' } | Remove-Item -Force
-          $files=@(Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe')
+          Write-Host 'BOX BEFORE:'; Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.33-Windows-Setup.exe' | ForEach-Object { Write-Host $_.FullName $_.Length }
+          Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.33-Windows-Setup.exe' | Where-Object { $_.Extension -notin '.exe','.msi' -and $_.Name -notmatch '(?i)manual.*\.(md|pdf)$' } | Remove-Item -Force
+          $files=@(Get-ChildItem -Recurse -File 'dist-win/GUTTA-FINAL-BOSS-v3.3.33-Windows-Setup.exe')
           if(@($files | Where-Object { $_.Extension -in '.exe','.msi' }).Count -lt 1){ throw 'no installer in box' }
           $total=($files | Measure-Object Length -Sum).Sum
           foreach($f in $files){ $h=(Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower(); Write-Host "BOX_FILE $($f.Name) $($f.Length) $h" }
           Write-Host "BOX_TOTAL_BYTES $total"
           if($total -ge 100000000){ throw 'box >=100MB' }
-      - name: Upload Windows one-box v3.3.32
+      - name: Upload Windows one-box v3.3.33
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-FINAL-BOSS-Windows-v3.3.32
-          path: dist-win/GUTTA-FINAL-BOSS-v3.3.32-Windows-Setup.exe
+          name: GUTTA-FINAL-BOSS-Windows-v3.3.33
+          path: dist-win/GUTTA-FINAL-BOSS-v3.3.33-Windows-Setup.exe
           if-no-files-found: error
