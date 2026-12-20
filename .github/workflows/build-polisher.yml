@@ -58,7 +58,7 @@ jobs:
           grep -q "13.7" polisher/GUTTA-PRO-MIC-MANUAL.md
           # Size gate + hash.
           PKG="dist/GUTTA PRO MIC Installer.pkg"
-          SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
+          SIZE=$(stat -f %z "$PKG"); echo "pkg bytes=$SIZE"
           test "$SIZE" -gt 500000 && test "$SIZE" -lt 104857600
           ls -lh "$PKG"; shasum -a 256 "$PKG"
           find dist -maxdepth 2 -print
