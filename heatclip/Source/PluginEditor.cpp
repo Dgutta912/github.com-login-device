@@ -30,8 +30,8 @@ namespace
 
 GuttaHeatClipEditor::GuttaHeatClipEditor (GuttaHeatClipProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
-      face (juce::ImageCache::getFromMemory (BinaryData::gutta_mixtape_face_jpg,
-                                             BinaryData::gutta_mixtape_face_jpgSize))
+      face (juce::ImageCache::getFromMemory (BinaryData::GuttaMixtapeFace_jpg,
+                                             BinaryData::GuttaMixtapeFace_jpgSize))
 {
     jassert (face.isValid());
     setOpaque (true);
