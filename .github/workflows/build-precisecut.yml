@@ -56,9 +56,9 @@ jobs:
           grep -q "VST3/GUTTA PRECISE CUT.vst3/Contents/Resources/moduleinfo.json" payload.txt
           test -d "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/MacOS"
           ls "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/MacOS"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/AU/GUTTA PRECISE CUT.component/Contents/Info.plist" | grep -qx "1.0.25"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/Info.plist" | grep -qx "1.0.25"
-          head -1 precisecut/PRECISE-CUT-MANUAL.md | grep -q "v1.0.25"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/AU/GUTTA PRECISE CUT.component/Contents/Info.plist" | grep -qx "1.0.26"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "dist/VST3/GUTTA PRECISE CUT.vst3/Contents/Info.plist" | grep -qx "1.0.26"
+          head -1 precisecut/PRECISE-CUT-MANUAL.md | grep -q "v1.0.26"
           ls -lh "dist/GUTTA PRECISE CUT Installer.pkg"
           shasum -a 256 "dist/GUTTA PRECISE CUT Installer.pkg"
           find dist -maxdepth 3 -print
