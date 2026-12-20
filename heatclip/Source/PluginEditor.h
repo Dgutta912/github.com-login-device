@@ -1,11 +1,13 @@
 #pragma once
 #include "PluginProcessor.h"
 
-// GUTTA MIXTAPE live face (2026-12-20): Gutta's artwork byte-identical,
-// overlay ONLY live truth on the pictured spots: knob pointers + tick-ring
-// arc lights on the pictured knobs, live numbers inside the pictured
-// readout strip digit boxes, level segment on the pictured SAT curve.
-// No repaint, no new controls. DSP/numbers untouched.
+// GUTTA MIXTAPE exact picture (2026-12-20): Gutta's artwork
+// byte-identical, HIS PIXELS ONLY. No drawn lines/boxes/knobs over
+// his art: his pictured red pointers extracted + rotated, baked
+// pointers/readouts erased with his own neighbouring pixels, his
+// red ticks/notes/SAT pixels brightened inside their pictured
+// areas, live numbers only inside his readout strip. Factory
+// ready-go DRIVE 0.0 / WARMTH -4.0 / OUT 0.0. DSP untouched.
 class GuttaHeatClipEditor : public juce::AudioProcessorEditor,
                             private juce::Timer
 {
@@ -27,7 +29,6 @@ public:
     static constexpr int minW = 680, minH = 361;
     static constexpr int maxW = faceW, maxH = faceH;
 
-    // Bench hooks (read-only state, no behaviour change).
     int knobAtForTest (juce::Point<int>) const;
     int repaintCountForTest() const { return repaintReqCount; }
     int pressedKnobForTest() const { return pressedKnob; }
@@ -40,7 +41,8 @@ private:
     void paintLive (juce::Graphics&);
 
     GuttaHeatClipProcessor& proc;
-    juce::Image face, scaledFace;
+    juce::Image face, cleanFace, redFace, satImg;
+    juce::Image pointerImg[3], tickImg[3];
     int dragKnob = -1, pressedKnob = -1;
     float dragStartX = 0, dragStartY = 0, dragStartNorm = 0;
     int repaintReqCount = 0, timerTicks = 0;

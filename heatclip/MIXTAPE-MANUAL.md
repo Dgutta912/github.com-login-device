@@ -1,6 +1,6 @@
 # GUTTA MIXTAPE — manual
 
-Version 1.0.4. Same boombox, same sound, same three knobs.
+Version 1.0.5. Same boombox, same sound, same three knobs.
 The pictured knobs are live: pointers move, the tick ring lights
 to your setting, and the numbers in the tape screen top strip —
 DRIVE, WARMTH, OUT — read your real settings as you turn.
@@ -47,7 +47,7 @@ cool face.
   > Open (or Privacy & Security > Open Anyway), password
   once, restart LUNA, RESCAN ALL, search **DGUTTA912**.
   AU + VST3. Older MIXTAPE copies are removed automatically.
-- **Windows:** unzip, run **GUTTA-MIXTAPE-v1.0.4-Windows-Setup.exe**,
+- **Windows:** unzip, run **GUTTA-MIXTAPE-v1.0.5-Windows-Setup.exe**,
   restart your DAW, rescan. VST3. Older copies removed
   automatically.
 
