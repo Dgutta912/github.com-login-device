@@ -51,10 +51,10 @@ jobs:
           grep -q "Components/GUTTA MIXTAPE.component/Contents/MacOS/" payload.txt
           grep -q "VST3/GUTTA MIXTAPE.vst3/Contents/MacOS/" payload.txt
           grep -q "VST3/GUTTA MIXTAPE.vst3/Contents/Resources/moduleinfo.json" payload.txt
-          # Version gates: both bundles + manual say 1.0.4.
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMixtape_artefacts/Release/AU/GUTTA MIXTAPE.component/Contents/Info.plist" | grep -qx "1.0.4"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMixtape_artefacts/Release/VST3/GUTTA MIXTAPE.vst3/Contents/Info.plist" | grep -qx "1.0.4"
-          head -3 heatclip/MIXTAPE-MANUAL.md | grep -q "1.0.4"
+          # Version gates: both bundles + manual say 1.0.5.
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMixtape_artefacts/Release/AU/GUTTA MIXTAPE.component/Contents/Info.plist" | grep -qx "1.0.5"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaMixtape_artefacts/Release/VST3/GUTTA MIXTAPE.vst3/Contents/Info.plist" | grep -qx "1.0.5"
+          head -3 heatclip/MIXTAPE-MANUAL.md | grep -q "1.0.5"
           # Size gate + hash.
           PKG="dist/GUTTA MIXTAPE Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
@@ -63,6 +63,6 @@ jobs:
           find dist -maxdepth 2 -print; test "$(find dist -type f | wc -l | tr -d ' ')" = "2"; echo "BOX OK installer+manual only under 100MB"
       - uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-MIXTAPE-Mac-v1.0.4
+          name: GUTTA-MIXTAPE-Mac-v1.0.5
           path: dist/
           if-no-files-found: error
