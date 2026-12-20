@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp "build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC Installer.pkg" dist/
+          find build -name "*Installer.pkg" -print; cp "$(find build -name '*Installer.pkg' | head -1)" dist/
           cp polisher/GUTTA-PRO-MIC-MANUAL.md dist/
           # auval.log stays in job log only; box is installer+manual only
           # One box only: no loose AU/VST3 in the artifact.
