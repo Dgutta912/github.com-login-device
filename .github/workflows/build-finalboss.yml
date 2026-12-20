@@ -1,4 +1,4 @@
-name: Build GUTTA FINAL BOSS (Mac v3.3.32)
+name: Build GUTTA FINAL BOSS (Mac v3.3.33)
 
 on:
   push:
@@ -14,25 +14,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Source version gates (v3.3.32 everywhere, face included)
+      - name: Source version gates (v3.3.33 everywhere, face included)
         run: |
           set -euo pipefail
-          grep -q 'project(GuttaFinalBoss VERSION 3.3.32)' finalboss/CMakeLists.txt
-          grep -q 'VERSION 3.3.32 COMPANY_NAME' finalboss/CMakeLists.txt
-          grep -q 'static constexpr const char\* version = "3.3.32";' finalboss/Source/PluginProcessor.h
+          grep -q 'project(GuttaFinalBoss VERSION 3.3.33)' finalboss/CMakeLists.txt
+          grep -q 'VERSION 3.3.33 COMPANY_NAME' finalboss/CMakeLists.txt
+          grep -q 'static constexpr const char\* version = "3.3.33";' finalboss/Source/PluginProcessor.h
           # FINAL BOSS) AND inside the PRO box. One alone = stale face.
-          head -1 finalboss/FINAL-BOSS-MANUAL.md | grep -q 'v3.3.32'
-          grep -q 'Version check: this manual is v3.3.32' finalboss/FINAL-BOSS-MANUAL.md
+          head -1 finalboss/FINAL-BOSS-MANUAL.md | grep -q 'v3.3.33'
+          grep -q 'Version check: this manual is v3.3.33' finalboss/FINAL-BOSS-MANUAL.md
           # Installer must wipe old Boss (preinstall) and land both
           # formats at their exact system paths (make-pkg payload).
           grep -q 'FINAL\*BOSS\*.component' finalboss/packaging/scripts/preinstall
           grep -q 'FINAL\*BOSS\*.vst3' finalboss/packaging/scripts/preinstall
           grep -q 'Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component' finalboss/packaging/make-pkg.sh
           grep -q 'Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3' finalboss/packaging/make-pkg.sh
-          if grep -RIn '3\.3\.23' finalboss/CMakeLists.txt finalboss/Source/PluginProcessor.h finalboss/Source/PluginEditor.cpp .github/workflows/build-finalboss.yml; then
-            echo "FAILED: stale old version in Boss32 packaging/source gates"; exit 1
+          if grep -RIn '3\.3\.32' finalboss/CMakeLists.txt finalboss/Source/PluginProcessor.h finalboss/Source/PluginEditor.cpp .github/workflows/build-finalboss.yml; then
+            echo "FAILED: stale old version in Boss33 packaging/source gates"; exit 1
           fi
-          echo "SOURCE GATES PASS v3.3.32"
+          echo "SOURCE GATES PASS v3.3.33"
 
       - name: Configure (Universal Binary)
         run: >
@@ -53,12 +53,12 @@ jobs:
           codesign --force --deep -s - "$VST3"
           codesign --verify --deep --strict "$AU"
           codesign --verify --deep --strict "$VST3"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "3.3.32"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$VST3/Contents/Info.plist" | grep -qx "3.3.32"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "3.3.33"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$VST3/Contents/Info.plist" | grep -qx "3.3.33"
           # Scan: face version string in both binaries, no trial strings.
           for BIN in "$AU/Contents/MacOS/GUTTA FINAL BOSS" "$VST3/Contents/MacOS/GUTTA FINAL BOSS"; do
             test -s "$BIN"
-            grep -a -q '3.3.32' "$BIN"
+            grep -a -q '3.3.33' "$BIN"
             if grep -a -qiE 'Try GUTTA FINAL BOSS|Unregistered|TRIAL BUILD' "$BIN"; then
               echo "FAILED: trial string in $BIN"; exit 1
             fi
@@ -109,14 +109,14 @@ jobs:
           test -d "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component"
           test -d "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
-            "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component/Contents/Info.plist" | grep -qx "3.3.32"
+            "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component/Contents/Info.plist" | grep -qx "3.3.33"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
-            "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3/Contents/Info.plist" | grep -qx "3.3.32"
+            "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3/Contents/Info.plist" | grep -qx "3.3.33"
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 2
           auval -v aufx Gfb1 Dgt9 2>&1 | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
-          echo "INSTALLED AUVAL PASS aufx Gfb1 Dgt9 v3.3.32"
+          echo "INSTALLED AUVAL PASS aufx Gfb1 Dgt9 v3.3.33"
 
       - name: Box check installer manual only
         shell: bash
@@ -128,9 +128,9 @@ jobs:
           test "$(find 'dist' -iname '*.pkg' | wc -l | tr -d ' ')" -ge 1
           total=0; while IFS= read -r f; do sz=$(stat -f%z "$f"); total=$((total+sz)); echo "BOX_FILE $(basename "$f") $sz $(shasum -a 256 "$f" | awk '{print $1}')"; done < <(find 'dist' -type f)
           echo "BOX_TOTAL_BYTES $total"; test "$total" -lt 100000000
-      - name: Upload Mac one-box v3.3.32
+      - name: Upload Mac one-box v3.3.33
         uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-FINAL-BOSS-Mac-v3.3.32
+          name: GUTTA-FINAL-BOSS-Mac-v3.3.33
           path: dist/
           if-no-files-found: error
