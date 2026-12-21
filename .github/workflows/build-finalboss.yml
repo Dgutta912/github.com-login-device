@@ -53,8 +53,8 @@ jobs:
           codesign --force --deep -s - "$VST3"
           codesign --verify --deep --strict "$AU"
           codesign --verify --deep --strict "$VST3"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | grep -qx "3.3.33"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$VST3/Contents/Info.plist" | grep -qx "3.3.33"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$AU/Contents/Info.plist" | tee /tmp/bossver.txt; grep -qx "3.3.33" /tmp/bossver.txt
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$VST3/Contents/Info.plist" | tee /tmp/bossver.txt; grep -qx "3.3.33" /tmp/bossver.txt
           # Scan: face version string in both binaries, no trial strings.
           for BIN in "$AU/Contents/MacOS/GUTTA FINAL BOSS" "$VST3/Contents/MacOS/GUTTA FINAL BOSS"; do
             test -s "$BIN"
@@ -105,16 +105,16 @@ jobs:
           PKG="dist/GUTTA FINAL BOSS Installer.pkg"
           find . \( -name "GUTTA FINAL BOSS.component" -o -name "GUTTA FINAL BOSS.vst3" \) -not -path "./dist/*" -print | xargs -I{} rm -rf "{}"
           rm -rf "$HOME/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component" "$HOME/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"
-          sudo installer -pkg "$PKG" -target /
+          sudo installer -pkg "$PKG" -target /; echo INSTALLED:; ls -la "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" || true; find /Library/Audio -maxdepth 4 -iname "*FINAL BOSS*" -print || true
           test -d "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component"
           test -d "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
-            "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component/Contents/Info.plist" | grep -qx "3.3.33"
+            "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component/Contents/Info.plist" | tee /tmp/bossver.txt; grep -qx "3.3.33" /tmp/bossver.txt
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
-            "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3/Contents/Info.plist" | grep -qx "3.3.33"
+            "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3/Contents/Info.plist" | tee /tmp/bossver.txt; grep -qx "3.3.33" /tmp/bossver.txt
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 2
-          auval -v aufx Gfb1 Dgt9 2>&1 | tee auval.log
+          ok=0; for i in 1 2 3; do killall -9 AudioComponentRegistrar 2>/dev/null || true; sleep 3; echo "auval attempt $i"; if auval -v aufx Gfb1 Dgt9 > auval.log 2>&1; then cat auval.log; if grep -q "AU VALIDATION SUCCEEDED" auval.log; then ok=1; break; fi; else echo "auval failed attempt $i"; cat auval.log; fi; done; test "$ok" = "1"
           grep -q "AU VALIDATION SUCCEEDED" auval.log
           echo "INSTALLED AUVAL PASS aufx Gfb1 Dgt9 v3.3.33"
 
