@@ -41,22 +41,17 @@ jobs:
           mkdir -p dist
           find build -name "*Installer.pkg" -print; cp "$(find build -name '*Installer.pkg' | head -1)" dist/
           cp polisher/GUTTA-PRO-MIC-MANUAL.md dist/
-          # auval.log stays in job log only; box is installer+manual only
-          # One box only: no loose AU/VST3 in the artifact.
           if find dist \( -name "*.component" -o -name "*.vst3" \) | grep -q .; then echo "LOOSE PLUGIN IN DIST"; exit 1; fi
-          # Payload: both formats at exact LUNA scan paths + executables.
           pkgutil --payload-files "dist/GUTTA PRO MIC Installer.pkg" | tee payload.txt
           grep -qx "./Library/Audio/Plug-Ins/Components/GUTTA PRO MIC.component" payload.txt
           grep -qx "./Library/Audio/Plug-Ins/VST3/GUTTA PRO MIC.vst3" payload.txt
           grep -q "Components/GUTTA PRO MIC.component/Contents/MacOS/" payload.txt
           grep -q "VST3/GUTTA PRO MIC.vst3/Contents/MacOS/" payload.txt
           grep -q "VST3/GUTTA PRO MIC.vst3/Contents/Resources/moduleinfo.json" payload.txt
-          # Version gates: both bundles + manual say 1.0.9.
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC.component/Contents/Info.plist" | grep -qx "1.0.9"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/VST3/GUTTA PRO MIC.vst3/Contents/Info.plist" | grep -qx "1.0.9"
-          head -5 polisher/GUTTA-PRO-MIC-MANUAL.md | grep -q "1.0.9"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC.component/Contents/Info.plist" | grep -qx "1.0.10"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/VST3/GUTTA PRO MIC.vst3/Contents/Info.plist" | grep -qx "1.0.10"
+          head -5 polisher/GUTTA-PRO-MIC-MANUAL.md | grep -q "1.0.10"
           grep -q "13.7" polisher/GUTTA-PRO-MIC-MANUAL.md
-          # Size gate + hash.
           PKG="dist/GUTTA PRO MIC Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
           test "$SIZE" -gt 500000 && test "$SIZE" -lt 104857600
@@ -64,6 +59,6 @@ jobs:
           find dist -maxdepth 2 -print
       - uses: actions/upload-artifact@v4
         with:
-          name: GUTTA-PRO-MIC-Mac-v1.0.9
+          name: GUTTA-PRO-MIC-Mac-v1.0.10
           path: dist/
           if-no-files-found: error
