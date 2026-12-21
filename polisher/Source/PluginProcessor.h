@@ -93,7 +93,7 @@ private:
     promic::Processor dsp;
     promic::Analyzer analyzer;
     promic::Correction corr = promic::defaultCorrection();
-    std::array<std::atomic<float>, 11> corrSnap; // [10]=inputRmsDb (v1.0.9 tracker read)
+    std::array<std::atomic<float>, 12> corrSnap; // [10]=inputRmsDb (v1.0.9 tracker read)
     std::atomic<bool> corrLearnedSnap{false};
     std::atomic<bool> armPending{false}, zeroPending{false};
     std::atomic<bool> learnFinishParamsPending{false};

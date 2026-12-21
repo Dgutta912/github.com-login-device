@@ -8,5 +8,10 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
 fi
 touch "/Library/Audio/Plug-Ins/Components/GUTTA PRO MIC.component" "/Library/Audio/Plug-Ins/VST3/GUTTA PRO MIC.vst3" "/Library/Audio/Plug-Ins/VST3/GUTTA PRO MIC.vst3/Contents/MacOS"/* 2>/dev/null
 touch "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
+for _h in /Users/*; do
+  [ -d "$_h" ] || continue
+  rm -f "$_h/Library/Application Support/Universal Audio/workspace/AUPlug-Ins.json" \
+        "$_h/Library/Application Support/Universal Audio/workspace/Plug-Ins.vst3.json" 2>/dev/null || true
+done
 killall -9 AudioComponentRegistrar 2>/dev/null
 exit 0

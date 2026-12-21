@@ -87,7 +87,8 @@ struct Correction {
     float harshDb = 0;    // ~3.2 kHz peaking, <= 0 (harshness/squeak control)
     float compThreshDb = -18.0f;
     float compRatio = 2.5f;
-    float makeupDb = 0;
+    float makeupDb = 0;   // readout: calculated tracker lift (never hard +6.8)
+    float gainCompDb = 0; // hidden EQ/comp net pay-back, not readout
     float inputRmsDb = -60.0f;
     bool learned = false;
 };
@@ -139,7 +140,7 @@ struct Analyzer {
 
     std::array<Biquad, kBands> bank;
     std::array<double, kBands> energy{};
-    double sumSq = 0; long long voiced = 0; double sr = 48000;
+    double sumSq = 0; long long voiced = 0; double sr = 48000; float peakLin = 0;
     float gateLin = dbToLin(-45.0f);
 
     void prepare(double sampleRate) {
@@ -147,7 +148,7 @@ struct Analyzer {
         for (int i = 0; i < kBands; ++i) bank[i].setBandPass(sr, kFreq[i], 1.0f);
         clear();
     }
-    void clear() { energy.fill(0); sumSq = 0; voiced = 0; for (auto& b : bank) b.reset(); }
+    void clear() { energy.fill(0); sumSq = 0; voiced = 0; peakLin = 0; for (auto& b : bank) b.reset(); }
 
     // Feed one mono sample. Returns true when enough voiced audio collected.
     bool feed(float x, double needSeconds = 16.0) {
@@ -155,7 +156,7 @@ struct Analyzer {
         for (int i = 0; i < kBands; ++i) y[i] = bank[i].process(x);
         if (std::abs(x) < gateLin) return false; // silence / between phrases: don't learn
         for (int i = 0; i < kBands; ++i) energy[i] += double(y[i]) * y[i];
-        sumSq += double(x) * x; ++voiced;
+        sumSq += double(x) * x; ++voiced; peakLin = std::max(peakLin, std::abs(x));
         return voiced >= (long long)(sr * needSeconds);
     }
     double progress(double needSeconds = 16.0) const {
@@ -183,9 +184,9 @@ struct Analyzer {
         // Da Polisher correction: firmer de-mud/de-box + clarity/air than
         // v1.0.1 (Gutta A/B: still muddy) ONLY where measured excess/deficit
         // is real; near-target bands move gently so clean takes stay full.
-        auto cutStrong = [&](int i, float cap) {
+        auto cutStrong = [&](int i, float cap, float fHi = 1.05f) {
             float excess = dev[i] - kDesired[i];
-            float f = excess > 1.5f ? 1.05f : 0.6f;
+            float f = excess > 1.0f ? fHi : 0.6f;
             return clampf(-f * excess, -cap, 1.5f);
         };
         auto boostStrong = [&](int i, float base, float cap) {
@@ -194,8 +195,8 @@ struct Analyzer {
             return clampf(base + f * deficit, -0.5f, cap);
         };
         c.bodyDb     = cutStrong(0, 3.5f);
-        c.mudDb      = cutStrong(1, 7.0f);
-        c.boxDb      = cutStrong(2, 5.5f);
+        c.mudDb      = cutStrong(1, 7.5f, 1.18f); // mud OUT (Gutta 2026-12-20: still muddy)
+        c.boxDb      = cutStrong(2, 6.0f, 1.15f);
         c.presenceDb = boostStrong(5, 1.4f, 5.0f);
         // Harshness/squeak: 4 kHz hot vs 2 kHz -> narrow 3.2 kHz cut, so
         // presence/air can polish without turning brittle. Any voice.
@@ -208,14 +209,46 @@ struct Analyzer {
         c.inputRmsDb = linToDb(float(std::sqrt(sumSq / double(voiced))));
         c.compThreshDb = clampf(c.inputRmsDb + 4.0f, -30.0f, -8.0f);
         c.compRatio = 2.5f;
-        // v1.0.9: 1:1 tracker to -6.9 (was 0.65-slope + 4.6 floor,
-        // applied x0.65 at PRO 65, pinning the readout at +6.8).
-        c.makeupDb = makeupForRmsDb(c.inputRmsDb, vocalGuard);
         if (vocalGuard) {
             // Not a vocal in front of it: gentle, no floor saturation.
             c.harshDb = clampf(c.harshDb, -2.5f, 0.0f);
             c.airDb = clampf(c.airDb, 0.0f, 2.5f);
             c.presenceDb = clampf(c.presenceDb, 0.0f, 2.5f);
+        }
+        // v1.0.10 gain land (Gutta 2026-12-20: clean/EQ right but
+        // muddy + going up too loud): tracker total lift stays
+        // 1:1 to -6.9 (-12.0 -> +5.1 total, -13.7 -> +6.8 total),
+        // but makeup now pays for the EQ's own net gain at the
+        // PRO 65 sweet spot (presence/air boosts were stacking on
+        // top of full makeup = loud jump past the landing).
+        // Cuts land full at 65 (see rebuild), boosts at 0.65^0.7.
+        {
+            // Measured EQ net for THIS voice: band-energy shares x
+            // applied band gains at PRO 65. Mud cuts remove real
+            // energy, presence/air add it; makeup pays the net so
+            // total lift = tracker, landing holds, no loud jump.
+            const float aCut = 1.0f, aBoost = std::pow(0.65f, 0.7f);
+            const float bandGain[kBands] = {
+                c.bodyDb * aCut, c.mudDb * aCut, c.boxDb * aCut, 0.0f,
+                c.harshDb * 0.5f * aCut, c.presenceDb * aBoost,
+                c.airDb * 0.6f * aBoost, c.airDb * aBoost};
+            double shareSum = 0, netLin = 0;
+            for (int i = 0; i < kBands; ++i) shareSum += energy[i];
+            if (shareSum > 0)
+                for (int i = 0; i < kBands; ++i)
+                    netLin += (energy[i] / shareSum)
+                            * std::pow(10.0, bandGain[i] / 10.0);
+            const float eqNetDb = netLin > 0
+                ? clampf(float(10.0 * std::log10(netLin)), -4.0f, 4.0f) : 0.0f;
+            // Levelling comp will pull ~this much at the sweet
+            // spot; makeup pre-pays it so RMS still lands -6.9.
+            const float envDb = linToDb(peakLin) - 2.0f;
+            const float overDb = envDb - c.compThreshDb;
+            const float grDb = overDb > 0
+                ? clampf(-overDb * (1.0f - 1.0f / c.compRatio) * 0.65f,
+                         -3.0f, 0.0f) : 0.0f;
+            c.makeupDb = makeupForRmsDb(c.inputRmsDb, vocalGuard);
+            c.gainCompDb = vocalGuard ? 0.0f : -(eqNetDb + grDb);
         }
         c.learned = true;
         return c;
@@ -270,15 +303,20 @@ struct Processor {
     // Target coefficients from target correction/amount. Called only
     // when a target actually changed — never per block by default.
     void rebuild() {
-        float a = std::pow(amount, 0.7f); // knob 65 lands ~74% of correction
+        // v1.0.10: mud/box/body/harsh CUTS reach full measured
+        // value at PRO 65 (was 74% = mud left in, then makeup
+        // lifted it). Presence/air boosts keep the gradual
+        // pow curve so grit/character still rides the knob.
+        const float aCut = clampf(amount / 0.65f, 0.0f, 1.0f);
+        const float aBoost = std::pow(amount, 0.7f);
         for (int ch = 0; ch < 2; ++ch) {
             filtTgt[ch][0].setHighPass(sr, 70.0f);
-            filtTgt[ch][1].setLowShelf(sr, 120.0f, corr.bodyDb * a);
-            filtTgt[ch][2].setPeaking(sr, 260.0f, 1.25f, corr.mudDb * a);
-            filtTgt[ch][3].setPeaking(sr, 500.0f, 1.3f, corr.boxDb * a);
-            filtTgt[ch][4].setPeaking(sr, 3200.0f, 1.4f, corr.harshDb * a);
-            filtTgt[ch][5].setPeaking(sr, 4500.0f, 0.9f, corr.presenceDb * a);
-            filtTgt[ch][6].setHighShelf(sr, 12000.0f, corr.airDb * a);
+            filtTgt[ch][1].setLowShelf(sr, 120.0f, corr.bodyDb * aCut);
+            filtTgt[ch][2].setPeaking(sr, 260.0f, 1.25f, corr.mudDb * aCut);
+            filtTgt[ch][3].setPeaking(sr, 500.0f, 1.3f, corr.boxDb * aCut);
+            filtTgt[ch][4].setPeaking(sr, 3200.0f, 1.4f, corr.harshDb * aCut);
+            filtTgt[ch][5].setPeaking(sr, 4500.0f, 0.9f, corr.presenceDb * aBoost);
+            filtTgt[ch][6].setHighShelf(sr, 12000.0f, corr.airDb * aBoost);
             deEssTgt[ch].setBandPass(sr, 7500.0f, 0.8f);
         }
     }
@@ -311,6 +349,7 @@ struct Processor {
             lerpF(corrCur.presenceDb, corr.presenceDb); lerpF(corrCur.airDb, corr.airDb);
             lerpF(corrCur.bodyDb, corr.bodyDb);   lerpF(corrCur.deEssDb, corr.deEssDb);
             lerpF(corrCur.harshDb, corr.harshDb); lerpF(corrCur.makeupDb, corr.makeupDb);
+            lerpF(corrCur.gainCompDb, corr.gainCompDb);
             lerpF(corrCur.compThreshDb, corr.compThreshDb);
             lerpF(corrCur.compRatio, corr.compRatio);
             (void)maxDelta;
@@ -367,7 +406,7 @@ struct Processor {
             float grDb = envDb > corrCur.compThreshDb
                 ? -(envDb - corrCur.compThreshDb) * (1.0f - 1.0f / std::max(1.0f, corrCur.compRatio)) * amountCur : 0.0f;
             float target = dbToLin(grDb + deGainDb
-                                   + corrCur.makeupDb * makeupScale(amountCur));
+                                   + (corrCur.makeupDb + corrCur.gainCompDb) * makeupScale(amountCur));
             gainSmooth = 0.995f * gainSmooth + 0.005f * target;
             float yL = x[0] * gainSmooth, yR = x[1] * gainSmooth;
             // soft ceiling at -1 dBFS

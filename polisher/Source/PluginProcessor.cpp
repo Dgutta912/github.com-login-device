@@ -12,7 +12,9 @@ static juce::AudioProcessorValueTreeState::ParameterLayout layout() {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{"pro", 1}, "PRO",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f)); // fresh = ZERO
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int) { return juce::String(v, 1); }))); // fresh = ZERO
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{"ab", 1}, "A/B (on = B learned)", false)); // fresh = A red
     p.push_back(std::make_unique<juce::AudioParameterBool>(
@@ -159,7 +161,7 @@ void ProMicProcessor::updateCorrSnapshot(const promic::Correction& c) {
     corrSnap[4].store(c.airDb);      corrSnap[5].store(c.bodyDb);
     corrSnap[6].store(c.deEssDb);    corrSnap[7].store(c.compThreshDb);
     corrSnap[8].store(c.makeupDb);   corrSnap[9].store(c.compRatio);
-    corrSnap[10].store(c.inputRmsDb);
+    corrSnap[10].store(c.inputRmsDb); corrSnap[11].store(c.gainCompDb);
     corrLearnedSnap.store(c.learned);
 }
 
@@ -170,7 +172,7 @@ promic::Correction ProMicProcessor::correction() const {
     c.airDb = corrSnap[4].load();      c.bodyDb = corrSnap[5].load();
     c.deEssDb = corrSnap[6].load();    c.compThreshDb = corrSnap[7].load();
     c.makeupDb = corrSnap[8].load();   c.compRatio = corrSnap[9].load();
-    c.inputRmsDb = corrSnap[10].load();
+    c.inputRmsDb = corrSnap[10].load(); c.gainCompDb = corrSnap[11].load();
     c.learned = corrLearnedSnap.load();
     return c;
 }
@@ -265,6 +267,9 @@ void ProMicProcessor::setTransportForTest(bool playing, double songSeconds) {
 
 void ProMicProcessor::processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
+    // 4-pillars: clear unused output channels at top (mono/stereo safe).
+    for (auto i = getTotalNumInputChannels(); i < getTotalNumOutputChannels(); ++i)
+        buf.clear(i, 0, buf.getNumSamples());
     const int n = buf.getNumSamples();
     const int ch = buf.getNumChannels();
     if (ch == 0 || n == 0) return;
@@ -430,7 +435,7 @@ juce::AudioProcessorEditor* ProMicProcessor::createEditor() {
 void ProMicProcessor::getStateInformation(juce::MemoryBlock& dest) {
     auto state = apvts.copyState();
     auto c = correction(); // snapshot: safe from any thread
-    state.setProperty("version", "1.0.9", nullptr);
+    state.setProperty("version", "1.0.10", nullptr);
     state.setProperty("vocalGuard", vocalGuard.load(), nullptr);
     state.setProperty("srcClass", srcClass.load(), nullptr);
     state.setProperty("canonFpLow", canonFpLow.load(), nullptr);
@@ -455,6 +460,7 @@ void ProMicProcessor::getStateInformation(juce::MemoryBlock& dest) {
     state.setProperty("ratio", c.compRatio, nullptr);
     state.setProperty("makeup", c.makeupDb, nullptr);
     state.setProperty("inputRms", c.inputRmsDb, nullptr);
+    state.setProperty("gainComp", c.gainCompDb, nullptr);
     state.setProperty("learned", c.learned, nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, dest);
@@ -477,11 +483,13 @@ void ProMicProcessor::setStateInformation(const void* data, int size) {
     c.compRatio = float(state.getProperty("ratio", c.compRatio));
     c.makeupDb = float(state.getProperty("makeup", c.makeupDb));
     c.inputRmsDb = float(state.getProperty("inputRms", c.inputRmsDb));
+    c.gainCompDb = float(state.getProperty("gainComp", 0.0f));
     c.learned = bool(state.getProperty("learned", false));
     // v1.0.9 makeup is the applied-at-PRO-65 number; a pre-1.0.9
     // session stored it pre-x0.65, so convert once to keep the
     // restored landing identical until the next LEARN re-reads.
-    if (state.getProperty("version", "").toString() != "1.0.9")
+    auto stateVer = state.getProperty("version", "").toString();
+    if (stateVer != "1.0.9" && stateVer != "1.0.10")
         c.makeupDb *= 0.65f;
     updateCorrSnapshot(c);
     {

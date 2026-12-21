@@ -12,6 +12,10 @@ STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/root/Library/Audio/Plug-Ins/Components" "$STAGE/root/Library/Audio/Plug-Ins/VST3"
 ditto "$AU_SRC" "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA PRO MIC.component"
 ditto "$VST3_SRC" "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA PRO MIC.vst3"
+codesign --force --deep -s - "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA PRO MIC.component"
+codesign --force --deep -s - "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA PRO MIC.vst3"
+codesign --verify --deep --strict "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA PRO MIC.component"
+codesign --verify --deep --strict "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA PRO MIC.vst3"
 cat > "$STAGE/components.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

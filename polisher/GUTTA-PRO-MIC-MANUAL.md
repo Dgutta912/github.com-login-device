@@ -1,4 +1,4 @@
-# GUTTA PRO MIC DA POLISHER v1.0.9 — Manual
+# GUTTA PRO MIC DA POLISHER v1.0.10 — Manual
 
 One knob. LEARN your voice. Sound pro at home.
 
@@ -39,7 +39,7 @@ Works on any song: LEARN re-measures each take, so a soft R&B vocal and a
 loud rap vocal each get their own numbers. Re-LEARN when you change mic
 distance, room, or singer.
 
-## Connected to the set (v1.0.8, kept in v1.0.9)
+## Connected to the set (v1.0.8, kept in v1.0.9/v1.0.10)
 Da Polisher now hears with the same smart ears as the rest of the
 Gutta Cooking Lessons set. While LEARN listens, it also clocks the
 song's tempo/key and fingerprints the song the same way its brothers
@@ -52,6 +52,19 @@ so the set goes back to solo reads.
 It is still a vocal-track plugin first. If you LEARN it on a whole
 finished mix or a beat instead of a vocal, a guard holds the
 harsh/air moves gentle so it cannot carve a whole song like a voice.
+
+## LUNA showing / testing (read this)
+1. **ARM OFF while testing:** LUNA hides/disables third-party AU/VST3
+   plugins on ARM (Accelerated Realtime Monitoring) tracks. Turn ARM
+   OFF in the top toolbar, or the plugin looks missing/dead.
+2. After installing, quit + reopen LUNA. The installer already cleared
+   LUNA's scan cache (AUPlug-Ins.json / Plug-Ins.vst3.json), the macOS
+   AU cache, and quarantine — no Terminal needed.
+3. Still not showing? LUNA Plug-In Manager: enable VST3 if you want
+   that format, hit **New Plug-Ins / Rescan** next to this plugin,
+   then search **DGUTTA912**. Mono and stereo tracks both work.
+4. Click the big GAIN box for the producer what+why; click again
+   for the gain number.
 
 ## Install (when built)
 - Mac: open the Installer.pkg (right-click → Open, or Privacy & Security →
