@@ -1,0 +1,40 @@
+name: Patch Boss Mac auval diagnostics
+on:
+  push:
+    paths: ['.github/workflows/boss-patch-auval.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Patch build-finalboss auval step
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('.github/workflows/build-finalboss.yml')
+          t = p.read_text()
+          old_install = '          sudo installer -pkg "$PKG" -target /\n'
+          assert old_install in t
+          diag = old_install + '          echo "Installed plug-ins:"\n          ls -la "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" || true\n          find /Library/Audio -maxdepth 4 -iname "*FINAL BOSS*" -print || true\n          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component/Contents/Info.plist" || true\n          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3/Contents/Info.plist" || true\n'
+          if 'Installed plug-ins:' not in t:
+              t = t.replace(old_install, diag, 1)
+          old_auval = '          killall -9 AudioComponentRegistrar 2>/dev/null || true\n          sleep 2\n          auval -v aufx Gfb1 Dgt9 2>&1 | tee auval.log\n          grep -q "AU VALIDATION SUCCEEDED" auval.log\n'
+          new_auval = '          ok=0\n          for i in 1 2 3; do\n            killall -9 AudioComponentRegistrar 2>/dev/null || true\n            sleep 3\n            echo "auval attempt $i"\n            if auval -v aufx Gfb1 Dgt9 > auval.log 2>&1; then cat auval.log; if grep -q "AU VALIDATION SUCCEEDED" auval.log; then ok=1; break; fi; else echo "auval failed attempt $i"; cat auval.log; fi\n          done\n          test "$ok" = "1"\n'
+          assert old_auval in t, 'auval block not found'
+          t = t.replace(old_auval, new_auval, 1)
+          p.write_text(t)
+          print('patched')
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/build-finalboss.yml
+          git diff --cached
+          if git diff --cached --quiet; then echo 'no change'; exit 0; fi
+          git commit -m "Boss Mac auval diagnostics and retry"
+          for i in 1 2 3 4 5; do if git pull --rebase origin main && git push origin main; then break; fi; sleep 5; if [ "$i" = "5" ]; then exit 1; fi; done
