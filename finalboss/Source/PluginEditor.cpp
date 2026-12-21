@@ -78,6 +78,8 @@ FinalBossEditor::FinalBossEditor (FinalBossProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     face = juce::ImageCache::getFromMemory (BinaryData::FaceArt_jpg, BinaryData::FaceArt_jpgSize);
+    if (! face.isValid() || face.getWidth() != 1344 || face.getHeight() != 756)
+        face = juce::Image (juce::Image::ARGB, 1344, 756, true); // BinaryData guard
     // His knob discs (inner disc only; gold ring/ticks stay pictured).
     for (int i = 0; i < 6; ++i)
     { knobDisc[i] = face.getClippedImage (
@@ -154,16 +156,16 @@ FinalBossEditor::FaceState FinalBossEditor::makeFaceState() const
       f.mutes[i] = proc.apvts.getRawParameterValue (muteId[i])->load() > 0.5f; }
     f.ab = proc.apvts.getRawParameterValue ("ab")->load() > 0.5f ? 1 : 0;
     f.ls = proc.learnState.load();
-    f.pct = (int) (proc.learnProgress.load() * 100.0f);
+    f.pct = std::isfinite (proc.learnProgress.load()) ? (int) (proc.learnProgress.load() * 100.0f) : 0;
     f.profile = (int) proc.apvts.getRawParameterValue ("profile")->load();
     f.monitor = (int) proc.apvts.getRawParameterValue ("monitor")->load();
     f.delivery = (int) proc.apvts.getRawParameterValue ("delivery")->load();
     f.pressed = pressed; f.width = getWidth(); f.producerOpen = producerOpen;
-    f.grQ = (int) std::round (proc.grDb.load() * 4.0f);
-    f.outQ = (int) std::round (proc.outLevel.load() * 2.0f);
-    f.lufsQ = (int) std::round (proc.lufs.load() * 2.0f);
+    f.grQ = std::isfinite (proc.grDb.load()) ? (int) std::round (proc.grDb.load() * 4.0f) : 0;
+    f.outQ = std::isfinite (proc.outLevel.load()) ? (int) std::round (proc.outLevel.load() * 2.0f) : 0;
+    f.lufsQ = std::isfinite (proc.lufs.load()) ? (int) std::round (proc.lufs.load() * 2.0f) : 0;
     for (int i = 0; i < 24; ++i)
-        f.bandQ[i] = (int) std::round (proc.outBands[i].load() * 2.0f);
+        f.bandQ[i] = std::isfinite (proc.outBands[i].load()) ? (int) std::round (proc.outBands[i].load() * 2.0f) : -120;
     return f;
 }
 void FinalBossEditor::timerCallback()

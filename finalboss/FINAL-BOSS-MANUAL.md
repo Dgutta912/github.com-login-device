@@ -197,3 +197,14 @@ insert plate means LUNA still has that plugin window open.
 Your picture exact: your knobs turn, your red lights light, no
 double knobs, no yellow lines. FINISH shows producer why inside
 the big EQ box. Opens at zero, A lit. Numbers/DSP unchanged.
+
+## LUNA showing / testing (read this)
+1. **ARM OFF while testing:** LUNA hides/disables third-party AU/VST3
+   plugins on ARM (Accelerated Realtime Monitoring) tracks. Turn ARM
+   OFF in the top toolbar, or the plugin looks missing/dead.
+2. After installing, quit + reopen LUNA. The installer already cleared
+   LUNA's scan cache (AUPlug-Ins.json / Plug-Ins.vst3.json), the macOS
+   AU cache, and quarantine — no Terminal needed.
+3. Still not showing? LUNA Plug-In Manager: enable VST3 if you want
+   that format, hit **New Plug-Ins / Rescan** next to this plugin,
+   search **DGUTTA912**. Mono and stereo tracks both supported.

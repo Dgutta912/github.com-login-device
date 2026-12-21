@@ -62,11 +62,16 @@ cat > "$STAGE/components.plist" <<'PLIST'
 </array>
 </plist>
 PLIST
+codesign --force --deep -s - "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component"
+codesign --force --deep -s - "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"
+codesign --verify --deep --strict "$STAGE/root/Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component"
+codesign --verify --deep --strict "$STAGE/root/Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3"
 chmod +x "$PACKAGING/scripts/preinstall" "$PACKAGING/scripts/postinstall"
 pkgbuild --ownership recommended --root "$STAGE/root" \
          --identifier "com.dgutta912.finalboss.pkg" \
          --version "$VERSION" \
          --install-location "/" \
+         --component-plist "$STAGE/components.plist" \
          --scripts "$PACKAGING/scripts" \
          "$OUT"
 echo "PKG BUILT: $OUT"
