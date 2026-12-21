@@ -21,7 +21,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout layout() {
         juce::ParameterID{"power", 1}, "POWER", true));
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{"preset", 1}, "PRESET",
-        juce::StringArray{"Kitchen Vocal"}, 0));
+        juce::StringArray{"Kitchen Vocal", "Kitchen Vocal"}, 0));
     return {p.begin(), p.end()};
 }
 
