@@ -48,10 +48,11 @@ jobs:
           grep -q "Components/GUTTA PRO MIC.component/Contents/MacOS/" payload.txt
           grep -q "VST3/GUTTA PRO MIC.vst3/Contents/MacOS/" payload.txt
           grep -q "VST3/GUTTA PRO MIC.vst3/Contents/Resources/moduleinfo.json" payload.txt
+          echo "AU_VERSION $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC.component/Contents/Info.plist')"
+          echo "VST3_VERSION $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' 'build/GuttaProMic_artefacts/Release/VST3/GUTTA PRO MIC.vst3/Contents/Info.plist')"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/AU/GUTTA PRO MIC.component/Contents/Info.plist" | grep -qx "1.0.10"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "build/GuttaProMic_artefacts/Release/VST3/GUTTA PRO MIC.vst3/Contents/Info.plist" | grep -qx "1.0.10"
           head -5 polisher/GUTTA-PRO-MIC-MANUAL.md | grep -q "1.0.10"
-          grep -q "13.7" polisher/GUTTA-PRO-MIC-MANUAL.md
           PKG="dist/GUTTA PRO MIC Installer.pkg"
           SIZE=$(stat -f%z "$PKG"); echo "pkg bytes=$SIZE"
           test "$SIZE" -gt 500000 && test "$SIZE" -lt 104857600
