@@ -21,7 +21,7 @@ juce_generate_juce_header(GuttaProMic)
 juce_add_binary_data(GuttaProMicFaceData SOURCES Source/FaceArt.jpg)
 target_sources(GuttaProMic PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 target_compile_definitions(GuttaProMic PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+    JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0 _USE_MATH_DEFINES)
 target_link_libraries(GuttaProMic PRIVATE juce::juce_audio_utils juce::juce_dsp
     juce::juce_recommended_config_flags GuttaProMicFaceData)
 if(APPLE)
