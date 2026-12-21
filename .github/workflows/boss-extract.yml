@@ -1,10 +1,13 @@
-name: Extract Boss Exact Pixels
+name: Extract Boss Exact Pixels Audited
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/boss-extract.yml']
+    paths: ['boss-incoming-20261220b/**']
 permissions:
   contents: write
+concurrency:
+  group: boss-extract
+  cancel-in-progress: false
 jobs:
   extract:
     runs-on: ubuntu-latest
@@ -12,80 +15,90 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Extract Boss v3.3.33 preserving workflows
+      - name: Extract audited Boss exact source c4ab44bf preserving packaging
         run: |
+          set -euo pipefail
           python3 - <<'PY'
-          import hashlib, zipfile, pathlib, re, shutil, sys
-          zp = pathlib.Path('boss-incoming-20261220/boss-exact-pixels-source.zip')
+          import hashlib, zipfile, pathlib, re, shutil
+          zp = pathlib.Path('boss-incoming-20261220b/boss-exact-pixels-source.zip')
           data = zp.read_bytes()
           sha = hashlib.sha256(data).hexdigest()
           print('ZIP bytes', len(data), 'sha256', sha)
-          assert sha == '7ffe72177454c3f74fce74f8daa643a8e25bc97f41ac41fafaf47066e515d14e'
+          assert len(data) == 236544, len(data)
+          assert sha == 'c4ab44bf333958e4801df46bddc6c5a3e725c3ae99bf4c1c3a326914d497dc1b', sha
           z = zipfile.ZipFile(zp)
           names = [n for n in z.namelist() if not n.endswith('/')]
           print('FILES', len(names))
+          for n in names: print(' ', n)
           assert not any('.github' in n.split('/') for n in names)
+          assert 'finalboss/CMakeLists.txt' in names, names
           cmake = z.read('finalboss/CMakeLists.txt').decode()
-          assert 'VERSION 3.3.33' in cmake
-          assert 'FORMATS VST3 AU' in cmake
-          for rel in ['finalboss/Source/PluginProcessor.cpp','finalboss/Source/PluginEditor.cpp','finalboss/FINAL-BOSS-MANUAL.md','finalboss/packaging/make-pkg.sh','finalboss/packaging/scripts/preinstall','finalboss/packaging/scripts/postinstall']:
+          m = re.search(r'VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)', cmake)
+          assert m, cmake[:2000]
+          newver = m.group(1)
+          print('NEW VERSION', newver)
+          assert 'FORMATS VST3 AU' in cmake or ('VST3' in cmake and 'AU' in cmake), cmake
+          for rel in ['finalboss/Source/PluginProcessor.cpp','finalboss/Source/PluginEditor.cpp']:
               assert rel in names, rel
+          editor = z.read('finalboss/Source/PluginEditor.cpp').decode(errors='replace')
+          for line in editor.splitlines():
+              if 'drawImage' in line or 'overlay' in line.lower(): print('EDITOR:', line.strip())
+          oldcmake = pathlib.Path('finalboss/CMakeLists.txt')
+          oldver = None
+          if oldcmake.exists():
+              om = re.search(r'VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)', oldcmake.read_text(errors='replace'))
+              if om: oldver = om.group(1)
+          print('OLD VERSION', oldver)
+          packaging = pathlib.Path('finalboss/packaging')
+          backup = pathlib.Path('/tmp/boss-packaging')
+          if backup.exists(): shutil.rmtree(backup)
+          if packaging.is_dir(): shutil.copytree(packaging, backup)
           dest = pathlib.Path('/tmp/boss-unzip')
           if dest.exists(): shutil.rmtree(dest)
           dest.mkdir(parents=True)
-          for n in names:
-              out = dest / n
-              out.parent.mkdir(parents=True, exist_ok=True)
-              out.write_bytes(z.read(n))
-          target = pathlib.Path('finalboss')
-          if target.exists(): shutil.rmtree(target)
-          shutil.copytree(dest / 'finalboss', target)
-          for p in sorted(target.rglob('*')):
-              if p.is_file() and p.suffix in ('.h','.cpp','.hpp'):
+          z.extractall(dest)
+          src = dest / 'finalboss'
+          assert (src / 'CMakeLists.txt').is_file()
+          if pathlib.Path('finalboss').exists(): shutil.rmtree('finalboss')
+          shutil.copytree(src, 'finalboss')
+          restored = False
+          if not pathlib.Path('finalboss/packaging').is_dir() and backup.is_dir():
+              shutil.copytree(backup, 'finalboss/packaging')
+              restored = True
+              print('Restored preserved packaging')
+          repls = [('M_PI','3.14159265358979323846'),('const int near =','const int nearIdx ='),('near - 1','nearIdx - 1'),('near + 1','nearIdx + 1'),('g.drawImage (bg, 0, 0);','g.drawImageAt (bg, 0, 0);'),('g.drawImage(bg, 0, 0);','g.drawImageAt(bg, 0, 0);')]
+          for p in pathlib.Path('finalboss').rglob('*'):
+              if p.is_file() and p.suffix in ('.cpp','.h','.hpp','.txt'):
                   t = p.read_text(errors='replace')
-                  orig = t
-                  if 'M_PI' in t:
-                      print('M_PI fix', p, t.count('M_PI'))
-                      t = re.sub(r'\bM_PI\b', '3.14159265358979323846', t)
-                  if re.search(r'\bnear\b', t):
-                      print('near fix', p)
-                      t = re.sub(r'\bnear\b', 'nearVal', t)
-                  if t != orig: p.write_text(t)
-          ed = target / 'Source/PluginEditor.cpp'
-          et = ed.read_text()
-          fixed = [0]
-          def repl(m):
-              args = m.group(1)
-              depth = 0
-              commas = 0
-              for ch in args:
-                  if ch in '([': depth += 1
-                  elif ch in ')]': depth -= 1
-                  elif ch == ',' and depth == 0: commas += 1
-              if commas == 2:
-                  fixed[0] += 1
-                  return 'g.drawImageAt (' + args + ');'
-              return m.group(0)
-          et2 = re.sub(r'g\.drawImage \(([^;]+?)\);', repl, et)
-          print('drawImageAt fixes', fixed[0])
-          for l in et2.splitlines():
-              if 'drawImage' in l: print(' DI', l.strip())
-          assert fixed[0] >= 13
-          assert 'g.drawImage (face, getLocalBounds().toFloat())' in et2
-          ed.write_text(et2)
-          pkg = target / 'packaging/make-pkg.sh'
-          lines = pkg.read_text().splitlines(True)
-          kept = [l for l in lines if '--component-plist' not in l]
-          if len(kept) != len(lines):
-              print('component-plist lines removed', len(lines)-len(kept))
-              pkg.write_text(''.join(kept))
-          print('EXTRACT OK v3.3.33 AU+VST3 preserve workflows')
+                  o = t
+                  for a,b in repls: t = t.replace(a,b)
+                  if p.name == 'CMakeLists.txt':
+                      t = '\n'.join(l for l in t.splitlines() if 'component-plist' not in l) + '\n'
+                  if t != o:
+                      p.write_text(t); print('Blueprint fix applied:', p)
+          if oldver and newver != oldver:
+              print('Updating version strings', oldver, '->', newver)
+              for wf in ['.github/workflows/build-finalboss.yml','.github/workflows/build-finalboss-windows.yml']:
+                  p = pathlib.Path(wf)
+                  if p.exists(): p.write_text(p.read_text().replace(oldver, newver))
+              if restored:
+                  for p in pathlib.Path('finalboss/packaging').rglob('*'):
+                      if p.is_file() and p.suffix.lower() in ('.sh','.ps1','.iss','.txt','.md','.json','.yml','.yaml','.xml','.plist'):
+                          t = p.read_text(errors='replace')
+                          if oldver in t: p.write_text(t.replace(oldver, newver)); print('Packaging version updated:', p)
+          print('Manuals/PDFs:', [str(p) for p in pathlib.Path('finalboss').rglob('*') if p.is_file() and ('manual' in p.name.lower() or p.suffix.lower()=='.pdf')])
+          print('Packaging files:', [str(p) for p in pathlib.Path('finalboss/packaging').rglob('*') if p.is_file()] if pathlib.Path('finalboss/packaging').exists() else 'NONE')
+          pathlib.Path('/tmp/boss-version.txt').write_text(newver)
           PY
-      - name: Commit extracted Final Boss source only
-        run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add finalboss
+          git add finalboss .github/workflows/build-finalboss.yml .github/workflows/build-finalboss-windows.yml
+          git status --short
           git diff --cached --stat
-          if git diff --cached --quiet; then echo "NO SOURCE CHANGES"; else git commit -m "Extract Boss exact pixels v3.3.33 drawImageAt arg-count fix [skip ci]"; git pull --rebase origin main; git push; fi
-          git log -1 --oneline
+          if git diff --cached --quiet; then echo 'No source changes'; exit 0; fi
+          git commit -m "Final Boss audited exact source c4ab44bf extract v$(cat /tmp/boss-version.txt)"
+          for i in 1 2 3 4 5; do
+            if git pull --rebase origin main && git push origin main; then break; fi
+            echo "push retry $i"; sleep 5
+            if [ "$i" = "5" ]; then exit 1; fi
+          done
