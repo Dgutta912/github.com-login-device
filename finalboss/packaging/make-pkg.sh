@@ -43,7 +43,7 @@ cat > "$STAGE/components.plist" <<'PLIST'
 		<key>BundleIsVersionChecked</key>
 		<false/>
 		<key>BundleOverwriteAction</key>
-		<string>update</string>
+		<string>upgrade</string>
 		<key>RootRelativeBundlePath</key>
 		<string>Library/Audio/Plug-Ins/Components/GUTTA FINAL BOSS.component</string>
 	</dict>
@@ -55,7 +55,7 @@ cat > "$STAGE/components.plist" <<'PLIST'
 		<key>BundleIsVersionChecked</key>
 		<false/>
 		<key>BundleOverwriteAction</key>
-		<string>update</string>
+		<string>upgrade</string>
 		<key>RootRelativeBundlePath</key>
 		<string>Library/Audio/Plug-Ins/VST3/GUTTA FINAL BOSS.vst3</string>
 	</dict>
