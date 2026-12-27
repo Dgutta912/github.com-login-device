@@ -1,108 +1,60 @@
+# December 16 sets A+B, exact commits, plugin code/design untouched.
+# One build, 8 pkgs, exactly 1 VST3 each, AU=0, universal Intel+arm64, Monterey 11.0 floor.
 workflows:
-  goldenears-mac:
-    name: Build Golden Ears Mac
-    instance_type: mac_mini_m1
-    max_build_duration: 30
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
-          source: true
+  dec16-sets-mac:
+    name: GUTTA DEC16 SETS A+B VST3 only
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
     scripts:
-      - name: Configure Golden Ears
+      - name: Build both Dec16 sets
         script: |
           set -e
-          cd "$CM_BUILD_DIR"
-          cmake -S goldenears -B build-goldenears -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-      - name: Build Golden Ears
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR"
-          cmake --build build-goldenears --config Release -j 3
-      - name: Collect and ad-hoc sign
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR"
-          rm -rf dist-goldenears && mkdir -p dist-goldenears
-          cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/AU/Gutta Golden Ears.component" dist-goldenears/
-          cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/VST3/Gutta Golden Ears.vst3" dist-goldenears/
-          codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.component" || true
-          codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.vst3" || true
-          ls -R dist-goldenears
-      - name: Validate with auval
-        script: |
-          set -e
-          sudo mkdir -p /Library/Audio/Plug-Ins/Components
-          sudo cp -R "$CM_BUILD_DIR/dist-goldenears/Gutta Golden Ears.component" /Library/Audio/Plug-Ins/Components/
-          ls -la /Library/Audio/Plug-Ins/Components/
-          rm -rf "$HOME/Library/Caches/AudioUnitCache" "$HOME/Library/Caches/com.apple.audio.AudioComponentCache"
-          killall -9 AudioComponentRegistrar 2>/dev/null || true
-          sleep 3
-          for i in 1 2 3; do
-            if auval -v aufx Dgg1 Dgt9; then exit 0; fi
-            if [ "$i" -lt 3 ]; then killall -9 AudioComponentRegistrar 2>/dev/null || true; sleep 5; fi
-          done
-          exit 1
-      - name: Zip artifact
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR/dist-goldenears"
-          zip -r "$CM_BUILD_DIR/DGUTTA-GoldenEars-Mac.zip" "Gutta Golden Ears.component" "Gutta Golden Ears.vst3"
+          git fetch --unshallow 2>/dev/null || git fetch --all
+          mkdir -p dist
+          # set|plugin|dir|target|commit|version|wipe-pattern
+          cat > /tmp/table.txt <<'EOF'
+          B|Rescue|badtakerescue|GuttaBadTakeRescue|72460150|1.0.35|rescue
+          B|Precise|precisecut|GuttaPreciseCut|e61eb3f7|1.0.6|precise
+          B|Pressure|pressurecooker|GuttaPressureCooker|cdcb98c8|1.0.4|pressure
+          B|Boss|finalboss|GuttaFinalBoss|f9d690df|3.3.15|boss
+          A|Rescue|badtakerescue|GuttaBadTakeRescue|aaad6abe0a0f004343512145f96081f4e76f5e7a|1.0.36|rescue
+          A|Precise|precisecut|GuttaPreciseCut|8902e8caedb2b31f8983e5fa630f2031d62ed54e|1.0.9|precise
+          A|Pressure|pressurecooker|GuttaPressureCooker|088e286da27b9cc219baed1869faab7d99a8f1e5|1.0.5|pressure
+          A|Boss|finalboss|GuttaFinalBoss|27647269fdae4d060169cc57e4cc8dc779f9d294|3.3.16|boss
+          EOF
+          while IFS='|' read -r SET PLUGIN DIR TARGET COMMIT VER PAT; do
+            echo "=== SET $SET $PLUGIN v$VER $COMMIT"
+            git checkout -f "$COMMIT" -- "$DIR"
+            rm -rf "build-$SET-$PLUGIN" stage scripts
+            cmake -S "$DIR" -B "build-$SET-$PLUGIN" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_BUILD_TYPE=Release
+            cmake --build "build-$SET-$PLUGIN" --config Release --target "${TARGET}_VST3" -j4
+            VST3=$(find "build-$SET-$PLUGIN" -name "*.vst3" | head -1)
+            COUNT=$(find "build-$SET-$PLUGIN" -name "*.vst3" | wc -l | tr -d ' ')
+            AU=$(find "build-$SET-$PLUGIN" -name "*.component" | wc -l | tr -d ' ')
+            echo "PAYLOAD $SET $PLUGIN VST3=$COUNT AU=$AU PATH=$VST3"
+            [ "$COUNT" = 1 ] && [ "$AU" = 0 ] && [ -n "$VST3" ]
+            BIN=$(find "$VST3/Contents/MacOS" -type f | head -1)
+            ARCHS=$(lipo -archs "$BIN"); echo "LIPO $ARCHS"
+            case " $ARCHS " in *" x86_64 "*) ;; *) echo "FATAL no Intel"; exit 1;; esac
+            mkdir -p "stage/Library/Audio/Plug-Ins/VST3" scripts
+            cp -R "$VST3" "stage/Library/Audio/Plug-Ins/VST3/"
+            sed "s/__PATTERN__/$PAT/g" packaging/preinstall.template > scripts/preinstall
+            cp packaging/postinstall.template scripts/postinstall
+            chmod +x scripts/preinstall scripts/postinstall
+            pkgbuild --root stage --scripts scripts \
+              --identifier "com.dgutta912.dec16.set$SET.$PLUGIN" \
+              --version "$VER" --install-location / \
+              "dist/GUTTA_DEC16_SET${SET}_${PLUGIN}_v${VER}_Installer.pkg"
+            PKG_VST3=$(pkgutil --payload-files "dist/GUTTA_DEC16_SET${SET}_${PLUGIN}_v${VER}_Installer.pkg" | grep -c '\.vst3/Contents/MacOS/' || true)
+            echo "PKG $SET $PLUGIN VST3_BINARIES=$PKG_VST3"
+            [ "$PKG_VST3" = 1 ]
+            if pkgutil --payload-files "dist/GUTTA_DEC16_SET${SET}_${PLUGIN}_v${VER}_Installer.pkg" | grep -q '\.component'; then echo "FATAL AU in pkg"; exit 1; fi
+            git checkout -f HEAD -- "$DIR" 2>/dev/null || true
+          done < /tmp/table.txt
+          ls -lh dist/
+          [ "$(ls dist/*.pkg | wc -l | tr -d ' ')" = 8 ]
+          echo "ALL 8 PKGS PASS exactly 1 VST3 each AU=0"
     artifacts:
-      - DGUTTA-GoldenEars-Mac.zip
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+      - dist/*.pkg

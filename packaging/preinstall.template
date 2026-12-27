@@ -1,0 +1,15 @@
+#!/bin/bash
+# Wipe old copies of this one plugin (AU+VST3+VST) so exactly 1 listing remains.
+# Pattern is plugin-specific; bare generic words never match third-party plugins.
+set +e
+PAT="__PATTERN__"
+for d in "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3" "/Library/Audio/Plug-Ins/VST" \
+         "$HOME/Library/Audio/Plug-Ins/Components" "$HOME/Library/Audio/Plug-Ins/VST3" "$HOME/Library/Audio/Plug-Ins/VST"; do
+  [ -d "$d" ] || continue
+  find -L "$d" -maxdepth 4 \( -iname '*.vst3' -o -iname '*.component' -o -iname '*.vst' \) -print0 2>/dev/null |
+  while IFS= read -r -d '' f; do
+    base=$(basename "$f" | tr '[:upper:]' '[:lower:]' | tr -d ' _-')
+    case "$base" in *gutta*"$PAT"*) echo "wipe $f"; rm -rf "$f";; esac
+  done
+done
+exit 0

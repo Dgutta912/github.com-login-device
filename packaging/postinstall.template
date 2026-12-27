@@ -1,0 +1,5 @@
+#!/bin/bash
+# Log only, never fail install.
+set +e
+ls "/Library/Audio/Plug-Ins/VST3" 2>/dev/null
+exit 0
