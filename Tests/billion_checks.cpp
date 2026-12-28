@@ -45,11 +45,11 @@ static inline float sweep01(unsigned long long i, unsigned salt){
 }
 // face geometry for a box: knobs (cx,cy,r,bipolar) + button rects
 struct Geo { int cx, cy, r; bool bip; };
-static const Geo geoAnalog[] = {{138,447,60,0},{327,447,60,0}};
-static const Geo geoDyn[] = {{627,430,84,0}};
-static const Geo geoEq[] = {{896,677,40,1},{1020,677,40,1},{1145,677,40,0}};
-static const Geo geoDelay[] = {{1276,452,31,0},{1366,452,31,0},{1457,452,31,0},{1551,452,31,0}};
-static const Geo geoRev[] = {{1670,452,31,0},{1765,452,31,0},{1859,452,31,0},{1952,452,31,0}};
+static const Geo geoAnalog[] = {{91,293,39,0},{215,293,39,0}};
+static const Geo geoDyn[] = {{411,282,55,0}};
+static const Geo geoEq[] = {{588,444,26,1},{669,444,26,1},{751,444,26,0}};
+static const Geo geoDelay[] = {{837,297,20,0},{896,297,20,0},{956,297,20,0},{1018,297,20,0}};
+static const Geo geoRev[] = {{1096,297,20,0},{1158,297,20,0},{1220,297,20,0},{1281,297,20,0}};
 static bool geoOk(const Geo* g, int n, float norm){
     for(int i = 0; i < n; i++){
         float ang = g[i].bip ? (norm - 0.5f) * 4.71239f : norm * 2.35619f;
@@ -57,8 +57,8 @@ static bool geoOk(const Geo* g, int n, float norm){
         float py = g[i].cy - std::cos(ang) * (g[i].r - 2);
         float dx = px - g[i].cx, dy = py - g[i].cy;
         if(dx*dx + dy*dy > (float)g[i].r * g[i].r) return false;      // pointer in disc
-        if(g[i].cx - g[i].r < 0 || g[i].cx + g[i].r > 2048) return false; // disc in face
-        if(g[i].cy - g[i].r < 0 || g[i].cy + g[i].r > 1152) return false;
+        if(g[i].cx - g[i].r < 0 || g[i].cx + g[i].r > 1344) return false; // disc in face
+        if(g[i].cy - g[i].r < 0 || g[i].cy + g[i].r > 756) return false;
     }
     return true;
 }

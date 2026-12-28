@@ -12,8 +12,8 @@ AudioProcessorValueTreeState::ParameterLayout OnlyFinalBossProcessor::makeLayout
     auto c=[&](const char*id,const char*name,StringArray opts,int def){
         p.push_back(std::make_unique<APC>(ParameterID{id,1},name,opts,def)); };
     f("in_trim","IN Trim",-24,24,0); f("out_trim","OUT Trim",-24,24,0); b("bypass","Bypass",false);
-    b("analog_on","Analog On",true); b("dyn_on","Dynamics On",true); b("eq_on","EQ On",true);
-    b("delay_on","Delay On",true); b("reverb_on","Reverb On",true);
+    b("analog_on","Analog On",false); b("dyn_on","Dynamics On",false); b("eq_on","EQ On",false);
+    b("delay_on","Delay On",false); b("reverb_on","Reverb On",false);
     f("analog_drive","Drive",0,10,0); f("analog_warmth","Warmth",0,10,0);
     c("analog_voice","Analog Voice",{"Tape","Tube"},1);
     f("dyn_comp","GUTTA COMP",0,10,0); b("dyn_gate_on","Gate",false); f("dyn_gate_amt","Gate Amount",0,100,30);

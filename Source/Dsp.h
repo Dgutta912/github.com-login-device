@@ -23,7 +23,7 @@ inline float ceiling(float x){ float a=std::abs(x); if(a<=4.0f) return x;
 // ---------- 31 parameters, IDs frozen in build-layout.md ----------
 struct Params {
     float in_trim = 0, out_trim = 0; bool bypass = false;
-    bool analog_on = true, dyn_on = true, eq_on = true, delay_on = true, reverb_on = true;
+    bool analog_on = false, dyn_on = false, eq_on = false, delay_on = false, reverb_on = false; // open dry, turn sections on one at a time
     float analog_drive = 0, analog_warmth = 0; int analog_voice = 1; // 0 Tape 1 Tube
     float dyn_comp = 0; bool dyn_gate_on = false; float dyn_gate_amt = 30;
     bool dyn_deess_on = false; float dyn_deess_amt = 40; bool dyn_focus = false;
@@ -84,7 +84,7 @@ struct Env { float v=0; float tick(float x,double sr,double atkMs,double relMs){
 // ============================ SECTION CARDS ============================
 // Each card: own cardId, own state, own ON crossfade, works on its own.
 struct Card { const char* cardId; float onGain=1; Smooth onSm;
-    void prepareOn(double sr){onSm.prepare(sr,8); onSm.snap(1);}
+    void prepareOn(double sr){onSm.prepare(sr,8); onSm.snap(0);} // sections open OFF
     float tickOn(bool on){ return onSm.tick(on?1.0f:0.0f); } };
 
 // ---- 1 ANALOG: ADAA tanh (Tube, asymmetric) / soft-clip (Tape), Warmth tilt
@@ -196,7 +196,7 @@ struct EqCard : Card {
     void process(float& L,float& R,const Params& p){ if(!same(p))rebuild(p);
         float inL=L,inR=R,oL=L,oR=R;
         for(auto&b:bands){oL=b.l.process(oL);oR=b.r.process(oR);}
-        float g=tickOn(p.eq_on); L=ceiling(inL+(oL-inL)*g); R=ceiling(inR+(oR-inR)*g); }
+        float g=tickOn(p.eq_on); L=inL+(ceiling(oL)-inL)*g; R=inR+(ceiling(oR)-inR)*g; } // off = exact dry, ceiling wet only
 };
 
 // ---- delay line helper
@@ -233,7 +233,7 @@ struct DelayCard : Card {
         float det=duckEnv.tick(std::max(std::abs(dryL),std::abs(dryR)),sr,5,250);
         float duckAmt=clampf(p.delay_ducking,0,100)/100.0f;
         float over=clampf((lin2db(det)+30.0f)/24.0f,0,1); // -30..-6 dBFS maps in
-        duckGain=db2lin(-18.0f*duckAmt*over);
+        duckGain=db2lin(-18.0f*duckAmt*over*on); // delay OFF = no ducking of reverb
         wetL=eL*mix*on; wetR=eR*mix*on; }
 };
 

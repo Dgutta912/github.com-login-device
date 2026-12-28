@@ -27,11 +27,22 @@ static double thd(const std::vector<float>&v,double f,double sr=48000){
     return std::sqrt(harm)/std::max(1e-12,fund); }
 
 int main(int argc,char**argv){
-    const double SR=48000; Params def;
+    const double SR=48000; Params def; def.analog_on=def.dyn_on=def.eq_on=def.delay_on=def.reverb_on=true;
     if(argc>1&&std::string(argv[1])=="--curve"){ // EQ curve CSV for screenshot
         EqCard eq; eq.prepare(SR); Params p; p.eq_mode=3; p.eq_low=3; p.eq_high=2; p.eq_air=4;
         for(int i=0;i<=60;i++){double f=20*std::pow(1000.0,i/60.0);
             std::printf("%.1f,%.3f\n",f,eq.responseDb(f,p));} return 0; }
+    // 0 open state: all sections OFF, cranked amounts still dry null
+    { Params open; check("default sections all OFF",!open.analog_on&&!open.dyn_on&&!open.eq_on&&!open.delay_on&&!open.reverb_on,0);
+      open.analog_drive=9;open.dyn_comp=9;open.eq_low=12;open.delay_mix=90;open.reverb_mix=90;
+      auto in=sine(48000,440,SR,0.4f); Rig r;r.run(open,48000,in,in);double res=0;
+      for(int i=0;i<48000;i++)res=std::max(res,(double)std::abs(r.ol[i]-in[i]));
+      check("open cranked = dry null dBFS",lin2db((float)res)<-120,lin2db((float)res),"dBFS");
+      // one section ON only: delay on echoes, others off stay dry
+      Params one=open;one.delay_on=true;one.delay_mix=100;one.delay_feedback=0;one.delay_sync=2;
+      std::vector<float> imp(96000,0);imp[1000]=0.9f;Rig r1;r1.e.bpm=120;r1.run(one,96000,imp,imp);
+      double echo=rms(r1.ol,13000,14000);
+      check("only Delay ON echoes (250ms)",echo>0.001,echo); }
     // 1 null default + bypass + each section off
     { auto in=sine(48000,440); Rig r; r.run(def,48000,in,in);
       double res=0; for(int i=0;i<48000;i++)res=std::max(res,(double)std::abs(r.ol[i]-in[i]));

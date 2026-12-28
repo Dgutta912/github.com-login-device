@@ -1,6 +1,7 @@
 # GUTTA THE ONLY FINAL BOSS v1.0.0 — ONE press, exactly 1 VST3, AU=0,
 # universal x86_64+arm64, Monterey 11.0 floor, pkg <100MB.
-# Face exact: blueprint, wire knobs only. Nothing added over the face.
+# NEW FACE ONLY: exact picture Gutta sent 2026-12-28, old layers discarded.
+# ZERO DRAWING: plate pixels only static, invisible wire only. Nothing drawn.
 workflows:
   only-final-boss-mac:
     name: GUTTA THE ONLY FINAL BOSS v1.0.0 VST3 only
@@ -14,15 +15,9 @@ workflows:
           set -e
           git rev-parse HEAD
           grep -rinE '\b(paint|paintButton|drawImage)\b' Source/ || true
-          if grep -rinE 'fillRect|drawText|strokePath|fillPath|setColour' Source/; then echo "FATAL added-over-face code"; exit 1; fi
-          # repaint allowed ONLY on the afterClick button-light refresh line
-          # (JUCE-required to show pictured button light change; no timer)
-          rp=$(grep -rn 'repaint' Source/ | grep -v 'afterClick' || true)
-          if [ -n "$rp" ]; then echo "$rp"; echo "FATAL repaint outside JUCE-required button-light refresh"; exit 1; fi
-          rpc=$(grep -rn 'repaint' Source/ | wc -l | tr -d ' ')
-          if [ "$rpc" -gt 1 ]; then echo "FATAL repaint count $rpc > 1 button-light refresh line"; exit 1; fi
+          sh tools/check_face_exact.sh
           base64 -D -i Assets/face.png.b64 -o Assets/face.png
-          echo "90c3d6751edae89e1d198a4bf3fa1282b2b1bf839d008d2661e5f46ea75214e5  Assets/face.png" | shasum -a 256 -c -
+          echo "cfa105fec5166bfad8024b46969bc7486c71a649c701e6fd7bb50452bd900f32  Assets/face.png" | shasum -a 256 -c -
       - name: Offline tests
         script: |
           set -e
