@@ -1,108 +1,68 @@
+# GUTTA THE ONLY FINAL BOSS v1.0.0 — ONE press, exactly 1 VST3, AU=0,
+# universal x86_64+arm64, Monterey 11.0 floor, pkg <100MB.
+# Face exact: blueprint, wire knobs only. Nothing added over the face.
 workflows:
-  goldenears-mac:
-    name: Build Golden Ears Mac
-    instance_type: mac_mini_m1
+  only-final-boss-mac:
+    name: GUTTA THE ONLY FINAL BOSS v1.0.0 VST3 only
+    instance_type: mac_mini_m2
     max_build_duration: 30
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
-          source: true
+    environment:
+      xcode: latest
     scripts:
-      - name: Configure Golden Ears
+      - name: Face exact audit + face restore
         script: |
           set -e
-          cd "$CM_BUILD_DIR"
-          cmake -S goldenears -B build-goldenears -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-      - name: Build Golden Ears
+          git rev-parse HEAD
+          grep -rinE '\b(paint|paintButton|drawImage)\b' Source/ || true
+          if grep -rinE 'repaint|fillRect|drawText|strokePath|fillPath|setColour' Source/; then echo "FATAL added-over-face code"; exit 1; fi
+          base64 -D -i Assets/face.png.b64 -o Assets/face.png
+          echo "90c3d6751edae89e1d198a4bf3fa1282b2b1bf839d008d2661e5f46ea75214e5  Assets/face.png" | shasum -a 256 -c -
+      - name: Offline tests
         script: |
           set -e
-          cd "$CM_BUILD_DIR"
-          cmake --build build-goldenears --config Release -j 3
-      - name: Collect and ad-hoc sign
+          cmake -S . -B build-tests -DCMAKE_BUILD_TYPE=Release -DGUTTA_BUILD_PLUGIN=OFF
+          cmake --build build-tests -j4
+          ./build-tests/fb_tests
+      - name: Build VST3 only universal Monterey
         script: |
           set -e
-          cd "$CM_BUILD_DIR"
-          rm -rf dist-goldenears && mkdir -p dist-goldenears
-          cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/AU/Gutta Golden Ears.component" dist-goldenears/
-          cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/VST3/Gutta Golden Ears.vst3" dist-goldenears/
-          codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.component" || true
-          codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.vst3" || true
-          ls -R dist-goldenears
-      - name: Validate with auval
+          rm -rf build
+          cmake -S . -B build -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --target GuttaTheOnlyFinalBoss_VST3 -j4
+          AU=$(find build -name "*.component" | wc -l | tr -d ' ')
+          VST3=$(find build -name "*.vst3" | wc -l | tr -d ' ')
+          echo "PAYLOAD AU=$AU VST3=$VST3"
+          [ "$AU" = 0 ] && [ "$VST3" = 1 ]
+      - name: Lipo + pluginval gates
         script: |
           set -e
-          sudo mkdir -p /Library/Audio/Plug-Ins/Components
-          sudo cp -R "$CM_BUILD_DIR/dist-goldenears/Gutta Golden Ears.component" /Library/Audio/Plug-Ins/Components/
-          ls -la /Library/Audio/Plug-Ins/Components/
-          rm -rf "$HOME/Library/Caches/AudioUnitCache" "$HOME/Library/Caches/com.apple.audio.AudioComponentCache"
-          killall -9 AudioComponentRegistrar 2>/dev/null || true
-          sleep 3
-          for i in 1 2 3; do
-            if auval -v aufx Dgg1 Dgt9; then exit 0; fi
-            if [ "$i" -lt 3 ]; then killall -9 AudioComponentRegistrar 2>/dev/null || true; sleep 5; fi
-          done
-          exit 1
-      - name: Zip artifact
+          VST3_PATH=$(find build -name "*.vst3" | head -1)
+          BIN=$(find "$VST3_PATH/Contents/MacOS" -type f | head -1)
+          ARCHS=$(lipo -archs "$BIN"); echo "LIPO $ARCHS"
+          case " $ARCHS " in *" x86_64 "*) ;; *) echo "FATAL no Intel"; exit 1;; esac
+          case " $ARCHS " in *" arm64 "*) ;; *) echo "FATAL no arm64"; exit 1;; esac
+          curl -L -o /tmp/pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -o /tmp/pluginval.zip -d /tmp/pluginval
+          PV=$(find /tmp/pluginval -name pluginval -type f | head -1); chmod +x "$PV"
+          "$PV" --strictness-level 5 --timeout-ms 120000 --validate "$VST3_PATH"
+          echo "PLUGINVAL SUCCESS"
+      - name: Package pkg exactly 1 VST3
         script: |
           set -e
-          cd "$CM_BUILD_DIR/dist-goldenears"
-          zip -r "$CM_BUILD_DIR/DGUTTA-GoldenEars-Mac.zip" "Gutta Golden Ears.component" "Gutta Golden Ears.vst3"
+          VST3_PATH=$(find build -name "*.vst3" | head -1)
+          rm -rf stage dist && mkdir -p "stage/Library/Audio/Plug-Ins/VST3" dist
+          cp -R "$VST3_PATH" "stage/Library/Audio/Plug-Ins/VST3/"
+          chmod +x packaging/scripts/preinstall packaging/scripts/postinstall
+          pkgbuild --root stage --scripts packaging/scripts \
+            --identifier com.dgutta912.theonlyfinalboss.installer \
+            --version 1.0.0 --install-location / \
+            "dist/GUTTA_THE_ONLY_FINAL_BOSS_v1.0.0_Installer.pkg"
+          SIZE=$(stat -f%z "dist/GUTTA_THE_ONLY_FINAL_BOSS_v1.0.0_Installer.pkg")
+          echo "PKG_BYTES=$SIZE"; [ "$SIZE" -lt 104857600 ]
+          PKG_VST3=$(pkgutil --payload-files "dist/GUTTA_THE_ONLY_FINAL_BOSS_v1.0.0_Installer.pkg" | grep -c '\.vst3/Contents/MacOS/' || true)
+          echo "PKG_VST3_BINARIES=$PKG_VST3"; [ "$PKG_VST3" = 1 ]
+          if pkgutil --payload-files "dist/GUTTA_THE_ONLY_FINAL_BOSS_v1.0.0_Installer.pkg" | grep -q '\.component'; then echo "FATAL AU in pkg"; exit 1; fi
+          ls -lh dist/
+          echo "PKG GATE PASS exactly 1 VST3 AU=0"
     artifacts:
-      - DGUTTA-GoldenEars-Mac.zip
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+      - dist/*.pkg
