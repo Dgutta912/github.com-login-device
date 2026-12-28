@@ -6,7 +6,9 @@ using namespace juce;
 // At angle 0 nothing extra shows: the face underneath is the picture itself.
 void OnlyFinalBossEditor::Knob::paint(Graphics& g){
     float norm=(float)valueToProportionOfLength(getValue());
-    float ang=def.bipolar ? (norm-0.5f)*4.71239f : norm*2.35619f;
+    // Pictured pointer sits at the DEFAULT value: at default the disc
+    // is exact pictured art (angle 0); turning rotates from pictured.
+    float ang=(norm-def.defNorm)*(def.bipolar?4.71239f:2.35619f);
     if(std::abs(ang)<0.001f) return;
     auto b=getLocalBounds().toFloat();
     float cx=b.getCentreX(), cy=b.getCentreY(), r=b.getWidth()*0.5f-1.0f;
@@ -21,11 +23,26 @@ void OnlyFinalBossEditor::Knob::paint(Graphics& g){
                                       geo::faceW*s,geo::faceH*s));
 }
 
-// Buttons wired invisibly over pictured art. Nothing extra shows.
+// Buttons over pictured art: only the pictured button pixels light
+// up (brightened pictured crop) or dim when state differs from pictured.
+void OnlyFinalBossEditor::Btn::paintButton(Graphics& g,bool,bool){
+    if(!stateFn||!face.isValid()) return;
+    bool active=stateFn();
+    if(active==picturedLit) return; // exact pictured art shows through
+    Image crop=face.getClippedImage(native).createCopy();
+    float f=active?1.9f:0.42f;
+    Image::BitmapData bd(crop,Image::BitmapData::readWrite);
+    for(int y=0;y<bd.height;y++){ auto*row=bd.getLinePointer(y);
+        for(int x=0;x<bd.width;x++){ auto*p=row+x*bd.pixelStride;
+            for(int ch=0;ch<3;ch++) p[ch]=(uint8)jmin(255,(int)(p[ch]*f)); } }
+    g.drawImage(crop,getLocalBounds().toFloat());
+}
 OnlyFinalBossEditor::Btn* OnlyFinalBossEditor::addBtn(Rectangle<int> native,
-        std::function<void()> onClick){
+        std::function<void()> onClick,bool picturedLit,std::function<bool()> stateFn){
     auto b=std::make_unique<Btn>(); b->clickFn=onClick;
-    b->setAlpha(0.0f);
+    b->face=face; b->native=native; b->picturedLit=picturedLit; b->stateFn=stateFn;
+    b->afterClick=[this]{ for(auto&x:btns) x->repaint(); for(auto&k:knobs) k->repaint(); };
+    b->setWantsKeyboardFocus(false);
     addAndMakeVisible(*b);
     btns.push_back(std::move(b)); btnNative.push_back(native);
     return btns.back().get(); }
@@ -34,9 +51,9 @@ OnlyFinalBossEditor::OnlyFinalBossEditor(OnlyFinalBossProcessor& p)
     : AudioProcessorEditor(p), proc(p) {
     face=ImageCache::getFromMemory(BinaryData::face_png,BinaryData::face_pngSize);
     jassert(face.getWidth()==geo::faceW&&face.getHeight()==geo::faceH);
-    setSize(geo::faceW,geo::faceH); // native resolution
     setResizable(true,true);
-    setResizeLimits(1024,576,geo::faceW,geo::faceH);
+    setResizeLimits(960,540,1440,810); // fits 2017 Air (1440x900) in LUNA
+    setSize(1200,675); // default fits screen, face scaled exact
     getConstrainer()->setFixedAspectRatio((double)geo::faceW/geo::faceH);
     for(int i=0;i<5;i++) teachBox[i].section=i;
     for(auto& kd: geo::knobs){
@@ -53,32 +70,36 @@ OnlyFinalBossEditor::OnlyFinalBossEditor(OnlyFinalBossProcessor& p)
         par->setValueNotifyingHost(par->getValue()>0.5f?0.0f:1.0f); }; };
     auto setChoice=[this](const char*id,int v){ return [this,id,v]{
         auto*par=proc.apvts.getParameter(id); par->setValueNotifyingHost(par->convertTo0to1((float)v)); }; };
+    auto st=[this](const char*id){ return [this,id]{
+        return proc.apvts.getRawParameterValue(id)->load()>0.5f; }; };
+    auto stEq=[this](const char*id,int v){ return [this,id,v]{
+        return (int)proc.apvts.getRawParameterValue(id)->load()==v; }; };
     const char* onIds[5]={"analog_on","dyn_on","eq_on","delay_on","reverb_on"};
     for(int i=0;i<5;i++)
-        addBtn(geo::onSwitch[i],tog(onIds[i]));
+        addBtn(geo::onSwitch[i],tog(onIds[i]),true,st(onIds[i]));
     // Tape/Tube: pictured dot+word only, wired invisibly
-    addBtn({92,716,150,44},setChoice("analog_voice",0));
-    addBtn({238,716,150,44},setChoice("analog_voice",1));
+    addBtn({92,716,150,44},setChoice("analog_voice",0),false,stEq("analog_voice",0));
+    addBtn({238,716,150,44},setChoice("analog_voice",1),true,stEq("analog_voice",1));
     // Dynamics buttons (pictured dark)
     auto dragAmt=[this](const char*id){ return [this,id](float dy){
         auto*par=proc.apvts.getParameter(id);
         float v=proc.apvts.getRawParameterValue(id)->load();
         par->setValueNotifyingHost(par->convertTo0to1(jlimit(0.0f,100.0f,v+dy*0.5f))); }; };
-    addBtn({458,620,96,56},tog("dyn_gate_on"))
+    addBtn({458,620,96,56},tog("dyn_gate_on"),false,st("dyn_gate_on"))
         ->onDragDelta=dragAmt("dyn_gate_amt");   // click toggle, drag amount
-    addBtn({566,620,122,56},tog("dyn_deess_on"))
+    addBtn({566,620,122,56},tog("dyn_deess_on"),false,st("dyn_deess_on"))
         ->onDragDelta=dragAmt("dyn_deess_amt");
-    addBtn({698,620,96,56},tog("dyn_focus"));
+    addBtn({698,620,96,56},tog("dyn_focus"),false,st("dyn_focus"));
     // EQ modes (pictured: HOLD lit)
     const Rectangle<int> modeRect[4]={{848,316,174,62},{1030,316,168,62},
                                       {848,386,174,62},{1030,386,168,62}};
-    for(int m=0;m<4;m++) addBtn(modeRect[m],setChoice("eq_mode",m));
+    for(int m=0;m<4;m++) addBtn(modeRect[m],setChoice("eq_mode",m),m==0,stEq("eq_mode",m));
     // Delay sync (pictured: 1/4 and 1/8 lit)
     const Rectangle<int> syncRect[3]={{1252,624,110,54},{1368,624,106,54},{1480,624,108,54}};
-    for(int s2=1;s2<=3;s2++) addBtn(syncRect[s2-1],setChoice("delay_sync",s2));
+    for(int s2=1;s2<=3;s2++) addBtn(syncRect[s2-1],setChoice("delay_sync",s2),s2<=2,stEq("delay_sync",s2));
     // Reverb type (pictured: Hall lit)
     const Rectangle<int> revRect[3]={{1646,624,112,54},{1766,624,108,54},{1880,624,108,54}};
-    for(int t=0;t<3;t++) addBtn(revRect[t],setChoice("reverb_type",t));
+    for(int t=0;t<3;t++) addBtn(revRect[t],setChoice("reverb_type",t),t==1,stEq("reverb_type",t));
     // Preset arrows / A/B / power / bypass: wired invisibly only
     addBtn({768,82,62,68},[this]{cyclePreset(-1);});
     addBtn({1238,82,62,68},[this]{cyclePreset(1);});
@@ -90,10 +111,10 @@ OnlyFinalBossEditor::OnlyFinalBossEditor(OnlyFinalBossProcessor& p)
     addBtn({1912,78,104,100},tog("bypass"));
     addBtn({1702,1082,146,42},tog("bypass"));
     // Out trim: invisible slider over pictured track, pictured thumb stays
-    outSlider=std::make_unique<Slider>();
+    outSlider=std::make_unique<HiddenSlider>();
     outSlider->setSliderStyle(Slider::LinearHorizontal);
     outSlider->setTextBoxStyle(Slider::NoTextBox,false,0,0);
-    outSlider->setAlpha(0.0f);
+    outSlider->setWantsKeyboardFocus(false);
     addAndMakeVisible(*outSlider);
     outAtt=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(
         proc.apvts,"out_trim",*outSlider);
@@ -164,7 +185,7 @@ void OnlyFinalBossEditor::teachClick(int section,Point<int> pos){
     tb.tap();
 }
 void OnlyFinalBossEditor::paint(Graphics& g){
-    // FACE EXACT PERIOD: the picture itself, exact, native 1:1.
+    // FACE EXACT PERIOD: the picture itself, exact, scaled to fit.
     // Pictured knob discs rotate (pictured pixels only).
     // Nothing else shows — every box, no exceptions.
     g.drawImage(face,getLocalBounds().toFloat());

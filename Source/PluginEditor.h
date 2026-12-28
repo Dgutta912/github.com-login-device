@@ -2,7 +2,8 @@
 #include "PluginProcessor.h"
 
 // FACE EXACT PERIOD (Gutta, 2026-12-27): blueprint, wire knobs only.
-// The face image is shown exact at native 2048x1152. The ONLY
+// Face picture 2048x1152 shown scaled exact (default 1200x675,
+// fits 2017 MacBook Air LUNA; resizable 960x540..1440x810). The ONLY
 // pixels that move are the pictured knob discs themselves, rotated
 // in a circular mask (pictured pixels only). Every box:
 // Analog / Dynamics / EQ / Delay / Reverb — knobs wired, buttons wired
@@ -20,16 +21,16 @@
 //  Verified by the tools grep check (must return 0 hits).
 namespace geo {
 inline constexpr int faceW = 2048, faceH = 1152;
-struct KnobDef{const char* id;int cx,cy,r;bool bipolar;};
+struct KnobDef{const char* id;int cx,cy,r;bool bipolar;float defNorm;}; // defNorm: pictured pointer angle = default value
 inline const KnobDef knobs[]={
- {"in_trim",372,256,23,true},
- {"analog_drive",138,447,60,false},{"analog_warmth",327,447,60,false},
- {"dyn_comp",627,430,84,false},
- {"eq_low",896,677,40,true},{"eq_high",1020,677,40,true},{"eq_air",1145,677,40,false},
- {"delay_time_ms",1276,452,31,false},{"delay_mix",1366,452,31,false},
- {"delay_ducking",1457,452,31,false},{"delay_feedback",1551,452,31,false},
- {"reverb_size",1670,452,31,false},{"reverb_decay",1765,452,31,false},
- {"reverb_mix",1859,452,31,false},{"reverb_predelay",1952,452,31,false},
+ {"in_trim",372,256,23,true,0.5},
+ {"analog_drive",138,447,60,false,0},{"analog_warmth",327,447,60,false,0},
+ {"dyn_comp",627,430,84,false,0},
+ {"eq_low",896,677,40,true,0.5},{"eq_high",1020,677,40,true,0.5},{"eq_air",1145,677,40,false,0},
+ {"delay_time_ms",1276,452,31,false,0.18709},{"delay_mix",1366,452,31,false,0},
+ {"delay_ducking",1457,452,31,false,0},{"delay_feedback",1551,452,31,false,0.27778},
+ {"reverb_size",1670,452,31,false,0.5},{"reverb_decay",1765,452,31,false,0.20513},
+ {"reverb_mix",1859,452,31,false,0},{"reverb_predelay",1952,452,31,false,0.08},
 };
 inline const juce::Rectangle<int> teach[5]={
  {52,798,362,262},{462,798,340,262},{852,798,348,262},
@@ -61,26 +62,33 @@ private:
     };
     std::vector<std::unique_ptr<Knob>> knobs;
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> knobAtt;
-    std::unique_ptr<juce::Slider> outSlider; // invisible, over pictured track
+    struct HiddenSlider : juce::Slider { void paint(juce::Graphics&) override {} };
+    std::unique_ptr<HiddenSlider> outSlider; // shows nothing, over pictured track
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outAtt;
 
     // Button over pictured art: wired, shows NOTHING extra.
     struct Btn : juce::TextButton {
         std::function<void()> clickFn;
+        std::function<void()> afterClick; // refresh pictured lights
+        std::function<bool()> stateFn;    // active?
+        juce::Image face; juce::Rectangle<int> native;
+        bool picturedLit=false; // as pictured in face art
         std::function<void(float)> onDragDelta; // vertical drag amount
         int dragStartY=0; bool dragged=false;
-        void clicked() override { if(!dragged&&clickFn) clickFn(); dragged=false; }
+        void clicked() override { if(!dragged&&clickFn) clickFn(); dragged=false; if(afterClick) afterClick(); }
         void mouseDown(const juce::MouseEvent& e) override {
             dragStartY=e.getPosition().y; dragged=false; juce::TextButton::mouseDown(e); }
         void mouseDrag(const juce::MouseEvent& e) override {
             if(onDragDelta){ int dy=dragStartY-e.getPosition().y;
                 if(std::abs(dy)>4){ dragged=true; onDragDelta((float)dy); dragStartY=e.getPosition().y; } }
             juce::TextButton::mouseDrag(e); }
-        void paintButton(juce::Graphics&,bool,bool) override {} // empty
+        void paintButton(juce::Graphics&,bool,bool) override; // pictured pixels lit/dimmed only
+        bool hitTest(int,int) override { return true; }
     };
     std::vector<std::unique_ptr<Btn>> btns;
     std::vector<juce::Rectangle<int>> btnNative; // parallel to btns
-    Btn* addBtn(juce::Rectangle<int> native,std::function<void()> onClick);
+    Btn* addBtn(juce::Rectangle<int> native,std::function<void()> onClick,
+                bool picturedLit=false,std::function<bool()> stateFn=nullptr);
     // teach
     gutta::TeachBox teachBox[5];
     gutta::CopyPaste copyPaste;
