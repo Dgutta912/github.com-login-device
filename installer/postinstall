@@ -1,0 +1,21 @@
+#!/bin/bash
+REAL_USER=$(stat -f%Su /dev/console 2>/dev/null)
+[ -z "$REAL_USER" -o "$REAL_USER" = "root" ] && REAL_USER="$USER"
+REAL_HOME=$(dscl . -read "/Users/$REAL_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+[ -z "$REAL_HOME" ] && REAL_HOME=$(eval echo "~$REAL_USER")
+for d in "$REAL_HOME/Library/Audio/Plug-Ins/Components" "$REAL_HOME/Library/Audio/Plug-Ins/VST3"; do
+  [ -d "$d" ] || continue
+  find "$d" -maxdepth 1 \( -iname "*SLICER*.component" -o -iname "*SLICER*.vst3" \) -exec rm -rf {} + 2>/dev/null || true
+done
+for d in "/Library/Audio/Plug-Ins/Components" "/Library/Audio/Plug-Ins/VST3"; do
+  [ -d "$d" ] || continue
+  find "$d" -maxdepth 1 \( -iname "*SLICER*.component" -o -iname "*SLICER*.vst3" \) \
+       ! -name "GUTTA SLICER.component" ! -name "GUTTA SLICER.vst3" -exec rm -rf {} + 2>/dev/null || true
+done
+for b in "/Library/Audio/Plug-Ins/Components/GUTTA SLICER.component" "/Library/Audio/Plug-Ins/VST3/GUTTA SLICER.vst3"; do
+  [ -e "$b" ] && xattr -dr com.apple.quarantine "$b" 2>/dev/null || true
+done
+rm -rf "$REAL_HOME/Library/Caches/AudioUnitCache" 2>/dev/null || true
+find "$REAL_HOME/Library" -name "AUPlug-Ins.json" -delete 2>/dev/null || true
+killall -9 AudioComponentRegistrar 2>/dev/null || true
+exit 0

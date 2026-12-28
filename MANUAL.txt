@@ -1,0 +1,10 @@
+# GUTTA SLICER v1.0.17 — SIMPLE PAINT-ON-WORDS, LOCAL ONLY, NOT PASSED
+No press, no send, no charge. His LUNA decides.
+1. LEARN, play whole song, stop. Waveform + word sections lock in his pictured black strip.
+2. Tap bottom line right side, type/paste words in order — each word shows on its section.
+   (No transcription model embedded; words are his typed lyrics, never claimed heard.)
+3. Tap BRUSH (bottom left) to pick effect, tap/drag words to paint it. Right-click or WIPE erases.
+Effects, his names: CHOP, DOUBLE CHOP, RAT-TAT (stutter), REVERSE, FREEZE, SOLO CHOP,
+AUTO (watery), THROWBACK (echo throw), TIN CAN (phone), REEL SLOW (tape slow),
+HALO (angel up), BASEMENT (demon down), WIPE (clean/erase).
+Painted word fires its effect there every play. Knobs live. A dry, B painted.
