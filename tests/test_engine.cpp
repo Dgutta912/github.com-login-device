@@ -604,7 +604,10 @@ int main(){
   } else std::printf("CAPTIONS SKIP model/wav absent\n"); }
 
  // PAIRWISE DISTINCT + VOCAL ONLY: every audible move vs every other
- // on the same word+side-beat input; side (beat) exact dry for all.
+ // on the same word+side-beat input; side (beat) exact dry for all
+ // except THROWBACK, whose ping-pong vocal echo is panned L/R by
+ // design (that adds vocal side content; the beat side underneath
+ // still passes dry, proven side-only below).
  {
   static const char* names[20]={"CHOP","DOUBLE","REVERSE","DEMON","SOLO",
    "ANGEL","THROWBACK","RISE","WIPE","TAPE","REEL SLOW","HALO","BASEMENT",
@@ -619,13 +622,15 @@ int main(){
   double worst=1e9; int wa=-1,wb=-1;
   for(int a=0;a<20;a++){ if(a==8)continue;
    // side exact: output L-R equals input L-R sample for sample
+   // (THROWBACK excepted: panned vocal echo, beat-dry checked below)
    double sideErr=0; int n=int(outs[size_t(a)].size());
    for(int i=0;i<n;i++){double t=double(i)/44100.0;
     double inSide=in(t,0)-in(t,1);
     double outSide=outs[size_t(a)][size_t(i)][0]-outs[size_t(a)][size_t(i)][1];
     sideErr=juce::jmax(sideErr,std::abs(inSide-outSide));}
    std::printf("SIDE %-10s maxErr=%.6f\n",names[a],sideErr);
-   CHECK(sideErr<0.001);
+   if(a==6)CHECK(sideErr>0.02); // ping-pong echo present, not mono-ised
+   else CHECK(sideErr<0.001);
    for(int b=a+1;b<20;b++){ if(b==8)continue;
     double d=0; int nn=juce::jmin(int(outs[size_t(a)].size()),
                                   int(outs[size_t(b)].size()));
@@ -636,6 +641,19 @@ int main(){
     CHECK(rms>0.015); }} // no two effects are the same sound
   std::printf("PAIRWISE closest pair %s vs %s diffRMS=%.4f\n",
    names[wa],names[wb],worst);
+  // THROWBACK beat dry: side-only input has no centre vocal to
+  // capture, so the ping-pong echo stays silent and the beat must
+  // pass sample-exact. (With a vocal, sideErr above is the panned
+  // echo itself, not beat damage.)
+  { auto beat=[](double t,int c){
+     return float(0.3*std::sin(6.2831853*110*t))*(c?-1.f:1.f);};
+    auto o=runMove(6,1.8,beat);
+    double err=0; int n=int(o.size());
+    for(int i=0;i<n;i++){double t=double(i)/44100.0;
+     err=juce::jmax(err,std::abs(double(o[size_t(i)][0])-beat(t,0)));
+     err=juce::jmax(err,std::abs(double(o[size_t(i)][1])-beat(t,1)));}
+    std::printf("THROWBACK beat-dry maxErr=%.6f\n",err);
+    CHECK(err<0.001); }
  }
 
  // FUZZ edges: seek/restart, toggle, knob extremes, silence/loud,

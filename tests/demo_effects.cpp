@@ -3,7 +3,8 @@
 // Touching, painting and drawing are purge unless strictly required by the blueprint.
 // Connect functions only.
 // Offline demo: every pictured effect button through the REAL processor.
-// Vocal-like centre word + stereo side beat (side must stay dry).
+// Vocal-like centre word + stereo side beat (side stays dry except
+// THROWBACK ping-pong, whose vocal echo pans L/R by design).
 // Labelled offline: not the packaged Mac binary, LUNA ear decides.
 #include "../source/PluginProcessor.h"
 #include <cmath>
@@ -86,6 +87,6 @@ int main(int argc,char**argv){
    std::sqrt(sideDiff/double(out.size())));
   all.insert(all.end(),out.begin(),out.end());}
  writeWav(outDir.getChildFile("22-all-pictured-buttons.wav"),all);
- std::printf("DEMOS DONE offline, pictured order, side beat dry\n");
+ std::printf("DEMOS DONE offline, pictured order, side beat dry except THROWBACK ping-pong\n");
  return 0;}
 // DO NOT TOUCH

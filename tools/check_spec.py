@@ -130,4 +130,12 @@ for need in ["ping-pong","no automation lanes, no bouncing","Cmd/Ctrl+Z",
              "MIX is the amount (0 = dry"]:
     assert need in manual, need
 print("paint/no-automation/pingpong/reverse-reverb/tempo/undo-redo/amount PASS")
+# THROWBACK sideErr vs ping-pong: blanket side-exact would fail the
+# panned echo by design; test must exempt it AND prove beat dry
+# side-only, so neither ping-pong nor beat-dry can silently vanish.
+engine=(root/"tests/test_engine.cpp").read_text()
+for need in ["if(a==6)CHECK(sideErr>0.02)","THROWBACK beat-dry",
+             "else CHECK(sideErr<0.001)"]:
+    assert need in engine, need
+print("throwback pingpong/beat-dry test PASS")
 # DO NOT TOUCH
