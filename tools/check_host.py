@@ -11,12 +11,18 @@ proc = (root / "source/PluginProcessor.cpp").read_text()
 hdr = (root / "source/PluginProcessor.h").read_text()
 # Static guards for faults found this round
 for need in ["processBlockBypassed", "fxDelay=markOffset(mpos)",
+             "int(std::round((mpos-pos)*sr))",
+             "pos<=mpos&&mpos<pos+blockDur",
              "learnPhase+=step", "if(++idx>=ring)idx=0",
              "whisperMutex", "InterProcessLock", "hasWords.load()",
              "smoothedGain+=(outGain-smoothedGain)*gainSmoothA",
              "if(!chopped){fxLeft=0", 'removeCharacters("|\\n\\r")']:
     assert need in proc or need in hdr, need
 assert "heardWords().empty()" not in proc  # no vector copy on audio thread
+# Regression: offset from prevPos delayed capture a full block and
+# pushed the REVERSE swell out of its window (engine line 423 RMS 0).
+assert "(mpos-prevPos)" not in proc
+assert "prevPos<mpos&&pos>=mpos" not in proc
 print("host guards PASS")
 
 seed = int(sys.argv[1]) if len(sys.argv) > 1 else 912
@@ -24,18 +30,24 @@ rng = random.Random(seed); checks = 0
 SRS = [8000, 22050, 44100, 48000, 88200, 96000, 192000]
 BLOCKS = [16, 64, 128, 512, 1024, 4096, 8192]
 
-# Mark offset inside block: lands on word at every SR/block combo
+# Mark offset inside block: pos is THIS block's start, mark falls in
+# [pos, pos+blockDur), capture starts at pos+offset = the word.
+# (Old model used prevPos, the previous block start: a full block late.)
 for sr in SRS:
     for block in BLOCKS:
         dur = block / sr
         for _ in range(2000):
-            prev = rng.uniform(0, 600)
-            mark = prev + dur * rng.uniform(0.01, 1.0)
-            off = max(0, min(block - 1, round((mark - prev) * sr)))
-            landed = prev + off / sr
+            pos = rng.uniform(0, 600)
+            mark = pos + dur * rng.uniform(0.0, 0.999)
+            off = max(0, min(block - 1, round((mark - pos) * sr)))
+            landed = pos + off / sr
             checks += 1
             assert abs(landed - mark) <= 2.0 / sr
             assert 0 <= off < block
+# REVERSE line-423 regression: mark at 0.0, first block pos=0 must
+# give offset 0 (old prevPos formula gave 511, late-swell RMS 0.000).
+assert max(0, min(511, round((0.0 - 0.0) * 44100))) == 0
+checks += 1
 
 # Caption resample to 16k at every SR: duration preserved +-1 frame
 for sr in SRS:

@@ -496,8 +496,11 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   if(preset==3)d=juce::jlimit(0.f,1.f,d-0.15f);       // FREESTYLE flavour only
   if(preset==0)m=juce::jlimit(0.f,1.f,m+0.05f);       // AUTO VOCAL flavour only
   startFx(move,m,d,(move==9||move==7||move==10?1:(move==6?juce::jmax(3,repeats):repeats)),lenMs,false,mpos);};
- auto markOffset=[this,n,prevPos](double mpos){
-  return juce::jlimit(0,juce::jmax(0,n-1),int(std::round((mpos-prevPos)*sr)));};
+ // pos is THIS block's start (prevPos is the previous block's), so
+ // the in-block offset is mpos-pos. Using prevPos delayed capture a
+ // full block: word attack missed, REVERSE swell landed a block late.
+ auto markOffset=[this,n,pos](double mpos){
+  return juce::jlimit(0,juce::jmax(0,n-1),int(std::round((mpos-pos)*sr)));};
  bool chopped=pAb->load()>0.5f;
  if(!chopped){fxLeft=0;fxCapture=0;fxType=-1;fxDelay=0;pendingValid=false;smoothedGain=1.f;}
  else if(fxLeft>0){ // mix/decay automation stays live mid-word
@@ -520,8 +523,8 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
    auto&mk=marks[size_t(i)];
    double mpos=mk.pos.load();
    if(!std::isfinite(mpos)||mpos<0.0)continue;
-   if(!(prevPos<mpos&&pos>=mpos))continue; // exact crossing only
-   if(std::abs(mpos-fxMarkPos)<0.001&&fxCapture>0)continue;
+   if(!(pos<=mpos&&mpos<pos+blockDur))continue; // mark inside this block only
+   if(std::abs(mpos-fxMarkPos)<0.001&&fxLeft>0)continue;
    double gap=-1.0;
    for(int j=0;j<mc;j++){double other=marks[size_t(j)].pos.load();
     if(other>mpos+0.001&&(gap<0.0||other-mpos<gap))gap=other-mpos;}
