@@ -1,0 +1,19 @@
+#!/bin/bash
+# NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
+# Do not touch anything Gutta sent. Wire the functions only. Blueprint only, nothing else.
+# Touching, painting and drawing are purge unless strictly required by the blueprint.
+# Connect functions only.
+# Wipe every old Slicer copy (any format, user + system, nested too)
+# before the payload lands, so exactly 1 VST3 exists after install.
+REAL_USER=$(stat -f%Su /dev/console 2>/dev/null)
+[ -z "$REAL_USER" -o "$REAL_USER" = "root" ] && REAL_USER="$USER"
+REAL_HOME=$(dscl . -read "/Users/$REAL_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+[ -z "$REAL_HOME" ] && REAL_HOME=$(eval echo "~$REAL_USER")
+for d in "$REAL_HOME/Library/Audio/Plug-Ins" "/Library/Audio/Plug-Ins"; do
+  [ -d "$d" ] || continue
+  find "$d" -iname "*SLICER*.vst3" -o -iname "*SLICER*.component" \
+            -o -iname "*SLICER*.vst" -o -iname "*SLICER*.aaxplugin" 2>/dev/null |
+  while IFS= read -r p; do rm -rf "$p" 2>/dev/null || true; done
+done
+exit 0
+# DO NOT TOUCH

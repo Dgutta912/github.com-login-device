@@ -1,3 +1,6 @@
+// NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
+// Do not touch anything Gutta sent. Wire the functions only. Blueprint only, nothing else.
+// Touching, painting and drawing are purge unless strictly required by the blueprint.
 // Connect functions only.
 #include "../source/PluginProcessor.h"
 #include <cstdio>
@@ -15,7 +18,7 @@ int main(int argc,char**argv){
  if(mode=="wordlock"){p.markGridIndex(0,0); p.markGridIndex(1,2); p.markGridIndex(2,5);}
  if(mode.startsWith("knobs")){
   // Judge captures for the pictured knob scale: min / pictured defaults /
-  // max, set through the real parameters so disc + number must agree.
+  // max, set through the real parameters so the pictured disc agrees.
   float n=mode=="knobs-min"?0.f:(mode=="knobs-max"?1.f:-1.f);
   if(n>=0.f)for(auto id:{"rate","repeats","mix","length","decay","output"})
    if(auto*param=dynamic_cast<juce::RangedAudioParameter*>(
@@ -38,3 +41,4 @@ int main(int argc,char**argv){
  std::printf("%s %dx%d marks=%d learned=%d\n",mode.toRawUTF8(),w,h,
   p.markCount.load(),int(p.learned.load()));
  return 0;}
+// DO NOT TOUCH

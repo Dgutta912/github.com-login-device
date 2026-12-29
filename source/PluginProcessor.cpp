@@ -1,10 +1,15 @@
+// NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
+// Do not touch anything Gutta sent. Wire the functions only. Blueprint only, nothing else.
+// Touching, painting and drawing are purge unless strictly required by the blueprint.
 // Connect functions only.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include "whisper.h"
 using APVTS=juce::AudioProcessorValueTreeState;
+static std::mutex whisperMutex; // multi-instance: one whisper at a time, 2017 Air
 static float clampF(float v,float lo,float hi,float fallback){
  return std::isfinite(v)?juce::jlimit(lo,hi,v):fallback;}
 static void writeMark(Mark&m,double pos,int move,float mix,int repeats,float lengthMs,float decay,float rate,int preset){
@@ -45,10 +50,20 @@ SlicerProcessor::SlicerProcessor(bool loadMemoryFile):AudioProcessor(BusesProper
  .withInput("Input",juce::AudioChannelSet::stereo(),true)
  .withOutput("Output",juce::AudioChannelSet::stereo(),true)),
  apvts(*this,nullptr,"STATE",layout()),memoryEnabled(loadMemoryFile){
+ pRate=apvts.getRawParameterValue("rate");
+ pRepeats=apvts.getRawParameterValue("repeats");
+ pMix=apvts.getRawParameterValue("mix");
+ pLength=apvts.getRawParameterValue("length");
+ pDecay=apvts.getRawParameterValue("decay");
+ pOutput=apvts.getRawParameterValue("output");
+ pPreset=apvts.getRawParameterValue("preset");
+ pAb=apvts.getRawParameterValue("ab");
+ for(int i=0;i<=1024;i++) // valid even before first prepareToPlay
+  hannTable[size_t(i)]=0.5f-0.5f*std::cos(6.2831853f*float(i)/1024.f);
  for(auto&g:grid)g.store(0.0);
  if(memoryEnabled)loadMemory();}
 SlicerProcessor::~SlicerProcessor(){
- if(transcribeThread.joinable())transcribeThread.join();
+ cancelTranscribe(); // orphan detached job, never join/hang removal
  if(memoryEnabled&&memoryDirty.load())saveMemory();}
 bool SlicerProcessor::isBusesLayoutSupported(const BusesLayout&b) const{
  auto in=b.getMainInputChannelSet(),out=b.getMainOutputChannelSet();
@@ -56,7 +71,7 @@ bool SlicerProcessor::isBusesLayoutSupported(const BusesLayout&b) const{
   return s==juce::AudioChannelSet::mono()||s==juce::AudioChannelSet::stereo();};
  return ok(in)&&ok(out);}
 int SlicerProcessor::getCurrentProgram(){
- return juce::jlimit(0,3,int(apvts.getRawParameterValue("preset")->load()));}
+ return juce::jlimit(0,3,int(clampF(pPreset->load(),0.f,3.f,0.f)));}
 void SlicerProcessor::setCurrentProgram(int index){
  if(auto*p=apvts.getParameter("preset"))
   p->setValueNotifyingHost(float(juce::jlimit(0,3,index))/3.f);}
@@ -64,10 +79,30 @@ const juce::String SlicerProcessor::getProgramName(int index){
  static const char* names[4]={"AUTO VOCAL","REVERSE RISER INTRO","AUTO BEAT","FREESTYLE"};
  return names[juce::jlimit(0,3,index)];}
 void SlicerProcessor::prepareToPlay(double s,int){
+ learnGeneration.fetch_add(1);
+ cancelTranscribe(); // SR change: abort+orphan, do not join whisper
  sr=std::isfinite(s)?juce::jlimit(8000.0,192000.0,s):44100.0;
+ // Latency/PDC: dry path is sample-aligned, no lookahead anywhere;
+ // wet grains/replays are the effect itself, not a timeline shift.
+ // Report 0 explicitly so the host never offsets this track.
+ setLatencySamples(0);
+ auto onePole=[this](double fc){
+  return float(1.0-std::exp(-6.2831853*fc/sr));};
+ coefSolo=onePole(150.0); coefHp300=onePole(300.0);
+ coefLp3400=onePole(3400.0); coefHp500=onePole(500.0);
+ coefLp5200=onePole(5200.0);
+ gainSmoothA=float(1.0-std::exp(-1.0/(sr*0.005)));
+ for(int i=0;i<=1024;i++)
+  hannTable[size_t(i)]=0.5f-0.5f*std::cos(6.2831853f*float(i)/1024.f);
+ pendingWordsClear.store(false); pendingTranscribe.store(false);
+ autoDetecting=false; chopCacheIdx=-1; ratCacheIdx=-1;
  sliceL.assign(size_t(sr*2.0),0.f); sliceR.assign(size_t(sr*2.0),0.f);
- learnAudio.assign(16000*360,0.f); learnAudioCount.store(0); learnPhase=0.0;
- fxLeft=0; fxCapture=0; fxType=-1; fxMarkPos=-1.0; pendingValid=false;
+ learnAudio.assign(16000*120,0.f); // 120s ring=7.7MB/instance (was 23MB); chunks drain it
+ learnAudioCount.store(0); learnPhase=0.0;
+ fxLeft=0; fxCapture=0; fxType=-1; fxMarkPos=-1.0; pendingValid=false; fxDelay=0;
+ learning.store(false); learnArmed.store(false); pendingGridClear.store(false);
+ chunkDone.store(0); env.store(0.f); prevEnv.store(0.f); lastOnset.store(-1.0);
+ inputLevel.store(0.f); outputLevel.store(0.f); smoothedGain=1.f;
  lastPos.store(-1.0); playClock.store(0.0); wasPlaying=false; riserDone=false;}
 void SlicerProcessor::releaseResources(){stopFx.store(true);}
 void SlicerProcessor::startLearn(){ // no timer: listens to the whole song on play
@@ -89,7 +124,7 @@ void SlicerProcessor::lockLearn(){
  // is never stolen by the suggestion.
  int suggestion=wordsPerSecond>=2.2?0:(wordsPerSecond>=1.2?1:2);
  suggestedMove.store(suggestion);
- if(!moveChosen.load())selectedMove.store(suggestion);
+ // suggestion never auto-selects an invisible brush; he taps it
  if(!learnCounted.load()){
   learnCounted.store(true);
   int g=wordsPerSecond>=2.2?1:(wordsPerSecond>=1.2?0:2); // 0 R&B 1 Rap 2 Gospel
@@ -100,17 +135,26 @@ void SlicerProcessor::lockLearn(){
   genre.store(best);
   learnCount.store(juce::jmin(1000000,learnCount.load()+1));
   memoryDirty.store(true);} // file save deferred off the audio thread
- // LEARN pass captured: read the words automatically, off audio thread.
- if(learnAudioCount.load()-chunkDone.load()>16000&&!transcribing.load()){
-  if(transcribeThread.joinable())transcribeThread.join();
+ // LEARN pass captured: read the words automatically. lockLearn can
+ // run on the audio thread (transport stop), so it must not allocate,
+ // touch files or spawn the whisper thread here: raise the flag and
+ // pollTranscribe() launches it on the message thread. A chunk job
+ // still in flight no longer loses the tail: the pending launch is
+ // serviced as soon as that job lands.
+ if(learnAudioCount.load()-chunkDone.load()<=16000&&hasWords.load()
+    &&!transcribing.load())
+  wordStatus.store(2); // already read in chunks: never stuck READING
+ else{
   int from=chunkDone.load(); chunkDone.store(learnAudioCount.load());
-  wordStatus.store(1); transcribing.store(true);
-  transcribeThread=std::thread([this,from]{transcribeLearnPass(from,from>0);});}
+  pendingFrom.store(from); pendingAppend.store(from>0);
+  pendingGen.store(learnGeneration.load());
+  pendingTranscribe.store(true);}
 }
 void SlicerProcessor::selectMove(int move,bool chosen){
- selectedMove.store(juce::jlimit(0,19,move));
+ selectedMove.store(juce::jlimit(-1,19,move)); // -1 = toggled off, none
  if(chosen)moveChosen.store(true);}
 void SlicerProcessor::addMark(int move){
+ if(move<0||move>19||move==8)return; // none/WIPE never paint a mark
  double lp=lastPos.load();
  double pos=lp>=0.0?lp:playClock.load();
  double best=pos,bd=1e9;
@@ -124,13 +168,13 @@ void SlicerProcessor::markGridIndex(int idx,int move){
  if(idx<0||idx>=gridCount.load())return;
  addMarkAt(grid[size_t(idx)].load(),move);}
 void SlicerProcessor::addMarkAt(double pos,int move){
- if(!std::isfinite(pos)||pos<0.0)return;
- float mix=apvts.getRawParameterValue("mix")->load()/100.f;
- int repeats=int(std::round(apvts.getRawParameterValue("repeats")->load()));
- float lengthMs=apvts.getRawParameterValue("length")->load();
- float decay=apvts.getRawParameterValue("decay")->load()/100.f;
- float rate=apvts.getRawParameterValue("rate")->load();
- int preset=int(apvts.getRawParameterValue("preset")->load());
+ if(!std::isfinite(pos)||pos<0.0||move<0||move>19||move==8)return;
+ float mix=clampF(pMix->load()/100.f,0.f,1.f,0.65f);
+ int repeats=juce::jlimit(1,8,int(std::round(clampF(pRepeats->load(),1.f,8.f,2.f))));
+ float lengthMs=clampF(pLength->load(),50.f,1000.f,250.f);
+ float decay=clampF(pDecay->load()/100.f,0.f,1.f,0.85f);
+ float rate=clampF(pRate->load(),0.f,1.f,0.5f);
+ int preset=juce::jlimit(0,3,int(clampF(pPreset->load(),0.f,3.f,0.f)));
  int n=juce::jlimit(0,256,markCount.load());
  for(int i=0;i<n;i++) // same word again: new move replaces, no duplicate
   if(std::abs(marks[size_t(i)].pos.load()-pos)<0.001){
@@ -141,9 +185,19 @@ void SlicerProcessor::addMarkAt(double pos,int move){
  markCount.store(n+1); // publish only after every field is written
  apvts.getParameter("ab")->setValueNotifyingHost(1.f);}
 std::vector<SlicerProcessor::HeardWord> SlicerProcessor::heardWords() const{
+ const_cast<SlicerProcessor*>(this)->pollTranscribe();
  juce::ScopedLock sl(wordsLock); return words;}
 void SlicerProcessor::setHeardWords(std::vector<HeardWord> w){
- juce::ScopedLock sl(wordsLock); words=std::move(w);
+ std::vector<HeardWord> clean;
+ for(auto&x:w){
+  if(!std::isfinite(x.start)||!std::isfinite(x.end)||x.start<0.0||x.end<=x.start)continue;
+  x.text=x.text.trim().removeCharacters("|\n\r").substring(0,64);
+  if(x.text.isNotEmpty())clean.push_back(x);
+  if(int(clean.size())>=2048)break;}
+ std::sort(clean.begin(),clean.end(),
+  [](const HeardWord&a,const HeardWord&b){return a.start<b.start;});
+ juce::ScopedLock sl(wordsLock); words=std::move(clean);
+ hasWords.store(!words.empty());
  wordStatus.store(words.empty()?0:2);}
 static juce::File findModelFile(){
  const char* name="ggml-base.en-q5_1.bin";
@@ -160,72 +214,97 @@ static juce::File findModelFile(){
    if(cand.existsAsFile())return cand;
   if(dir==dir.getParentDirectory())break;}
  return {};}
+void SlicerProcessor::cancelTranscribe(){
+ if(pendingJob)pendingJob->cancelled.store(true);
+ pendingJob.reset(); transcribing.store(false);
+ pendingTranscribe.store(false);}
+void SlicerProcessor::pollTranscribe(){
+ // Message thread only: service everything the audio thread deferred.
+ if(pendingWordsClear.exchange(false)){
+  juce::ScopedLock sl(wordsLock); words.clear();}
+ auto job=pendingJob;
+ if(job&&job->done.load()){
+  pendingJob.reset(); transcribing.store(false);
+  if(job->gen==learnGeneration.load()&&!job->cancelled.load()){
+   if(job->clean.empty())wordStatus.store(hasWords.load()?2:3);
+   else{
+    juce::ScopedLock sl(wordsLock);
+    auto clean=job->clean;
+    if(job->append){for(auto&w:clean)words.push_back(w); clean=words;}
+    if(int(clean.size())>2048)clean.resize(2048);
+    words=clean;
+    int gc=juce::jmin(2048,int(clean.size()));
+    for(int i=0;i<gc;i++)grid[size_t(i)].store(clean[size_t(i)].start);
+    gridCount.store(gc); learned.store(true); learnProgress.store(1.f);
+    hasWords.store(gc>0); wordStatus.store(2);}}}
+ if(pendingTranscribe.load()&&!transcribing.load()){
+  pendingTranscribe.store(false);
+  if(pendingGen.load()==learnGeneration.load())
+   launchTranscribe(pendingFrom.load(),pendingAppend.load());}}
 void SlicerProcessor::maybeChunkTranscribe(){
- // Chunked learn: every 15s captured, read that chunk now. Words lock
- // at their time/place as the section plays, no whole-song wait.
+ pollTranscribe();
  if(!learning.load()||transcribing.load())return;
- if(learnAudioCount.load()-chunkDone.load()<16000*15)return;
- if(transcribeThread.joinable())transcribeThread.join();
+ if(learnAudioCount.load()-chunkDone.load()<16000*8)return;
  int from=chunkDone.load(); chunkDone.store(learnAudioCount.load());
- wordStatus.store(1); transcribing.store(true);
- transcribeThread=std::thread([this,from]{transcribeLearnPass(from,true);});}
-void SlicerProcessor::transcribeLearnPass(int fromSample,bool append){
- // Runs on its own thread, never the audio thread. Real embedded
- // whisper.cpp base.en-q5_1 (MIT), word timestamps -> caption grid.
- auto finish=[this](bool ok){ wordStatus.store(ok?2:3); transcribing.store(false); };
- int count=juce::jlimit(0,int(learnAudio.size()),append?chunkDone.load():learnAudioCount.load());
+ launchTranscribe(from,true);}
+void SlicerProcessor::launchTranscribe(int fromSample,bool append){
+ // Snapshot PCM/model/offset here; detached thread owns them and the
+ // result job only. No `this` capture: removal/SR-change cannot hang
+ // or dangle. One whisper ctx at a time incl. init (memory on Air).
+ int count=chunkDone.load();
+ if(count-fromSample>int(learnAudio.size()))fromSample=count-int(learnAudio.size());
+ if(count-fromSample<=8000){wordStatus.store(hasWords.load()?2:3); return;}
  auto model=findModelFile();
- if(count-fromSample<=16000||!model.existsAsFile()){finish(false);return;}
- std::vector<float> pcm(learnAudio.begin()+fromSample,learnAudio.begin()+count);
+ if(!model.existsAsFile()){wordStatus.store(hasWords.load()?2:3); return;}
+ std::vector<float> pcm(size_t(count-fromSample));
+ for(int i=fromSample;i<count;i++)pcm[size_t(i-fromSample)]=learnAudio[size_t(i%int(learnAudio.size()))];
  double offset=learnStartPos+double(fromSample)/16000.0;
- whisper_context_params cp=whisper_context_default_params();
- cp.use_gpu=false; cp.flash_attn=false;
- whisper_context* ctx=whisper_init_from_file_with_params(
-  model.getFullPathName().toRawUTF8(),cp);
- if(ctx==nullptr){finish(false);return;}
- whisper_full_params wp=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
- wp.language="en"; wp.translate=false; wp.no_context=true;
- wp.single_segment=false; wp.print_progress=false; wp.print_realtime=false;
- wp.print_timestamps=false; wp.print_special=false;
- wp.token_timestamps=true; wp.split_on_word=true; wp.max_len=0;
- wp.suppress_blank=true; wp.temperature=0.f;
- wp.n_threads=juce::jlimit(1,4,int(std::thread::hardware_concurrency()));
- int rc=whisper_full(ctx,wp,pcm.data(),int(pcm.size()));
- std::vector<HeardWord> heard;
- if(rc==0){
-  int nseg=whisper_full_n_segments(ctx);
-  for(int i=0;i<nseg;i++){
-   int ntok=whisper_full_n_tokens(ctx,i);
-   HeardWord cur; bool open=false;
-   auto flush=[&]{ if(open&&cur.text.trim().isNotEmpty()){
-     cur.text=cur.text.trim().toUpperCase(); heard.push_back(cur);} open=false; cur={}; };
-   for(int t=0;t<ntok;t++){
-    auto td=whisper_full_get_token_data(ctx,i,t);
-    juce::String tok=juce::String::fromUTF8(whisper_full_get_token_text(ctx,i,t));
-    if(tok.startsWith("[")||tok.containsIgnoreCase("music")
-       ||tok.containsChar(juce::juce_wchar(0x266a)))continue;
-    bool startsWord=tok.startsWith(" ")||!open;
-    if(startsWord)flush();
-    if(!open){open=true;cur.start=offset+double(td.t0)/100.0;}
-    cur.text+=tok; cur.end=offset+double(td.t1)/100.0;}
-   flush();}}
- whisper_free(ctx);
- // Clean caption words: letters/numbers/apostrophe only, no empties.
- std::vector<HeardWord> clean;
- for(auto&w:heard){
-  juce::String t;
-  for(auto c:w.text)if(juce::CharacterFunctions::isLetterOrDigit(c)||c=='\'')t+=c;
-  if(t.isNotEmpty()&&w.end>w.start){w.text=t;clean.push_back(w);}}
- if(clean.empty()){finish(false);return;}
- {
-  juce::ScopedLock sl(wordsLock);
-  if(append){ for(auto&w:clean)words.push_back(w); clean=words; }
-  else words=clean;
-  int gc=juce::jmin(2048,int(clean.size()));
-  for(int i=0;i<gc;i++)grid[size_t(i)].store(clean[size_t(i)].start);
-  gridCount.store(gc); learned.store(true); learnProgress.store(1.f);
- }
- finish(true);}
+ auto job=std::make_shared<TranscribeJob>();
+ job->append=append; job->gen=learnGeneration.load();
+ pendingJob=job; wordStatus.store(1); transcribing.store(true);
+ juce::String modelPath=model.getFullPathName();
+ std::thread([job,pcm=std::move(pcm),offset,modelPath]{
+  std::lock_guard<std::mutex> wg(whisperMutex); // init+run+free: 1 ctx total
+  if(job->cancelled.load()){job->done.store(true); return;}
+  whisper_context_params cp=whisper_context_default_params();
+  cp.use_gpu=false; cp.flash_attn=false;
+  whisper_context* ctx=whisper_init_from_file_with_params(modelPath.toRawUTF8(),cp);
+  if(ctx==nullptr){job->done.store(true); return;}
+  whisper_full_params wp=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+  wp.language="en"; wp.translate=false; wp.no_context=true;
+  wp.single_segment=false; wp.print_progress=false; wp.print_realtime=false;
+  wp.print_timestamps=false; wp.print_special=false;
+  wp.token_timestamps=true; wp.split_on_word=true; wp.max_len=0;
+  wp.suppress_blank=true; wp.temperature=0.f;
+  wp.n_threads=juce::jlimit(1,4,int(std::thread::hardware_concurrency()));
+  wp.abort_callback=[](void*ud){return static_cast<TranscribeJob*>(ud)->cancelled.load();};
+  wp.abort_callback_user_data=job.get();
+  int rc=whisper_full(ctx,wp,pcm.data(),int(pcm.size()));
+  std::vector<HeardWord> heard;
+  if(rc==0&&!job->cancelled.load()){
+   int nseg=whisper_full_n_segments(ctx);
+   for(int i=0;i<nseg;i++){
+    int ntok=whisper_full_n_tokens(ctx,i);
+    HeardWord cur; bool open=false;
+    auto flush=[&]{ if(open&&cur.text.trim().isNotEmpty()){
+      cur.text=cur.text.trim().toUpperCase(); heard.push_back(cur);} open=false; cur={}; };
+    for(int t=0;t<ntok;t++){
+     auto td=whisper_full_get_token_data(ctx,i,t);
+     juce::String tok=juce::String::fromUTF8(whisper_full_get_token_text(ctx,i,t));
+     if(tok.startsWith("[")||tok.containsIgnoreCase("music")
+        ||tok.containsChar(juce::juce_wchar(0x266a)))continue;
+     bool startsWord=tok.startsWith(" ")||!open;
+     if(startsWord)flush();
+     if(!open){open=true;cur.start=offset+double(td.t0)/100.0;}
+     cur.text+=tok; cur.end=offset+double(td.t1)/100.0;}
+    flush();}}
+  whisper_free(ctx);
+  for(auto&w:heard){
+   juce::String t;
+   for(auto ch:w.text)if(juce::CharacterFunctions::isLetterOrDigit(ch)||ch=='\'')t+=ch;
+   if(t.isNotEmpty()&&w.end>w.start){w.text=t;job->clean.push_back(w);}}
+  job->ok=!job->clean.empty(); job->done.store(true);
+ }).detach();}
 void SlicerProcessor::eraseMarkAt(double pos){
  int n=juce::jlimit(0,256,markCount.load());
  for(int i=0;i<n;i++)if(std::abs(marks[size_t(i)].pos.load()-pos)<0.001){
@@ -241,20 +320,23 @@ void SlicerProcessor::removeLastWatery(){
   markCount.store(n-1); stopFx.store(true); return;}}
 void SlicerProcessor::advanceTeach(){teachStep.store((teachStep.load()+1)%6);}
 void SlicerProcessor::zeroAll(){
+ learnGeneration.fetch_add(1); cancelTranscribe();
  markCount.store(0); gridCount.store(0);
  learned.store(false); learning.store(false); learnArmed.store(false);
  pendingGridClear.store(false); learnCounted.store(false); learnProgress.store(0.f);
  stopFx.store(true); lastPos.store(-1.0); playClock.store(0.0);
  env.store(0.f); prevEnv.store(0.f); lastOnset.store(-1.0);
- {juce::ScopedLock sl(wordsLock); words.clear();} wordStatus.store(0);
+ {juce::ScopedLock sl(wordsLock); words.clear();} hasWords.store(false); wordStatus.store(0);
  learnAudioCount.store(0);
- suggestedMove.store(0); selectedMove.store(0); moveChosen.store(false);
+ suggestedMove.store(0); selectedMove.store(-1); moveChosen.store(false);
  teachStep.store(0); riserDone=false;
  inputLevel.store(0.f); outputLevel.store(0.f);
  for(auto id:{"rate","repeats","mix","length","decay","output","preset","ab","auto","teachOpen"})
   if(auto*p=apvts.getParameter(id))p->setValueNotifyingHost(p->getDefaultValue());}
 void SlicerProcessor::saveMemory(){
  if(!memoryEnabled)return;
+ juce::InterProcessLock lock("DGUTTA912-SlicerMemory");
+ if(!lock.enter(200))return; // another instance writing: skip, never corrupt
  auto f=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
   .getChildFile("DGUTTA912/slicer-memory.txt");
  f.getParentDirectory().createDirectory();
@@ -265,17 +347,18 @@ void SlicerProcessor::saveMemory(){
   +juce::String(selectedMove.load()));}
 void SlicerProcessor::loadMemory(){
  if(!memoryEnabled)return;
+ juce::InterProcessLock lock("DGUTTA912-SlicerMemory");
+ if(!lock.enter(200))return;
  auto f=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
   .getChildFile("DGUTTA912/slicer-memory.txt");
  if(!f.existsAsFile())return;
  auto parts=juce::StringArray::fromTokens(f.loadFileAsString()," ","");
  if(parts.size()>=1)genre.store(juce::jlimit(0,2,parts[0].getIntValue()));
  if(parts.size()>=4)learnCount.store(juce::jlimit(0,1000000,parts[3].getIntValue()));
- if(parts.size()>=5){suggestedMove.store(juce::jlimit(0,5,parts[4].getIntValue()));
-  selectedMove.store(suggestedMove.load());}
+ if(parts.size()>=5)suggestedMove.store(juce::jlimit(0,19,parts[4].getIntValue()));
  for(int i=0;i<3&&parts.size()>=6+i;i++)
   genreVotes[size_t(i)].store(juce::jlimit(0,1000,parts[5+i].getIntValue()));
- if(parts.size()>=9)selectedMove.store(juce::jlimit(0,19,parts[8].getIntValue()));}
+ if(parts.size()>=9)selectedMove.store(juce::jlimit(-1,19,parts[8].getIntValue()));}
 juce::String SlicerProcessor::teachText() const{
  static const char* steps[6]={
   "1. LEARN whole song, why: words pop up like captions and lock exact, no typing. Pro standard: effect on the word, never before it.",
@@ -294,7 +377,7 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
  int outCh=juce::jlimit(1,2,getTotalNumOutputChannels());
  for(int c=outCh;c<ch;c++)buf.clear(c,0,n); // unused output channels, every block
  if(stopFx.exchange(false)){
-  fxLeft=0; fxCapture=0; fxType=-1; fxMarkPos=-1.0; pendingValid=false;}
+  fxLeft=0; fxCapture=0; fxType=-1; fxMarkPos=-1.0; pendingValid=false; fxDelay=0;}
  bool playing=false,havePos=false; double pos=-1.0;
  if(auto*ph=getPlayHead())if(auto pp=ph->getPosition()){
   playing=pp->getIsPlaying(); havePos=true;
@@ -313,18 +396,28 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   fxLeft=0; fxCapture=0; fxType=-1; fxMarkPos=-1.0; pendingValid=false;
   prevPos=pos-blockDur;}
  wasPlaying=playing;
- float peak=0.f; int peakIdx=0;
- for(int c=0;c<juce::jmin(inCh,ch);c++)
-  for(int i=0;i<n;i++){float v=buf.getSample(c,i);
-   if(std::isfinite(v)&&std::abs(v)>peak){peak=std::abs(v);peakIdx=i;}}
- inputLevel.store(peak);
+ float peak=0.f; int peakIdx=0; bool nonFinite=false;
+ for(int c=0;c<juce::jmin(inCh,ch);c++){
+  const float*in=buf.getReadPointer(c);
+  for(int i=0;i<n;i++){float v=in[i];
+   if(!std::isfinite(v))nonFinite=true;
+   else if(std::abs(v)>peak){peak=std::abs(v);peakIdx=i;}}}
+ // Meter ballistics: instant attack, ~120ms release so pictured
+ // LEVELS segments jump with the song instead of flickering per block.
+ float inLvl=juce::jmax(peak,inputLevel.load()*float(std::exp(-blockDur/0.12)));
+ inputLevel.store(inLvl<1e-12f?0.f:inLvl); // denormal flush
  bool audible=peak>0.001f;
+ if(playing&&audible&&!learning.load()&&!hasWords.load()&&wordStatus.load()!=1){
+  learnArmed.store(true); pendingGridClear.store(true);} // CC words pop on play, LEARN optional
  if(learnArmed.load()&&playing&&audible){
   learnArmed.store(false); learning.store(true);
   if(pendingGridClear.exchange(false)){
    gridCount.store(0); lastOnset.store(-1.0);
    learnAudioCount.store(0); chunkDone.store(0); learnStartPos=pos; learnPhase=0.0;
-   {juce::ScopedLock sl(wordsLock); words.clear();} wordStatus.store(0);
+   // No lock on the audio thread: flag the clear for the message
+   // thread and invalidate any stale whisper job by generation.
+   learnGeneration.fetch_add(1); pendingTranscribe.store(false);
+   pendingWordsClear.store(true); hasWords.store(false); wordStatus.store(0);
    env.store(0.f); prevEnv.store(0.f); learnPeak=0.f; learnCounted.store(false);}}
  if(learning.load()&&playing){ // onset word grid, whole song, no timer
   // Envelope runs through quiet gaps too, or it stays pinned high and
@@ -346,17 +439,22 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
      grid[size_t(at)].store(grid[size_t(at-1)].load()); at--;}
     grid[size_t(at)].store(onsetPos);
     gridCount.store(gc+1); lastOnset.store(onsetPos);}}
-  { // caption capture: mono 16k for whisper, preallocated, no alloc here
-    double step=sr/16000.0;
-    for(int i=0;i<n;i++){
-     learnPhase+=1.0;
-     if(learnPhase>=step){ learnPhase-=step;
-      int at=learnAudioCount.load();
-      if(at<int(learnAudio.size())){
+  { // caption capture: mono 16k for whisper, preallocated, no alloc,
+    // no lock, no atomic RMW or modulo per sample: local ring index,
+    // one count publish at the end of the block.
+    if(!learnAudio.empty()){
+     int at=learnAudioCount.load();
+     int ring=int(learnAudio.size()), idx=at%ring;
+     double step=16000.0/sr;
+     for(int i=0;i<n;i++){ // resample any host SR to 16k, ring buffer
+      learnPhase+=step;
+      while(learnPhase>=1.0){ learnPhase-=1.0;
        float mono=buf.getSample(0,i);
        if(inCh>1&&ch>1)mono=(mono+buf.getSample(1,i))*0.5f;
-       learnAudio[size_t(at)]=std::isfinite(mono)?mono:0.f;
-       learnAudioCount.store(at+1);}}}}
+       learnAudio[size_t(idx)]=std::isfinite(mono)?mono:0.f;
+       if(++idx>=ring)idx=0; at++;}}
+     learnAudioCount.store(at);}}
+  if(e<1e-12f)e=0.f; // denormal flush
   env.store(e); prevEnv.store(e);
   learnProgress.store(juce::jlimit(0.f,0.99f,float(gridCount.load())/200.f));}
  auto startFx=[this](int type,float mix,float decay,int reps,float lenMs,bool riser,double markPos){
@@ -367,6 +465,8 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   fxLen=juce::jlimit(64,int(sr*clampF(lenMs,20.f,2000.f,250.f)/1000.f),int(sliceL.size()));
   fxPos=0; fxCapture=fxLen; // capture the marked word first, then play the move
   fxPlayPos=0; lpL=lpR=lpMid=hpL=hpR=bpL=bpR=resL=resR=0.f; autoRatio=1.f;
+  ctrlRatio=1.0; ctrlGrowl=1.f; ctrlBreath=1.f; ctrlWow=0.f;
+  chopCacheIdx=-1; ratCacheIdx=-1; autoDetecting=false;
   // Distinct by ear, ONLY DOUBLE doubles. In-window transforms (no
   // replay layer): CHOP stutter, DOUBLE layer, SOLO upfront, ANGEL
   // CHOIR, DEMON, HALO up, BASEMENT down. Replay tails, dry
@@ -379,6 +479,9 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   fxLeft=int(juce::jmin(total,(long long)(sr*4.0)));};
  auto fireMark=[this,startFx](double mpos,int move,float mix,int repeats,float lengthMs,
                               float decay,float rate,int preset,double gapSeconds){
+  mix=clampF(mix,0.f,1.f,0.65f); decay=clampF(decay,0.f,1.f,0.85f);
+  lengthMs=clampF(lengthMs,50.f,1000.f,250.f); repeats=juce::jlimit(1,8,repeats);
+  preset=juce::jlimit(0,3,preset);
   float lenMs=((move==1)?lengthMs*0.5f:lengthMs)*(1.5f-clampF(rate,0.f,1.f,0.5f));
   if(move==6)lenMs=juce::jmin(900.f,lenMs*2.5f); // THROWBACK: longer throw, kept
   if(move==9)lenMs=juce::jmin(1600.f,lenMs*3.2f); // TAPE: long drag capture
@@ -393,19 +496,25 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   if(preset==3)d=juce::jlimit(0.f,1.f,d-0.15f);       // FREESTYLE flavour only
   if(preset==0)m=juce::jlimit(0.f,1.f,m+0.05f);       // AUTO VOCAL flavour only
   startFx(move,m,d,(move==9||move==7||move==10?1:(move==6?juce::jmax(3,repeats):repeats)),lenMs,false,mpos);};
- bool chopped=apvts.getRawParameterValue("ab")->load()>0.5f;
+ auto markOffset=[this,n,prevPos](double mpos){
+  return juce::jlimit(0,juce::jmax(0,n-1),int(std::round((mpos-prevPos)*sr)));};
+ bool chopped=pAb->load()>0.5f;
+ if(!chopped){fxLeft=0;fxCapture=0;fxType=-1;fxDelay=0;pendingValid=false;smoothedGain=1.f;}
+ else if(fxLeft>0){ // mix/decay automation stays live mid-word
+  fxMix=clampF(pMix->load()/100.f,0.f,1.f,0.65f);
+  fxDecay=clampF(pDecay->load()/100.f,0.f,1.f,0.85f);}
  if(chopped&&playing){
   if(fxCapture<=0&&pendingValid){
    pendingValid=false;
    // Knobs stay LIVE after marking: fire reads current knob values,
    // not the snapshot from when the word was marked.
    fireMark(pendingPos,pendingMove,
-            apvts.getRawParameterValue("mix")->load()/100.f,
-            int(std::round(apvts.getRawParameterValue("repeats")->load())),
-            apvts.getRawParameterValue("length")->load(),
-            apvts.getRawParameterValue("decay")->load()/100.f,
-            apvts.getRawParameterValue("rate")->load(),
-            int(apvts.getRawParameterValue("preset")->load()),-1.0);}
+            pMix->load()/100.f,
+            int(std::round(clampF(pRepeats->load(),1.f,8.f,2.f))),
+            pLength->load(),
+            pDecay->load()/100.f,
+            pRate->load(),
+            int(clampF(pPreset->load(),0.f,3.f,0.f)),-1.0);}
   int mc=juce::jlimit(0,256,markCount.load());
   for(int i=0;i<mc;i++){
    auto&mk=marks[size_t(i)];
@@ -423,37 +532,45 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
     pendingRate=mk.rate.load(); pendingPreset=mk.preset.load();
    }else{ // live knobs at fire time (mark keeps move + word only)
     fireMark(mpos,mk.move.load(),
-             apvts.getRawParameterValue("mix")->load()/100.f,
-             int(std::round(apvts.getRawParameterValue("repeats")->load())),
-             apvts.getRawParameterValue("length")->load(),
-             apvts.getRawParameterValue("decay")->load()/100.f,
-             apvts.getRawParameterValue("rate")->load(),
-             int(apvts.getRawParameterValue("preset")->load()),gap);
+             pMix->load()/100.f,
+             int(std::round(clampF(pRepeats->load(),1.f,8.f,2.f))),
+             pLength->load(),
+             pDecay->load()/100.f,
+             pRate->load(),
+             int(clampF(pPreset->load(),0.f,3.f,0.f)),gap);
+    fxDelay=markOffset(mpos); // big blocks: effect lands on the word, not block start
     break;}}}
  if(chopped&&playing&&!riserDone
-    &&int(apvts.getRawParameterValue("preset")->load())==1
+    &&int(clampF(pPreset->load(),0.f,3.f,0.f))==1
     &&pos>=0.0&&pos<0.05&&fxLeft<=0&&fxCapture<=0){
   riserDone=true; // reverse riser intro, choosable preset, at the top
   startFx(2,0.9f,1.f,1,800.f,true,0.0);}
- float outGain=chopped?std::pow(10.f,apvts.getRawParameterValue("output")->load()/20.f):1.f;
+ float outGain=chopped?std::pow(10.f,clampF(pOutput->load(),-12.f,12.f,0.f)/20.f):1.f;
  float oPeak=0.f;
- for(int i=0;i<n;i++){
+ // Idle fast path: A dry (or B at unity) with no move running is a
+ // bit-exact pass-through, so skip the per-sample loop entirely.
+ // Most of a session the plugin sits here; CPU load stays near zero.
+ bool idleDry=!nonFinite&&fxLeft<=0&&fxCapture<=0&&fxDelay<=0
+  &&inCh==outCh&&(!chopped||(outGain==1.f&&smoothedGain==1.f));
+ if(idleDry)oPeak=peak;
+ for(int i=0;!idleDry&&i<n;i++){
   float l=buf.getSample(0,i);
   float r=(inCh>1&&ch>1)?buf.getSample(1,i):l;
   if(!std::isfinite(l))l=0.f;
   if(!std::isfinite(r))r=0.f;
   float ol=l,orr=r;
-  if(fxCapture>0&&fxLen>0){ // capturing the marked word
+  bool delaying=fxDelay>0; if(delaying)fxDelay--;
+  if(!delaying&&fxCapture>0&&fxLen>0){ // capturing the marked word
    if(fxPos<fxLen){float mid=(l+r)*0.5f; sliceL[size_t(fxPos)]=mid; sliceR[size_t(fxPos)]=mid;} // center vocal only
    float mixEff=0.55f+0.45f*fxMix; // knob shapes, effect always audible
    auto winEnv=[this](double inMs,double outMs){
     float inF=juce::jlimit(0.f,1.f,float(fxPos)/float(juce::jmax(32.0,sr*inMs/1000.0)));
     float outF=juce::jlimit(0.f,1.f,float(fxCapture)/float(juce::jmax(32.0,sr*outMs/1000.0)));
-    return 0.5f-0.5f*std::cos(juce::jmin(inF,outF)*3.14159265f);};
+    return hann01(juce::jmin(inF,outF));};
    if(fxType==4){ // SOLO: single word alone upfront, beat/others ducked,
     // NO replay (replay is what made it sound like DOUBLE).
     float mid=(l+r)*0.5f, side=(l-r)*0.5f;
-    float a=float(1.0-std::exp(-6.2831853*150.0/sr));
+    float a=coefSolo;
     lpMid+=a*(mid-lpMid);
     float solo=(mid-lpMid)*1.45f+lpMid*0.30f; // presence up, low beat ducked
     float env=winEnv(10,30);
@@ -469,12 +586,17 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
     int sliceLen=juce::jlimit(512,juce::jmax(512,fxLen/2),baseSlice);
     if(fxPos>=sliceLen){
      int at=fxPos-sliceLen;
-     int effLen=fxType==17?juce::jmax(512,int(float(sliceLen)*std::pow(0.82f,float(at/sliceLen)))):sliceLen;
+     int chopIdx0=at/sliceLen;
+     if(fxType==17&&chopIdx0!=ratCacheIdx){ratCacheIdx=chopIdx0;
+      ratCacheLen=juce::jmax(512,int(float(sliceLen)*std::pow(0.82f,float(chopIdx0))));}
+     int effLen=fxType==17?ratCacheLen:sliceLen;
      int ph=at%effLen, chopIdx=at/effLen;
      float fade=juce::jmax(32.f,float(sr)*0.004f);
      float ef=juce::jlimit(0.f,1.f,float(juce::jmin(ph,effLen-1-ph))/fade);
-     float gate=0.5f-0.5f*std::cos(ef*3.14159265f);
-     float g=gate*(1.f-0.75f*float(ph)/float(effLen))*std::pow(fxDecay,float(chopIdx)*0.5f)*winEnv(2,20); // slice decays: gated stutter, not a layer
+     float gate=hann01(ef);
+     if(chopIdx!=chopCacheIdx){chopCacheIdx=chopIdx;
+      chopCacheGain=std::pow(fxDecay,float(chopIdx)*0.5f);}
+     float g=gate*(1.f-0.75f*float(ph)/float(effLen))*chopCacheGain*winEnv(2,20); // slice decays: gated stutter, not a layer
      ol=l*(1.f-mixEff)+sliceL[size_t(ph)]*g*mixEff*1.15f;
      orr=r*(1.f-mixEff)+sliceR[size_t(ph)]*g*mixEff*1.15f;}
    }else if(fxType==1){ // DOUBLE: the ONLY double. Center vocal +
@@ -487,14 +609,14 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
     ol=v; orr=v;
    }else if(fxType==14||fxType==18){ // PHONE / TIN CAN: quality bandpass
     // PHONE 300-3400Hz + drive; TIN CAN resonant comb peaks, musical.
-    auto hp=[this](float x,float&st,float fc){float a=float(1.0-std::exp(-6.2831853*fc/sr)); st+=a*(x-st); return x-st;};
-    auto lp=[this](float x,float&st,float fc){float a=float(1.0-std::exp(-6.2831853*fc/sr)); st+=a*(x-st); return st;};
+    auto hp=[](float x,float&st,float a){st+=a*(x-st); return x-st;};
+    auto lp=[](float x,float&st,float a){st+=a*(x-st); return st;};
     float env=winEnv(12,30); float wetL,wetR;
     if(fxType==14){
-     wetL=lp(hp(l,hpL,300.f),lpL,3400.f); wetR=lp(hp(r,hpR,300.f),lpR,3400.f);
+     wetL=lp(hp(l,hpL,coefHp300),lpL,coefLp3400); wetR=lp(hp(r,hpR,coefHp300),lpR,coefLp3400);
      wetL=std::tanh(wetL*2.6f)*0.92f; wetR=std::tanh(wetR*2.6f)*0.92f;
     }else{
-     float inL=lp(hp(l,hpL,500.f),lpL,5200.f), inR=lp(hp(r,hpR,500.f),lpR,5200.f);
+     float inL=lp(hp(l,hpL,coefHp500),lpL,coefLp5200), inR=lp(hp(r,hpR,coefHp500),lpR,coefLp5200);
      int d1=int(sr*0.0011), d2=int(sr*0.0017); // comb resonances ~900/590Hz
      float cL=(fxPos>d1?sliceL[size_t(fxPos-d1)]:0.f)*0.45f+(fxPos>d2?sliceL[size_t(fxPos-d2)]:0.f)*0.32f;
      float cR=(fxPos>d1?sliceR[size_t(fxPos-d1)]:0.f)*0.45f+(fxPos>d2?sliceR[size_t(fxPos-d2)]:0.f)*0.32f;
@@ -511,7 +633,7 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
      for(int k=0;k<4;k++){
       long long t=(long long)(fxPos-freezeAt)+(long long)k*hop;
       int ph=int(t%G);
-      float w=0.5f-0.5f*std::cos(6.2831853f*float(ph)/float(G));
+      float w=hannTable[size_t(ph*1024/G)];
       int read=freezeAt-G+ph;
       sumL+=w*sliceL[size_t(read)]; sumR+=w*sliceR[size_t(read)];}
      float env=winEnv(20,60)*juce::jlimit(0.f,1.f,float(fxPos-freezeAt)/float(juce::jmax(32.0,sr*0.04)));
@@ -520,30 +642,41 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
      ol=l*(1.f-mixEff*env)+lpL*1.15f*(mixEff*env);
      orr=r*(1.f-mixEff*env)+lpR*1.15f*(mixEff*env);}
    }else if(fxType==3||fxType==5||fxType==11||fxType==12||fxType==16||fxType==19){
-    // ANGEL (pictured AUTO slot) harmony chord, DEMON
-    // (pictured FREEZE slot) sub growl, HALO up a fifth, BASEMENT
-    // down an octave: live granular pitch inside the window, dry
-    // ducked, no replay, not a double. No phone/tin anywhere.
+    // DEMON sub growl, ANGEL harmony chord, HALO up, BASEMENT
+    // down an octave, WARP bend, AUTO snap: live granular pitch
+    // inside the window, dry ducked, no replay, not a double.
     int G=juce::jlimit(1024,4096,juce::jmin(fxLen/2,int(sr*(fxRatio<1.f?0.045:0.09)))), hop=G/4; // WSOLA-style grains
     double ratio=double(fxRatio);
-    if(fxType==16){ // WARP: pitch bends down then up across the word
-     double t=double(fxPos)/double(juce::jmax(1,fxLen));
-     ratio=std::pow(2.0,-5.0*std::sin(3.14159265*t)/12.0+7.0*t*t/12.0);}
-    if(fxType==19){ // AUTO: YIN-style difference pitch detect, snap semitone
-     if(fxPos>4096&&(fxPos%512)==0){
-      int W=2048, start=fxPos-W; double best=1e30; int bestLag=0;
-      int minLag=int(sr/500.0), maxLag=int(sr/70.0);
-      double runMean=0.0; int cnt=0;
-      for(int lag=minLag;lag<maxLag&&start-lag>=0;lag++){
-       double d=0.0; for(int j=0;j<W;j+=2){double diff=double(sliceL[size_t(start+j)])-double(sliceL[size_t(start+j-lag)]); d+=diff*diff;}
-       cnt++; runMean+=d; double cmnd=d/(runMean/double(cnt)+1e-12);
-       if(cmnd<best){best=cmnd; bestLag=lag;}}
-      if(bestLag>0&&best<0.35){double f0=sr/double(bestLag);
-       double midi=69.0+12.0*std::log2(f0/440.0);
-       double target=440.0*std::pow(2.0,(std::round(midi)-69.0)/12.0);
-       autoRatio=float(juce::jlimit(0.8,1.25,target/f0));}}
+    if((fxPos&31)==0){ // control rate: transcendentals every 32 samples
+     if(fxType==16){ // WARP: pitch bends down then up across the word
+      double t=double(fxPos)/double(juce::jmax(1,fxLen));
+      ctrlRatio=std::pow(2.0,-5.0*std::sin(3.14159265*t)/12.0+7.0*t*t/12.0);}
+     if(fxType==5)ctrlBreath=float(1.0+0.002*std::sin(6.2831853*4.0*double(fxPos)/sr));
+     if(fxType==3)ctrlGrowl=0.72f+0.28f*std::sin(6.2831853f*28.f*float(fxPos)/float(sr));}
+    if(fxType==16)ratio=ctrlRatio;
+    if(fxType==19){ // AUTO: YIN-style pitch detect, snap semitone.
+     // Incremental: 4 lags per sample, never one ~600k-op spike in a
+     // single sample that can blow a 64-sample block deadline.
+     if(!autoDetecting&&fxPos>4096&&(fxPos%512)==0){
+      autoDetecting=true; autoStart=fxPos-2048;
+      autoLag=int(sr/500.0); autoBest=1e30; autoBestLag=0;
+      autoRunMean=0.0; autoCnt=0;}
+     if(autoDetecting){
+      int maxLag=int(sr/70.0);
+      for(int budget=0;budget<4&&autoLag<maxLag&&autoStart-autoLag>=0;budget++,autoLag++){
+       double d=0.0;
+       for(int j=0;j<2048;j+=2){double diff=double(sliceL[size_t(autoStart+j)])-double(sliceL[size_t(autoStart+j-autoLag)]); d+=diff*diff;}
+       autoCnt++; autoRunMean+=d;
+       double cmnd=d/(autoRunMean/double(autoCnt)+1e-12);
+       if(cmnd<autoBest){autoBest=cmnd; autoBestLag=autoLag;}}
+      if(autoLag>=maxLag||autoStart-autoLag<0){
+       autoDetecting=false;
+       if(autoBestLag>0&&autoBest<0.35){double f0=sr/double(autoBestLag);
+        double midi=69.0+12.0*std::log2(f0/440.0);
+        double target=440.0*std::pow(2.0,(std::round(midi)-69.0)/12.0);
+        autoRatio=float(juce::jlimit(0.8,1.25,target/f0));}}}
      ratio=double(autoRatio);}
-    if(fxType==5)ratio*=1.0+0.002*std::sin(6.2831853*4.0*double(fxPos)/sr); // choir breath
+    if(fxType==5)ratio*=double(ctrlBreath); // choir breath
     float sumL=0.f,sumR=0.f,sumW=0.f,shimL=0.f,shimR=0.f,choirL=0.f,choirR=0.f;
     for(int k=0;k<4;k++){
      long long t=(long long)fxPos+(long long)k*hop;
@@ -551,7 +684,7 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
      long long launch=cycle*G-(long long)k*hop;
      double read=double(launch-G)+double(ph)*ratio;
      if(read<0.0||read>double(fxPos-1))continue;
-     float w=0.5f-0.5f*std::cos(6.2831853f*float(ph)/float(G));
+     float w=hannTable[size_t(ph*1024/G)];
      int i0=int(read); float fr=float(read-i0);
      int i1=juce::jmin(fxLen-1,i0+1);
      sumL+=w*(sliceL[size_t(i0)]*(1.f-fr)+sliceL[size_t(i1)]*fr);
@@ -587,7 +720,7 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
       wetR=(wetR*0.72f+shimR/2.f*0.60f+choirR/2.f*0.46f)*1.25f;}
      if(fxType==3){ // DEMON: sub octave, 28Hz growl AM, drive
       lpL+=0.18f*(wetL-lpL); lpR+=0.18f*(wetR-lpR);
-      float growl=0.72f+0.28f*std::sin(6.2831853f*28.f*float(fxPos)/float(sr));
+      float growl=ctrlGrowl;
       wetL=std::tanh((lpL*1.9f+wetL*0.45f)*2.1f*growl)*0.97f;
       wetR=std::tanh((lpR*1.9f+wetR*0.45f)*2.1f*growl)*0.97f;}
      if(fxType==5||fxType==11||fxType==16||fxType==19){ // de-click grains
@@ -599,7 +732,7 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
      ol=side+wetMid; orr=-side+wetMid; }
    fxPos++; fxCapture--; fxLeft--;
    if(fxCapture<=0)fxPos=0;
-  }else if(fxLeft>0&&fxLen>0){
+  }else if(!delaying&&fxLeft>0&&fxLen>0){
    // Replay tails: dry DUCKED so the tail is one voice, not a double
    // layer. Only THROWBACK keeps dry (echo throw is supposed to).
    auto sampleAt=[this](const std::vector<float>&v,double at){
@@ -617,7 +750,7 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
     for(int k=0;k<4;k++){
      long long t=(long long)fxPlayPos+(long long)k*hop;
      long long cycle=t/G; int ph=int(t-cycle*G);
-     float w=0.5f-0.5f*std::cos(6.2831853f*float(ph)/float(G));
+     float w=hannTable[size_t(ph*1024/G)];
      double read;
      { long long launch=cycle*G-(long long)k*hop; // centre at half
        read=double(launch)*0.5+double(ph);} // speed: stretch, pitch stays
@@ -626,7 +759,7 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
     sl=sumL/2.f; srr=sumR/2.f;
     float inF=juce::jlimit(0.f,1.f,float(fxPlayPos)/float(juce::jmax(32.0,sr*0.03)));
     float outF=juce::jlimit(0.f,1.f,float(fxLeft)/float(juce::jmax(32.0,sr*0.08)));
-    float env=0.5f-0.5f*std::cos(juce::jmin(inF,outF)*3.14159265f);
+    float env=hann01(juce::jmin(inF,outF));
     sl*=env*fxGain; srr*=env*fxGain;
    }else{
     double readPos=double(fxPos);
@@ -636,14 +769,15 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
       readPos=double(fxLen-1)*(1.0-(t-0.425*t*t)/0.575); }
     else if(fxType==9){ // TAPE: speed sinks 1->0.12 with wow, drags to stop
       double t=juce::jlimit(0.0,1.0,double(fxPos)/double(fxLen));
-      readPos=double(fxLen)*(t-0.44*t*t)/0.56+std::sin(6.2831853*double(fxPos)/sr*0.7)*sr*0.0015*t; }
+      if((fxPos&31)==0)ctrlWow=float(std::sin(6.2831853*double(fxPos)/sr*0.7)*sr*0.0015*t);
+      readPos=double(fxLen)*(t-0.44*t*t)/0.56+double(ctrlWow); }
     float fadeLen=juce::jmax(32.f,float(sr)*0.005f);
     float inF=juce::jlimit(0.f,1.f,float(fxPos)/fadeLen);
     float outF=juce::jlimit(0.f,1.f,float(fxLen-1-fxPos)/fadeLen);
     // REVERSE swell peaks INTO the forward word: no fade-out on the
     // backwards pass, no fade-in dip on the forward pass.
     float ef=(fxType==2&&fxRep==0)?inF:((fxType==2&&fxRep>0)?outF:juce::jmin(inF,outF));
-    float edge=0.5f-0.5f*std::cos(ef*3.14159265f);
+    float edge=hann01(ef);
     float gain=fxGain*edge;
     if(fxRiser||(fxType==2&&fxRep==0)||fxType==7)
      gain*=0.08f+0.92f*(float(fxPos)/float(fxLen)); // swell build-up
@@ -654,7 +788,7 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
     lpL+=a*(sl-lpL); lpR+=a*(srr-lpR); sl=lpL; srr=lpR;}
    float mixEff=fxType==6?fxMix:(0.55f+0.45f*fxMix);
    float endFade=juce::jlimit(0.f,1.f,float(fxLeft)/float(juce::jmax(32.0,sr*0.04)));
-   mixEff*=0.5f-0.5f*std::cos(endFade*3.14159265f); // no end click
+   mixEff*=hann01(endFade); // no end click
    ol=l*(1.f-mixEff)+sl*mixEff;
    orr=r*(1.f-mixEff)+srr*mixEff;
    { float side=(l-r)*0.5f, wetMid=(ol+orr)*0.5f;
@@ -662,7 +796,8 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
    fxPos++; fxLeft--; fxPlayPos++;
    if(fxPos>=fxLen&&fxLeft>0){fxPos=0; fxRep++;
     fxGain*=(fxType==6?fxDecay*0.6f:fxDecay);}}
-  ol*=outGain; orr*=outGain;
+  if(chopped)smoothedGain+=(outGain-smoothedGain)*gainSmoothA;
+  ol*=smoothedGain; orr*=smoothedGain;
   if(!std::isfinite(ol))ol=0.f;
   if(!std::isfinite(orr))orr=0.f;
   if(outCh==1&&inCh>1)ol=(ol+orr)*0.5f; // stereo into mono folds down
@@ -670,13 +805,20 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   if(outCh>1&&ch>1)buf.setSample(1,i,orr);
   oPeak=juce::jmax(oPeak,std::abs(ol));
   if(outCh>1)oPeak=juce::jmax(oPeak,std::abs(orr));}
- outputLevel.store(oPeak);
+ float outLvl=juce::jmax(oPeak,outputLevel.load()*float(std::exp(-blockDur/0.12)));
+ outputLevel.store(outLvl<1e-12f?0.f:outLvl); // denormal flush
+ if(fxLeft<=0&&fxCapture<=0) // no denormal filter tails between moves
+  lpL=lpR=lpMid=hpL=hpR=bpL=bpR=resL=resR=0.f;
+ if(std::abs(smoothedGain-outGain)<1e-7f)smoothedGain=outGain;
  if(playing)lastPos.store(pos);}
+void SlicerProcessor::processBlockBypassed(juce::AudioBuffer<float>&,juce::MidiBuffer&){
+ stopFx.store(true); wasPlaying=false; smoothedGain=1.f; // host bypass: buffer untouched, dry exact
+ inputLevel.store(0.f); outputLevel.store(0.f);}
 void SlicerProcessor::getStateInformation(juce::MemoryBlock&d){
  auto st=apvts.copyState();
  int mc=juce::jlimit(0,256,markCount.load());
  int gc=juce::jlimit(0,2048,gridCount.load());
- st.setProperty("markCount",mc,nullptr); st.setProperty("gridCount",gc,nullptr);
+ st.setProperty("stateVersion",19,nullptr); st.setProperty("markCount",mc,nullptr); st.setProperty("gridCount",gc,nullptr);
  st.setProperty("selectedMove",selectedMove.load(),nullptr);
  st.setProperty("suggestedMove",suggestedMove.load(),nullptr);
  st.setProperty("teachStep",teachStep.load(),nullptr);
@@ -686,9 +828,9 @@ void SlicerProcessor::getStateInformation(juce::MemoryBlock&d){
  for(int i=0;i<3;i++)st.setProperty("genreVote"+juce::String(i),genreVotes[size_t(i)].load(),nullptr);
  for(int i=0;i<mc;i++){auto&m=marks[size_t(i)];
   st.setProperty("m"+juce::String(i),
-   juce::String(m.pos.load())+","+juce::String(m.move.load())+","+juce::String(m.mix.load())+","
-   +juce::String(m.repeats.load())+","+juce::String(m.lengthMs.load())+","+juce::String(m.decay.load())
-   +","+juce::String(m.rate.load())+","+juce::String(m.preset.load()),nullptr);}
+   juce::String(m.pos.load(),6)+","+juce::String(m.move.load())+","+juce::String(m.mix.load(),4)+","
+   +juce::String(m.repeats.load())+","+juce::String(m.lengthMs.load(),2)+","+juce::String(m.decay.load(),4)
+   +","+juce::String(m.rate.load(),4)+","+juce::String(m.preset.load()),nullptr);}
  for(int i=0;i<gc;i++)st.setProperty("g"+juce::String(i),grid[size_t(i)].load(),nullptr);
  { juce::String ws; for(auto&w:heardWords()){
     if(ws.isNotEmpty())ws+="\n";
@@ -700,24 +842,25 @@ void SlicerProcessor::setStateInformation(const void*data,int size){
  if(xml==nullptr)return;
  auto st=juce::ValueTree::fromXml(*xml);
  if(!st.isValid())return;
+ learnGeneration.fetch_add(1); cancelTranscribe();
  apvts.replaceState(st);
  if(auto*p=apvts.getParameter("teachOpen"))p->setValueNotifyingHost(0.f); // never auto-show teach on restore
  stopFx.store(true); lastPos.store(-1.0); playClock.store(0.0);
- int savedMarks=juce::jlimit(0,256,int(st.getProperty("markCount",0)));
+ int savedMarks=int(st.getProperty("stateVersion",0))>=19?juce::jlimit(0,256,int(st.getProperty("markCount",0))):0;
  int write=0;
  for(int i=0;i<savedMarks;i++){
   auto parts=juce::StringArray::fromTokens(
    st.getProperty("m"+juce::String(i)).toString(),",","");
   if(parts.size()<6)continue;
   double pos=parts[0].getDoubleValue(); int move=parts[1].getIntValue();
-  if(!std::isfinite(pos)||pos<0.0||move<0||move>19)continue; // drop broken marks
+  if(!std::isfinite(pos)||pos<0.0||move<0||move>19||move==8)continue; // drop broken/WIPE marks
   writeMark(marks[size_t(write)],pos,move,parts[2].getFloatValue(),
    parts[3].getIntValue(),parts[4].getFloatValue(),parts[5].getFloatValue(),
    parts.size()>=7?parts[6].getFloatValue():0.5f,
    parts.size()>=8?parts[7].getIntValue():0);
   write++;}
  markCount.store(write);
- int savedGrid=juce::jlimit(0,2048,int(st.getProperty("gridCount",0)));
+ int savedGrid=int(st.getProperty("stateVersion",0))>=19?juce::jlimit(0,2048,int(st.getProperty("gridCount",0))):0;
  std::vector<double> words;
  for(int i=0;i<savedGrid;i++){
   double gp=double(st.getProperty("g"+juce::String(i),-1.0));
@@ -733,13 +876,13 @@ void SlicerProcessor::setStateInformation(const void*data,int size){
  learning.store(false); learnArmed.store(false); pendingGridClear.store(false);
  learnCounted.store(gw>0);
  { std::vector<HeardWord> hw;
-   for(auto&line:juce::StringArray::fromLines(st.getProperty("heardWords","").toString())){
+   for(auto&line:juce::StringArray::fromLines(int(st.getProperty("stateVersion",0))>=19?st.getProperty("heardWords","").toString():juce::String())){
     auto parts=juce::StringArray::fromTokens(line,"|","");
     if(parts.size()>=3&&parts[2].isNotEmpty())
      hw.push_back({parts[2],parts[0].getDoubleValue(),parts[1].getDoubleValue()});}
    setHeardWords(std::move(hw)); }
- suggestedMove.store(juce::jlimit(0,5,int(st.getProperty("suggestedMove",suggestedMove.load()))));
- selectedMove.store(juce::jlimit(0,19,int(st.getProperty("selectedMove",selectedMove.load()))));
+ suggestedMove.store(juce::jlimit(0,19,int(st.getProperty("suggestedMove",suggestedMove.load()))));
+ selectedMove.store(juce::jlimit(-1,19,int(st.getProperty("selectedMove",selectedMove.load()))));
  teachStep.store(juce::jlimit(0,5,int(st.getProperty("teachStep",0))));
  genre.store(juce::jlimit(0,2,int(st.getProperty("genre",genre.load()))));
  learnCount.store(juce::jlimit(0,1000000,int(st.getProperty("learnCount",learnCount.load()))));
@@ -749,3 +892,4 @@ void SlicerProcessor::setStateInformation(const void*data,int size){
    int(st.getProperty("genreVote"+juce::String(i),genreVotes[size_t(i)].load()))));}
 juce::AudioProcessorEditor*SlicerProcessor::createEditor(){return new SlicerEditor(*this);}
 juce::AudioProcessor*JUCE_CALLTYPE createPluginFilter(){return new SlicerProcessor();}
+// DO NOT TOUCH

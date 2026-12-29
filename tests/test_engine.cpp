@@ -1,3 +1,6 @@
+// NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
+// Do not touch anything Gutta sent. Wire the functions only. Blueprint only, nothing else.
+// Touching, painting and drawing are purge unless strictly required by the blueprint.
 // Connect functions only.
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "../source/PluginProcessor.h"
@@ -153,9 +156,14 @@ int main(){
   CHECK(p.suggestedMove.load()==0); // dense grid suggests chop
   CHECK(p.selectedMove.load()==4);  // chosen move not stolen
   SlicerProcessor q(false); setGrid(q,100,0.3); q.lockLearn();
-  CHECK(q.selectedMove.load()==0);  // no choice: suggestion lands
+  CHECK(q.selectedMove.load()==-1); // no invisible preselected brush
+  q.selectMove(0); CHECK(q.selectedMove.load()==0);
+  q.selectMove(-1); CHECK(q.selectedMove.load()==-1); // toggle off works
+  q.addMark(-1); CHECK(q.markCount.load()==0);
+  q.addMarkAt(1.0,8); CHECK(q.markCount.load()==0); // WIPE never paints
   SlicerProcessor sparse(false); setGrid(sparse,4,2.0); sparse.lockLearn();
   CHECK(sparse.suggestedMove.load()==2); // sparse suggests reverse
+  CHECK(sparse.selectedMove.load()==-1);
   CHECK(sparse.genre.load()==2);
  }
  // Drag-mark many, dedupe replace, undo last only, watery remove, cap.
@@ -550,8 +558,11 @@ int main(){
    head.playing=false;
    { juce::AudioBuffer<float>buf(2,512); juce::MidiBuffer midi; buf.clear();
      p.processBlock(buf,midi); } // stop -> lock + read words
-   for(int i=0;i<600&&p.wordStatus.load()==1;i++)
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+   // Transcription launch is deferred off the audio thread; the
+   // editor timer services it via pollTranscribe (simulated here).
+   for(int i=0;i<600;i++){p.pollTranscribe();
+    if(p.wordStatus.load()==2)break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));}
    auto hw=p.heardWords();
    std::printf("CAPTIONS status=%d words=%d first=%s\n",p.wordStatus.load(),
     int(hw.size()),hw.empty()?"":hw[0].text.toRawUTF8());
@@ -559,5 +570,198 @@ int main(){
    CHECK(p.gridCount.load()==int(hw.size()));
    p.setPlayHead(nullptr);
   } else std::printf("CAPTIONS SKIP model/wav absent\n"); }
+
+ // PAIRWISE DISTINCT + VOCAL ONLY: every audible move vs every other
+ // on the same word+side-beat input; side (beat) exact dry for all.
+ {
+  static const char* names[20]={"CHOP","DOUBLE","REVERSE","DEMON","SOLO",
+   "ANGEL","THROWBACK","RISE","WIPE","TAPE","REEL SLOW","HALO","BASEMENT",
+   "STUTTER","PHONE","FREEZE","WARP","RAT-TAT","TIN CAN","AUTO"};
+  std::vector<std::vector<std::array<float,2>>> outs(20);
+  auto in=[](double t,int c){
+   float mid=(t<0.65)?float(0.45*std::sin(6.2831853*196*t)
+     +0.2*std::sin(6.2831853*392*t)):0.f;
+   float side=float(0.3*std::sin(6.2831853*110*t))*(c?-1.f:1.f);
+   return mid+side;};
+  for(int m=0;m<20;m++){ if(m==8)continue; outs[size_t(m)]=runMove(m,1.8,in); }
+  double worst=1e9; int wa=-1,wb=-1;
+  for(int a=0;a<20;a++){ if(a==8)continue;
+   // side exact: output L-R equals input L-R sample for sample
+   double sideErr=0; int n=int(outs[size_t(a)].size());
+   for(int i=0;i<n;i++){double t=double(i)/44100.0;
+    double inSide=in(t,0)-in(t,1);
+    double outSide=outs[size_t(a)][size_t(i)][0]-outs[size_t(a)][size_t(i)][1];
+    sideErr=juce::jmax(sideErr,std::abs(inSide-outSide));}
+   std::printf("SIDE %-10s maxErr=%.6f\n",names[a],sideErr);
+   CHECK(sideErr<0.001);
+   for(int b=a+1;b<20;b++){ if(b==8)continue;
+    double d=0; int nn=juce::jmin(int(outs[size_t(a)].size()),
+                                  int(outs[size_t(b)].size()));
+    for(int i=0;i<nn;i++){double df=outs[size_t(a)][size_t(i)][0]
+                                   -outs[size_t(b)][size_t(i)][0]; d+=df*df;}
+    double rms=std::sqrt(d/nn);
+    if(rms<worst){worst=rms; wa=a; wb=b;}
+    CHECK(rms>0.015); }} // no two effects are the same sound
+  std::printf("PAIRWISE closest pair %s vs %s diffRMS=%.4f\n",
+   names[wa],names[wb],worst);
+ }
+
+ // FUZZ edges: seek/restart, toggle, knob extremes, silence/loud,
+ // mono/stereo, broken state restore. Finite out, never crash.
+ {
+  SlicerProcessor p(false); p.prepareToPlay(44100,512);
+  FakeHead head; p.setPlayHead(&head);
+  p.addMarkAt(5.0,0); p.addMarkAt(10.0,1);
+  head.pos=0.0; runBlock(p,&head,2,0.2f);
+  head.pos=20.0; runBlock(p,&head,2,0.2f); // seek past marks: no late fire crash
+  head.pos=5.0; runBlock(p,&head,2,0.2f);  // restart onto mark fires
+  head.pos=0.0; head.playing=false; runBlock(p,&head,2,0.2f);
+  head.playing=true; head.pos=0.0; runBlock(p,&head,2,0.f); // silence
+  CHECK(std::isfinite(p.inputLevel.load()));
+  for(float v:{-100.f,100.f,1e20f}){ float pk=runBlock(p,&head,2,v);
+   CHECK(std::isfinite(pk)); }
+  CHECK(std::isfinite(runBlock(p,&head,1,0.5f))); // mono
+  for(int mv=-2;mv<22;mv++){ p.selectMove(mv);
+   CHECK(p.selectedMove.load()>=-1&&p.selectedMove.load()<=19); }
+  p.selectMove(-1); CHECK(p.selectedMove.load()==-1);
+  for(auto id:{"rate","repeats","mix","length","decay","output"}){
+   setParam(p,id,-1e6f); CHECK(std::isfinite(raw(p,id)));
+   setParam(p,id,1e6f); CHECK(std::isfinite(raw(p,id))); }
+  p.zeroAll();
+  // Broken restore: WIPE mark + invalid words dropped/sorted.
+  p.addMarkAt(1.0,0); p.marks[0].move.store(8);
+  p.setHeardWords({{"B",2.0,2.5},{"A",1.0,1.5},{"X",-1.0,0.5},
+                   {"Y",std::nan(""),3.0},{"Z",4.0,4.0}});
+  auto hw=p.heardWords(); CHECK(hw.size()==2);
+  CHECK(hw[0].text=="A"&&hw[1].text=="B");
+  juce::MemoryBlock data; p.getStateInformation(data);
+  SlicerProcessor q(false); q.setStateInformation(data.getData(),int(data.getSize()));
+  CHECK(q.markCount.load()==0); // restored WIPE never fires
+  CHECK(q.heardWords().size()==2);
+  const char* junk="not a state"; q.setStateInformation(junk,11);
+  q.setStateInformation(nullptr,0);
+  p.setPlayHead(nullptr);
+ }
+
+ // HOST WAYS: sample rates x block sizes, automation, bypass,
+ // save/restore, multiple instances, long song. Finite, dry exact.
+ {
+  for(double sr:{8000.0,22050.0,44100.0,48000.0,96000.0,192000.0})
+   for(int block:{64,512,4096,8192}){
+    SlicerProcessor p(false); p.prepareToPlay(sr,block);
+    FakeHead head; p.setPlayHead(&head);
+    setParam(p,"length",100.f); setParam(p,"mix",100.f);
+    p.addMarkAt(0.0,0);
+    float peak=0.f;
+    for(int blk=0;blk<40;blk++){
+     juce::AudioBuffer<float>buf(2,block); juce::MidiBuffer midi;
+     for(int c=0;c<2;c++)for(int i=0;i<block;i++)
+      buf.setSample(c,i,float(0.4*std::sin(6.2831853*220.0*(head.pos+double(i)/sr))));
+     p.processBlock(buf,midi); head.pos+=double(block)/sr;
+     for(int i=0;i<block;i++){CHECK(std::isfinite(buf.getSample(0,i)));
+      peak=juce::jmax(peak,std::abs(buf.getSample(0,i)));}}
+    CHECK(peak>0.05f&&peak<2.0f);
+    // SR/block change mid-session: transient fx cleared, marks kept
+    p.prepareToPlay(sr==44100.0?48000.0:44100.0,256);
+    CHECK(p.markCount.load()==1);
+    p.setPlayHead(nullptr); }
+  // A mid-effect is true dry exact; host bypass untouched exact.
+  { SlicerProcessor p(false); p.prepareToPlay(44100,512);
+    FakeHead head; p.setPlayHead(&head);
+    setParam(p,"length",250.f); setParam(p,"mix",100.f);
+    p.addMarkAt(0.0,12);
+    for(int blk=0;blk<10;blk++)runBlock(p,&head,2,0.5f);
+    setParam(p,"ab",0.f); // A
+    juce::AudioBuffer<float>buf(2,512); juce::MidiBuffer midi;
+    for(int c=0;c<2;c++)for(int i=0;i<512;i++)buf.setSample(c,i,0.33f);
+    p.processBlock(buf,midi);
+    CHECK(std::abs(buf.getSample(0,100)-0.33f)<0.0001f);
+    for(int c=0;c<2;c++)for(int i=0;i<512;i++)buf.setSample(c,i,0.21f);
+    p.processBlockBypassed(buf,midi);
+    CHECK(buf.getSample(0,100)==0.21f);
+    p.setPlayHead(nullptr); }
+  // Output automation: smoothed, no one-block step click.
+  { SlicerProcessor p(false); p.prepareToPlay(44100,512);
+    setParam(p,"ab",1.f); setParam(p,"output",-12.f);
+    for(int blk=0;blk<20;blk++)runBlock(p,nullptr,2,0.5f);
+    setParam(p,"output",12.f); // automation jump
+    juce::AudioBuffer<float>buf(2,512); juce::MidiBuffer midi;
+    for(int c=0;c<2;c++)for(int i=0;i<512;i++)buf.setSample(c,i,0.5f);
+    p.processBlock(buf,midi);
+    float step=0.f;
+    for(int i=1;i<512;i++)step=juce::jmax(step,
+      std::abs(buf.getSample(0,i)-buf.getSample(0,i-1)));
+    CHECK(step<0.05f); // ramped, not a 0.25->2.0 jump
+    CHECK(buf.getSample(0,511)>buf.getSample(0,0)); }
+  // Multiple instances independent: marks, params, words.
+  { SlicerProcessor a(false),b(false);
+    a.prepareToPlay(44100,512); b.prepareToPlay(48000,128);
+    a.addMarkAt(1.0,0); setParam(a,"mix",10.f);
+    b.addMarkAt(2.0,3); b.addMarkAt(3.0,5); setParam(b,"mix",90.f);
+    a.setHeardWords({{"ONE",0,0.4}});
+    CHECK(a.markCount.load()==1); CHECK(b.markCount.load()==2);
+    CHECK(std::abs(raw(a,"mix")-10.f)<0.1f);
+    CHECK(std::abs(raw(b,"mix")-90.f)<0.1f);
+    CHECK(b.heardWords().empty()); CHECK(a.heardWords().size()==1); }
+  // Long song: 2000 words / grid cap, save/restore exact counts,
+  // word text sanitised for state roundtrip.
+  { SlicerProcessor p(false); p.prepareToPlay(44100,512);
+    std::vector<SlicerProcessor::HeardWord> w;
+    for(int i=0;i<2000;i++)w.push_back({"W"+juce::String(i),i*0.4,i*0.4+0.3});
+    p.setHeardWords(w); CHECK(p.heardWords().size()==2000);
+    p.setHeardWords({{"A|B\nC",0,0.4},{"D",0.5,0.9}});
+    juce::MemoryBlock mb; p.getStateInformation(mb);
+    SlicerProcessor q(false); q.setStateInformation(mb.getData(),int(mb.getSize()));
+    CHECK(q.heardWords().size()==2); CHECK(q.heardWords()[0].text=="ABC");
+    // Restore into a playing instance, then A dry still exact.
+    q.prepareToPlay(44100,512); setParam(q,"ab",0.f);
+    CHECK(std::abs(runBlock(q,nullptr,2,0.25f)-0.25f)<0.0001f); }
+ }
+
+ // REALTIME: latency/PDC 0, tail covers queued move, denormals,
+ // idle A bit-exact, deferred word-clear, worst-move CPU bound.
+ {
+  SlicerProcessor p(false); p.prepareToPlay(44100,512);
+  CHECK(p.getLatencySamples()==0); // dry aligned, host must not offset
+  CHECK(p.getTailLengthSeconds()>=6.0); // capture + queued move
+  // Denormal / tiny input: A idle pass exact + finite, meters flush 0.
+  FakeHead head; p.setPlayHead(&head);
+  juce::AudioBuffer<float>buf(2,512); juce::MidiBuffer midi;
+  for(int c=0;c<2;c++)for(int i=0;i<512;i++)buf.setSample(c,i,1e-40f);
+  p.processBlock(buf,midi);
+  CHECK(buf.getSample(0,100)==1e-40f); CHECK(std::isfinite(buf.getSample(1,100)));
+  for(int blk=0;blk<400;blk++){buf.clear(); head.pos+=512.0/44100.0;
+   p.processBlock(buf,midi);}
+  CHECK(p.inputLevel.load()==0.f); CHECK(p.outputLevel.load()==0.f);
+  // Deferred word clear: new learn on play flags clear off-thread,
+  // heardWords() (message thread) services it, old words gone.
+  p.setHeardWords({{"OLD",0.0,0.4}}); CHECK(p.heardWords().size()==1);
+  p.startLearn(); head.playing=true; head.pos=0.0;
+  runBlock(p,&head,2,0.5f); // audible play starts learn, flags clear
+  CHECK(!p.hasWords.load());
+  CHECK(p.heardWords().empty());
+  p.zeroAll(); p.setPlayHead(nullptr);
+  // CPU bound: 10s of worst moves (AUTO detect, ANGEL grains, PHONE)
+  // must render far faster than realtime even on a slow machine.
+  for(int move:{19,5,14,16}){
+   SlicerProcessor q(false); q.prepareToPlay(44100,512);
+   FakeHead h2; q.setPlayHead(&h2);
+   setParam(q,"length",1000.f); setParam(q,"mix",100.f);
+   q.addMarkAt(0.0,move);
+   auto t0=std::chrono::steady_clock::now();
+   for(int blk=0;blk<861;blk++){ // ~10 seconds
+    juce::AudioBuffer<float>b(2,512); juce::MidiBuffer m;
+    for(int c=0;c<2;c++)for(int i=0;i<512;i++)
+     b.setSample(c,i,float(0.4*std::sin(6.2831853*220.0*(h2.pos+double(i)/44100.0))));
+    q.processBlock(b,m); h2.pos+=512.0/44100.0;
+    for(int i=0;i<512;i++)CHECK(std::isfinite(b.getSample(0,i)));}
+   double ms=std::chrono::duration<double,std::milli>(
+    std::chrono::steady_clock::now()-t0).count();
+   std::printf("CPU move=%d 10s audio in %.1f ms (%.2f%% realtime)\n",
+    move,ms,ms/100.0);
+   CHECK(ms<5000.0); // <50% of one core, generous for slow CI/Mac
+   q.setPlayHead(nullptr);}
+ }
  std::printf("ALL PASS checks=%d\n",checks);
  return 0;}
+// DO NOT TOUCH

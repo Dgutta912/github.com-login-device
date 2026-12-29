@@ -1,6 +1,9 @@
+# NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
+# Do not touch anything Gutta sent. Wire the functions only. Blueprint only, nothing else.
+# Touching, painting and drawing are purge unless strictly required by the blueprint.
 # Connect functions only.
 cmake_minimum_required(VERSION 3.22)
-project(GuttaSlicer VERSION 1.0.18)
+project(GuttaSlicer VERSION 1.0.19)
 set(CMAKE_CXX_STANDARD 17)
 option(SLICER_BUILD_TESTS "Build slicer tests and capture" ON)
 include(FetchContent)
@@ -35,6 +38,8 @@ target_link_libraries(GuttaSlicer PRIVATE whisper SlicerAssets juce::juce_audio_
 if(SLICER_BUILD_TESTS)
  add_executable(slicer_tests tests/test_engine.cpp source/PluginProcessor.cpp source/PluginEditor.cpp)
  target_link_libraries(slicer_tests PRIVATE whisper SlicerAssets juce::juce_audio_utils juce::juce_dsp GuttaSlicer)
+ add_executable(slicer_demo tests/demo_effects.cpp source/PluginProcessor.cpp source/PluginEditor.cpp)
+ target_link_libraries(slicer_demo PRIVATE whisper SlicerAssets juce::juce_audio_utils juce::juce_dsp GuttaSlicer)
  add_executable(slicer_capture capture/CaptureMain.cpp source/PluginProcessor.cpp source/PluginEditor.cpp)
  target_link_libraries(slicer_capture PRIVATE whisper SlicerAssets juce::juce_audio_utils juce::juce_dsp GuttaSlicer)
 endif()
@@ -47,3 +52,4 @@ if(APPLE)
    "${CMAKE_CURRENT_SOURCE_DIR}/models/ggml-base.en-q5_1.bin"
    "$<TARGET_BUNDLE_DIR:GuttaSlicer_VST3>/Contents/Resources/ggml-base.en-q5_1.bin")
 endif()
+# DO NOT TOUCH

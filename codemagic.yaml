@@ -1,6 +1,10 @@
+# NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
+# Do not touch anything Gutta sent. Wire the functions only. Blueprint only, nothing else.
+# Touching, painting and drawing are purge unless strictly required by the blueprint.
+# Connect functions only.
 workflows:
   slicer-mac:
-    name: GUTTA SLICER v1.0.18 Mac VST3 only (universal, Monterey)
+    name: GUTTA SLICER v1.0.19 Mac VST3 only (universal, Monterey)
     instance_type: mac_mini_m2
     max_build_duration: 60
     scripts:
@@ -20,6 +24,8 @@ workflows:
           GUTTA_SLICER_MODEL=$PWD/models/ggml-base.en-q5_1.bin ./build/slicer_tests
           test "$(find build -name '*.vst3' | wc -l | tr -d ' ')" = "1"
           test "$(find build -name '*.component' | wc -l | tr -d ' ')" = "0"
+          test "$(find build -name '*.vst' | wc -l | tr -d ' ')" = "0"
+          test "$(find build -name '*.aaxplugin' | wc -l | tr -d ' ')" = "0"
           echo "VST3=1 AU=0"
       - name: Verify universal, Monterey, sign, pluginval
         script: |
@@ -43,3 +49,4 @@ workflows:
     artifacts:
       - installer/*.pkg
       - MANUAL.txt
+# DO NOT TOUCH
