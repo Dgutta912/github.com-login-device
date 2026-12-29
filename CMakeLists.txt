@@ -3,7 +3,7 @@
 # Touching, painting and drawing are purge unless strictly required by the blueprint.
 # Connect functions only.
 cmake_minimum_required(VERSION 3.22)
-project(GuttaSlicerFresh VERSION 1.1.0)
+project(GuttaSlicerFresh VERSION 0.1.0)
 set(CMAKE_CXX_STANDARD 17)
 # Requirements picture: macOS 11+ (Big Sur/Monterey/Ventura).
 if(APPLE)
@@ -47,7 +47,16 @@ target_link_libraries(GuttaSlicerFresh PRIVATE GuttaSlicerFace whisper juce::juc
 # Tests link SharedCode once; compiling processor/editor again here
 # duplicated symbols with mismatched member offsets (marks never fired).
 add_executable(slicer_fresh_tests tests/test_fresh.cpp)
-target_link_libraries(slicer_fresh_tests PRIVATE GuttaSlicerFace whisper juce::juce_audio_utils juce::juce_dsp GuttaSlicerFresh)
+# Test target must NOT link juce_dsp directly: that recompiled the
+# juce_dsp SIMD unity into the test executable and broke the Mac
+# universal test compile (SIMD_CHECK). SharedCode already carries it.
+target_link_libraries(slicer_fresh_tests PRIVATE GuttaSlicerFace whisper juce::juce_audio_utils GuttaSlicerFresh)
+# Universal Mac: ggml arch detection sees neither arm64 nor x86_64
+# alone, so the Intel slice got no SIMD flags. Pin SSE4.2 (every
+# Monterey Intel Mac has it) for the x86_64 slice only.
+if(APPLE AND TARGET ggml-cpu)
+ target_compile_options(ggml-cpu PRIVATE -Xarch_x86_64 -msse4.2)
+endif()
 # Model ships inside the VST3 bundle (57MB), installer pkg carries it.
 if(APPLE)
  add_custom_command(TARGET GuttaSlicerFresh_VST3 POST_BUILD

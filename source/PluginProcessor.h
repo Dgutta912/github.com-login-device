@@ -4,7 +4,8 @@
 // Connect functions only.
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_dsp/juce_dsp.h>
+// juce_dsp (SIMD headers) stays in the .cpp only: including it here
+// broke the Mac universal test-target compile (SIMD_CHECK error).
 #include <atomic>
 #include <memory>
 #include <array>
@@ -81,8 +82,8 @@ private:
     // prepareToPlay, zero allocations in processBlock. The slice/FIR
     // path runs on the vocal centre (mid) only; the stereo side
     // (beat) passes dry, sample-exact.
-    juce::dsp::FIR::Filter<float> firFilterL, firFilterR;
-    juce::dsp::FIR::Coefficients<float>::Ptr firCoeffs;
+    struct FirState; // juce_dsp FIR, defined in .cpp (SIMD pimpl)
+    std::unique_ptr<FirState> fir;
     juce::AudioBuffer<float> sliceBuffer;
     int writePos = 0, readPos = 0;
     double currentSampleRate = 44100.0;

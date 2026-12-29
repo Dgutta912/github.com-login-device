@@ -45,7 +45,7 @@ GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (
     // effect on it; WIPE or right-click erases; tap same pops off.
     captionBox.setInterceptsMouseClicks (true, false);
     captionBox.toBack();
-    captionBox.onPaint = [this] (float frac, bool erase)
+    captionBox.onPaint = [this] (float frac, bool erase, bool isDrag)
     {
         if (captionBox.words.empty()) return;
         float scale = float (captionBox.getWidth()) / 696.0f;
@@ -62,6 +62,10 @@ GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (
         }
         if (best < 0) return;
         double pos = captionBox.words[size_t (best)].start;
+        // Dragging across one word must paint it once, not toggle
+        // it off/on per mouseDrag event. A fresh tap still pops off.
+        if (isDrag && std::abs (pos - lastPaintPos) < 0.001) return;
+        lastPaintPos = isDrag ? pos : -1.0;
         int move = int (audioProcessor.apvts
                             .getRawParameterValue ("move")->load());
         if (erase || move == 18) audioProcessor.eraseMarkAt (pos);

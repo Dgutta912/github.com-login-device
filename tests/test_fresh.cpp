@@ -216,6 +216,44 @@ int main()
         }
         std::printf ("pictured effects rendered + distinct + beat-dry checked\n");
     }
+    // AUDIO MODE preset is wired: tapping it sets the chop knobs.
+    {
+        GuttaSlicerAudioProcessor pp;
+        auto setRaw = [&pp] (const char* id, float v)
+        { auto* par = dynamic_cast<juce::RangedAudioParameter*> (
+              pp.apvts.getParameter (id));
+          par->setValueNotifyingHost (par->convertTo0to1 (v)); };
+        setRaw ("preset", 1.0f);
+        CHECK (std::abs (pp.apvts.getRawParameterValue ("repeats")->load() - 4.0f) < 0.01f);
+        CHECK (std::abs (pp.apvts.getRawParameterValue ("mix")->load() - 0.80f) < 0.01f);
+        setRaw ("preset", 0.0f);
+        CHECK (std::abs (pp.apvts.getRawParameterValue ("mix")->load() - 0.65f) < 0.01f);
+    }
+    // Chop knobs audible: B + mix 1, no painted effect, output is
+    // the sliced/FIR centre, not a dry copy (RATE/LENGTH/CUTOFF live).
+    {
+        GuttaSlicerAudioProcessor cp;
+        cp.setPlayConfigDetails (2, 2, 44100.0, 512);
+        cp.prepareToPlay (44100.0, 512);
+        cp.apvts.getParameter ("mix")->setValueNotifyingHost (1.0f);
+        double diff = 0.0;
+        for (int block = 0; block < 60; ++block)
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                float v = 0.4f * std::sin (6.2831853f * 220.0f
+                                           * float (block * 512 + i) / 44100.0f);
+                buf.setSample (0, i, v); buf.setSample (1, i, v);
+            }
+            auto copy = buf;
+            cp.processBlock (buf, midi);
+            if (block > 20)
+                for (int i = 0; i < 512; ++i)
+                { double d = buf.getSample (0, i) - copy.getSample (0, i);
+                  diff += d * d; }
+        }
+        CHECK (std::sqrt (diff / (39.0 * 512.0)) > 0.01);
+    }
     std::printf (fails == 0 ? "FRESH TESTS PASS\n" : "FRESH TESTS FAIL %d\n", fails);
     return fails == 0 ? 0 : 1;
 }

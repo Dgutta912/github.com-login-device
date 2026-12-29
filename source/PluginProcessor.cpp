@@ -4,12 +4,18 @@
 // Connect functions only.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <thread>
 #include "whisper.h"
 using APVTS = juce::AudioProcessorValueTreeState;
+struct GuttaSlicerAudioProcessor::FirState
+{
+    juce::dsp::FIR::Filter<float> filterL, filterR;
+    juce::dsp::FIR::Coefficients<float>::Ptr coeffs;
+};
 static std::mutex whisperMutex; // multi-instance: one whisper at a time, 2017 Air
 // Supplied reference parameters, exact ids/ranges/defaults.
 APVTS::ParameterLayout GuttaSlicerAudioProcessor::createParams()
@@ -48,7 +54,8 @@ GuttaSlicerAudioProcessor::GuttaSlicerAudioProcessor()
     : AudioProcessor (BusesProperties()
           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "STATE", createParams())
+      apvts (*this, nullptr, "STATE", createParams()),
+      fir (std::make_unique<FirState>())
 {
     pSliceLen = apvts.getRawParameterValue ("sliceLen");
     pCutoff   = apvts.getRawParameterValue ("cutoff");
@@ -60,6 +67,7 @@ GuttaSlicerAudioProcessor::GuttaSlicerAudioProcessor()
     pOutput   = apvts.getRawParameterValue ("output");
     pAb       = apvts.getRawParameterValue ("ab");
     apvts.addParameterListener ("cutoff", this);
+    apvts.addParameterListener ("preset", this);
     startTimerHz (4); // caption chunks apply even with editor closed
 }
 GuttaSlicerAudioProcessor::~GuttaSlicerAudioProcessor()
@@ -67,6 +75,7 @@ GuttaSlicerAudioProcessor::~GuttaSlicerAudioProcessor()
     stopTimer();
     cancelTranscribe(); // orphan detached job, never join/hang removal
     apvts.removeParameterListener ("cutoff", this);
+    apvts.removeParameterListener ("preset", this);
 }
 bool GuttaSlicerAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -80,14 +89,29 @@ void GuttaSlicerAudioProcessor::designFir (float cutoffHz)
     // Supplied card left cutoff unwired (FIR fixed at 12000); wired here
     // so the knob does what it says, never redesigned on audio thread.
     float fc = juce::jlimit (80.0f, float (currentSampleRate * 0.45), cutoffHz);
-    firCoeffs = juce::dsp::FilterDesign<float>::designFIRLowpassWindowMethod (
+    fir->coeffs = juce::dsp::FilterDesign<float>::designFIRLowpassWindowMethod (
         fc, currentSampleRate, 63, juce::dsp::WindowingFunction<float>::hamming);
-    firFilterL.coefficients = firCoeffs;
-    firFilterR.coefficients = firCoeffs;
+    fir->filterL.coefficients = fir->coeffs;
+    fir->filterR.coefficients = fir->coeffs;
 }
-void GuttaSlicerAudioProcessor::parameterChanged (const juce::String&, float newValue)
+void GuttaSlicerAudioProcessor::parameterChanged (const juce::String& id, float newValue)
 {
-    designFir (newValue);
+    if (id == "cutoff") { designFir (newValue); return; }
+    if (id != "preset") return;
+    // AUDIO MODE box: each mode sets the pictured chop knobs, so
+    // tapping it audibly changes the slice (was a dead parameter).
+    // rate, repeats, mix, sliceLen, decay, cutoff
+    static const float modes[4][6] = {
+        { 0.50f, 2.0f, 0.65f, 0.25f, 85.0f, 12000.0f }, // AUTO VOCAL pictured
+        { 0.65f, 4.0f, 0.80f, 0.12f, 60.0f,  9000.0f },
+        { 0.35f, 1.0f, 0.50f, 0.50f, 95.0f, 15000.0f },
+        { 0.80f, 8.0f, 0.90f, 0.06f, 40.0f,  6000.0f } };
+    const float* m = modes[juce::jlimit (0, 3, int (newValue + 0.5f))];
+    const char* ids[6] = { "rate", "repeats", "mix", "sliceLen", "decay", "cutoff" };
+    for (int i = 0; i < 6; ++i)
+        if (auto* par = dynamic_cast<juce::RangedAudioParameter*> (
+                apvts.getParameter (ids[i])))
+            par->setValueNotifyingHost (par->convertTo0to1 (m[i]));
 }
 void GuttaSlicerAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
@@ -98,10 +122,10 @@ void GuttaSlicerAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     juce::dsp::ProcessSpec spec { currentSampleRate,
                                   (juce::uint32) juce::jmax (1, samplesPerBlock), 1 };
     designFir (pCutoff->load());
-    firFilterL.prepare (spec);
-    firFilterR.prepare (spec);
-    firFilterL.reset();
-    firFilterR.reset();
+    fir->filterL.prepare (spec);
+    fir->filterR.prepare (spec);
+    fir->filterL.reset();
+    fir->filterR.reset();
     // Preallocate slice ring: 2 seconds of vocal centre, reused later.
     sliceBuffer.setSize (1, int (currentSampleRate * 2.0), false, true, true);
     sliceBuffer.clear();
@@ -777,12 +801,18 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                           double (pSliceLen->load()) * 2.0));
             pendingFireMove = -1;
         }
-        float sliced = sliceBuffer.getSample (0, readPos);
-        float filtered = firFilterL.processSample (sliced);
-        (void) filtered; // FIR colours snapshot moves via decay path
+        // Slice read trails the write head by one slice, cycling at
+        // RATE/REPEATS/LENGTH; FIR cutoff colours it. This is the
+        // wet centre when no painted effect is firing, so every
+        // pictured chop knob is audible (was discarded = dead).
+        int rp = writePos - sliceSamples + readPos;
+        rp = ((rp % bufLen) + bufLen) % bufLen;
+        float sliced = sliceBuffer.getSample (0, rp);
+        float filtered = fir->filterL.processSample (sliced);
         float sideAdd = 0.0f;
         float fxMid = (effected && activeMove.load() >= 0 && fxRemaining > 0)
-            ? fxSample (mid, sideAdd, decayFb, pSliceLen->load()) : mid;
+            ? fxSample (mid, sideAdd, decayFb, pSliceLen->load())
+            : filtered;
         if (fxRemaining > 0) { --fxRemaining; ++fxElapsed; }
         if (fxRemaining <= 0) activeMove.store (-1);
         float wetMid = effected ? mid * (1.0f - mix) + fxMid * mix : mid;

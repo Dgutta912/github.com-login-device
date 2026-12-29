@@ -25,13 +25,13 @@ struct CaptionBox : public juce::Component
     double playPos = -1.0;
     juce::String teachText; // only while CLASS open, else empty
     std::vector<std::pair<double,int>> painted; // marks: red on words
-    std::function<void(float,bool)> onPaint; // frac, erase
+    std::function<void(float,bool,bool)> onPaint; // frac, erase, isDrag
     void mouseDown (const juce::MouseEvent& e) override
     { if (onPaint) onPaint (float (e.x) / float (juce::jmax (1, getWidth())),
-                            e.mods.isRightButtonDown()); }
+                            e.mods.isRightButtonDown(), false); }
     void mouseDrag (const juce::MouseEvent& e) override
     { if (onPaint && ! e.mods.isRightButtonDown())
-          onPaint (float (e.x) / float (juce::jmax (1, getWidth())), false); }
+          onPaint (float (e.x) / float (juce::jmax (1, getWidth())), false, true); }
     void setWords (std::vector<HeardWord> w)
     {
         words = std::move (w);
@@ -152,6 +152,7 @@ private:
     std::vector<juce::Rectangle<float>> boxRects; // face-space pictured rects
     int seenWordVersion = -1, seenMarkVersion = -1;
     int teachStep = 0;
+    double lastPaintPos = -1.0; // drag-paint once per word
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuttaSlicerAudioProcessorEditor)
 };
 // DO NOT TOUCH
