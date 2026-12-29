@@ -1,18 +1,23 @@
 workflows:
   slicer-mac:
-    name: GUTTA SLICER v1.0.17 Mac VST3 only (universal, Monterey)
+    name: GUTTA SLICER v1.0.18 Mac VST3 only (universal, Monterey)
     instance_type: mac_mini_m2
     max_build_duration: 60
     scripts:
       - name: Decode exact face
-        script: base64 -D -i assets/face.jpg.b64 -o assets/face.jpg && shasum -a 256 assets/face.jpg
+        script: base64 -D -i assets/face.png.b64 -o assets/face.png && shasum -a 256 assets/face.png
+      - name: Fetch caption model (whisper base.en q5_1, MIT)
+        script: |
+          mkdir -p models
+          curl -fsSL -o models/ggml-base.en-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin
+          echo "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f  models/ggml-base.en-q5_1.bin" | shasum -a 256 -c -
       - name: Configure universal
-        script: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+        script: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
       - name: Build VST3 + tests
         script: |
           set -euo pipefail
           cmake --build build --config Release --target GuttaSlicer_VST3 slicer_tests -j 4
-          ./build/slicer_tests
+          GUTTA_SLICER_MODEL=$PWD/models/ggml-base.en-q5_1.bin ./build/slicer_tests
           test "$(find build -name '*.vst3' | wc -l | tr -d ' ')" = "1"
           test "$(find build -name '*.component' | wc -l | tr -d ' ')" = "0"
           echo "VST3=1 AU=0"

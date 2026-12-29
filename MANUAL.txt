@@ -1,10 +1,21 @@
-# GUTTA SLICER v1.0.17 — SIMPLE PAINT-ON-WORDS, LOCAL ONLY, NOT PASSED
+# GUTTA SLICER v1.0.18 — AUTO CAPTIONS, LOCAL ONLY, NOT PASSED
 No press, no send, no charge. His LUNA decides.
-1. LEARN, play whole song, stop. Waveform + word sections lock in his pictured black strip.
-2. Tap bottom line right side, type/paste words in order — each word shows on its section.
-   (No transcription model embedded; words are his typed lyrics, never claimed heard.)
-3. Tap BRUSH (bottom left) to pick effect, tap/drag words to paint it. Right-click or WIPE erases.
-Effects, his names: CHOP, DOUBLE CHOP, RAT-TAT (stutter), REVERSE, FREEZE, SOLO CHOP,
-AUTO (watery), THROWBACK (echo throw), TIN CAN (phone), REEL SLOW (tape slow),
-HALO (angel up), BASEMENT (demon down), WIPE (clean/erase).
-Painted word fires its effect there every play. Knobs live. A dry, B painted.
+Newest face only (33044_1_zss6.jpg), pictured exact, no repaint.
+Top row: REVERSE STUTTER TAPE DEMON ANGEL DOUBLE PHONE RISE CHOP FREEZE WARP
+Bottom: RAT-TAT DOUBLE THROWBACK TIN CAN REEL SLOW HALO BASEMENT WIPE SOLO AUTO CLASS IS IN SESSION
+Duplicate DOUBLE both work same. Green LEARN empty at open, count after.
+1. Tap LEARN, play whole song, stop. Words pop up automatically like captions
+   (embedded whisper.cpp base.en-q5_1, MIT, 57MB in bundle). No typing, ever.
+2. Tap a pictured effect, tap/drag a word to highlight it there.
+   Tap effect again toggles off. Click highlighted word pops it off. WIPE erases.
+3. CLASS IS IN SESSION: tap it, teach pops in big black screen, tap again
+   next lesson, after last tap closes back to captions.
+Sounds like names, only DOUBLE doubles: REVERSE backwards swell into forward
+word, STUTTER fast gated repeats, TAPE drag to stop, DEMON sub growl, ANGEL
+harmony chord, DOUBLE dry+layer, PHONE 300-3400 band, RISE reverse build,
+CHOP slice stutter, FREEZE smooth sustain hold, WARP pitch bend, RAT-TAT
+accelerating ratchet, THROWBACK echo throw, TIN CAN resonant comb, REEL SLOW
+slow stretch pitch kept (no frog), HALO fifth+shimmer, BASEMENT deep octave,
+SOLO word alone upfront, AUTO pitch snap to semitone.
+Reading words takes time after LEARN on a 2017 Intel Air: expect roughly
+song length or longer. Words can be wrong on rap over a beat; never faked.

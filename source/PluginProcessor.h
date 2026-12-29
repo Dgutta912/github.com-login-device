@@ -3,6 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
+#include <thread>
+#include <vector>
 // One remembered word. Atomic fields: marks are written from the editor
 // thread and read on the audio thread, so no field may tear.
 struct Mark{
@@ -39,14 +41,14 @@ public:
  void startLearn(); void lockLearn(); void addMark(int move); void addMarkAt(double pos,int move);
  void markGridIndex(int idx,int move); void undoLast(); void removeLastWatery(); void zeroAll(); void advanceTeach();
  void selectMove(int move,bool chosen=true);
- // Simple paint view: waveform peaks captured while LEARN plays the song,
- // one peak per 0.1s bin. Word labels come from lyrics he types/pastes
- // (no transcription model is embedded; never claim the words were heard).
- static constexpr int waveBins=2048;
- std::array<std::atomic<float>,2048> wavePeak{};
- std::atomic<double> waveEnd{0.0};
- void setLyrics(const juce::String&); juce::String getLyrics() const;
- juce::StringArray lyricWords() const;
+ // CC captions only: words pop up automatically in the black screen.
+ // Embedded whisper.cpp base.en-q5_1 reads the LEARN pass, word
+ // timestamps become the grid. No typing, ever. No bars in screen.
+ struct HeardWord{juce::String text; double start=0,end=0;};
+ std::vector<HeardWord> heardWords() const;
+ void setHeardWords(std::vector<HeardWord>); // state restore / tests
+ std::atomic<int> wordStatus{0}; // 0 idle 1 reading 2 words ready 3 not read
+ void maybeChunkTranscribe();
  void eraseMarkAt(double pos); // right-click a painted word: paint off
  double playPosition() const { return lastPos.load(); }
  void saveMemory(); void loadMemory();
@@ -54,7 +56,12 @@ public:
  std::array<Mark,256> marks{};
  std::array<std::atomic<double>,2048> grid{};
 private:
- mutable juce::CriticalSection lyricsLock; juce::String lyrics;
+ mutable juce::CriticalSection wordsLock; std::vector<HeardWord> words;
+ std::vector<float> learnAudio; std::atomic<int> learnAudioCount{0};
+ double learnStartPos=0.0, learnPhase=0.0;
+ std::thread transcribeThread; std::atomic<bool> transcribing{false};
+ void transcribeLearnPass(int fromSample=0,bool append=false);
+ std::atomic<int> chunkDone{0};
  static juce::AudioProcessorValueTreeState::ParameterLayout layout();
  bool memoryEnabled=true;
  double sr=44100.0;
@@ -69,6 +76,10 @@ private:
  int fxLeft=0,fxType=-1,fxPos=0,fxLen=0,fxRep=0,fxReps=1,fxCapture=0;
  bool riserDone=false,fxRiser=false;
  float fxMix=0.65f,fxDecay=0.85f,fxGain=1.f,phase=0.f;
+ int fxPlayPos=0,fxPlayTotal=0; // global playback clock, never resets per pass
+ float lpL=0.f,lpR=0.f,lpMid=0.f; // per-instance filters, reset on fire
+ float hpL=0.f,hpR=0.f,bpL=0.f,bpR=0.f,resL=0.f,resR=0.f,autoRatio=1.f;
+ float fxRatio=1.f; int fxDetect=0; // granular pitch ratio / clock
  double fxMarkPos=-1.0;
  // A mark crossed while the previous word is still being captured is
  // queued here and fired as soon as that capture ends, never dropped.

@@ -1,0 +1,3 @@
+models/*.bin
+build-local/
+third_party/whisper.cpp/build/

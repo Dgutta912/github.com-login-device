@@ -6,13 +6,10 @@
 struct DragStrip:public juce::Component{
  std::function<void(float,float)> onDrag; // fromX fraction, toX fraction
  std::function<void(float)> onErase; // right-click: paint off that word
- std::function<void()> onLyrics; // tap bottom line: type/paste the words
  std::function<void()> onBrush; // tap BRUSH: next effect
  float lastX=-1.f;
  void mouseDown(const juce::MouseEvent&e) override{
   if(e.mods.isRightButtonDown()){ if(onErase)onErase(frac(e)); return; }
-  if(getHeight()>0&&float(e.y)/float(getHeight())>0.88f){
-   if(frac(e)<0.45f){ if(onBrush)onBrush(); } else if(onLyrics)onLyrics(); return; }
   lastX=frac(e); if(onDrag)onDrag(lastX,lastX);}
  void mouseDrag(const juce::MouseEvent&e) override{
   if(e.mods.isRightButtonDown())return;
@@ -53,10 +50,4 @@ private: SlicerProcessor&proc; juce::Image face;
  std::vector<std::unique_ptr<ClickBox>> boxes;
  std::vector<juce::Rectangle<float>> boxRects;
  DragStrip strip;
- juce::TextEditor lyricsBox;
- // Teach question choices: clickable inside the same pictured teach box,
- // no popup. Visible/clickable only while the teach box is open.
- juce::TextButton teachChoice[2];
- int teachAnsweredStep=-1; bool teachAnsweredRight=false;
- void syncTeachChoices(); void chooseTeach(int);
  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SlicerEditor)};
