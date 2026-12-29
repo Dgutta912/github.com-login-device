@@ -1,108 +1,53 @@
+# NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
+# Connect functions only.
 workflows:
-  goldenears-mac:
-    name: Build Golden Ears Mac
-    instance_type: mac_mini_m1
-    max_build_duration: 30
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
-          source: true
+  slicer-mac:
+    name: GUTTA SLICER v1.1.0 FRESH Mac VST3 only (universal, Monterey)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
     scripts:
-      - name: Configure Golden Ears
+      - name: Decode exact face
         script: |
-          set -e
-          cd "$CM_BUILD_DIR"
-          cmake -S goldenears -B build-goldenears -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-      - name: Build Golden Ears
+          base64 -D -i assets/face.jpg.b64 -o assets/face.jpg
+          echo "722c4e318f7d65b11a8e4e6564d192cd82c53aa3c4779fd2ab61d872c2579600  assets/face.jpg" | shasum -a 256 -c -
+      - name: Fetch caption model
         script: |
-          set -e
-          cd "$CM_BUILD_DIR"
-          cmake --build build-goldenears --config Release -j 3
-      - name: Collect and ad-hoc sign
+          mkdir -p models
+          curl -fsSL -o models/ggml-base.en-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin
+          echo "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f  models/ggml-base.en-q5_1.bin" | shasum -a 256 -c -
+      - name: Configure universal
+        script: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Build VST3 + tests
         script: |
-          set -e
-          cd "$CM_BUILD_DIR"
-          rm -rf dist-goldenears && mkdir -p dist-goldenears
-          cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/AU/Gutta Golden Ears.component" dist-goldenears/
-          cp -R "build-goldenears/GuttaGoldenEars_artefacts/Release/VST3/Gutta Golden Ears.vst3" dist-goldenears/
-          codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.component" || true
-          codesign --force --deep -s - "dist-goldenears/Gutta Golden Ears.vst3" || true
-          ls -R dist-goldenears
-      - name: Validate with auval
+          set -euo pipefail
+          cmake --build build --config Release --target GuttaSlicerFresh_VST3 slicer_fresh_tests -j 4
+          ./build/slicer_fresh_tests
+          python3 tools_check.py
+          test "$(find build -name '*.vst3' | wc -l | tr -d ' ')" = "1"
+          test "$(find build -name '*.component' | wc -l | tr -d ' ')" = "0"
+          test "$(find build -name '*.vst' | wc -l | tr -d ' ')" = "0"
+          test "$(find build -name '*.aaxplugin' | wc -l | tr -d ' ')" = "0"
+          echo "VST3=1 AU=0 VST2=0 AAX=0"
+      - name: Verify universal Monterey sign pluginval
         script: |
-          set -e
-          sudo mkdir -p /Library/Audio/Plug-Ins/Components
-          sudo cp -R "$CM_BUILD_DIR/dist-goldenears/Gutta Golden Ears.component" /Library/Audio/Plug-Ins/Components/
-          ls -la /Library/Audio/Plug-Ins/Components/
-          rm -rf "$HOME/Library/Caches/AudioUnitCache" "$HOME/Library/Caches/com.apple.audio.AudioComponentCache"
-          killall -9 AudioComponentRegistrar 2>/dev/null || true
-          sleep 3
-          for i in 1 2 3; do
-            if auval -v aufx Dgg1 Dgt9; then exit 0; fi
-            if [ "$i" -lt 3 ]; then killall -9 AudioComponentRegistrar 2>/dev/null || true; sleep 5; fi
+          set -euo pipefail
+          VST3=$(find build -name "GUTTA SLICER.vst3" | head -1); test -n "$VST3"
+          test -f "$VST3/Contents/Resources/ggml-base.en-q5_1.bin"
+          archs=$(lipo -archs "$VST3/Contents/MacOS/GUTTA SLICER"); echo "archs: $archs"
+          case " $archs " in *" x86_64 "*) ;; *) echo "missing x86_64"; exit 1;; esac
+          case " $archs " in *" arm64 "*) ;; *) echo "missing arm64"; exit 1;; esac
+          for m in $(vtool -show-build "$VST3/Contents/MacOS/GUTTA SLICER" | awk '/minos/{print $2}'); do
+            echo "minos=$m"; major=$(echo "$m" | cut -d. -f1)
+            if [ "$major" -gt 12 ]; then echo "minos newer than Monterey"; exit 1; fi
           done
-          exit 1
-      - name: Zip artifact
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR/dist-goldenears"
-          zip -r "$CM_BUILD_DIR/DGUTTA-GoldenEars-Mac.zip" "Gutta Golden Ears.component" "Gutta Golden Ears.vst3"
+          codesign --force --deep --sign - "$VST3"
+          codesign --verify --deep --strict "$VST3"
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q -o pluginval.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --validate "$VST3"
+      - name: Mac pkg installer
+        script: bash installer/make-pkg.sh build
     artifacts:
-      - DGUTTA-GoldenEars-Mac.zip
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+      - installer/*.pkg
+      - MANUAL.txt
+# DO NOT TOUCH

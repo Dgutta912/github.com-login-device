@@ -1,0 +1,14 @@
+#!/bin/bash
+# Keep only the one installed Slicer VST3.
+KEEP="/Library/Audio/Plug-Ins/VST3/GUTTA SLICER.vst3"
+for d in "/Library/Audio/Plug-Ins/VST3" "$HOME/Library/Audio/Plug-Ins/VST3" \
+         "/Library/Audio/Plug-Ins/Components" "$HOME/Library/Audio/Plug-Ins/Components" \
+         "/Library/Audio/Plug-Ins/VST" "$HOME/Library/Audio/Plug-Ins/VST"; do
+  [ -d "$d" ] || continue
+  for b in "$d"/*; do
+    [ -e "$b" ] || continue
+    [ "$b" = "$KEEP" ] && continue
+    case "$(basename "$b")" in *[Ss][Ll][Ii][Cc][Ee][Rr]*) rm -rf "$b";; esac
+  done
+done
+exit 0

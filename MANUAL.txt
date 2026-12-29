@@ -1,0 +1,28 @@
+GUTTA SLICER v1.1.0 FRESH
+Words roll through the black box like captions. Paint effects on words.
+
+INSTALL
+1. Quit LUNA completely.
+2. Restart the Mac.
+3. Run this installer. It wipes old Slicer copies, leaves exactly
+   1 GUTTA SLICER VST3. No AU, no duplicate.
+4. Open LUNA, let it scan, insert GUTTA SLICER.
+   If two still list: quit LUNA, restart Mac, reopen before inserting.
+
+USE
+1. Just play. CC words roll first go, LEARN optional, no typing.
+   Black box holds song words only.
+2. Tap a pictured effect, tap/drag a word to paint it.
+   Tap same word / WIPE / right-click erases.
+3. A dry, B effected. Knobs pictured defaults:
+   RATE 1/8, REPEATS 2, MIX 65%, LENGTH 250ms, DECAY 85%, OUTPUT +0.0.
+   Plate exact, no drawing: knobs/meters/buttons stay as pictured,
+   functions work underneath.
+4. CLASS IS IN SESSION teach shows in black box only.
+
+EFFECTS
+REVERSE STUTTER TAPE DEMON ANGEL DOUBLE PHONE RISE CHOP FREEZE WARP
+RAT-TAT DOUBLE THROWBACK TIN CAN REEL SLOW HALO BASEMENT WIPE SOLO AUTO
+Each different, only DOUBLE doubles. Vocal centre only, beat side dry.
+Mono-centre beat shares centre. Captions can mis-hear rap over beat,
+never faked. Not passed until Gutta grades it in LUNA.
