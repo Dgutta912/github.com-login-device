@@ -115,4 +115,19 @@ import os, stat
 for rel in ["installer/make-pkg.sh","installer/preinstall","installer/postinstall"]:
     assert os.access(root/rel, os.X_OK), rel
 print("installer/manual/version/no-touch PASS")
+
+# DrawSwell targets on his face: paint word, no automation/bounce,
+# throw ping-pong, reverse reverb, tempo division, undo/redo/erase,
+# amount/fade. Gaps fixed 2026-12-28, gates keep them wired.
+for need in ["THROW ping-pong","REVERSE REVERB","hostBpm","divBeats",
+             "pendingSliceLen","redoLast","pushHistory","Amount, 0=dry",
+             "DECAY = fade-out"]:
+    assert need in proc, need
+assert "0.55f+0.45f*fxMix" not in proc  # amount floor: MIX 0 must be dry
+for need in ["proc.redoLast()","isShiftDown"]:
+    assert need in editor, need
+for need in ["ping-pong","no automation lanes, no bouncing","Cmd/Ctrl+Z",
+             "MIX is the amount (0 = dry"]:
+    assert need in manual, need
+print("paint/no-automation/pingpong/reverse-reverb/tempo/undo-redo/amount PASS")
 # DO NOT TOUCH

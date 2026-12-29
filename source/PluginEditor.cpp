@@ -215,7 +215,12 @@ bool SlicerEditor::keyPressed(const juce::KeyPress&k){
  juce::juce_wchar c=k.getTextCharacter();
  if((k.getModifiers().isCommandDown()||k.getModifiers().isCtrlDown())
     &&(c=='z'||c=='Z'||k.getKeyCode()=='z'||k.getKeyCode()=='Z')){
-  proc.undoLast(); repaint(); return true;}
+  if(k.getModifiers().isShiftDown())proc.redoLast(); // Cmd/Ctrl+Shift+Z redo
+  else proc.undoLast();
+  repaint(); return true;}
+ if((k.getModifiers().isCommandDown()||k.getModifiers().isCtrlDown())
+    &&(c=='y'||c=='Y'||k.getKeyCode()=='y'||k.getKeyCode()=='Y')){
+  proc.redoLast(); repaint(); return true;} // Ctrl/Cmd+Y redo
  if(k.getModifiers().isCommandDown()||k.getModifiers().isCtrlDown()
     ||k.getModifiers().isAltDown())return false; // never steal DAW shortcuts
  auto setParam=[this](const char*id,float v){

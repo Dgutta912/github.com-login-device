@@ -14,9 +14,10 @@ static int checks=0;
 #define CHECK(cond) do{checks++; if(!(cond)){ \
  std::printf("FAIL line %d: %s (check %d)\n",__LINE__,#cond,checks); return 1;}}while(0)
 struct FakeHead:public juce::AudioPlayHead{
- double pos=0.0; bool playing=true;
+ double pos=0.0; bool playing=true; double bpm=0.0;
  juce::Optional<PositionInfo> getPosition() const override{
   PositionInfo info; info.setTimeInSeconds(pos); info.setIsPlaying(playing);
+  if(bpm>0.0)info.setBpm(bpm);
   return info;}};
 static void setParam(SlicerProcessor&p,const char*id,float value){
  auto*param=dynamic_cast<juce::RangedAudioParameter*>(p.apvts.getParameter(id));
@@ -38,10 +39,11 @@ static void setGrid(SlicerProcessor&p,int count,double step){
 
 // Distinct-by-ear harness: feed a known signal, capture stereo out.
 static std::vector<std::array<float,2>> runMove(int move,double seconds,
-    const std::function<float(double,int)>& in,float lengthMs=250.f){
+    const std::function<float(double,int)>& in,float lengthMs=250.f,
+    double bpm=0.0,float mix=65.f){
  SlicerProcessor p(false); p.prepareToPlay(44100,512);
- FakeHead head; p.setPlayHead(&head);
- setParam(p,"length",lengthMs); setParam(p,"mix",65.f);
+ FakeHead head; head.bpm=bpm; p.setPlayHead(&head);
+ setParam(p,"length",lengthMs); setParam(p,"mix",mix);
  p.addMarkAt(0.0,move);
  std::vector<std::array<float,2>> out;
  int total=int(seconds*44100);
@@ -176,6 +178,15 @@ int main(){
   CHECK(p.markCount.load()==10); CHECK(p.marks[4].move.load()==2);
   p.markGridIndex(-1,0); p.markGridIndex(99,0);
   CHECK(p.markCount.load()==10);
+  p.undoLast(); // undo the replace: word 4 back to CHOP, count stays
+  CHECK(p.markCount.load()==10); CHECK(p.marks[4].move.load()==0);
+  p.redoLast(); CHECK(p.marks[4].move.load()==2); // redo reapplies
+  p.undoLast(); p.undoLast(); CHECK(p.markCount.load()==9);
+  p.redoLast(); CHECK(p.markCount.load()==10);
+  p.eraseMarkAt(2.0); CHECK(p.markCount.load()==9); // eraser
+  p.undoLast(); CHECK(p.markCount.load()==10);      // erase undone
+  p.redoLast(); CHECK(p.markCount.load()==9);       // erase redone
+  p.undoLast(); CHECK(p.markCount.load()==10);
   p.undoLast(); CHECK(p.markCount.load()==9);
   CHECK(p.marks[0].move.load()==0); // earlier marks stay
   p.addMarkAt(20.0,5); CHECK(p.markCount.load()==10);
@@ -330,6 +341,7 @@ int main(){
   CHECK(p.markCount.load()==12);
   p.markGridIndex(3,2);
   CHECK(p.markCount.load()==12); CHECK(p.marks[3].move.load()==2);
+  p.undoLast(); CHECK(p.markCount.load()==12); CHECK(p.marks[3].move.load()==3);
   p.undoLast(); CHECK(p.markCount.load()==11);
   juce::MemoryBlock data; p.getStateInformation(data);
   SlicerProcessor q(false); q.setStateInformation(data.getData(),int(data.getSize()));
@@ -437,6 +449,26 @@ int main(){
     std::printf("THROWBACK echo1 %.3f echo-late %.3f\n",
      rmsWin(o,0.65,0.9),rmsWin(o,1.6,2.0));
     CHECK(rmsWin(o,0.65,0.9)>0.03); }
+  // THROW ping-pong: repeat 1 leans L, repeat 2 leans R
+  { auto o=runMove(6,2.2,burst);
+    double l1=rmsWin(o,0.63,0.72,0),r1=rmsWin(o,0.63,0.72,1);
+    double l2=rmsWin(o,1.26,1.35,0),r2=rmsWin(o,1.26,1.35,1);
+    std::printf("THROW pingpong L/R %.3f/%.3f -> %.3f/%.3f\n",l1,r1,l2,r2);
+    CHECK(l1>r1*1.8); CHECK(r2>l2*1.8); }
+  // Tempo throw: 120 BPM, RATE 1/8 = 250ms repeat, echo lands early
+  { auto o=runMove(6,1.2,burst,250.f,120.0);
+    std::printf("THROW tempo echo %.3f\n",rmsWin(o,0.26,0.34));
+    CHECK(rmsWin(o,0.26,0.34)>0.03); }
+  // REVERSE REVERB tail rings after the forward burst
+  { auto o=runMove(2,1.7,burst);
+    std::printf("REVERSE reverb tail %.3f\n",rmsWin(o,1.10,1.35));
+    CHECK(rmsWin(o,1.10,1.35)>0.004); }
+  // Amount: MIX 0 is dry exact, no effect floor
+  { auto o=runMove(3,1.2,sine(220),250.f,0.0,0.f);
+    std::printf("AMOUNT zero rms %.3f side %.3f\n",
+     rmsWin(o,0.15,0.42),rmsWin(o,0.15,0.42,3));
+    CHECK(std::abs(rmsWin(o,0.15,0.42)-0.354)<0.02);
+    CHECK(rmsWin(o,0.15,0.42,3)<0.02); }
   // RISE reversed drag build: burst lands late
   { auto o=runMove(7,1.4,burst);
     CHECK(rmsWin(o,0.85,0.99)>rmsWin(o,0.52,0.7)*1.6); }
@@ -634,6 +666,11 @@ int main(){
                    {"Y",std::nan(""),3.0},{"Z",4.0,4.0}});
   auto hw=p.heardWords(); CHECK(hw.size()==2);
   CHECK(hw[0].text=="A"&&hw[1].text=="B");
+  // Stale deferred clear from auto-learn above must not wipe these,
+  // and grid index must track word index for paint/erase.
+  CHECK(p.gridCount.load()==2);
+  CHECK(p.grid[0].load()==1.0&&p.grid[1].load()==2.0);
+  CHECK(p.heardWords().size()==2); // second poll still 2, not cleared
   juce::MemoryBlock data; p.getStateInformation(data);
   SlicerProcessor q(false); q.setStateInformation(data.getData(),int(data.getSize()));
   CHECK(q.markCount.load()==0); // restored WIPE never fires

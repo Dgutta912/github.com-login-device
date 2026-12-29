@@ -13,6 +13,8 @@ for need in ["move==8)continue; // drop broken/WIPE marks",
              "learnGeneration.fetch_add(1)",
              "job->gen==learnGeneration.load()",
              "clampF(pOutput->load()",
+             "pendingWordsClear.store(false); pendingGridClear.store(false);",
+             "grid[size_t(i)].store(clean[size_t(i)].start)",
              "std::sort(clean.begin(),clean.end()"]:
     assert need in proc, need
 assert "if(a<0||b<0)return;" in ed  # strip click, grid but no words yet

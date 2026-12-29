@@ -53,7 +53,7 @@ public:
  std::atomic<bool> learned{false},learning{false},memoryDirty{false};
  std::atomic<int> markCount{0},gridCount{0},suggestedMove{0},selectedMove{-1},genre{0},teachStep{0},learnCount{0},language{-1};
  void startLearn(); void lockLearn(); void addMark(int move); void addMarkAt(double pos,int move);
- void markGridIndex(int idx,int move); void undoLast(); void removeLastWatery(); void zeroAll(); void advanceTeach();
+ void markGridIndex(int idx,int move); void undoLast(); void redoLast(); void removeLastWatery(); void zeroAll(); void advanceTeach();
  void selectMove(int move,bool chosen=true);
  // CC captions only: words roll through the black screen on play.
  // Embedded whisper.cpp base.en-q5_1 reads the LEARN pass, word
@@ -121,6 +121,17 @@ private:
  float lpL=0.f,lpR=0.f,lpMid=0.f; // per-instance filters, reset on fire
  float hpL=0.f,hpR=0.f,bpL=0.f,bpR=0.f,resL=0.f,resR=0.f,autoRatio=1.f;
  float fxRatio=1.f; int fxDetect=0; // granular pitch ratio / clock
+ // DrawSwell targets wired on his face: host-tempo division slice
+ // (RATE 1/32..1/2), reverse-reverb combs, undo/redo paint history.
+ double hostBpm=0.0; int fxSliceLen=0,pendingSliceLen=0;
+ std::array<std::vector<float>,4> revBuf; std::array<int,4> revIdx{{0,0,0,0}};
+ std::array<float,4> revLp{{0.f,0.f,0.f,0.f}};
+ struct MarkData{double pos;int move;float mix;int repeats;
+  float lengthMs,decay,rate;int preset;};
+ std::vector<std::vector<MarkData>> undoStack,redoStack;
+ std::vector<MarkData> snapshotMarks() const;
+ void restoreMarks(const std::vector<MarkData>&);
+ void pushHistory(); // before paint/replace/erase: undo restores, redo reapplies
  // Control-rate (every 32 samples) transcendentals + chop caches +
  // incremental AUTO pitch detection: no per-sample pow/sin/cos/exp
  // and no one-sample YIN spike that can blow a small-block deadline.

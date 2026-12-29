@@ -14,10 +14,15 @@ USE
    Nothing in the box besides the song words and red paint on painted words.
 2. Tap a pictured effect, then tap/drag a word to paint it there.
    Tap the effect again to toggle it off. Click a painted word to pop
-   the effect off. WIPE erases.
+   the effect off. WIPE erases, right-click a word erases it too.
+   Cmd/Ctrl+Z undoes paint/erase, Cmd/Ctrl+Shift+Z or Ctrl+Y redoes.
+   Painted words play in the song, no automation lanes, no bouncing.
 3. A = dry. B = effected. Meters jump with the song.
 4. Knobs start lined up at their pictured defaults:
    RATE 1/8, REPEATS 2, MIX 65%, LENGTH 250ms, DECAY 85%, OUTPUT +0.0.
+   MIX is the amount (0 = dry, 100 = full), LENGTH is the word size,
+   DECAY is the fade-out/ring, RATE is the tempo division: when the
+   DAW gives BPM, STUTTER/CHOP slices and THROWBACK repeats lock to it.
 5. CLASS IS IN SESSION: tap it, teach pops in the big black screen,
    tap again for the next lesson, after the last tap it closes back
    to the captions.
@@ -26,11 +31,12 @@ EFFECTS (pictured rows, duplicate DOUBLE both work the same)
 Top:    REVERSE STUTTER TAPE DEMON ANGEL DOUBLE PHONE RISE CHOP FREEZE WARP
 Bottom: RAT-TAT DOUBLE THROWBACK TIN CAN REEL SLOW HALO BASEMENT WIPE
         SOLO AUTO CLASS IS IN SESSION
-Sounds like their names, only DOUBLE doubles: REVERSE backwards swell into
-the forward word, STUTTER fast gated repeats, TAPE drag to stop, DEMON sub
-growl, ANGEL harmony chord, DOUBLE dry+layer, PHONE 300-3400 band, RISE
-reverse build, CHOP slice stutter, FREEZE smooth sustain hold, WARP pitch
-bend, RAT-TAT accelerating ratchet, THROWBACK echo throw, TIN CAN resonant
+Sounds like their names, only DOUBLE doubles: REVERSE backwards swell with
+reverb ring into the forward word, STUTTER fast gated repeats, TAPE drag to
+stop, DEMON sub growl, ANGEL harmony chord, DOUBLE dry+layer, PHONE
+300-3400 band, RISE reverse build, CHOP slice stutter, FREEZE smooth
+sustain hold, WARP pitch bend, RAT-TAT accelerating ratchet, THROWBACK
+ping-pong echo throw (repeats alternate left/right), TIN CAN resonant
 comb, REEL SLOW slow stretch with pitch kept, HALO fifth+shimmer, BASEMENT
 deep octave, SOLO word alone upfront, AUTO pitch snap to semitone.
 

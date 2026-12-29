@@ -97,6 +97,10 @@ void SlicerProcessor::prepareToPlay(double s,int){
  pendingWordsClear.store(false); pendingTranscribe.store(false);
  autoDetecting=false; chopCacheIdx=-1; ratCacheIdx=-1;
  sliceL.assign(size_t(sr*2.0),0.f); sliceR.assign(size_t(sr*2.0),0.f);
+ { const double revMs[4]={29.7,31.1,33.5,35.9}; // reverse-reverb combs
+   for(int i=0;i<4;i++){revBuf[size_t(i)].assign(size_t(sr*revMs[i]/1000.0)+1,0.f);
+    revIdx[size_t(i)]=0; revLp[size_t(i)]=0.f;} }
+ hostBpm=0.0; fxSliceLen=0; pendingSliceLen=0;
  learnAudio.assign(16000*120,0.f); // 120s ring=7.7MB/instance (was 23MB); chunks drain it
  learnAudioCount.store(0); learnPhase=0.0;
  fxLeft=0; fxCapture=0; fxType=-1; fxMarkPos=-1.0; pendingValid=false; fxDelay=0;
@@ -167,6 +171,23 @@ void SlicerProcessor::addMark(int move){
 void SlicerProcessor::markGridIndex(int idx,int move){
  if(idx<0||idx>=gridCount.load())return;
  addMarkAt(grid[size_t(idx)].load(),move);}
+std::vector<SlicerProcessor::MarkData> SlicerProcessor::snapshotMarks() const{
+ std::vector<MarkData> out;
+ int n=juce::jlimit(0,256,markCount.load());
+ for(int i=0;i<n;i++){auto&m=marks[size_t(i)];
+  out.push_back({m.pos.load(),m.move.load(),m.mix.load(),m.repeats.load(),
+   m.lengthMs.load(),m.decay.load(),m.rate.load(),m.preset.load()});}
+ return out;}
+void SlicerProcessor::restoreMarks(const std::vector<MarkData>&in){
+ int n=juce::jmin(256,int(in.size()));
+ for(int i=0;i<n;i++){auto&d=in[size_t(i)];
+  writeMark(marks[size_t(i)],d.pos,d.move,d.mix,d.repeats,d.lengthMs,
+   d.decay,d.rate,d.preset);}
+ markCount.store(n); stopFx.store(true);}
+void SlicerProcessor::pushHistory(){
+ undoStack.push_back(snapshotMarks());
+ if(undoStack.size()>64)undoStack.erase(undoStack.begin());
+ redoStack.clear();}
 void SlicerProcessor::addMarkAt(double pos,int move){
  if(!std::isfinite(pos)||pos<0.0||move<0||move>19||move==8)return;
  float mix=clampF(pMix->load()/100.f,0.f,1.f,0.65f);
@@ -178,9 +199,12 @@ void SlicerProcessor::addMarkAt(double pos,int move){
  int n=juce::jlimit(0,256,markCount.load());
  for(int i=0;i<n;i++) // same word again: new move replaces, no duplicate
   if(std::abs(marks[size_t(i)].pos.load()-pos)<0.001){
+   if(marks[size_t(i)].move.load()==move)return; // repaint same: no history spam
+   pushHistory();
    writeMark(marks[size_t(i)],pos,move,mix,repeats,lengthMs,decay,rate,preset);
    apvts.getParameter("ab")->setValueNotifyingHost(1.f); return;}
  if(n>=256)return;
+ pushHistory();
  writeMark(marks[size_t(n)],pos,move,mix,repeats,lengthMs,decay,rate,preset);
  markCount.store(n+1); // publish only after every field is written
  apvts.getParameter("ab")->setValueNotifyingHost(1.f);}
@@ -196,6 +220,21 @@ void SlicerProcessor::setHeardWords(std::vector<HeardWord> w){
   if(int(clean.size())>=2048)break;}
  std::sort(clean.begin(),clean.end(),
   [](const HeardWord&a,const HeardWord&b){return a.start<b.start;});
+ // Restored/set words win over deferred work: auto-learn on play
+ // flags pendingWordsClear for the message thread, and heardWords()
+ // polls it -- without cancelling here, that stale clear wipes the
+ // words just set (Mac test: hw.size()==0, expected 2). Same for a
+ // stale transcription job landing after a restore.
+ learnGeneration.fetch_add(1); cancelTranscribe();
+ pendingWordsClear.store(false); pendingGridClear.store(false);
+ learning.store(false); learnArmed.store(false);
+ // Grid index == word index everywhere (editor paint/erase/highlight),
+ // so the grid must track these words, not a stale onset count.
+ int gc=juce::jmin(2048,int(clean.size()));
+ if(gc>0){ // empty restore keeps a saved onset grid paintable
+  for(int i=0;i<gc;i++)grid[size_t(i)].store(clean[size_t(i)].start);
+  gridCount.store(gc);
+  learned.store(true); learnProgress.store(1.f);}
  juce::ScopedLock sl(wordsLock); words=std::move(clean);
  hasWords.store(!words.empty());
  wordStatus.store(words.empty()?0:2);}
@@ -308,22 +347,33 @@ void SlicerProcessor::launchTranscribe(int fromSample,bool append){
 void SlicerProcessor::eraseMarkAt(double pos){
  int n=juce::jlimit(0,256,markCount.load());
  for(int i=0;i<n;i++)if(std::abs(marks[size_t(i)].pos.load()-pos)<0.001){
+  pushHistory(); // eraser is undoable, redo reapplies the erase
   for(int j=i;j<n-1;j++)copyMark(marks[size_t(j)],marks[size_t(j+1)]);
   markCount.store(n-1); stopFx.store(true); return;}}
 void SlicerProcessor::undoLast(){
- int n=markCount.load(); if(n>0)markCount.store(n-1); // earlier marks stay
- stopFx.store(true);}
+ if(undoStack.empty()){
+  int n=markCount.load(); if(n>0)markCount.store(n-1);
+  stopFx.store(true); return;}
+ redoStack.push_back(snapshotMarks());
+ restoreMarks(undoStack.back()); undoStack.pop_back();}
+void SlicerProcessor::redoLast(){
+ if(redoStack.empty())return;
+ undoStack.push_back(snapshotMarks());
+ restoreMarks(redoStack.back()); redoStack.pop_back();}
 void SlicerProcessor::removeLastWatery(){
  int n=juce::jlimit(0,256,markCount.load());
  for(int i=n-1;i>=0;i--)if(marks[size_t(i)].move.load()==5){
+  pushHistory();
   for(int j=i;j<n-1;j++)copyMark(marks[size_t(j)],marks[size_t(j+1)]);
   markCount.store(n-1); stopFx.store(true); return;}}
 void SlicerProcessor::advanceTeach(){teachStep.store((teachStep.load()+1)%6);}
 void SlicerProcessor::zeroAll(){
  learnGeneration.fetch_add(1); cancelTranscribe();
+ undoStack.clear(); redoStack.clear(); // ZERO is a reset, not an undoable paint
  markCount.store(0); gridCount.store(0);
  learned.store(false); learning.store(false); learnArmed.store(false);
- pendingGridClear.store(false); learnCounted.store(false); learnProgress.store(0.f);
+ pendingGridClear.store(false); pendingWordsClear.store(false);
+ learnCounted.store(false); learnProgress.store(0.f);
  stopFx.store(true); lastPos.store(-1.0); playClock.store(0.0);
  env.store(0.f); prevEnv.store(0.f); lastOnset.store(-1.0);
  {juce::ScopedLock sl(wordsLock); words.clear();} hasWords.store(false); wordStatus.store(0);
@@ -366,7 +416,7 @@ juce::String SlicerProcessor::teachText() const{
   "3. REVERSE swell into word, RISE build, TAPE drag to stop, REEL SLOW pitch kept, why: build or drag on purpose. Pro standard: swell peaks right at the word.",
   "4. ANGEL harmony, HALO shimmer, AUTO pitch snap, WARP bend, FREEZE sustain, why: lift or hold only that word. Pro standard: effect only where chosen.",
   "5. DEMON growl, BASEMENT deep octave, PHONE band, TIN CAN resonance, why: strong character without mud. Pro standard: word still clear.",
-  "6. THROWBACK echo, WIPE erases, A dry B painted, why: compare clean against the move. Pro standard: level-match A/B before judging."};
+  "6. THROWBACK ping-pong echo, WIPE erases, undo/redo paint, A dry B painted, why: compare clean against the move. Pro standard: level-match A/B before judging."};
  return juce::String(steps[juce::jlimit(0,5,teachStep.load())])
   +" Words "+juce::String(gridCount.load())+" Marks "+juce::String(markCount.load())+".";}
 void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer&){
@@ -381,7 +431,9 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
  bool playing=false,havePos=false; double pos=-1.0;
  if(auto*ph=getPlayHead())if(auto pp=ph->getPosition()){
   playing=pp->getIsPlaying(); havePos=true;
-  if(pp->getTimeInSeconds())pos=*pp->getTimeInSeconds();}
+  if(pp->getTimeInSeconds())pos=*pp->getTimeInSeconds();
+  if(pp->getBpm()){double b=*pp->getBpm();
+   if(std::isfinite(b)&&b>=40.0&&b<=240.0)hostBpm=b;}}
  if(!havePos)playing=true; // standalone: own clock, functions still work
  double blockDur=double(n)/sr;
  if(playing&&(!std::isfinite(pos)||pos<0.0)){
@@ -465,6 +517,9 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   fxLen=juce::jlimit(64,int(sr*clampF(lenMs,20.f,2000.f,250.f)/1000.f),int(sliceL.size()));
   fxPos=0; fxCapture=fxLen; // capture the marked word first, then play the move
   fxPlayPos=0; lpL=lpR=lpMid=hpL=hpR=bpL=bpR=resL=resR=0.f; autoRatio=1.f;
+  fxSliceLen=pendingSliceLen; pendingSliceLen=0;
+  for(int i=0;i<4;i++){std::fill(revBuf[size_t(i)].begin(),revBuf[size_t(i)].end(),0.f);
+   revIdx[size_t(i)]=0; revLp[size_t(i)]=0.f;}
   ctrlRatio=1.0; ctrlGrowl=1.f; ctrlBreath=1.f; ctrlWow=0.f;
   chopCacheIdx=-1; ratCacheIdx=-1; autoDetecting=false;
   // Distinct by ear, ONLY DOUBLE doubles. In-window transforms (no
@@ -490,6 +545,17 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   if(move==1||move==3||move==4||move==5||move==11||move==12||move==13||move==14||move==15||move==16||move==17||move==18||move==19)
    lenMs=juce::jmin(1100.f,lenMs*1.8f); // in-window word transforms
   if(move==10)lenMs=juce::jmin(900.f,lenMs*1.6f); // REEL SLOW capture, pitch kept
+  // Tempo-synced when the DAW gives BPM: RATE pictured divisions
+  // 1/32 1/16 1/8 1/4 1/2 set the stutter slice and the throw
+  // repeat period. No BPM (standalone/no tempo): knob length rules.
+  pendingSliceLen=0;
+  if(hostBpm>=40.0&&hostBpm<=240.0){
+   static const double divBeats[5]={0.125,0.25,0.5,1.0,2.0};
+   int step=juce::jlimit(0,4,int(std::round(clampF(rate,0.f,1.f,0.5f)*4.f)));
+   double divSec=divBeats[step]*60.0/hostBpm;
+   if(move==0||move==13||move==17)
+    pendingSliceLen=int(divSec*sr); // onset slice = one division
+   if(move==6)lenMs=clampF(float(divSec*1000.0),80.f,900.f,250.f);}
   if(gapSeconds>0.05)lenMs=juce::jmin(lenMs,float(gapSeconds*1000.0));
   float m=mix,d=decay;
   if(preset==2)m=juce::jlimit(0.f,1.f,m+0.15f);       // AUTO BEAT flavour only
@@ -565,10 +631,12 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
   bool delaying=fxDelay>0; if(delaying)fxDelay--;
   if(!delaying&&fxCapture>0&&fxLen>0){ // capturing the marked word
    if(fxPos<fxLen){float mid=(l+r)*0.5f; sliceL[size_t(fxPos)]=mid; sliceR[size_t(fxPos)]=mid;} // center vocal only
-   float mixEff=0.55f+0.45f*fxMix; // knob shapes, effect always audible
+   float mixEff=std::sqrt(clampF(fxMix,0.f,1.f,0.65f)); // MIX = Amount: 0 dry, 100 full
    auto winEnv=[this](double inMs,double outMs){
+    // DECAY = fade-out length: low decay cuts tight, high lets it ring
+    double outScaled=outMs*(0.4+1.2*double(clampF(fxDecay,0.f,1.f,0.85f)));
     float inF=juce::jlimit(0.f,1.f,float(fxPos)/float(juce::jmax(32.0,sr*inMs/1000.0)));
-    float outF=juce::jlimit(0.f,1.f,float(fxCapture)/float(juce::jmax(32.0,sr*outMs/1000.0)));
+    float outF=juce::jlimit(0.f,1.f,float(fxCapture)/float(juce::jmax(32.0,sr*outScaled/1000.0)));
     return hann01(juce::jmin(inF,outF));};
    if(fxType==4){ // SOLO: single word alone upfront, beat/others ducked,
     // NO replay (replay is what made it sound like DOUBLE).
@@ -584,8 +652,8 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
    }else if(fxType==0||fxType==13||fxType==17){ // CHOP/STUTTER/RAT-TAT slice repeats, single voice.
     // First slice passes, then that slice repeats gated, dry ducked.
     // No second layer under it (that is DOUBLE, not CHOP).
-    int baseSlice=fxType==0?fxLen/juce::jmax(2,fxReps*2)
-      :(fxType==13?int(sr*0.055):int(sr*0.11)); // stutter fast, rat-tat triplet
+    int baseSlice=fxSliceLen>0?fxSliceLen:(fxType==0?fxLen/juce::jmax(2,fxReps*2)
+      :(fxType==13?int(sr*0.055):int(sr*0.11))); // tempo division, else stutter fast / rat-tat
     int sliceLen=juce::jlimit(512,juce::jmax(512,fxLen/2),baseSlice);
     if(fxPos>=sliceLen){
      int at=fxPos-sliceLen;
@@ -788,14 +856,36 @@ void SlicerProcessor::processBlock(juce::AudioBuffer<float>&buf,juce::MidiBuffer
     srr=sampleAt(sliceR,readPos)*gain;
     float a=fxType==6?0.35f:0.9f; // throws darken, others stay clear
     a*=1.f-0.12f*float(juce::jmin(fxRep,4));
-    lpL+=a*(sl-lpL); lpR+=a*(srr-lpR); sl=lpL; srr=lpR;}
-   float mixEff=fxType==6?fxMix:(0.55f+0.45f*fxMix);
-   float endFade=juce::jlimit(0.f,1.f,float(fxLeft)/float(juce::jmax(32.0,sr*0.04)));
-   mixEff*=hann01(endFade); // no end click
+    lpL+=a*(sl-lpL); lpR+=a*(srr-lpR); sl=lpL; srr=lpR;
+    if(fxType==2){ // REVERSE REVERB: feedback combs ring the swell
+     float fb=0.45f+0.45f*clampF(fxDecay,0.f,1.f,0.85f); // DECAY = ring
+     float rev=0.f;
+     for(int i=0;i<4;i++){
+      auto&buf=revBuf[size_t(i)]; if(buf.empty())continue;
+      int idx=revIdx[size_t(i)]%int(buf.size());
+      float y=buf[size_t(idx)];
+      revLp[size_t(i)]+=0.28f*(y-revLp[size_t(i)]); // dark tail
+      buf[size_t(idx)]=sl*0.5f+revLp[size_t(i)]*fb;
+      revIdx[size_t(i)]=idx+1; rev+=y;}
+     rev*=0.25f;
+     sl=std::tanh((sl+rev*0.85f)*1.05f)*0.95f; srr=sl;}}
+   float mixEff=std::sqrt(clampF(fxMix,0.f,1.f,0.65f)); // Amount, 0=dry
+   double endMs=0.04*(0.4+1.2*double(clampF(fxDecay,0.f,1.f,0.85f)));
+   float endFade=juce::jlimit(0.f,1.f,float(fxLeft)/float(juce::jmax(32.0,sr*endMs)));
+   mixEff*=hann01(endFade); // DECAY fade-out, no end click
+   if(fxType==6){ // THROW ping-pong: repeats alternate L/R, side dry
+    float side=(l-r)*0.5f, mid=(l+r)*0.5f;
+    float blend=juce::jlimit(0.f,1.f,float(fxPos)/float(juce::jmax(32.0,sr*0.01)));
+    float panNow=(fxRep%2==0)?1.f:-1.f, panPrev=-panNow;
+    float pan=panPrev+(panNow-panPrev)*hann01(blend);
+    float panL=0.7f+0.45f*pan, panR=0.7f-0.45f*pan;
+    ol=side+mid*(1.f-mixEff)+sl*mixEff*panL;
+    orr=-side+mid*(1.f-mixEff)+srr*mixEff*panR;
+   }else{
    ol=l*(1.f-mixEff)+sl*mixEff;
    orr=r*(1.f-mixEff)+srr*mixEff;
    { float side=(l-r)*0.5f, wetMid=(ol+orr)*0.5f;
-     ol=side+wetMid; orr=-side+wetMid; }
+     ol=side+wetMid; orr=-side+wetMid; } }
    fxPos++; fxLeft--; fxPlayPos++;
    if(fxPos>=fxLen&&fxLeft>0){fxPos=0; fxRep++;
     fxGain*=(fxType==6?fxDecay*0.6f:fxDecay);}}
@@ -846,6 +936,7 @@ void SlicerProcessor::setStateInformation(const void*data,int size){
  auto st=juce::ValueTree::fromXml(*xml);
  if(!st.isValid())return;
  learnGeneration.fetch_add(1); cancelTranscribe();
+ undoStack.clear(); redoStack.clear();
  apvts.replaceState(st);
  if(auto*p=apvts.getParameter("teachOpen"))p->setValueNotifyingHost(0.f); // never auto-show teach on restore
  stopFx.store(true); lastPos.store(-1.0); playClock.store(0.0);
