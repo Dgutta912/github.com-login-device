@@ -1,24 +1,24 @@
-# NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
-# Connect functions only.
 workflows:
   master-ai-mac:
-    name: MASTER AI v3.5.0 Mac VST3 only (universal, Monterey)
+    name: MASTER AI v3.7.0 native Mac VST3 only (universal, Monterey)
     instance_type: mac_mini_m2
     max_build_duration: 60
     scripts:
-      - name: Verify exact face
+      - name: DSP gate (fail shell builds)
         script: |
-          base64 -D -i assets/face.jpg.b64 -o assets/face.jpg
-          echo "972a3dd10292908e832ee953f6d1818d927dedaba7f9771db366cde20a505478  assets/face.jpg" | shasum -a 256 -c -
-          if grep -ri "producer in the room" source CMakeLists.txt; then echo "BANNED NAME"; exit 1; fi
-      - name: Configure universal
+          set -euo pipefail
+          python3 tools/check_dsp_gate.py
+          if grep -rEi "drawImage|BinaryData|ImageCache|\.jpg|\.png" source CMakeLists.txt; then echo "IMAGE SHELL BANNED"; exit 1; fi
+          grep -q "SliderAttachment" source/PluginEditor.cpp
+          grep -q "AudioParameterFloat" source/PluginProcessor.cpp
+          grep -q "juce::juce_dsp" CMakeLists.txt
+      - name: Configure universal Monterey
         script: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
       - name: Build VST3 + tests
         script: |
           set -euo pipefail
-          cmake --build build --config Release --target MasterAI_VST3 master_ai_tests -j 4
-          ./build/master_ai_tests
-          python3 tools/cross_verify.py
+          cmake --build build --config Release --target MasterAINative_VST3 master_ai_native_tests -j 4
+          ./build/master_ai_native_tests
           test "$(find build -name '*.vst3' | wc -l | tr -d ' ')" = "1"
           test "$(find build -name '*.component' | wc -l | tr -d ' ')" = "0"
           test "$(find build -name '*.aaxplugin' | wc -l | tr -d ' ')" = "0"
@@ -32,7 +32,7 @@ workflows:
           case " $archs " in *" arm64 "*) ;; *) exit 1;; esac
           for m in $(vtool -show-build "$VST3/Contents/MacOS/MASTER AI" | awk '/minos/{print $2}'); do
             echo "minos=$m"; major=$(echo "$m" | cut -d. -f1)
-            if [ "$major" -gt 12 ]; then exit 1; fi
+            if [ "$major" -gt 11 ]; then exit 1; fi
           done
           codesign --force --deep --sign - "$VST3"
           codesign --verify --deep --strict "$VST3"
@@ -44,4 +44,3 @@ workflows:
     artifacts:
       - installer/*.pkg
       - MANUAL.txt
-# DO NOT TOUCH

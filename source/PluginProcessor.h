@@ -1,61 +1,61 @@
-// NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
-// Connect functions only. Pictured pixels only.
 #pragma once
-#include <juce_audio_utils/juce_audio_utils.h>
-#include <atomic>
-#include <array>
-#include "BlueprintV35.h"
-class MasterAIProcessor : public juce::AudioProcessor {
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+
+// MASTER AI (native rebuild). Real DSP in processBlock. No image anywhere.
+class MasterAIProcessor : public juce::AudioProcessor
+{
 public:
- MasterAIProcessor();
- ~MasterAIProcessor() override = default;
- void prepareToPlay(double,int) override;
- void releaseResources() override {}
- bool isBusesLayoutSupported(const BusesLayout&) const override;
- using juce::AudioProcessor::processBlock;
- void processBlock(juce::AudioBuffer<float>&,juce::MidiBuffer&) override;
- juce::AudioProcessorEditor* createEditor() override;
- bool hasEditor() const override { return true; }
- const juce::String getName() const override { return "MASTER AI"; }
- bool acceptsMidi() const override { return false; }
- bool producesMidi() const override { return false; }
- bool isMidiEffect() const override { return false; }
- double getTailLengthSeconds() const override { return 1.0; }
- int getNumPrograms() override { return 1; }
- int getCurrentProgram() override { return 0; }
- void setCurrentProgram(int) override {}
- const juce::String getProgramName(int) override { return {}; }
- void changeProgramName(int,const juce::String&) override {}
- void getStateInformation(juce::MemoryBlock&) override;
- void setStateInformation(const void*,int) override;
- juce::AudioProcessorValueTreeState apvts;
- // Rule-based analysis metrics (not a neural model). Pictured defaults:
- // 33079 plate: Phase +0.86, -14 LUFS, Transient 64% readout.
- std::atomic<float> learned{bp::kLearnedStart}, crestDb{bp::kCrestDb},
-   correlation{bp::kCorrelation}, transientPct{64.f}, compGrDb{0.f}, limGrDb{0.f}, transLevel{0.f},
-   inPeak{0.f}, outPeak{0.f}, loudnessDb{bp::kLufsTarget}, autoTrimDb{0.f};
- static juce::AudioProcessorValueTreeState::ParameterLayout layout();
+    MasterAIProcessor();
+    ~MasterAIProcessor() override = default;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "MASTER AI"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock& dest) override;
+    void setStateInformation (const void* data, int size) override;
+
+    juce::AudioProcessorValueTreeState apvts;
+    // Live meters for editor (written in processBlock, read on UI timer)
+    std::atomic<float> mInPeak{0}, mOutPeak{0}, mOutRms{0}, mGrDb{0}, mCorr{0}, mCrestDb{0}, mLearned{0};
+    std::atomic<float> mSpectrum[24]{}; std::atomic<float> mWaveL[128]{}; std::atomic<float> mWaveR[128]{};
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
 private:
- float p(const char* id) const { return apvts.getRawParameterValue(id)->load(); }
- struct Biquad{ float b0=1,b1=0,b2=0,a1=0,a2=0,x1=0,x2=0,y1=0,y2=0;
-   float tick(float x){ float y=b0*x+b1*x1+b2*x2-a1*y1-a2*y2; x2=x1;x1=x;y2=y1;y1=y; return y; }
-   void reset(){x1=x2=y1=y2=0;} };
- void setHP(Biquad&,float freq,float q=0.707f);
- void setLP(Biquad&,float freq,float q=0.707f);
- void setBP(Biquad&,float freq,float q);
- void setPeak(Biquad&,float freq,float q,float gainDb);
- void setLowShelf(Biquad&,float freq,float gainDb);
- double sr=44100; float compEnv=0, limEnv=1, grAvg=0;
- std::array<Biquad,2> hp,lp,bass,mid,airLP,sideLP,tapeLP;
- Biquad sideHP;
- std::array<std::array<Biquad,3>,2> resCut, specTrim;
- std::array<Biquad,3> resDet;
- Biquad anaLow, anaMid;
- float learnSamples=0, learnSumSq=0, learnPeak=0, corrNum=0, corrL=0, corrR=0;
- float bandE[3]={0,0,0}, resE[3]={0,0,0}, broadE=0, loudMs=0, trimDb=0;
- float specDb[3]={0,0,0}, resDb[3]={0,0,0};
- float transFast=0, transSlow=0, inRmsMs=0, outRmsMs=0, abTrimDb=0;
- int coeffCounter=0;
- JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MasterAIProcessor)
+    std::atomic<float>* pLowCut = nullptr;   std::atomic<float>* pAir = nullptr;
+    std::atomic<float>* pHiCut = nullptr;    std::atomic<float>* pThreshold = nullptr;
+    std::atomic<float>* pRatio = nullptr;    std::atomic<float>* pAttack = nullptr;
+    std::atomic<float>* pRelease = nullptr;  std::atomic<float>* pMakeup = nullptr;
+    std::atomic<float>* pDriveAmt = nullptr; std::atomic<float>* pDriveMix = nullptr;
+    std::atomic<float>* pWidth = nullptr;    std::atomic<float>* pMonoXover = nullptr;
+    std::atomic<float>* pLimThr = nullptr;   std::atomic<float>* pCeiling = nullptr;
+    std::atomic<float>* pLimRelease = nullptr; std::atomic<float>* pBypass = nullptr;
+    std::atomic<float>* pInGain=nullptr; std::atomic<float>* pOutGain=nullptr;
+    std::atomic<float>* pAiMatch=nullptr; std::atomic<float>* pIntensity=nullptr;
+    std::atomic<float>* pBass=nullptr; std::atomic<float>* pMid=nullptr;
+    std::atomic<float>* pSoftClip=nullptr; std::atomic<float>* pBalance=nullptr;
+    std::atomic<float>* pTubeTape=nullptr; std::atomic<float>* pProfile=nullptr; std::atomic<float>* pPreset=nullptr;
+
+    double sr = 44100.0;
+    // juce::dsp IIR filters, per channel (max 2)
+    juce::dsp::IIR::Filter<float> lowCutF[2], airF[2], hiCutF[2], bassF[2], midF[2];
+    float lastLowCut=-1,lastAir=-999,lastHiCut=-1,lastBass=-999,lastMid=-999; double activeSamples=0;
+    float compEnv = 0.0f;      // compressor envelope (linear peak)
+    float limEnv = 0.0f;       // limiter envelope (linear peak)
+    float monoLowState[2] = { 0.0f, 0.0f }; // one-pole low split for mono crossover
+    void updateFilters (float,float,float,float,float);
 };
-// DO NOT TOUCH

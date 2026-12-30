@@ -1,26 +1,43 @@
-// NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
-// Connect functions only. Pictured pixels only: no drawing, no overlays.
 #pragma once
 #include "PluginProcessor.h"
-class MasterAIEditor : public juce::AudioProcessorEditor, private juce::Timer {
+// Native JUCE face matching Gutta's MASTER AI layout/colors.
+// Every knob/button/slider/combo is a real juce widget bound via APVTS
+// attachments. Panels/graphs/meters are vector-drawn live from audio data.
+// NO embedded or drawn plate image anywhere.
+class MasterLNF : public juce::LookAndFeel_V4
+{
 public:
- explicit MasterAIEditor(MasterAIProcessor&);
- ~MasterAIEditor() override { stopTimer(); }
- void paint(juce::Graphics&) override;
- void resized() override;
-private:
- MasterAIProcessor& proc; juce::Image plate, plateDim, plateBright;
- struct Ctl{ juce::Slider s; std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> at;
-   float cx,cy,r,defNorm; bool horizontal=false; };
- std::vector<std::unique_ptr<Ctl>> ctls;
- struct Btn{ juce::TextButton b; std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> at;
-   float x,y,w,h; bool picturedOn; };
- std::vector<std::unique_ptr<Btn>> btns;
- juce::TextButton resetBtn; // pictured trash icon: reset to pictured defaults
- void addKnob(const char* id,float cx,float cy,float r);
- void addWidth(const char* id);
- void addBtn(const char* id,float x,float y,float w,float h,bool picturedOn);
- void timerCallback() override { repaint(); }
- JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MasterAIEditor)
+    MasterLNF();
+    void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
+    void drawLinearSlider (juce::Graphics&, int, int, int, int, float, float, float,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool, bool) override;
+    void drawComboBox (juce::Graphics&, int, int, bool, int, int, int, int, juce::ComboBox&) override;
 };
-// DO NOT TOUCH
+class MasterAIEditor : public juce::AudioProcessorEditor, private juce::Timer
+{
+public:
+    explicit MasterAIEditor (MasterAIProcessor&);
+    ~MasterAIEditor() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+private:
+    void timerCallback() override { repaint(); }
+    MasterAIProcessor& proc;
+    MasterLNF lnf;
+    struct Ctl {
+        juce::Slider slider;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
+        juce::Rectangle<int> bounds;
+    };
+    std::map<juce::String, std::unique_ptr<Ctl>> ctls;
+    juce::ToggleButton bypassBtn { "BYPASS" }, tubeBtn { "TUBE / TAPE" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttach, tubeAttach;
+    juce::ComboBox profileBox, presetBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> profileAttach, presetAttach;
+    juce::Label dummyLabel;
+    void addKnob (const char* id, juce::Rectangle<int> b, bool big);
+    void addHSlider (const char* key, const char* id, juce::Rectangle<int> b);
+    float param (const char* id) const;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MasterAIEditor)
+};

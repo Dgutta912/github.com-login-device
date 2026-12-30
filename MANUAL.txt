@@ -1,12 +1,16 @@
-MASTER AI v3.5.0 — DGUTTA912
-NOT PASSED until Gutta grades it in LUNA.
+MASTER AI v3.7.0 — DGUTTA912
+Native real knobs, no plate image. Exactly 1 VST3. Universal Intel + Apple Silicon, macOS Monterey 11.0+.
 
-Install: quit LUNA, restart Mac, run installer, open LUNA, scan plugins.
-Exactly 1 VST3: MASTER AI. Installer wipes old MASTER AI copies.
-Put it on main out / mastering chain. Play song, learning runs.
-Sections: AI Calibration, EQ, Dynamics, Drive, Width, Limiter.
-Numbers: Match 85, Intensity 68, Low Cut 32 Hz, Mid -0.8, Hi Cut 16.2 kHz,
-Threshold -16.2, Ratio 2.1:1, Attack 25, Release 180, Makeup +3.2,
-Drive 24, Air 39, Mix 40, Width 44/88, Mono 128 Hz,
-Ceiling -1.0 dBTP, Limiter Threshold -4.2, Release 120, Soft Clip 18.
-Face exact, pictured knobs turn, meters move.
+INSTALL
+1. Restart Mac before download.
+2. Double-click MASTER_AI_v3.7.0_Installer.pkg, follow installer. It wipes old MASTER AI first.
+3. Restart LUNA, rescan plugins if needed. One MASTER AI listing only.
+
+USE
+Put it last on main out. Play the song, turn each knob — every knob must move and change sound:
+Input/Output Gain, AI Match, Intensity, Low Cut, Bass, Mid, Hi Cut, Threshold, Ratio,
+Attack, Release, Makeup, Drive, Tube/Tape, Air Excite, Mix, Width, Mono Crossover,
+Mid/Side Balance, Ceiling, Limiter Threshold, Limiter Release, Soft Clip, Bypass.
+Meters, spectrum, learned %, correlation are live from your audio, not printed numbers.
+
+Not passed until Gutta grades this exact build in LUNA.
