@@ -2,14 +2,12 @@
 # Connect functions only.
 workflows:
   slicer-mac:
-    name: GUTTA SLICER v1.1.0 FRESH Mac VST3 only (universal, Monterey)
+    name: GUTTA SLICER v1.2.1 native Mac VST3 only (universal, Monterey)
     instance_type: mac_mini_m2
     max_build_duration: 60
     scripts:
-      - name: Decode exact face
-        script: |
-          base64 -D -i assets/face.jpg.b64 -o assets/face.jpg
-          echo "722c4e318f7d65b11a8e4e6564d192cd82c53aa3c4779fd2ab61d872c2579600  assets/face.jpg" | shasum -a 256 -c -
+      - name: DSP gate pre-compile
+        script: python3 tools/dsp_gate.py .
       - name: Fetch caption model
         script: |
           mkdir -p models

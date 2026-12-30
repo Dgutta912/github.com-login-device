@@ -1,4 +1,4 @@
-GUTTA SLICER v1.1.0 FRESH
+GUTTA SLICER v1.2.1 native
 Words roll through the black box like captions. Paint effects on words.
 
 INSTALL
@@ -14,10 +14,10 @@ USE
    Black box holds song words only.
 2. Tap a pictured effect, tap/drag a word to paint it.
    Tap same word / WIPE / right-click erases.
-3. A dry, B effected. Knobs pictured defaults:
+3. A dry, B effected. Knob defaults at open:
    RATE 1/8, REPEATS 2, MIX 65%, LENGTH 250ms, DECAY 85%, OUTPUT +0.0.
-   Plate exact, no drawing: knobs/meters/buttons stay as pictured,
-   functions work underneath.
+   Native real knobs, no plate image. DEFAULT by LEARN zeroes knobs
+   (RATE/MIX/DECAY/OUTPUT 0, REPEATS 1, LENGTH 10ms, A dry).
 4. CLASS IS IN SESSION teach shows in black box only.
 
 EFFECTS

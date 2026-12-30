@@ -1,228 +1,181 @@
-// NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
-// Do not touch anything Gutta sent. Wire the functions only. Blueprint only, nothing else.
-// Touching, painting and drawing are purge unless strictly required by the blueprint.
-// Connect functions only.
 #include "PluginEditor.h"
-#include "BinaryData.h"
 #include <cmath>
-// His exact face 33044_1_zss6.jpg is 1318x736 full-frame; the plate
-// sits at ~(140,36) inside it (template-matched). Pictured rects
-// below are plate-space (1042x660, measured on his plate) + offset.
-// The JPG bytes are embedded untouched; nothing cropped/repainted.
-static const float FW = 1318.0f, FH = 736.0f, OX = 140.0f, OY = 36.0f;
-static juce::Rectangle<float> P (float x, float y, float w, float h)
-{ return { x + OX, y + OY, w, h }; }
-static const float KX[6] = { 128, 285, 442, 599, 756, 913 };
-static const float KY = 470.0f; // pictured knob centre; knob never drawn on
-static const char* KNOB_IDS[6] = { "rate", "repeats", "mix", "sliceLen", "decay", "output" };
-static const char* KNOB_NAMES[6] = { "Rate", "Repeats", "Mix", "Length", "Decay", "Output" };
-static const char* FX_NAMES[21] = {
-    "REVERSE", "STUTTER", "TAPE", "DEMON", "ANGEL", "DOUBLE", "PHONE",
-    "RISE", "CHOP", "FREEZE", "WARP", "RAT-TAT", "DOUBLE", "THROWBACK",
-    "TIN CAN", "REEL SLOW", "HALO", "BASEMENT", "WIPE", "SOLO", "AUTO" };
-static juce::Rectangle<float> brushRect (int i)
-{ return P (48.0f + float (i % 11) * 86.4f, 562.0f + float (i / 11) * 36.0f, 78, 30); }
-static const char* LESSONS[6] = {
-    "CLASS IN SESSION 1: Hit play. Words roll in the black box first go, no typing.",
-    "CLASS IN SESSION 2: Tap an effect button to select it, tap a word to put it on.",
-    "CLASS IN SESSION 3: RATE and LENGTH set the chop. MIX blends dry and effected.",
-    "CLASS IN SESSION 4: REPEATS subdivides the slice. DECAY feeds the tail back.",
-    "CLASS IN SESSION 5: A is dry, B is effected. Compare at the same loudness.",
-    "CLASS IN SESSION 6: OUTPUT trims level. Watch LEVELS, keep it out of the red." };
-GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor (
-        GuttaSlicerAudioProcessor& p)
-    : AudioProcessorEditor (&p), audioProcessor (p),
-      freezeAtt (p.apvts, "freeze", freezeButton)
-{
-    if (BinaryData::face_jpgSize > 0)
-        face = juce::ImageCache::getFromMemory (BinaryData::face_jpg,
-                                                BinaryData::face_jpgSize);
-    setOpaque (true);
-    // CC box: display-only, click-through, toBack (supplied law).
-    // Words roll inside his pictured black interior only.
-    addAndMakeVisible (captionBox);
-    // Paint strip: tap/drag a word paints the selected pictured
-    // effect on it; WIPE or right-click erases; tap same pops off.
-    captionBox.setInterceptsMouseClicks (true, false);
-    captionBox.toBack();
-    captionBox.onPaint = [this] (float frac, bool erase, bool isDrag)
-    {
-        if (captionBox.words.empty()) return;
-        float scale = float (captionBox.getWidth()) / 696.0f;
-        float anchorX = 154.0f * scale;
-        float ribbonX = (frac * float (captionBox.getWidth()) - anchorX)
-                        / juce::jmax (0.01f, scale)
-                        + captionBox.ribbonOffset();
-        int best = -1; float bd = 1e9f;
-        for (size_t i = 0; i < captionBox.words.size(); ++i)
-        {
-            float centre = captionBox.wordX[i] + captionBox.wordW[i] * 0.5f;
-            float d = std::abs (centre - ribbonX);
-            if (d < bd) { bd = d; best = int (i); }
-        }
-        if (best < 0) return;
-        double pos = captionBox.words[size_t (best)].start;
-        // Dragging across one word must paint it once, not toggle
-        // it off/on per mouseDrag event. A fresh tap still pops off.
-        if (isDrag && std::abs (pos - lastPaintPos) < 0.001) return;
-        lastPaintPos = isDrag ? pos : -1.0;
-        int move = int (audioProcessor.apvts
-                            .getRawParameterValue ("move")->load());
-        if (erase || move == 18) audioProcessor.eraseMarkAt (pos);
-        else if (move >= 0) audioProcessor.addMark (pos, move);
-        repaint();
-    };
-    auto setParam = [this] (const char* id, float v)
-    { if (auto* par = audioProcessor.apvts.getParameter (id))
-          par->setValueNotifyingHost (v); };
-    auto getRaw = [this] (const char* id)
-    { return audioProcessor.apvts.getRawParameterValue (id)->load(); };
-    // Pictured knobs: SliderAttachments sync automation/presets/drags.
-    for (int i = 0; i < 6; ++i)
-    {
-        auto& s = knobs[size_t (i)];
-        s.setMouseDragSensitivity (110);
-        s.setTitle (KNOB_NAMES[i]);
-        s.setDescription (juce::String (KNOB_NAMES[i]) + " knob");
-        s.onValueChange = [this] { repaint(); };
-        addAndMakeVisible (s);
-        s.toFront (false);
-        knobAtts.push_back (std::make_unique<
-            juce::AudioProcessorValueTreeState::SliderAttachment> (
-                p.apvts, KNOB_IDS[i], s));
-    }
-    auto addBox = [this] (juce::Rectangle<float> r, const char* name,
-                          std::function<void()> fn)
-    {
-        auto b = std::make_unique<ClickBox>();
-        b->setTitle (name); b->setDescription (name); b->onClick = std::move (fn);
-        addAndMakeVisible (*b); b->toFront (false);
-        boxRects.push_back (r); boxes.push_back (std::move (b));
-    };
-    // AUDIO MODE preset box cycles the preset function only.
-    addBox (P (217, 134, 238, 28), "Audio mode preset", [this, setParam, getRaw]
-    {
-        int nv = (int (getRaw ("preset")) + 1) % 4;
-        if (auto* par = dynamic_cast<juce::RangedAudioParameter*> (
-                audioProcessor.apvts.getParameter ("preset")))
-            par->setValueNotifyingHost (par->convertTo0to1 (float (nv)));
-        repaint();
-    });
-    addBox (P (482, 132, 42, 36), "A dry",
-            [this, setParam] { setParam ("ab", 0.0f); repaint(); });
-    addBox (P (525, 132, 41, 36), "B effected",
-            [this, setParam] { setParam ("ab", 1.0f); repaint(); });
-    // LEARN optional: words auto first go on play; tap arms re-read.
-    addBox (P (597, 134, 205, 28), "Learn words",
-            [this] { audioProcessor.startLearn(); repaint(); });
-    // 21 pictured effect buttons: tap selects, tap again off.
-    // FREEZE (index 9) is the ToggleButton below, not a ClickBox.
-    for (int i = 0; i < 21; ++i)
-    {
-        if (i == 9) continue;
-        addBox (brushRect (i), FX_NAMES[i], [this, i, getRaw]
-        {
-            int cur = int (getRaw ("move"));
-            if (auto* par = dynamic_cast<juce::RangedAudioParameter*> (
-                    audioProcessor.apvts.getParameter ("move")))
-                par->setValueNotifyingHost (
-                    par->convertTo0to1 (float (cur == i ? -1 : i)));
-            repaint();
-        });
-    }
-    // CLASS IS IN SESSION: lesson in his black box, tap cycles/closes.
-    addBox (P (912, 598, 78, 30), "Class is in session",
-            [this, setParam, getRaw]
-            {
-                bool open = getRaw ("teachOpen") > 0.5f;
-                if (! open) { teachStep = 0; setParam ("teachOpen", 1.0f); }
-                else if (teachStep >= 5) setParam ("teachOpen", 0.0f);
-                else ++teachStep;
-                repaint();
-            });
-    // Pictured FREEZE: ButtonAttachment toggles freeze; also selects.
-    freezeButton.setTitle ("FREEZE");
-    freezeButton.onClick = [this, getRaw]
-    {
-        int cur = int (getRaw ("move"));
-        if (auto* par = dynamic_cast<juce::RangedAudioParameter*> (
-                audioProcessor.apvts.getParameter ("move")))
-            par->setValueNotifyingHost (par->convertTo0to1 (float (cur == 9 ? -1 : 9)));
-        repaint();
-    };
-    addAndMakeVisible (freezeButton);
-    freezeButton.toFront (false);
-    setResizable (true, true);
-    if (auto* c = getConstrainer())
-    {
-        c->setFixedAspectRatio (FW / FH);
-        c->setSizeLimits (660, 369, 1318, 736);
-    }
-    setSize (1318, 736); // native plate pixels, no dull downscale
-    startTimerHz (24); // words roll / functions poll; plate untouched
+// Native widgets only. No image is embedded or drawn.
+static const char* KNOB_IDS[6]={"rate","repeats","mix","sliceLen","decay","output"};
+static const char* KNOB_NAMES[6]={"RATE","REPEATS","MIX","LENGTH","DECAY","OUTPUT"};
+static const juce::Colour kRed{0xffdc1923}, kBlack{0xff0a0a0a}, kPanel{0xff161616}, kBtn{0xff1e1e1e}, kWhite{0xfff2f2f2};
+static void styleBtn(juce::TextButton& b){ b.setColour(juce::TextButton::buttonColourId,kBtn); b.setColour(juce::TextButton::buttonOnColourId,kRed); b.setColour(juce::TextButton::textColourOffId,kWhite); b.setColour(juce::TextButton::textColourOnId,kWhite); }
+static const char* FX_NAMES[21]={"REVERSE","STUTTER","TAPE","DEMON","ANGEL","DOUBLE","PHONE","RISE","CHOP","FREEZE","WARP","RAT-TAT","DOUBLE","THROWBACK","TIN CAN","REEL SLOW","HALO","BASEMENT","WIPE","SOLO","AUTO"};
+static const char* LESSONS[6]={
+ "CLASS IN SESSION 1: Hit play. Words roll in the black box first go, no typing.",
+ "CLASS IN SESSION 2: Tap an effect button to select it, tap a word to put it on.",
+ "CLASS IN SESSION 3: RATE and LENGTH set the chop. MIX blends dry and effected.",
+ "CLASS IN SESSION 4: REPEATS subdivides the slice. DECAY feeds the tail back.",
+ "CLASS IN SESSION 5: A is dry, B is effected. Compare at the same loudness.",
+ "CLASS IN SESSION 6: OUTPUT trims level. Keep it out of the red."};
+GuttaSlicerAudioProcessorEditor::GuttaSlicerAudioProcessorEditor(GuttaSlicerAudioProcessor& p)
+ : AudioProcessorEditor(&p), audioProcessor(p) {
+    setOpaque(true);
+    title.setText("GUTTA SLICER",juce::dontSendNotification);
+    title.setFont(juce::Font(juce::FontOptions(28.0f)).boldened());
+    title.setColour(juce::Label::textColourId,kRed);
+    addAndMakeVisible(title); addAndMakeVisible(meterLabel);
+    meterLabel.setColour(juce::Label::textColourId,kWhite);
+    meterLabel.setJustificationType(juce::Justification::centredTop);
+    meterLabel.setFont(juce::Font(juce::FontOptions(16.0f)).boldened());
+    levelsLabel.setText("LEVELS",juce::dontSendNotification);
+    levelsLabel.setJustificationType(juce::Justification::centred);
+    levelsLabel.setColour(juce::Label::textColourId,kWhite);
+    addAndMakeVisible(levelsLabel);
+    audioModeLabel.setText("AUDIO MODE",juce::dontSendNotification);
+    audioModeLabel.setColour(juce::Label::textColourId,kWhite);
+    addAndMakeVisible(audioModeLabel);
+    chopLabel.setText("SET THE CHOP",juce::dontSendNotification);
+    chopLabel.setJustificationType(juce::Justification::centred);
+    chopLabel.setFont(juce::Font(juce::FontOptions(16.0f)).boldened());
+    chopLabel.setColour(juce::Label::textColourId,kWhite);
+    addAndMakeVisible(chopLabel);
+    addAndMakeVisible(captionBox);
+    // Words already heard (restored state / reopened editor) show at
+    // once, not only after the first timer tick.
+    captionBox.setWords(audioProcessor.heardWords());
+    seenWordVersion=audioProcessor.wordVersion.load();
+    captionBox.playPos=audioProcessor.playPosition();
+    captionBox.onPaint=[this](float frac,bool erase,bool isDrag){
+        if(captionBox.words.empty()) return;
+        float ribbonX=(frac*float(captionBox.getWidth())-140.0f)+captionBox.ribbonOffset();
+        int best=-1; float bd=1e9f;
+        for(size_t i=0;i<captionBox.words.size();++i){
+            float centre=captionBox.wordX[i]+captionBox.wordW[i]*0.5f;
+            float d=std::abs(centre-ribbonX); if(d<bd){bd=d;best=int(i);} }
+        if(best<0) return;
+        double pos=captionBox.words[size_t(best)].start;
+        double dur=captionBox.words[size_t(best)].end-pos;
+        if(isDrag&&std::abs(pos-lastPaintPos)<0.001) return;
+        lastPaintPos=isDrag?pos:-1.0;
+        int move=int(audioProcessor.apvts.getRawParameterValue("move")->load());
+        if(erase||move==18) audioProcessor.eraseMarkAt(pos);
+        else if(move>=0){ audioProcessor.addMark(pos,move,dur);
+            if(auto* ab=audioProcessor.apvts.getParameter("ab")) ab->setValueNotifyingHost(1.0f); }
+        repaint(); };
+    for(int i=0;i<6;++i){ auto& s=knobs[size_t(i)];
+        s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+        s.setTextBoxStyle(juce::Slider::TextBoxBelow,false,84,20);
+        s.setTitle(KNOB_NAMES[i]);
+        s.setColour(juce::Slider::thumbColourId,kRed);
+        s.setColour(juce::Slider::rotarySliderFillColourId,kRed);
+        s.setColour(juce::Slider::rotarySliderOutlineColourId,juce::Colour(0xff3a3a3a));
+        s.setColour(juce::Slider::backgroundColourId,kBlack);
+        s.setColour(juce::Slider::textBoxTextColourId,kWhite);
+        s.setColour(juce::Slider::textBoxBackgroundColourId,kBlack);
+        s.setColour(juce::Slider::textBoxOutlineColourId,kRed);
+        addAndMakeVisible(s);
+        knobLabels[size_t(i)].setText(KNOB_NAMES[i],juce::dontSendNotification);
+        knobLabels[size_t(i)].setJustificationType(juce::Justification::centred);
+        knobLabels[size_t(i)].setColour(juce::Label::textColourId,kWhite);
+        knobLabels[size_t(i)].setFont(juce::Font(juce::FontOptions(15.0f)).boldened());
+        addAndMakeVisible(knobLabels[size_t(i)]);
+        knobAtts.push_back(std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts,KNOB_IDS[i],s)); }
+    auto setParam=[this](const char* id,float v){
+        if(auto* par=audioProcessor.apvts.getParameter(id)) par->setValueNotifyingHost(v); };
+    auto setRanged=[this](const char* id,float v){
+        if(auto* par=dynamic_cast<juce::RangedAudioParameter*>(audioProcessor.apvts.getParameter(id)))
+            par->setValueNotifyingHost(par->convertTo0to1(v)); };
+    auto getRaw=[this](const char* id){ return audioProcessor.apvts.getRawParameterValue(id)->load(); };
+    presetButton.onClick=[this,getRaw,setRanged]{ setRanged("preset",float((int(getRaw("preset"))+1)%4)); };
+    aButton.onClick=[setParam]{ setParam("ab",0.0f); };
+    bButton.onClick=[setParam]{ setParam("ab",1.0f); };
+    defaultButton.onClick=[this,setRanged,setParam]{ setRanged("rate",0.0f); setRanged("repeats",1.0f); setRanged("mix",0.0f); setRanged("sliceLen",0.01f); setRanged("decay",0.0f); setRanged("output",0.0f); setRanged("move",-1.0f); setParam("freeze",0.0f); setParam("ab",0.0f); };
+    learnButton.onClick=[this]{ audioProcessor.startLearn(); };
+    classButton.onClick=[this,getRaw,setParam]{
+        bool open=getRaw("teachOpen")>0.5f;
+        if(!open){ teachStep=0; setParam("teachOpen",1.0f); }
+        else if(teachStep>=5) setParam("teachOpen",0.0f); else ++teachStep; };
+    for(auto* b:{&presetButton,&aButton,&bButton,&defaultButton,&learnButton,&classButton}){ styleBtn(*b); addAndMakeVisible(*b); }
+    presetButton.setButtonText("AUTO VOCAL");
+    meterLabel.setText("IN\n0.00\n\nOUT\n0.00",juce::dontSendNotification);
+    aButton.setColour(juce::TextButton::buttonColourId,kRed);
+    learnButton.setColour(juce::TextButton::buttonColourId,kRed);
+    classButton.setColour(juce::TextButton::buttonColourId,kRed);
+    for(int i=0;i<21;++i){ auto& b=fxButtons[size_t(i)];
+        b.setButtonText(FX_NAMES[i]); styleBtn(b);
+        // FREEZE (pictured row 1) toggles like a button and is bound
+        // to the freeze parameter; the rest select via "move".
+        b.setClickingTogglesState(i==9);
+        b.onClick=[this,i,getRaw,setRanged,setParam]{
+            if(i==9&&freezeSync) return; // attachment-driven toggle
+            int cur=int(getRaw("move")); bool selecting=cur!=i;
+            setRanged("move",float(selecting?i:-1));
+            // Writing freeze fires the ButtonAttachment, which
+            // toggles FREEZE and would re-enter its onClick
+            // (infinite toggle loop) without the guard.
+            freezeSync=true;
+            setParam("freeze",(selecting&&i==9)?1.0f:0.0f);
+            freezeSync=false;
+            if(selecting) setParam("ab",1.0f); };
+        addAndMakeVisible(b); }
+    freezeAtt=std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        p.apvts,"freeze",fxButtons[9]);
+    setResizable(true,true);
+    if(auto* c=getConstrainer()) c->setSizeLimits(920,580,1400,900);
+    setSize(1100,680); startTimerHz(24);
 }
-void GuttaSlicerAudioProcessorEditor::visibilityChanged()
-{ if (isVisible()) startTimerHz (24); } // never stop on hide (still face)
-void GuttaSlicerAudioProcessorEditor::parentHierarchyChanged()
-{ if (getParentComponent() != nullptr) startTimerHz (24); }
-void GuttaSlicerAudioProcessorEditor::resized()
-{
-    float sx = float (getWidth()) / FW, sy = float (getHeight()) / FH;
-    auto R = [sx, sy] (juce::Rectangle<float> r)
-    { return juce::Rectangle<float> (r.getX() * sx, r.getY() * sy,
-                                     r.getWidth() * sx, r.getHeight() * sy)
-                 .toNearestInt(); };
-    captionBox.setBounds (R (P (96, 196, 696, 132)));
-    captionBox.toBack();
-    for (int i = 0; i < 6; ++i)
-    {
-        knobs[size_t (i)].setBounds (R (P (KX[i] - 55, KY - 55, 110, 110)));
-        knobs[size_t (i)].toFront (false);
-    }
-    for (size_t i = 0; i < boxes.size(); ++i)
-    {
-        boxes[i]->setBounds (R (boxRects[i]));
-        boxes[i]->toFront (false);
-    }
-    freezeButton.setBounds (R (brushRect (9)));
-    freezeButton.toFront (false);
+void GuttaSlicerAudioProcessorEditor::paint(juce::Graphics& g){ g.fillAll(kBlack); g.setColour(kRed); g.drawRect(getLocalBounds(),2); }
+void GuttaSlicerAudioProcessorEditor::resized(){
+    auto r=getLocalBounds().reduced(14);
+    // Pictured layout: title / AUDIO MODE+A/B+LEARN / black word box
+    // on the left, LEVELS column on the right, SET THE CHOP knobs,
+    // then 11 + 10 effect buttons with CLASS bottom-right.
+    auto topSection=r.removeFromTop(292);
+    auto meterCol=topSection.removeFromRight(116); topSection.removeFromRight(10);
+    levelsLabel.setBounds(meterCol.removeFromTop(24));
+    meterLabel.setBounds(meterCol);
+    title.setBounds(topSection.removeFromTop(40));
+    auto top=topSection.removeFromTop(40);
+    audioModeLabel.setBounds(top.removeFromLeft(104));
+    presetButton.setBounds(top.removeFromLeft(190).reduced(0,2)); top.removeFromLeft(10);
+    aButton.setBounds(top.removeFromLeft(54).reduced(0,2));
+    bButton.setBounds(top.removeFromLeft(54).reduced(0,2)); top.removeFromLeft(10);
+    defaultButton.setBounds(top.removeFromLeft(110).reduced(0,2)); top.removeFromLeft(8); learnButton.setBounds(top.reduced(0,2));
+    topSection.removeFromTop(10);
+    captionBox.setBounds(topSection);
+    r.removeFromTop(6);
+    chopLabel.setBounds(r.removeFromTop(22));
+    auto knobRow=r.removeFromTop(148); int kw=knobRow.getWidth()/6;
+    for(int i=0;i<6;++i){ auto cell=(i<5)?knobRow.removeFromLeft(kw):knobRow;
+        knobLabels[size_t(i)].setBounds(cell.removeFromTop(20));
+        knobs[size_t(i)].setBounds(cell.withSizeKeepingCentre(juce::jmin(150,cell.getWidth()),cell.getHeight())); }
+    r.removeFromTop(8);
+    // 22 cells: row 1 = 11 effects, row 2 = 10 effects + CLASS.
+    int cols=11, rows=2, bw=r.getWidth()/cols, bh=r.getHeight()/rows;
+    for(int i=0;i<22;++i){
+        juce::Rectangle<int> cell(r.getX()+(i%cols)*bw, r.getY()+(i/cols)*bh, bw-5, bh-5);
+        if(i<21) fxButtons[size_t(i)].setBounds(cell);
+        else classButton.setBounds(cell); }
 }
-void GuttaSlicerAudioProcessorEditor::timerCallback()
-{
-    audioProcessor.pollTranscribe();
-    audioProcessor.maybeChunkTranscribe();
-    int v = audioProcessor.wordVersion.load();
-    if (v != seenWordVersion)
-    {
-        seenWordVersion = v;
-        captionBox.setWords (audioProcessor.heardWords());
-    }
-    captionBox.playPos = audioProcessor.playPosition();
-    {
-        int mv = audioProcessor.markVersion.load();
-        if (mv != seenMarkVersion)
-        {
-            seenMarkVersion = mv;
-            captionBox.painted.clear();
-            for (int i = 0; i < audioProcessor.markCount.load(); ++i)
-                captionBox.painted.push_back (
-                    { audioProcessor.marks[size_t (i)].pos.load(),
-                      audioProcessor.marks[size_t (i)].move.load() });
-        }
-    }
-    bool teach = audioProcessor.apvts.getRawParameterValue ("teachOpen")->load() > 0.5f;
-    captionBox.teachText = teach ? LESSONS[juce::jlimit (0, 5, teachStep)] : "";
-    repaint();
+void GuttaSlicerAudioProcessorEditor::timerCallback(){
+    audioProcessor.pollTranscribe(); audioProcessor.maybeChunkTranscribe();
+    int v=audioProcessor.wordVersion.load();
+    if(v!=seenWordVersion){ seenWordVersion=v; captionBox.setWords(audioProcessor.heardWords()); }
+    captionBox.playPos=audioProcessor.playPosition();
+    int mv=audioProcessor.markVersion.load();
+    if(mv!=seenMarkVersion){ seenMarkVersion=mv; captionBox.painted.clear();
+        for(int i=0;i<audioProcessor.markCount.load();++i)
+            captionBox.painted.push_back({audioProcessor.marks[size_t(i)].pos.load(),audioProcessor.marks[size_t(i)].move.load()}); }
+    bool teach=audioProcessor.apvts.getRawParameterValue("teachOpen")->load()>0.5f;
+    captionBox.teachText=teach?LESSONS[juce::jlimit(0,5,teachStep)]:"";
+    int move=int(audioProcessor.apvts.getRawParameterValue("move")->load());
+    for(int i=0;i<21;++i)
+        fxButtons[size_t(i)].setColour(juce::TextButton::buttonColourId,
+            move==i?kRed:kBtn);
+    if(fxButtons[9].getToggleState()!=(move==9))
+        fxButtons[9].setToggleState(move==9,juce::dontSendNotification);
+    bool bOn=audioProcessor.apvts.getRawParameterValue("ab")->load()>0.5f;
+    aButton.setColour(juce::TextButton::buttonColourId,bOn?kBtn:kRed);
+    bButton.setColour(juce::TextButton::buttonColourId,bOn?kRed:kBtn);
+    { int pr=int(audioProcessor.apvts.getRawParameterValue("preset")->load());
+      presetButton.setButtonText(pr==0?"AUTO VOCAL":"AUDIO MODE "+juce::String(pr+1)); }
+    meterLabel.setText("IN\n"+juce::String(audioProcessor.inputLevel.load(),2)
+        +"\n\nOUT\n"+juce::String(audioProcessor.outputLevel.load(),2),juce::dontSendNotification);
+    captionBox.repaint();
 }
-void GuttaSlicerAudioProcessorEditor::paint (juce::Graphics& g)
-{
-    // His plate exact, full-frame, nothing drawn over it. No knob
-    // tick, no B-box swap, no meter/button/LEARN light, no dim or
-    // bright copy. Words in the black box are the only exception
-    // (CaptionBox child). Functions are wired invisibly only.
-    if (! face.isValid()) return;
-    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-    g.drawImage (face, juce::Rectangle<float> (0, 0, float (getWidth()),
-                                               float (getHeight())));
-}
-// DO NOT TOUCH

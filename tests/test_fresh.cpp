@@ -25,6 +25,7 @@ int main()
     CHECK (std::abs (p.apvts.getRawParameterValue ("decay")->load() - 85.0f) < 1e-6f);
     CHECK (std::abs (p.apvts.getRawParameterValue ("output")->load()) < 1e-6f);
     CHECK (p.apvts.getRawParameterValue ("move")->load() < 0.0f);
+    CHECK (p.apvts.getRawParameterValue ("ab")->load() < 0.5f); // pictured A dry at open
     p.setPlayConfigDetails (2, 2, 44100.0, 512);
     p.prepareToPlay (44100.0, 512);
     juce::MidiBuffer midi;
@@ -99,6 +100,7 @@ int main()
     sideProc.setPlayConfigDetails (2, 2, 44100.0, 512);
     sideProc.prepareToPlay (44100.0, 512);
     sideProc.apvts.getParameter ("mix")->setValueNotifyingHost (1.0f);
+    sideProc.apvts.getParameter ("ab")->setValueNotifyingHost (1.0f);
     for (int block = 0; block < 10; ++block)
     {
         for (int i = 0; i < 512; ++i)
@@ -124,6 +126,7 @@ int main()
     CHECK (p.heardWords().size() == 2);
     CHECK (p.hasWords.load());
     CHECK (p.wordStatus.load() == 2);
+    p.addMark (0.10, 3, 0.33);
     juce::MemoryBlock state;
     p.getStateInformation (state);
     GuttaSlicerAudioProcessor q;
@@ -131,6 +134,8 @@ int main()
     CHECK (std::abs (q.apvts.getRawParameterValue ("mix")->load() - 1.0f) < 1e-6f);
     CHECK (q.heardWords().size() == 2);
     CHECK (q.heardWords()[0].text == "HELLO");
+    CHECK (q.markCount.load() == 1);
+    CHECK (std::abs (q.marks[0].dur.load() - 0.33) < 0.01);
     // ALL pictured effects: each fires on its painted word, every
     // one different, vocal centre only, beat side dry (THROWBACK
     // vocal echo ping-pongs by design, beat under it dry).
@@ -142,7 +147,8 @@ int main()
             fx.setPlayConfigDetails (2, 2, 44100.0, 512);
             fx.prepareToPlay (44100.0, 512);
             fx.apvts.getParameter ("mix")->setValueNotifyingHost (1.0f);
-            fx.addMark (1.0, move == 18 ? 18 : move);
+            fx.apvts.getParameter ("ab")->setValueNotifyingHost (1.0f);
+            fx.addMark (1.0, move == 18 ? 18 : move, 0.5);
             if (move == 18) fx.addMark (1.0, 8), fx.addMark (1.0, 18);
             std::vector<float> out;
             for (int block = 0; block < 216; ++block) // ~2.5s
@@ -193,7 +199,8 @@ int main()
             fx.setPlayConfigDetails (2, 2, 44100.0, 512);
             fx.prepareToPlay (44100.0, 512);
             fx.apvts.getParameter ("mix")->setValueNotifyingHost (1.0f);
-            fx.addMark (0.2, move);
+            fx.apvts.getParameter ("ab")->setValueNotifyingHost (1.0f);
+            fx.addMark (0.2, move, 0.5);
             float sideErr = 0.0f;
             for (int block = 0; block < 80; ++block)
             {
@@ -228,6 +235,13 @@ int main()
         CHECK (std::abs (pp.apvts.getRawParameterValue ("mix")->load() - 0.80f) < 0.01f);
         setRaw ("preset", 0.0f);
         CHECK (std::abs (pp.apvts.getRawParameterValue ("mix")->load() - 0.65f) < 0.01f);
+        // Restore must not let preset listener overwrite manual knobs.
+        setRaw ("preset", 1.0f);
+        setRaw ("mix", 0.33f);
+        juce::MemoryBlock st; pp.getStateInformation (st);
+        GuttaSlicerAudioProcessor qq;
+        qq.setStateInformation (st.getData(), int (st.getSize()));
+        CHECK (std::abs (qq.apvts.getRawParameterValue ("mix")->load() - 0.33f) < 0.01f);
     }
     // Chop knobs audible: B + mix 1, no painted effect, output is
     // the sliced/FIR centre, not a dry copy (RATE/LENGTH/CUTOFF live).
@@ -236,6 +250,7 @@ int main()
         cp.setPlayConfigDetails (2, 2, 44100.0, 512);
         cp.prepareToPlay (44100.0, 512);
         cp.apvts.getParameter ("mix")->setValueNotifyingHost (1.0f);
+        cp.apvts.getParameter ("ab")->setValueNotifyingHost (1.0f);
         double diff = 0.0;
         for (int block = 0; block < 60; ++block)
         {

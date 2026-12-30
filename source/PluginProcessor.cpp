@@ -9,6 +9,9 @@
 #include <cmath>
 #include <mutex>
 #include <thread>
+#if ! JUCE_WINDOWS
+ #include <dlfcn.h>
+#endif
 #include "whisper.h"
 using APVTS = juce::AudioProcessorValueTreeState;
 struct GuttaSlicerAudioProcessor::FirState
@@ -21,25 +24,48 @@ static std::mutex whisperMutex; // multi-instance: one whisper at a time, 2017 A
 APVTS::ParameterLayout GuttaSlicerAudioProcessor::createParams()
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
+    // Readouts 1-2 decimals max, pictured units (250ms / 65% / +0.0).
+    // SliderAttachment takes its text from the parameter, so the
+    // formatting lives here, not on the slider.
+    using Attr = juce::AudioParameterFloatAttributes;
+    auto dec = [] (int n) { return Attr{}.withStringFromValueFunction (
+        [n] (float v, int) { return n <= 0 ? juce::String (juce::roundToInt (v))
+                                           : juce::String (v, n); }); };
+    auto pct = [] (float scale) { return Attr{}.withStringFromValueFunction (
+        [scale] (float v, int) { return juce::String (juce::roundToInt (v * scale)) + "%"; })
+        .withValueFromStringFunction (
+        [scale] (const juce::String& t) { return t.getFloatValue() / scale; }); };
     p.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "sliceLen", 1 }, "Slice Length", 0.01f, 1.0f, 0.25f));
+        juce::ParameterID { "sliceLen", 1 }, "Slice Length",
+        juce::NormalisableRange<float> { 0.01f, 1.0f }, 0.25f,
+        Attr{}.withStringFromValueFunction ([] (float v, int) {
+            return juce::String (juce::roundToInt (v * 1000.0f)) + "ms"; })
+        .withValueFromStringFunction ([] (const juce::String& t) {
+            return t.getFloatValue() / 1000.0f; })));
     p.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "cutoff", 1 }, "FIR Cutoff", 80.0f, 18000.0f, 12000.0f));
+        juce::ParameterID { "cutoff", 1 }, "FIR Cutoff",
+        juce::NormalisableRange<float> { 80.0f, 18000.0f }, 12000.0f, dec (0)));
     // MIX default 0.65 = pictured 65% so the knob lines up as
     // pictured at open (supplied card default was 1.0; face governs).
     p.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "mix", 1 }, "Dry/Wet Mix", 0.0f, 1.0f, 0.65f));
+        juce::ParameterID { "mix", 1 }, "Dry/Wet Mix",
+        juce::NormalisableRange<float> { 0.0f, 1.0f }, 0.65f, pct (100.0f)));
     // Pictured-face parameters, defaults = pictured values.
     p.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "rate", 1 }, "Rate", 0.0f, 1.0f, 0.5f));
+        juce::ParameterID { "rate", 1 }, "Rate",
+        juce::NormalisableRange<float> { 0.0f, 1.0f }, 0.5f, dec (2)));
     p.push_back (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "repeats", 1 }, "Repeats", 1, 8, 2));
     p.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "decay", 1 }, "Decay", 0.0f, 100.0f, 85.0f));
+        juce::ParameterID { "decay", 1 }, "Decay",
+        juce::NormalisableRange<float> { 0.0f, 100.0f }, 85.0f, pct (1.0f)));
     p.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "output", 1 }, "Output", -12.0f, 12.0f, 0.0f));
+        juce::ParameterID { "output", 1 }, "Output",
+        juce::NormalisableRange<float> { -12.0f, 12.0f }, 0.0f,
+        Attr{}.withStringFromValueFunction ([] (float v, int) {
+            return (v >= 0.0f ? "+" : "") + juce::String (v, 1); })));
     p.push_back (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "ab", 1 }, "B Effected", true));
+        juce::ParameterID { "ab", 1 }, "B Effected", false)); // pictured A gold = dry at open
     p.push_back (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "preset", 1 }, "Audio Mode Preset", 0, 3, 0));
     p.push_back (std::make_unique<juce::AudioParameterInt> (
@@ -97,7 +123,7 @@ void GuttaSlicerAudioProcessor::designFir (float cutoffHz)
 void GuttaSlicerAudioProcessor::parameterChanged (const juce::String& id, float newValue)
 {
     if (id == "cutoff") { designFir (newValue); return; }
-    if (id != "preset") return;
+    if (id != "preset" || restoringState) return; // restore must not overwrite restored knobs
     // AUDIO MODE box: each mode sets the pictured chop knobs, so
     // tapping it audibly changes the slice (was a dead parameter).
     // rate, repeats, mix, sliceLen, decay, cutoff
@@ -148,6 +174,9 @@ void GuttaSlicerAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     captionPhase = 0.0;
     learning.store (false);
     learnArmed.store (false);
+    // Was: wordStatus stayed 1 after prepare mid-capture and the
+    // capture gate (wordStatus != 1) then blocked words forever.
+    wordStatus.store (hasWords.load() ? 2 : 0);
     pendingWordsClear.store (false);
     pendingTranscribe.store (false);
     lastPos.store (-1.0);
@@ -160,7 +189,7 @@ void GuttaSlicerAudioProcessor::startLearn()
     // LEARN is optional: captions already read first go on play.
     // Tapping it arms a fresh read on the next audible play.
     if (learning.load()) return;
-    learnArmed.store (! learnArmed.load());
+    learnArmed.store (true); // tap = read again, never toggle off unseen
 }
 std::vector<GuttaSlicerAudioProcessor::HeardWord>
 GuttaSlicerAudioProcessor::heardWords() const
@@ -198,6 +227,24 @@ void GuttaSlicerAudioProcessor::setHeardWords (std::vector<HeardWord> w)
 static juce::File findModelFile()
 {
     const char* name = "ggml-base.en-q5_1.bin";
+    // Bundle first: a stale cwd/env model must never beat the model
+    // shipped inside this exact VST3. CRITICAL: currentExecutableFile is the HOST (LUNA.app), whose
+    // parents never contain the VST3 bundle -- model was not found
+    // in LUNA, so no words ever. dladdr finds THIS plugin binary:
+    // .../GUTTA SLICER.vst3/Contents/MacOS/<bin> -> ../Resources.
+#if ! JUCE_WINDOWS
+    Dl_info info {};
+    if (dladdr ((const void*) &findModelFile, &info) && info.dli_fname)
+    {
+        auto binDir = juce::File (juce::String::fromUTF8 (info.dli_fname))
+                          .getParentDirectory();
+        for (auto cand : { binDir.getParentDirectory()
+                               .getChildFile ("Resources").getChildFile (name),
+                           binDir.getChildFile ("Resources").getChildFile (name),
+                           binDir.getChildFile (name) })
+            if (cand.existsAsFile()) return cand;
+    }
+#endif
     if (auto env = juce::SystemStats::getEnvironmentVariable ("GUTTA_SLICER_MODEL", "");
         env.isNotEmpty())
         if (juce::File (env).existsAsFile()) return juce::File (env);
@@ -280,9 +327,9 @@ void GuttaSlicerAudioProcessor::maybeChunkTranscribe()
 {
     pollTranscribe();
     if (! learning.load() || transcribing.load()) return;
-    // First words fast: first chunk at 4s, then 8s chunks. Waiting a
-    // full 8s plus whisper time read as "nothing works" in LUNA.
-    int need = chunkDone.load() == 0 ? 16000 * 4 : 16000 * 8;
+    // First words fast: first chunk at 3s, then 6s chunks. Waiting a
+    // full 6s plus whisper time read as "nothing works" in LUNA.
+    int need = chunkDone.load() == 0 ? 16000 * 3 : 16000 * 6;
     if (captionCount.load() - chunkDone.load() < need) return;
     int from = chunkDone.load();
     chunkDone.store (captionCount.load());
@@ -294,6 +341,8 @@ void GuttaSlicerAudioProcessor::launchTranscribe (int fromSample, bool append)
     // the result job only. No `this` capture: removal/SR-change
     // cannot hang or dangle. One whisper ctx at a time incl. init.
     int count = chunkDone.load();
+    if (count - fromSample > 16000 * 12) // bound whisper latency on Air
+        fromSample = count - 16000 * 12;
     if (captionAudio.empty()) { wordStatus.store (3); return; }
     if (count - fromSample > int (captionAudio.size()))
         fromSample = count - int (captionAudio.size());
@@ -318,11 +367,21 @@ void GuttaSlicerAudioProcessor::launchTranscribe (int fromSample, bool append)
     {
         std::lock_guard<std::mutex> wg (whisperMutex);
         if (job->cancelled.load()) { job->done.store (true); return; }
-        whisper_context_params cp = whisper_context_default_params();
-        cp.use_gpu = false;
-        cp.flash_attn = false;
-        whisper_context* ctx =
-            whisper_init_from_file_with_params (modelPath.toRawUTF8(), cp);
+        // Cache ctx: reloading the 57MB model every chunk on a
+        // 2017 Air made words lag minutes behind the song.
+        static whisper_context* cachedCtx = nullptr;
+        static juce::String cachedPath;
+        if (cachedCtx == nullptr || cachedPath != modelPath)
+        {
+            if (cachedCtx) whisper_free (cachedCtx);
+            whisper_context_params cp = whisper_context_default_params();
+            cp.use_gpu = false;
+            cp.flash_attn = false;
+            cachedCtx = whisper_init_from_file_with_params (
+                modelPath.toRawUTF8(), cp);
+            cachedPath = modelPath;
+        }
+        whisper_context* ctx = cachedCtx;
         if (ctx == nullptr) { job->done.store (true); return; }
         whisper_full_params wp =
             whisper_full_default_params (WHISPER_SAMPLING_GREEDY);
@@ -385,7 +444,7 @@ void GuttaSlicerAudioProcessor::launchTranscribe (int fromSample, bool append)
                 flush();
             }
         }
-        whisper_free (ctx);
+        // ctx cached above, freed only when model path changes.
         for (auto& w : heard)
         {
             juce::String t;
@@ -404,7 +463,7 @@ void GuttaSlicerAudioProcessor::launchTranscribe (int fromSample, bool append)
 // on the vocal centre (mid) only; stereo side (beat) passes dry,
 // except THROWBACK whose vocal echo ping-pongs L/R by design while
 // the beat underneath stays dry. Mono-centre beat shares centre.
-void GuttaSlicerAudioProcessor::addMark (double pos, int move)
+void GuttaSlicerAudioProcessor::addMark (double pos, int move, double dur)
 {
     if (! std::isfinite (pos) || pos < 0.0 || move < 0 || move > 20) return;
     if (move == 18) { eraseMarkAt (pos); return; } // WIPE paints off
@@ -414,6 +473,7 @@ void GuttaSlicerAudioProcessor::addMark (double pos, int move)
             if (marks[size_t (i)].move.load() == move)
             { eraseMarkAt (pos); return; } // click highlighted word pops off
             marks[size_t (i)].move.store (move);
+            marks[size_t (i)].dur.store (dur);
             markVersion.fetch_add (1);
             return;
         }
@@ -421,6 +481,7 @@ void GuttaSlicerAudioProcessor::addMark (double pos, int move)
     if (n >= 256) return;
     marks[size_t (n)].pos.store (pos);
     marks[size_t (n)].move.store (move);
+    marks[size_t (n)].dur.store (dur);
     markCount.store (n + 1);
     markVersion.fetch_add (1);
 }
@@ -432,6 +493,7 @@ void GuttaSlicerAudioProcessor::eraseMarkAt (double pos)
         {
             marks[size_t (i)].pos.store (marks[size_t (n - 1)].pos.load());
             marks[size_t (i)].move.store (marks[size_t (n - 1)].move.load());
+            marks[size_t (i)].dur.store (marks[size_t (n - 1)].dur.load());
             markCount.store (n - 1);
             markVersion.fetch_add (1);
             return;
@@ -685,8 +747,8 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     {
         // Stopped: read the tail chunk (deferred to message thread).
         learning.store (false);
-        if (captionCount.load() - chunkDone.load() <= 16000 && hasWords.load())
-            wordStatus.store (2);
+        if (captionCount.load() - chunkDone.load() <= 8000)
+            wordStatus.store (hasWords.load() ? 2 : 3);
         else
         {
             int from = chunkDone.load();
@@ -712,8 +774,7 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         activeMove.store (-1); fxRemaining = 0;
     }
     if (playing && audible && ! learning.load()
-        && (learnArmed.load() || ! hasWords.load())
-        && wordStatus.load() != 1)
+        && (learnArmed.load() || ! hasWords.load()))
     {
         // First go on play: capture starts at the first audible
         // sample, no LEARN press, no second pass, no typing.
@@ -736,11 +797,13 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         for (int i = 0; i < markCount.load(); ++i)
         {
             double mp = marks[size_t (i)].pos.load();
-            if (mp >= pos && mp < pos + blockDur)
+            if (mp >= pos && mp < pos + blockDur
+                && pendingFireCount < int (pendingFires.size()))
             {
-                fxDelaySamples = int ((mp - pos) * sr);
-                // fireMove deferred to sample loop via pending move
-                pendingFireMove = marks[size_t (i)].move.load();
+                pendingFires[size_t (pendingFireCount++)] = {
+                    marks[size_t (i)].move.load(),
+                    int ((mp - pos) * sr),
+                    marks[size_t (i)].dur.load() };
             }
         }
 
@@ -785,22 +848,23 @@ void GuttaSlicerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 ++capAt;
             }
         }
-        if (! freeze)
+        if (! freeze) sliceBuffer.setSample (0, writePos, mid);
+        if (fxBuffer.getNumSamples() > 0)
         {
-            sliceBuffer.setSample (0, writePos, mid);
-            if (fxBuffer.getNumSamples() > 0)
+            fxBuffer.setSample (0, fxWrite, mid);
+            fxWrite = (fxWrite + 1) % fxBuffer.getNumSamples();
+        }
+        for (int q = 0; q < pendingFireCount; ++q)
+            if (pendingFires[size_t (q)].delay-- <= 0)
             {
-                fxBuffer.setSample (0, fxWrite, mid);
-                fxWrite = (fxWrite + 1) % fxBuffer.getNumSamples();
+                double dur = pendingFires[size_t (q)].dur;
+                fireMove (pendingFires[size_t (q)].move,
+                          dur > 0.0 ? juce::jlimit (0.15, 2.0, dur)
+                                    : juce::jlimit (0.15, 2.0,
+                                          double (pSliceLen->load()) * 2.0));
+                pendingFires[size_t (q)] = pendingFires[size_t (--pendingFireCount)];
+                --q;
             }
-        }
-        if (pendingFireMove >= 0 && fxDelaySamples-- <= 0)
-        {
-            fireMove (pendingFireMove,
-                      juce::jlimit (0.15, 2.0,
-                          double (pSliceLen->load()) * 2.0));
-            pendingFireMove = -1;
-        }
         // Slice read trails the write head by one slice, cycling at
         // RATE/REPEATS/LENGTH; FIR cutoff colours it. This is the
         // wet centre when no painted effect is firing, so every
@@ -843,7 +907,8 @@ void GuttaSlicerAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
     juce::String ms;
     for (int i = 0; i < markCount.load(); ++i)
         ms += juce::String (marks[size_t (i)].pos.load(), 3) + "|"
-            + juce::String (marks[size_t (i)].move.load()) + "\n";
+            + juce::String (marks[size_t (i)].move.load()) + "|"
+            + juce::String (marks[size_t (i)].dur.load(), 3) + "\n";
     state.setProperty ("paintedMarks", ms, nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, dest);
@@ -854,7 +919,9 @@ void GuttaSlicerAudioProcessor::setStateInformation (const void* data, int size)
         if (xml->hasTagName (apvts.state.getType()))
         {
             auto state = juce::ValueTree::fromXml (*xml);
+            restoringState = true;
             apvts.replaceState (state);
+            restoringState = false;
             std::vector<HeardWord> hw;
             for (auto& line : juce::StringArray::fromLines (
                      state.getProperty ("heardWords", "").toString()))
@@ -870,8 +937,9 @@ void GuttaSlicerAudioProcessor::setStateInformation (const void* data, int size)
                      state.getProperty ("paintedMarks", "").toString()))
             {
                 auto parts = juce::StringArray::fromTokens (line, "|", "");
-                if (parts.size() == 2)
-                    addMark (parts[0].getDoubleValue(), parts[1].getIntValue());
+                if (parts.size() >= 2)
+                    addMark (parts[0].getDoubleValue(), parts[1].getIntValue(),
+                             parts.size() >= 3 ? parts[2].getDoubleValue() : 0.0);
             }
         }
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 BUILD="${1:-build}"
-VERSION="1.1.0"
+VERSION="1.2.1"
 test "$(find "$BUILD" -name '*.vst3' | wc -l | tr -d ' ')" = "1"
 test "$(find "$BUILD" -name '*.component' | wc -l | tr -d ' ')" = "0"
 test "$(find "$BUILD" -name '*.vst' | wc -l | tr -d ' ')" = "0"

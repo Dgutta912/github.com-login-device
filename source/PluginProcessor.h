@@ -34,7 +34,7 @@ public:
     const juce::String getName() const override { return "GUTTA SLICER"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return 2.0; }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -63,15 +63,15 @@ public:
     // Paint-on-words: tap effect, tap/drag word. Mark fires its
     // effect on the vocal centre when the playhead crosses it.
     // Beat (stereo side) stays dry; only DOUBLE doubles.
-    struct Mark { std::atomic<double> pos { -1.0 }; std::atomic<int> move { -1 }; };
+    struct Mark { std::atomic<double> pos { -1.0 }; std::atomic<int> move { -1 }; std::atomic<double> dur { 0.0 }; };
     std::array<Mark, 256> marks;
     std::atomic<int> markCount { 0 }, markVersion { 0 };
-    void addMark (double pos, int move);
+    void addMark (double pos, int move, double dur = 0.0);
     void eraseMarkAt (double pos);
     void clearMarks();
     int activeMoveNow() const { return activeMove.load(); }
     void pollTranscribe();       // message thread: apply deferred work
-    void maybeChunkTranscribe(); // message thread: 4s first, 8s chunks
+    void maybeChunkTranscribe(); // message thread: 3s first, 6s chunks
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParams();
@@ -103,7 +103,10 @@ private:
     // Effect engine: preallocated vocal-centre capture + snapshot.
     juce::AudioBuffer<float> fxBuffer, snapBuffer;
     int fxWrite = 0, snapLen = 0, fxRemaining = 0, fxElapsed = 0;
-    int fxDelaySamples = 0, pendingFireMove = -1;
+    struct PendingFire { int move = -1; int delay = 0; double dur = 0.0; };
+    std::array<PendingFire, 16> pendingFires {};
+    int pendingFireCount = 0;
+    bool restoringState = false;
     std::atomic<int> activeMove { -1 };
     double fxWindowSec = 0.5, pitchPhase = 0.0, autoRatio = 1.0;
     float bpX1 = 0, bpX2 = 0, bpY1 = 0, bpY2 = 0;   // phone/tin biquad
