@@ -1,4 +1,4 @@
-# MASTER AI native rebuild v3.7.0 (local only, NOT passed)
+# MASTER AI native rebuild v3.8.0 (NOT passed until Gutta grades in LUNA)
 
 Native face matching his 33098 layout/sections/labels/red-black colors, built with native widgets only. No background image/PNG/JPG embedded or
 drawn anywhere. Native juce::Slider / juce::Label / juce::ToggleButton bound
@@ -25,3 +25,24 @@ Old picture build untouched in ~/workspace/master-ai-plugin/.
 Not passed until Gutta grades this exact build in his LUNA. No press/send/charge done.
 
 Face v3.7: header input/output/bypass/preset, live spectrum/neural/metrics/stereo panels, 6 sections (AI Calibration, EQ, Dynamics, Drive, Width, Limiter), every pictured knob/slider/button/combo bound to real DSP. Learned %/crest/correlation/meters computed live from audio, not static. Proof: proof/master-ai-face-proof.mp4 (122 frames, every knob swept + toggles/combos).
+
+## v3.8.0 (NOT passed until Gutta grades exact build in LUNA)
+Gutta grade v3.7: plain but works, knobs audible, LEARN not seen.
+- Opens clean DEFAULT: every knob zero, pointers lined straight up, LEARN 0%.
+- Big LEARN button top + DEFAULT button next to it. Mash LEARN -> armed ->
+  play -> 25 s measured analysis (RMS/peak/crest/bass-mid-high/side) ->
+  knobs turn during play to measured numbers blended toward chosen preset
+  style (65% measured / 35% preset), teach-why box shows measured + why.
+- Presets Clean/Modern/Loud/Warm: click moves every knob + sound immediately,
+  each own tone (measured RMS distinct in tests). DEFAULT zeroes knobs,
+  keeps preset as LEARN target.
+- Width level-matched: wider not louder (side/mid moves, total RMS held).
+- Cleaner: 4x oversampled anti-aliased drive/soft-clip, soft-knee smoothed
+  comp, smoothed EQ, soft ceiling approach (never exceeds ceiling).
+- Clearer knobs: big white/orange pointer, thick arc from zero, ticks,
+  bigger labels + unit readouts. Limiter meter raised clear of knobs,
+  Tube/Tape clear of Drive knob.
+- Proof: proof/master-ai-learn-proof.mp4 (148 frames: default zero ->
+  presets -> DEFAULT -> LEARN armed -> 25 s learning -> learned/teach ->
+  knob sweeps), learn-default-full.png, learn-learned-full.png, zooms.
+- Tests: ALL AUDIO TESTS PASS incl. learn/preset/default/width level-match.

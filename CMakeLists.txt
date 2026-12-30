@@ -1,6 +1,6 @@
 # MASTER AI native rebuild: NO background image. Native JUCE widgets only.
 cmake_minimum_required(VERSION 3.22)
-project(MasterAINative VERSION 3.7.0)
+project(MasterAINative VERSION 3.8.0)
 set(CMAKE_CXX_STANDARD 17)
 if(APPLE)
  set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "" FORCE)

@@ -6,26 +6,61 @@ static const Colour BG(0xff141414), PANEL(0xff0c0c0c), PANEL2(0xff1b1b1b), EDGE(
 MasterLNF::MasterLNF(){ setColour(Slider::textBoxTextColourId,AMBER); setColour(Slider::textBoxBackgroundColourId,Colour(0x00000000));
  setColour(Slider::textBoxOutlineColourId,Colour(0x00000000)); setColour(ComboBox::backgroundColourId,Colour(0xff24100a));
  setColour(ComboBox::textColourId,AMBER); setColour(ComboBox::outlineColourId,RED); }
-void MasterLNF::drawRotarySlider(Graphics&g,int x,int y,int w,int h,float pos,float start,float end,Slider&)
+static float zeroPosFor(const String& id){
+    static const std::map<String,float> zp = {
+      {"inputGain",0.5f},{"outputGain",0.5f},{"aiMatch",0.0f},{"intensity",0.0f},
+      {"lowCut",0.0f},{"bass",0.5f},{"mid",0.5f},{"hiCut",1.0f},
+      {"threshold",1.0f},{"ratio",0.0f},{"attack",0.0f},{"release",0.0f},{"makeup",0.0f},
+      {"driveAmt",0.0f},{"air",0.0f},{"driveMix",0.0f},{"monoXover",0.0f},{"balance",0.5f},
+      {"ceiling",1.0f},{"limThr",1.0f},{"limRelease",0.0f},{"softClip",0.0f} };
+    auto it=zp.find(id); return it!=zp.end()?it->second:0.5f;
+}
+void MasterLNF::drawRotarySlider(Graphics&g,int x,int y,int w,int h,float pos,float start,float end,Slider&slider)
 {
-  auto r=Rectangle<float>((float)x,(float)y,(float)w,(float)h).reduced(3);
+  auto r=Rectangle<float>((float)x,(float)y,(float)w,(float)h).reduced(2);
   float d=jmin(r.getWidth(),r.getHeight()); auto c=r.getCentre();
   Rectangle<float> disc(c.x-d/2,c.y-d/2,d,d);
   g.setColour(Colour(0xff050505)); g.fillEllipse(disc.expanded(2));
-  // red arc track + value arc
-  Path track; track.addCentredArc(c.x,c.y,d/2-2,d/2-2,0,start,end,true);
-  g.setColour(Colour(0xff4a0d0d)); g.strokePath(track,PathStrokeType(4));
-  Path val; val.addCentredArc(c.x,c.y,d/2-2,d/2-2,0,start,start+pos*(end-start),true);
-  g.setColour(RED); g.strokePath(val,PathStrokeType(4,PathStrokeType::curved,PathStrokeType::rounded));
+  // tick marks at min / centre / max so position reads at a glance
+  for (float t : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f})
+  {
+    float a=start+t*(end-start);
+    Point<float> t1(c.x+std::sin(a)*(d/2-1),c.y-std::cos(a)*(d/2-1));
+    Point<float> t2(c.x+std::sin(a)*(d/2+3),c.y-std::cos(a)*(d/2+3));
+    g.setColour(t==0.5f?AMBER:DIM); g.drawLine(t1.x,t1.y,t2.x,t2.y,t==0.5f?3.0f:2.0f);
+  }
+  // thick arc track + bright value arc
+  Path track; track.addCentredArc(c.x,c.y,d/2-4,d/2-4,0,start,end,true);
+  g.setColour(Colour(0xff4a0d0d)); g.strokePath(track,PathStrokeType(7));
+  float zeroAng=start+zeroPosFor(slider.getName())*(end-start);
+  float curAng=start+pos*(end-start);
+  Path val; val.addCentredArc(c.x,c.y,d/2-4,d/2-4,0,jmin(zeroAng,curAng),jmax(zeroAng,curAng),true);
+  g.setColour(RED); g.strokePath(val,PathStrokeType(7,PathStrokeType::curved,PathStrokeType::rounded));
   // knob body gradient
-  ColourGradient grad(Colour(0xff4a4a4a),disc.getTopLeft(),Colour(0xff0a0a0a),disc.getBottomRight(),false);
-  g.setGradientFill(grad); g.fillEllipse(disc.reduced(d*0.14f));
-  g.setColour(EDGE); g.drawEllipse(disc.reduced(d*0.14f),1.5f);
+  ColourGradient grad(Colour(0xff555555),disc.getTopLeft(),Colour(0xff0a0a0a),disc.getBottomRight(),false);
+  g.setGradientFill(grad); g.fillEllipse(disc.reduced(d*0.15f));
+  g.setColour(Colour(0xff888888)); g.drawEllipse(disc.reduced(d*0.15f),2.0f);
+  // BIG pointer: centre hub to rim, white core with orange edge + rim dot
   float ang=start+pos*(end-start);
-  Point<float> p1(c.x+std::sin(ang)*d*0.20f,c.y-std::cos(ang)*d*0.20f);
-  Point<float> p2(c.x+std::sin(ang)*d*0.33f,c.y-std::cos(ang)*d*0.33f);
-  g.setColour(ORANGE); g.drawLine(p1.x,p1.y,p2.x,p2.y,3.5f);
-  g.fillEllipse(p2.x-3,p2.y-3,6,6);
+  Point<float> p2(c.x+std::sin(ang)*d*0.34f,c.y-std::cos(ang)*d*0.34f);
+  g.setColour(ORANGE); g.drawLine(c.x,c.y,p2.x,p2.y,7.0f);
+  g.setColour(Colours::white); g.drawLine(c.x,c.y,p2.x,p2.y,3.0f);
+  g.setColour(ORANGE); g.fillEllipse(p2.x-5,p2.y-5,10,10);
+  g.setColour(Colours::white); g.drawEllipse(p2.x-5,p2.y-5,10,10,2.0f);
+  g.setColour(Colour(0xff111111)); g.fillEllipse(c.x-4,c.y-4,8,8);
+  g.setColour(AMBER); g.drawEllipse(c.x-4,c.y-4,8,8,1.5f);
+}
+Label* MasterLNF::createSliderTextBox(Slider&slider)
+{
+  auto* l=new Label();
+  l->setFont(FontOptions(15,Font::bold));
+  l->setJustificationType(Justification::centred);
+  l->setColour(Label::textColourId,AMBER);
+  l->setColour(Label::backgroundColourId,Colour(0xcc000000));
+  l->setColour(Label::outlineColourId,Colour(0xff5a2a10));
+  l->setEditable(false,true,false);
+  slider.addAndMakeVisible(l);
+  return l;
 }
 void MasterLNF::drawLinearSlider(Graphics&g,int x,int y,int w,int h,float sliderPos,float,float,Slider::SliderStyle,Slider&)
 {
@@ -38,7 +73,18 @@ void MasterLNF::drawLinearSlider(Graphics&g,int x,int y,int w,int h,float slider
 void MasterLNF::drawToggleButton(Graphics&g,ToggleButton&b,bool,bool)
 {
   auto r=b.getLocalBounds().toFloat().reduced(2); bool on=b.getToggleState();
-  if(b.getButtonText()=="BYPASS"){
+  if(b.getButtonText().startsWith("LEARN")){
+    // Big clear LEARN button, top centre. Text carries state from editor timer.
+    g.setColour(on?RED:Colour(0xff2a0d0d)); g.fillRoundedRectangle(r,12);
+    g.setColour(on?ORANGE:RED); g.drawRoundedRectangle(r,12,3.5f);
+    String t=b.getButtonText();
+    String main=t.upToFirstOccurrenceOf("|",false,false);
+    String sub=t.fromFirstOccurrenceOf("|",false,false);
+    g.setColour(Colours::white); g.setFont(FontOptions(30,Font::bold));
+    g.drawText(main,r.withHeight(38).translated(0,4),Justification::centred);
+    g.setColour(on?Colours::white:AMBER); g.setFont(FontOptions(14,Font::bold));
+    g.drawText(sub,r.withTrimmedTop(42),Justification::centred);
+  } else if(b.getButtonText()=="BYPASS"){
     auto d=Rectangle<float>(r.getCentreX()-24,r.getY(),48,48);
     g.setColour(on?RED:Colour(0xff2a0d0d)); g.fillEllipse(d);
     g.setColour(on?Colours::white:RED); g.drawEllipse(d.reduced(9),3);
@@ -66,7 +112,13 @@ void MasterAIEditor::addKnob(const char*id,Rectangle<int>b,bool big)
 {
   auto c=std::make_unique<Ctl>(); c->bounds=b;
   c->slider.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
-  c->slider.setTextBoxStyle(Slider::TextBoxBelow,false,big?90:64,big?18:15);
+  c->slider.setName(id);
+  { // zero line: clean-default value points straight up on every knob
+    float zp = zeroPosFor (id);
+    float range = MathConstants<float>::pi * 1.5f; // 270 degrees
+    c->slider.setRotaryParameters (-zp * range, (1.0f - zp) * range, true);
+  }
+  c->slider.setTextBoxStyle(Slider::TextBoxBelow,false,big?96:72,big?22:20);
   c->slider.setNumDecimalPlacesToDisplay(1);
   c->slider.setLookAndFeel(&lnf); addAndMakeVisible(c->slider);
   c->attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.apvts,id,c->slider);
@@ -106,27 +158,52 @@ MasterAIEditor::MasterAIEditor(MasterAIProcessor&p):AudioProcessorEditor(&p),pro
   addKnob("limThr",{1128,642,56,70},false); addKnob("limRelease",{1194,642,56,70},false); addKnob("softClip",{1260,642,56,70},false);
   addAndMakeVisible(bypassBtn); bypassBtn.setLookAndFeel(&lnf);
   bypassAttach=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts,"bypass",bypassBtn);
+  addAndMakeVisible(learnBtn); learnBtn.setLookAndFeel(&lnf);
+  learnBtn.setButtonText("LEARN|PRESS, THEN PLAY");
+  learnAttach=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts,"learn",learnBtn);
+  learnBtn.onClick=[this]{ proc.requestLearn(learnBtn.getToggleState()); };
+  addAndMakeVisible(defaultBtn);
+  defaultBtn.setColour(TextButton::buttonColourId,Colour(0xff1c1c1c));
+  defaultBtn.setColour(TextButton::textColourOffId,AMBER);
+  defaultBtn.setColour(ComboBox::outlineColourId,RED);
+  defaultBtn.onClick=[this]{ proc.resetToDefault(); };
   addAndMakeVisible(tubeBtn); tubeBtn.setLookAndFeel(&lnf);
   tubeAttach=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts,"tubeTape",tubeBtn);
   profileBox.addItemList({"Commercial Master","Modern Pop","Dynamic","Warm Tape"},1);
-  presetBox.addItemList({"AI MASTER - Modern Master","AI MASTER - Loud","AI MASTER - Warm","AI MASTER - Clean"},1);
+  presetBox.addItemList({"AI MASTER - Clean","AI MASTER - Modern Master","AI MASTER - Loud","AI MASTER - Warm"},1);
   for(auto*b:{&profileBox,&presetBox}){b->setLookAndFeel(&lnf);addAndMakeVisible(*b);}
   profileAttach=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.apvts,"profile",profileBox);
   presetAttach=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.apvts,"preset",presetBox);
+  presetBox.onChange=[this]{ proc.applyPreset(presetBox.getSelectedItemIndex()); };
   dummyLabel.setText("MASTER AI",dontSendNotification); addChildComponent(dummyLabel);
   setResizable(true,true); setSize(1360,765); startTimerHz(30);
 }
 MasterAIEditor::~MasterAIEditor(){ stopTimer(); setLookAndFeel(nullptr);
   for(auto&kv:ctls) kv.second->slider.setLookAndFeel(nullptr);
-  bypassBtn.setLookAndFeel(nullptr); tubeBtn.setLookAndFeel(nullptr);
+  bypassBtn.setLookAndFeel(nullptr); tubeBtn.setLookAndFeel(nullptr); learnBtn.setLookAndFeel(nullptr);
   profileBox.setLookAndFeel(nullptr); presetBox.setLookAndFeel(nullptr); }
+void MasterAIEditor::timerCallback()
+{
+  updateLearnText();
+  repaint();
+}
+void MasterAIEditor::updateLearnText()
+{
+  int st=proc.mLearnState.load();
+  String t;
+  if (st==1) t="LEARN ARMED|PRESS PLAY - 25s";
+  else if (st==2) t="LEARNING "+String((int)std::ceil(proc.mLearnRemain.load()))+"s|LISTENING "+String((int)(proc.mLearnProgress.load()*100))+"%";
+  else if (st==3) t="LEARNED|TAP OFF / ON TO RE-LEARN";
+  else t="LEARN|PRESS, THEN PLAY";
+  if (learnBtn.getButtonText()!=t) learnBtn.setButtonText(t);
+}
 void MasterAIEditor::resized()
 {
   float sx=getWidth()/1360.0f, sy=getHeight()/765.0f;
   auto R=[&](Rectangle<int>b){return Rectangle<int>((int)(b.getX()*sx),(int)(b.getY()*sy),(int)(b.getWidth()*sx),(int)(b.getHeight()*sy));};
   for(auto&kv:ctls) kv.second->slider.setBounds(R(kv.second->bounds));
-  bypassBtn.setBounds(R({1246,30,86,92})); tubeBtn.setBounds(R({786,622,120,26}));
-  profileBox.setBounds(R({62,682,160,26})); presetBox.setBounds(R({930,104,300,27}));
+  bypassBtn.setBounds(R({1246,30,86,92})); learnBtn.setBounds(R({462,30,190,78})); defaultBtn.setBounds(R({660,30,118,78})); tubeBtn.setBounds(R({786,614,120,22}));
+  profileBox.setBounds(R({62,682,160,26})); presetBox.setBounds(R({930,118,300,24}));
 }
 static void panel(Graphics&g,Rectangle<float>r,const String&title="")
 {
@@ -140,6 +217,7 @@ static void label(Graphics&g,const String&t,Rectangle<float>r,float sz=12,Colour
 { g.setColour(c); g.setFont(FontOptions(sz,bold?Font::bold:Font::plain)); g.drawText(t,r,Justification::centred); }
 void MasterAIEditor::paint(Graphics&g)
 {
+  updateLearnText(); // keep LEARN button state text live even between timer ticks
   float sx=getWidth()/1360.0f, sy=getHeight()/765.0f;
   g.fillAll(BG); g.saveState(); g.addTransform(AffineTransform::scale(sx,sy));
   // header panel
@@ -151,19 +229,26 @@ void MasterAIEditor::paint(Graphics&g)
   g.setColour(ORANGE); g.strokePath(crown,PathStrokeType(2));
   g.fillRoundedRectangle(38,112,88,10,4);
   g.setColour(TXT); g.setFont(FontOptions(46,Font::bold)); g.drawText("MASTER AI",Rectangle<float>(150,30,320,54),Justification::centredLeft);
-  label(g,"AI-ASSISTED MUSIC MASTERING STUDIO  v3.7",{152,86,320,20},12,DIM);
+  label(g,"AI-ASSISTED MUSIC MASTERING STUDIO  v3.8",{152,86,320,20},12,DIM);
   // WILL IT WORK box with live waveform
-  Rectangle<float> will{482,42,372,58};
+  Rectangle<float> will{786,34,100,72};
   g.setColour(Colour(0xff180604)); g.fillRoundedRectangle(will,8); g.setColour(RED); g.drawRoundedRectangle(will,8,1.5f);
-  label(g,"WILL IT WORK?",will,30,ORANGE);
-  for(int side=0;side<2;++side){ Path w; float x0=side?796:496;
-    for(int i=0;i<48;++i){float v=proc.mWaveL[(i*2)%128].load(); float x=x0+i, y=71-v*22; i?w.lineTo(x,y):w.startNewSubPath(x,y);}
-    g.setColour(RED); g.strokePath(w,PathStrokeType(1.6f)); }
+  { int st=proc.mLearnState.load();
+    if (st==2) { label(g,String((int)std::ceil(proc.mLearnRemain.load()))+"s",will.withHeight(40),32,ORANGE);
+                 label(g,"LEARNING "+String((int)(proc.mLearnProgress.load()*100))+"%",will.withTrimmedTop(42),14,AMBER); }
+    else if (st==1) { label(g,"ARMED",will.withHeight(40),26,ORANGE); label(g,"PRESS PLAY",will.withTrimmedTop(42),14,AMBER); }
+    else if (st==3) { label(g,"LEARNED",will.withHeight(40),19,Colour(0xff35d435)); label(g,"KNOBS SET",will.withTrimmedTop(42),14,AMBER); }
+    else { label(g,"WILL IT",will.withHeight(34),24,ORANGE); label(g,"WORK?",will.withTrimmedTop(34),24,ORANGE); } }
+  // learn progress bar under LEARN button
+  { Rectangle<float> bar{462,114,316,12}; g.setColour(Colour(0xff2a0d0d)); g.fillRoundedRectangle(bar,6);
+    float pr=proc.mLearnProgress.load();
+    if (pr>0) { g.setColour(ORANGE); g.fillRoundedRectangle(bar.withWidth(bar.getWidth()*pr),6); }
+    g.setColour(RED); g.drawRoundedRectangle(bar,6,1.2f); }
   // header wave icon live
-  { Path w1,w2; for(int i=0;i<90;++i){float x=884+i; float v=proc.mWaveL[i%128].load(), v2=proc.mWaveR[i%128].load();
+  { Path w1,w2; for(int i=0;i<90;++i){float x=894+i; float v=proc.mWaveL[i%128].load(), v2=proc.mWaveR[i%128].load();
       float y1=62-v*20,y2=82-v2*16; i?w1.lineTo(x,y1):w1.startNewSubPath(x,y1); i?w2.lineTo(x,y2):w2.startNewSubPath(x,y2);}
     g.setColour(RED);g.strokePath(w1,PathStrokeType(2)); g.setColour(AMBER);g.strokePath(w2,PathStrokeType(2)); }
-  label(g,"INPUT GAIN",{992,10,106,18},12); label(g,"OUTPUT GAIN",{1108,10,106,18},12);
+  label(g,"INPUT GAIN",{988,8,114,20},14); label(g,"OUTPUT GAIN",{1104,8,114,20},14);
   // top panels
   panel(g,{18,156,588,292},"AI NEURAL LEARNING & FREQUENCY PROFILING");
   panel(g,{614,156,356,292},"AI LEARNING METRICS");
@@ -204,11 +289,34 @@ void MasterAIEditor::paint(Graphics&g)
   label(g,"RESONANCE DETECTION:",{792,254,168,16},11,DIM); label(g,proc.mOutPeak.load()>0.02?"ACTIVE":"LISTENING",{792,272,168,18},12,RED);
   label(g,"DYNAMIC DENSITY:",{792,300,168,16},11,DIM);
   label(g,String(crest,1)+" dB Crest",{792,318,168,18},13,TXT);
-  { Rectangle<float> box{648,362,150,62}; g.setColour(Colour(0xff180604));g.fillRoundedRectangle(box,6);
-    g.setColour(EDGE);g.drawRoundedRectangle(box,6,1); label(g,"WILL IT WORK",box,17,ORANGE); }
-  for(int k=0;k<2;++k) for(int i=0;i<8;++i){float a=jlimit(0.2f,1.0f,proc.mSpectrum[(i*3+k*7)%24].load()*3);
-    g.setColour((k?AMBER:RED).withAlpha(a)); float x=830+k*76+(i%4)*18, y=374+(i/4)*30;
-    g.fillEllipse(x,y,10,10);}
+  { // TEACH WHY: measured numbers + why the knobs moved there
+    Rectangle<float> box{632,352,322,84}; g.setColour(Colour(0xff180604));g.fillRoundedRectangle(box,6);
+    g.setColour(ORANGE);g.drawRoundedRectangle(box,6,1.5f);
+    int st=proc.mLearnState.load();
+    auto line=[&](const String&t,float y,float sz,Colour c){ label(g,t,{box.getX()+8,y,box.getWidth()-16,18},sz,c); };
+    if (st==0) { int pi=jlimit(0,3,(int)std::round(param("preset")));
+                 const char* names[]={"CLEAN","MODERN","LOUD","WARM"};
+                 const char* tells[]={"Gentle + open. Extra clean, light touch.",
+                   "Balanced master. Punch + polish.",
+                   "Pushed loud. Comp + limiter working hard.",
+                   "Bass up, highs rolled, tube warmth."};
+                 line(String("PRESET: ")+names[pi]+" - "+tells[pi],box.getY()+6,12.5f,ORANGE);
+                 line("DEFAULT = all zero. LEARN learns to preset.",box.getY()+28,12.5f,TXT);
+                 line("Press LEARN, then play 25s. Knobs turn.",box.getY()+50,12.5f,DIM); }
+    else if (st==1) { line("LEARN ARMED - PRESS PLAY",box.getY()+8,15,ORANGE);
+                 line("Listening starts on play. 25 seconds.",box.getY()+34,13,TXT); }
+    else {
+      line("MEASURED: RMS "+String(proc.mMeasRmsDb.load(),1)+"dB  PEAK "+String(proc.mMeasPeakDb.load(),1)
+           +"dB  CREST "+String(proc.mMeasCrestDb.load(),1),box.getY()+4,12.5f,AMBER);
+      line("BASS "+String((int)proc.mMeasLowPct.load())+"%  MID "+String((int)proc.mMeasMidPct.load())
+           +"%  HIGH "+String((int)proc.mMeasHighPct.load())+"%  SIDE "+String((int)proc.mMeasSidePct.load())+"%",
+           box.getY()+24,12.5f,TXT);
+      line("WHY: BASS "+String(param("bass"),1)+"dB  AIR "+String(param("air"),1)
+           +"dB  THR "+String(param("threshold"),1)+"  MAKEUP +"+String(param("makeup"),1),
+           box.getY()+44,12.5f,TXT);
+      line(st==3?"Ceiling -1.0dB: loud, never clipping.":"Knobs moving to measured numbers...",
+           box.getY()+64,12.5f, st==3?Colour(0xff35d435):DIM);
+    } }
   // stereo grid: vectorscope from L/R waveform
   Rectangle<float> vec{994,196,160,160}, tr{1166,196,160,160};
   for(auto r:{vec,tr}){g.setColour(Colour(0xff120303));g.fillRoundedRectangle(r,6);g.setColour(Colour(0xff442222));g.drawRoundedRectangle(r,6,1);}
@@ -230,7 +338,7 @@ void MasterAIEditor::paint(Graphics&g)
   Sec secs[]={{{18,458,238,272},"1. AI CALIBRATION"},{{264,458,252,272},"2. EQ"},{{524,458,238,272},"3. DYNAMICS"},
               {{770,458,142,272},"4. DRIVE"},{{920,458,172,272},"5. WIDTH"},{{1100,458,242,272},"6. LIMITER"}};
   for(auto&s:secs) panel(g,s.r,s.t);
-  label(g,"AI MATCH",{42,636,96,18},13); label(g,"INTENSITY",{148,636,96,18},13);
+  label(g,"AI MATCH",{38,634,104,20},15); label(g,"INTENSITY",{144,634,104,20},15);
   label(g,"PROFILE:",{62,662,160,16},11,DIM);
   // EQ curve live from params
   { Rectangle<float> eq{282,498,216,118}; g.setColour(Colour(0xff120303));g.fillRoundedRectangle(eq,6);
@@ -249,29 +357,34 @@ void MasterAIEditor::paint(Graphics&g)
       float y=eq.getCentreY()-dbAt(f)*3.2f; g.setColour(RED);g.fillEllipse(x-6,y-6,12,12);
       g.setColour(AMBER);g.drawEllipse(x-6,y-6,12,12,1.5f);}
     label(g,"20    200    500    1k    5k    10K  20Hz",{282,618,216,14},9,DIM,false); }
-  label(g,"LOW CUT",{282,706,54,14},10); label(g,"BASS",{342,706,54,14},10);
-  label(g,"MID",{402,706,54,14},10); label(g,"HI CUT",{462,706,54,14},10);
-  label(g,"THRESHOLD",{540,618,96,16},12); label(g,"RATIO",{652,618,96,16},12);
-  label(g,"ATTACK",{548,696,56,13},10); label(g,"RELEASE",{618,696,56,13},10); label(g,"MAKEUP",{688,696,56,13},10);
+  label(g,"LOW CUT",{276,704,66,16},12); label(g,"BASS",{336,704,66,16},12);
+  label(g,"MID",{396,704,66,16},12); label(g,"HI CUT",{456,704,66,16},12);
+  label(g,"THRESHOLD",{536,616,104,18},14); label(g,"RATIO",{648,616,104,18},14);
+  label(g,"ATTACK",{542,694,68,15},12); label(g,"RELEASE",{612,694,68,15},12); label(g,"MAKEUP",{682,694,68,15},12);
   // GR dots live
   { float gr=-proc.mGrDb.load(); for(int i=0;i<10;++i){bool lit=gr>i*1.2f;
       g.setColour(lit?RED:Colour(0xff3a1414)); g.fillEllipse(566.0f+i*17,716,9,9);} }
-  label(g,"DRIVE",{792,600,92,18},13);
-  label(g,"AIR EXCITE",{776,714,66,14},9); label(g,"MIX",{848,714,54,14},10);
+  label(g,"DRIVE",{788,596,100,16},14);
+  label(g,"AIR EXCITE",{770,712,78,16},12); label(g,"MIX",{842,712,66,16},12);
   label(g,"VB",{928,500,30,16},11,DIM); label(g,String((int)param("width"))+"/88",{1036,500,52,16},12,AMBER);
   label(g,"WIDTH",{936,572,150,16},11); label(g,"MONO CROSSOVER  "+String((int)param("monoXover"))+" Hz",{936,628,150,14},10);
   label(g,"MONO",{946,712,56,12},9); label(g,"MID/SIDE",{1016,712,68,12},9);
-  label(g,"CEILING",{1150,618,100,16},13);
-  label(g,"THRESHOLD",{1122,714,68,13},9); label(g,"RELEASE",{1194,714,56,13},9); label(g,"SOFT CLIP",{1256,714,64,13},9);
+  label(g,"CEILING",{1146,616,108,18},15);
+  label(g,"THRESHOLD",{1118,712,76,15},11); label(g,"RELEASE",{1188,712,68,15},11); label(g,"SOFT CLIP",{1252,712,72,15},11);
   // limiter meter live segmented
-  { Rectangle<float> m{1284,500,24,150}; float pk=proc.mOutPeak.load();
+  { Rectangle<float> m{1288,484,22,126}; float pk=proc.mOutPeak.load();
     float db=Decibels::gainToDecibels(jmax(1e-6f,pk)); float norm=jlimit(0.0f,1.0f,(db+30)/30);
     for(int i=0;i<24;++i){float y=m.getBottom()-(i+1)*(m.getHeight()/24);
       bool lit=(i/24.0f)<norm; g.setColour(lit?(i>20?RED:i>16?AMBER:Colour(0xff35d435)):Colour(0xff222222));
       g.fillRect(m.getX(),y,m.getWidth(),m.getHeight()/24-1.5f);}
-    label(g,"0",{1310,498,22,12},9,DIM); label(g,"-30",{1310,638,26,12},9,DIM); }
+    label(g,"0",{1312,482,22,12},9,DIM); label(g,"-30",{1312,598,26,12},9,DIM); }
   // footer
-  label(g,"STATUS: WILL IT WORK?  -  Live native DSP  -  32-bit Native DSP Engine",{18,736,560,18},11,AMBER);
-  label(g,"MASTER AI  v3.7  Native VST3",{1080,736,262,18},11,DIM);
+  { int st=proc.mLearnState.load();
+    String status = st==1 ? "STATUS: LEARN ARMED - PRESS PLAY (25s)"
+                  : st==2 ? "STATUS: LEARNING "+String((int)std::ceil(proc.mLearnRemain.load()))+"s LEFT - KNOBS MOVING"
+                  : st==3 ? "STATUS: LEARNED - KNOBS SET FROM YOUR SONG"
+                          : "STATUS: LEARN READY - PRESS LEARN, THEN PLAY";
+    label(g,status,{18,736,640,18},13,AMBER); }
+  label(g,"MASTER AI  v3.8  Native VST3",{1080,736,262,18},11,DIM);
   g.restoreState();
 }

@@ -1,16 +1,25 @@
-MASTER AI v3.7.0 — DGUTTA912
+MASTER AI v3.8.0 — DGUTTA912
 Native real knobs, no plate image. Exactly 1 VST3. Universal Intel + Apple Silicon, macOS Monterey 11.0+.
 
 INSTALL
 1. Restart Mac before download.
-2. Double-click MASTER_AI_v3.7.0_Installer.pkg, follow installer. It wipes old MASTER AI first.
+2. Double-click MASTER_AI_v3.8.0_Installer.pkg, follow installer. It wipes old MASTER AI first.
 3. Restart LUNA, rescan plugins if needed. One MASTER AI listing only.
 
 USE
-Put it last on main out. Play the song, turn each knob — every knob must move and change sound:
-Input/Output Gain, AI Match, Intensity, Low Cut, Bass, Mid, Hi Cut, Threshold, Ratio,
-Attack, Release, Makeup, Drive, Tube/Tape, Air Excite, Mix, Width, Mono Crossover,
-Mid/Side Balance, Ceiling, Limiter Threshold, Limiter Release, Soft Clip, Bypass.
+Put it last on main out. It opens at DEFAULT: all knobs lined up at zero, LEARN 0%.
+1. Pick a preset if you want that flavor: Clean / Modern / Loud / Warm.
+   Clicking a preset moves the knobs and changes the sound right then.
+2. Mash DEFAULT any time to put every knob back to zero.
+3. Mash the big LEARN button, then press play. It listens 25 seconds of
+   playing song (silence doesn't count), knobs turn while it learns, and it
+   sets the sound for your song toward the preset you picked. No preset
+   picked, LEARN figures the sound it needs.
+4. Every knob does its named job: Input/Output Gain, AI Match, Intensity,
+   Low Cut, Bass, Mid, Hi Cut, Threshold, Ratio, Attack, Release, Makeup,
+   Drive, Tube/Tape, Air Excite, Mix, Width (wider, not louder),
+   Mono Crossover, Mid/Side Balance, Ceiling, Limiter Threshold,
+   Limiter Release, Soft Clip, Bypass.
 Meters, spectrum, learned %, correlation are live from your audio, not printed numbers.
 
 Not passed until Gutta grades this exact build in LUNA.

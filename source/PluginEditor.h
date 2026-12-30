@@ -13,6 +13,7 @@ public:
                            juce::Slider::SliderStyle, juce::Slider&) override;
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool, bool) override;
     void drawComboBox (juce::Graphics&, int, int, bool, int, int, int, int, juce::ComboBox&) override;
+    juce::Label* createSliderTextBox (juce::Slider&) override;
 };
 class MasterAIEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -22,7 +23,8 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 private:
-    void timerCallback() override { repaint(); }
+    void timerCallback() override;
+    void updateLearnText();
     MasterAIProcessor& proc;
     MasterLNF lnf;
     struct Ctl {
@@ -31,8 +33,9 @@ private:
         juce::Rectangle<int> bounds;
     };
     std::map<juce::String, std::unique_ptr<Ctl>> ctls;
-    juce::ToggleButton bypassBtn { "BYPASS" }, tubeBtn { "TUBE / TAPE" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttach, tubeAttach;
+    juce::ToggleButton bypassBtn { "BYPASS" }, tubeBtn { "TUBE / TAPE" }, learnBtn { "LEARN" };
+    juce::TextButton defaultBtn { "DEFAULT" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttach, tubeAttach, learnAttach;
     juce::ComboBox profileBox, presetBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> profileAttach, presetAttach;
     juce::Label dummyLabel;
