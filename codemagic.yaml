@@ -7,8 +7,11 @@ workflows:
       - name: DSP gate (fail shell builds)
         script: |
           set -euo pipefail
-          python3 tools/check_dsp_gate.py
-          if grep -rEi "drawImage|BinaryData|ImageCache|\.jpg|\.png" source CMakeLists.txt; then echo "IMAGE SHELL BANNED"; exit 1; fi
+          python3 tools/check_dsp_gate.py .
+          # Scope: native MASTER AI sources + CMake only. Inherited monorepo dirs
+          # (old SwiftUI/WKWebView/html plugins) are NOT part of this build and
+          # must not be scanned.
+          if grep -Ei "drawImage|BinaryData|ImageCache|\.jpg|\.png|SwiftUI|WKWebView" source/PluginProcessor.cpp source/PluginProcessor.h source/PluginEditor.cpp source/PluginEditor.h CMakeLists.txt; then echo "IMAGE SHELL BANNED"; exit 1; fi
           grep -q "SliderAttachment" source/PluginEditor.cpp
           grep -q "AudioParameterFloat" source/PluginProcessor.cpp
           grep -q "juce::juce_dsp" CMakeLists.txt
