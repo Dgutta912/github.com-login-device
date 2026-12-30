@@ -1,16 +1,4 @@
 #!/bin/bash
-# Wipe every old Slicer copy so exactly one lists.
-for d in "/Library/Audio/Plug-Ins/VST3" "$HOME/Library/Audio/Plug-Ins/VST3" \
-         "/Library/Audio/Plug-Ins/Components" "$HOME/Library/Audio/Plug-Ins/Components" \
-         "/Library/Audio/Plug-Ins/VST" "$HOME/Library/Audio/Plug-Ins/VST" \
-         "/Library/Application Support/Avid/Audio/Plug-Ins"; do
-  [ -d "$d" ] || continue
-  for b in "$d"/*; do
-    [ -e "$b" ] || continue
-    case "$(basename "$b")" in *[Ss][Ll][Ii][Cc][Ee][Rr]*) rm -rf "$b";; esac
-    if [ -f "$b/Contents/Info.plist" ] && grep -q "com.dgutta912.slicer" "$b/Contents/Info.plist" 2>/dev/null; then
-      rm -rf "$b"
-    fi
-  done
-done
+rm -rf "/Library/Audio/Plug-Ins/VST3/MASTER AI.vst3" "$HOME/Library/Audio/Plug-Ins/VST3/MASTER AI.vst3"
+rm -rf "/Library/Audio/Plug-Ins/Components/MASTER AI.component" "$HOME/Library/Audio/Plug-Ins/Components/MASTER AI.component"
 exit 0

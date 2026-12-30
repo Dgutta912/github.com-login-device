@@ -1,44 +1,38 @@
 # NO_TOUCH: Rule 1 NO REPAINTING. Rule 2 NO PAINTING ALLOWED. Rule 3 DO NOT PAINT MY SHIT.
 # Connect functions only.
 workflows:
-  slicer-mac:
-    name: GUTTA SLICER v1.1.0 FRESH Mac VST3 only (universal, Monterey)
+  master-ai-mac:
+    name: MASTER AI v3.5.0 Mac VST3 only (universal, Monterey)
     instance_type: mac_mini_m2
     max_build_duration: 60
     scripts:
-      - name: Decode exact face
+      - name: Verify exact face
         script: |
           base64 -D -i assets/face.jpg.b64 -o assets/face.jpg
-          echo "722c4e318f7d65b11a8e4e6564d192cd82c53aa3c4779fd2ab61d872c2579600  assets/face.jpg" | shasum -a 256 -c -
-      - name: Fetch caption model
-        script: |
-          mkdir -p models
-          curl -fsSL -o models/ggml-base.en-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin
-          echo "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f  models/ggml-base.en-q5_1.bin" | shasum -a 256 -c -
+          echo "972a3dd10292908e832ee953f6d1818d927dedaba7f9771db366cde20a505478  assets/face.jpg" | shasum -a 256 -c -
+          if grep -ri "producer in the room" source CMakeLists.txt; then echo "BANNED NAME"; exit 1; fi
       - name: Configure universal
         script: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
       - name: Build VST3 + tests
         script: |
           set -euo pipefail
-          cmake --build build --config Release --target GuttaSlicerFresh_VST3 slicer_fresh_tests -j 4
-          ./build/slicer_fresh_tests
-          python3 tools_check.py
+          cmake --build build --config Release --target MasterAI_VST3 master_ai_tests -j 4
+          ./build/master_ai_tests
+          python3 tools/cross_verify.py
           test "$(find build -name '*.vst3' | wc -l | tr -d ' ')" = "1"
           test "$(find build -name '*.component' | wc -l | tr -d ' ')" = "0"
-          test "$(find build -name '*.vst' | wc -l | tr -d ' ')" = "0"
           test "$(find build -name '*.aaxplugin' | wc -l | tr -d ' ')" = "0"
-          echo "VST3=1 AU=0 VST2=0 AAX=0"
+          echo "VST3=1 AU=0 AAX=0"
       - name: Verify universal Monterey sign pluginval
         script: |
           set -euo pipefail
-          VST3=$(find build -name "GUTTA SLICER.vst3" | head -1); test -n "$VST3"
-          test -f "$VST3/Contents/Resources/ggml-base.en-q5_1.bin"
-          archs=$(lipo -archs "$VST3/Contents/MacOS/GUTTA SLICER"); echo "archs: $archs"
-          case " $archs " in *" x86_64 "*) ;; *) echo "missing x86_64"; exit 1;; esac
-          case " $archs " in *" arm64 "*) ;; *) echo "missing arm64"; exit 1;; esac
-          for m in $(vtool -show-build "$VST3/Contents/MacOS/GUTTA SLICER" | awk '/minos/{print $2}'); do
+          VST3=$(find build -name "MASTER AI.vst3" | head -1); test -n "$VST3"
+          archs=$(lipo -archs "$VST3/Contents/MacOS/MASTER AI"); echo "archs: $archs"
+          case " $archs " in *" x86_64 "*) ;; *) exit 1;; esac
+          case " $archs " in *" arm64 "*) ;; *) exit 1;; esac
+          for m in $(vtool -show-build "$VST3/Contents/MacOS/MASTER AI" | awk '/minos/{print $2}'); do
             echo "minos=$m"; major=$(echo "$m" | cut -d. -f1)
-            if [ "$major" -gt 12 ]; then echo "minos newer than Monterey"; exit 1; fi
+            if [ "$major" -gt 12 ]; then exit 1; fi
           done
           codesign --force --deep --sign - "$VST3"
           codesign --verify --deep --strict "$VST3"

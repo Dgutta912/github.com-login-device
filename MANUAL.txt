@@ -1,28 +1,12 @@
-GUTTA SLICER v1.1.0 FRESH
-Words roll through the black box like captions. Paint effects on words.
+MASTER AI v3.5.0 — DGUTTA912
+NOT PASSED until Gutta grades it in LUNA.
 
-INSTALL
-1. Quit LUNA completely.
-2. Restart the Mac.
-3. Run this installer. It wipes old Slicer copies, leaves exactly
-   1 GUTTA SLICER VST3. No AU, no duplicate.
-4. Open LUNA, let it scan, insert GUTTA SLICER.
-   If two still list: quit LUNA, restart Mac, reopen before inserting.
-
-USE
-1. Just play. CC words roll first go, LEARN optional, no typing.
-   Black box holds song words only.
-2. Tap a pictured effect, tap/drag a word to paint it.
-   Tap same word / WIPE / right-click erases.
-3. A dry, B effected. Knobs pictured defaults:
-   RATE 1/8, REPEATS 2, MIX 65%, LENGTH 250ms, DECAY 85%, OUTPUT +0.0.
-   Plate exact, no drawing: knobs/meters/buttons stay as pictured,
-   functions work underneath.
-4. CLASS IS IN SESSION teach shows in black box only.
-
-EFFECTS
-REVERSE STUTTER TAPE DEMON ANGEL DOUBLE PHONE RISE CHOP FREEZE WARP
-RAT-TAT DOUBLE THROWBACK TIN CAN REEL SLOW HALO BASEMENT WIPE SOLO AUTO
-Each different, only DOUBLE doubles. Vocal centre only, beat side dry.
-Mono-centre beat shares centre. Captions can mis-hear rap over beat,
-never faked. Not passed until Gutta grades it in LUNA.
+Install: quit LUNA, restart Mac, run installer, open LUNA, scan plugins.
+Exactly 1 VST3: MASTER AI. Installer wipes old MASTER AI copies.
+Put it on main out / mastering chain. Play song, learning runs.
+Sections: AI Calibration, EQ, Dynamics, Drive, Width, Limiter.
+Numbers: Match 85, Intensity 68, Low Cut 32 Hz, Mid -0.8, Hi Cut 16.2 kHz,
+Threshold -16.2, Ratio 2.1:1, Attack 25, Release 180, Makeup +3.2,
+Drive 24, Air 39, Mix 40, Width 44/88, Mono 128 Hz,
+Ceiling -1.0 dBTP, Limiter Threshold -4.2, Release 120, Soft Clip 18.
+Face exact, pictured knobs turn, meters move.
