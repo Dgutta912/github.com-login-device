@@ -13,7 +13,6 @@
 // Mono 128 vs 120 Hz. Makeup +3.2 and Ceiling knob are pictured on
 // 33079 and wired. Toggles not pictured on 33079 are removed.
 #pragma once
-#include <cstring>
 namespace bp {
 // Modules: 0 header, 1 AI Calibration, 2 EQ, 3 Dynamics, 4 Drive,
 // 5 Width, 6 Limiter, 7 Transient (underneath, no pictured section).
@@ -71,8 +70,14 @@ inline constexpr float kSpectralMatch  = 82.f;
 inline constexpr float kAnomalies      = 46.f;
 inline constexpr float kLufsTarget     = -14.f;
 inline constexpr float kLearnSeconds   = 5.f;
+// std::strcmp is not constexpr in C++17 (Mac/clang libc++ rejects it in
+// a constant expression), so compare by hand.
+constexpr bool idEq(const char* a, const char* b) {
+    while (*a != '\0' && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
 constexpr const Dial* find(const char* id) {
-    for (auto& d : kDials) if (std::strcmp(d.id, id) == 0) return &d;
+    for (auto& d : kDials) if (idEq(d.id, id)) return &d;
     return nullptr;
 }
 inline constexpr float kMatchNode     = find("match")->def;     // 85
